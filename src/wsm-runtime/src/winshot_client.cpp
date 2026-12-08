@@ -122,6 +122,9 @@ void WinshotClient::set_windows(const std::vector<uint32_t>& wids_in) {
         wanted_ = wids;
         for (auto it = slots_.begin(); it != slots_.end();)
             it = std::binary_search(wids.begin(), wids.end(), it->first) ? std::next(it) : slots_.erase(it);
+        // A slot must exist before its first frame arrives: incoming frames for ids without a slot are
+        // dropped as "not subscribed". (Slots were once only ever erased here, so nothing was served.)
+        for (uint32_t w : wids) slots_.try_emplace(w);
     }
     if (usable_.load()) send_line(line);
 }
@@ -152,6 +155,15 @@ bool WinshotClient::serving(uint32_t wid) const {
     std::lock_guard<std::mutex> lk(mu_);
     auto it = slots_.find(wid);
     return it != slots_.end() && it->second.ok;
+}
+
+std::string WinshotClient::why_not(uint32_t wid) const {
+    if (!usable_.load()) return "not usable (tunnel/helper down or permission denied)";
+    std::lock_guard<std::mutex> lk(mu_);
+    auto it = slots_.find(wid);
+    if (it == slots_.end()) return "no slot (window not subscribed yet)";
+    if (!it->second.ok) return "slot not ok (no valid frame received yet)";
+    return {};
 }
 
 bool WinshotClient::take(uint32_t wid, Frame& out) {

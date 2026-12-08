@@ -102,6 +102,25 @@ int main() {
     { std::vector<uint8_t> b; header(b, 1, 4, 4, 16, 9, 1, 0); rejects(b, "unknown format"); }
     { std::vector<uint8_t> b; header(b, 0, 0, 0, 0, 1, 0, 70000); rejects(b, "oversize control"); }
 
+    // Safari-sized frame (1298x940 = 4,880,480 bytes) split into MTU-sized and odd-sized reads.
+    for (size_t chunk : {size_t{1460}, size_t{65536}, size_t{4093}}) {
+        std::vector<uint8_t> big = full(146, 1298, 940, 1, 0x5A);
+        CHECK(big.size() == 32 + 4880480);
+        FrameDecoder d;
+        bool ok = false;
+        auto g = decode(d, big, chunk, &ok);
+        CHECK(ok && g.size() == 1);
+        if (g.size() == 1) CHECK(g[0].kind == Event::Full && g[0].width == 1298 && g[0].height == 940 && g[0].len == 4880480 && g[0].first == 0x5A);
+        CHECK(d.buffered() == 0);
+        // Two big frames back to back followed by a partial, same decoder (buffer reuse).
+        std::vector<uint8_t> two = big;
+        auto b2 = full(146, 1298, 940, 2, 0x6B); two.insert(two.end(), b2.begin(), b2.end());
+        auto p2 = partial(146, 1298, 940, 0, 100, 1298, 50, 3, 0x7C); two.insert(two.end(), p2.begin(), p2.end());
+        auto g2 = decode(d, two, chunk, &ok);
+        CHECK(ok && g2.size() == 3);
+        if (g2.size() == 3) CHECK(g2[1].first == 0x6B && g2[2].kind == Event::Partial && g2[2].len == 1298u * 50 * 4);
+    }
+
     // A frame announced but not delivered must not be reported.
     { auto f = full(5, 4, 4, 1, 0x44); f.pop_back(); FrameDecoder d; bool ok = false; auto g = decode(d, f, 1000, &ok); CHECK(ok && g.empty()); }
 

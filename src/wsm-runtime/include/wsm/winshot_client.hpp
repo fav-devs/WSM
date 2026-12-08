@@ -35,6 +35,8 @@ public:
     bool usable() const noexcept { return usable_.load(); }
     // This window has delivered at least one valid frame and has not since failed.
     bool serving(uint32_t wid) const;
+    // Empty when serving(wid); otherwise why the crop path is used for it (diagnostics).
+    std::string why_not(uint32_t wid) const;
 
     struct Frame { int w = 0, h = 0; uint32_t seq = 0; std::vector<uint8_t> bgra; };
     // Copies the window's current picture if it changed since the last take. Returns false when

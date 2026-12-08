@@ -44,3 +44,7 @@ endif()
 add_executable(wsm_winshot_protocol_tests wsm_winshot_protocol_tests.cpp)
 target_include_directories(wsm_winshot_protocol_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_winshot_protocol_tests COMMAND wsm_winshot_protocol_tests)
+
+add_executable(wsm_winshot_client_tests wsm_winshot_client_tests.cpp)
+target_link_libraries(wsm_winshot_client_tests PRIVATE wsm-appman ws2_32)
+add_test(NAME wsm_winshot_client_tests COMMAND wsm_winshot_client_tests)

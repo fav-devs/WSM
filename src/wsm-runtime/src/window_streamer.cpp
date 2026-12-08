@@ -1397,6 +1397,15 @@ void WindowStreamer::capture_loop() {
     // parts are filled from here, so another app's pixels can never get stuck in a window.
     std::map<uint32_t, std::vector<uint8_t>> clean;
     std::set<uint32_t> redo;                          // shown while unsettled: render again once settled
+    // WSM_WINSHOT diagnostics: which path each window is on and why (logged on change / every ~5 s).
+    std::map<uint32_t, bool> ws_on;                   // window -> currently served by winshot
+    std::map<uint32_t, std::string> ws_note;          // window -> "winshot" / reason it is on the crop path
+    std::map<uint32_t, uint64_t> ws_taken;            // frames presented from winshot per window
+    std::string ws_last_line;
+    int64_t ws_last_log = 0;
+    auto ws_log = [this](const std::string& m) {
+        std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n";
+    };
     int64_t last_full = 0;
     while (running_.load()) {
         std::vector<GuestWin> list;
@@ -1518,9 +1527,22 @@ void WindowStreamer::capture_loop() {
             // Per-window capture (WSM_WINSHOT=1): the guest helper delivers this window's own pixels,
             // so nothing from windows on top of it can appear and no masking is needed. Windows it
             // does not serve (helper down, permission denied, no frame yet) use the crop path below.
+            if (winshot_) {
+                const std::string why = winshot_->why_not(g.wid);
+                const bool on = why.empty();
+                auto pit = ws_on.find(g.wid);
+                if (pit == ws_on.end() || pit->second != on) {
+                    ws_log("winshot: window " + std::to_string(g.wid) + " (" + g.owner + " " + std::to_string(g.w) + "x" +
+                           std::to_string(g.h) + ") -> " + (on ? "winshot frames" : "crop-and-mask path: " + why));
+                    ws_on[g.wid] = on;
+                }
+                ws_note[g.wid] = on ? "winshot" : why;
+            }
             if (winshot_ && winshot_->serving(g.wid)) {
                 WinshotClient::Frame wf;
-                if (!winshot_->take(g.wid, wf)) continue;     // unchanged: the last frame stays up
+                if (!winshot_->take(g.wid, wf)) { ws_note[g.wid] = "winshot, no new frame"; continue; }   // unchanged: the last frame stays up
+                ++ws_taken[g.wid];
+                ws_note[g.wid] = "winshot, frame taken";
                 Out o{g.wid, wf.w, wf.h, 0, wf.h - 1, true, std::move(wf.bgra)};
                 o.radius = full.count(g.wid) ? 0.0 : (app_layer(g.layer) ? 24.0 : 8.0) * std::min(sx, sy);
                 for (size_t i = 3; i < o.px.size(); i += 4) o.px[i] = 255;
@@ -1617,6 +1639,16 @@ void WindowStreamer::capture_loop() {
             outs.push_back(std::move(o));
         }
         if (fb_lock.owns_lock()) fb_lock.unlock();  // the VNC thread may write again
+        if (winshot_ && now_ms() - ws_last_log >= 5000) {
+            ws_last_log = now_ms();
+            std::string line = "winshot: " + winshot_->status() + " | windows:";
+            for (const GuestWin& g : list) {
+                auto n = ws_note.find(g.wid);
+                line += " [" + std::to_string(g.wid) + " " + g.owner + ": " + (n == ws_note.end() ? "?" : n->second) +
+                        ", presented=" + std::to_string(ws_taken[g.wid]) + "]";
+            }
+            if (line != ws_last_line) { ws_last_line = line; ws_log(line); }   // only when something changed
+        }
 
         for (Out& o : outs) {
             const size_t stride = static_cast<size_t>(o.pw) * 4;
