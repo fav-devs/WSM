@@ -12,6 +12,10 @@
 //   wsm_winshot png <wid> <out.png> [--sck|--cg]
 //   wsm_winshot stream <wid>[,<wid>...] [--sck|--cg] [--interval <ms>] [--once]
 //        raw frames on stdout, only when a window's pixels changed (see header below)
+//   wsm_winshot serve [--port 4445] [--bind-any] [--interval 100] [--cg|--sck]
+//        long-lived server for a LaunchAgent (Screen Recording is only honoured in the Aqua session,
+//        so ssh-launched processes are denied). Text commands in, binary frames out, see below.
+//   wsm_winshot bench <wid> [--cg|--sck] [--count 30]   in-process timings (capture, BGRA+hash, total)
 //   --cg  (default) CGWindowListCreateImage, resolved with dlsym (obsoleted in the macOS 15 SDK)
 //   --sck ScreenCaptureKit SCScreenshotManager (macOS 14+)
 //
@@ -21,6 +25,12 @@
 //   u32 stride  u32 format (0 = BGRA8888)  u32 seq (per window, from 1)  u32 payload
 // A window that cannot be captured (closed, off-screen, no permission) yields a 32-byte
 // header with width = height = stride = payload = 0, sent once until it works again.
+// serve protocol. Client -> server, one command per line (\n):
+//   SUB <wid,wid,...> [interval_ms]   replace the subscription (10..2000 ms, default --interval)
+//   UNSUB | FULL (resend every window) | BACKEND cg|sck | PING
+// Server -> client: the frames above, plus control frames (window_id 0, format 1, payload = text):
+//   "HELLO v1 perm=granted|denied backend=cg|sck" on connect and whenever permission changes or
+//   BACKEND is used, "PONG", "ERR ...". Binds 127.0.0.1 (use ssh -L); --bind-any for QEMU hostfwd.
 // Diagnostics go to stderr only; stdout carries nothing but frames in stream mode.
 // Exit codes: 0 ok, 2 usage, 3 Screen Recording permission missing, 4 capture failed.
 
@@ -31,6 +41,13 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <signal.h>
+#include <time.h>
+#include <sys/socket.h>
+#include <sys/select.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <unistd.h>
 #include <string.h>
 #include <stdint.h>
@@ -192,42 +209,199 @@ static int cmd_png(CGWindowID wid, const char *path) {
     return rc;
 }
 
-static int cmd_stream(NSArray<NSNumber *> *wids, int interval_ms, BOOL once) {
-    NSMutableDictionary<NSNumber *, NSNumber *> *hash = [NSMutableDictionary dictionary];
-    NSMutableDictionary<NSNumber *, NSNumber *> *seq = [NSMutableDictionary dictionary];
-    NSMutableSet<NSNumber *> *dead = [NSMutableSet set];
-    NSMutableData *buf = [NSMutableData data];
-    for (;;) {
-        @autoreleasepool {
-            for (NSNumber *n in wids) {
-                CGWindowID wid = n.unsignedIntValue;
-                CGImageRef img = capture(wid);
-                uint32_t w = 0, h = 0, stride = 0;
-                if (!img || !to_bgra(img, buf, &w, &h, &stride)) {
-                    if (img) CGImageRelease(img);
-                    if (![dead containsObject:n]) {          // tell the host once
-                        [dead addObject:n];
-                        [hash removeObjectForKey:n];
-                        WinshotHeader z = {WINSHOT_MAGIC, wid, 0, 0, 0, 0, 0, 0};
-                        if (!write_all(1, &z, sizeof z)) return 0;
-                    }
-                    continue;
+// One pass over the subscribed windows: send a frame for each window whose pixels changed.
+// State (hash/seq/dead) lives across passes. Returns NO when the peer is gone.
+@interface PumpState : NSObject {
+@public
+    NSMutableDictionary<NSNumber *, NSNumber *> *hash;
+    NSMutableDictionary<NSNumber *, NSNumber *> *seq;
+    NSMutableSet<NSNumber *> *dead;
+    NSMutableData *buf;
+}
+@end
+@implementation PumpState
+@end
+
+static PumpState *pump_new(void) {
+    PumpState *st = [PumpState new];
+    st->hash = [NSMutableDictionary dictionary];
+    st->seq = [NSMutableDictionary dictionary];
+    st->dead = [NSMutableSet set];
+    st->buf = [NSMutableData data];
+    return st;
+}
+
+static BOOL pump_once(int fd, NSArray<NSNumber *> *wids, PumpState *st) {
+    @autoreleasepool {
+        for (NSNumber *n in wids) {
+            CGWindowID wid = n.unsignedIntValue;
+            CGImageRef img = capture(wid);
+            uint32_t w = 0, h = 0, stride = 0;
+            if (!img || !to_bgra(img, st->buf, &w, &h, &stride)) {
+                if (img) CGImageRelease(img);
+                if (![st->dead containsObject:n]) {          // tell the host once
+                    [st->dead addObject:n];
+                    [st->hash removeObjectForKey:n];
+                    WinshotHeader z = {WINSHOT_MAGIC, wid, 0, 0, 0, 0, 0, 0};
+                    if (!write_all(fd, &z, sizeof z)) return NO;
                 }
-                CGImageRelease(img);
-                [dead removeObject:n];
-                uint64_t hv = fnv1a(buf.bytes, buf.length);
-                NSNumber *old = hash[n];
-                if (old && old.unsignedLongLongValue == hv) continue;   // unchanged: send nothing
-                hash[n] = @(hv);
-                uint32_t s = seq[n].unsignedIntValue + 1;
-                seq[n] = @(s);
-                WinshotHeader hd = {WINSHOT_MAGIC, wid, w, h, stride, 0, s, (uint32_t)buf.length};
-                if (!write_all(1, &hd, sizeof hd) || !write_all(1, buf.bytes, buf.length)) return 0;
+                continue;
             }
+            CGImageRelease(img);
+            [st->dead removeObject:n];
+            uint64_t hv = fnv1a(st->buf.bytes, st->buf.length);
+            NSNumber *old = st->hash[n];
+            if (old && old.unsignedLongLongValue == hv) continue;   // unchanged: send nothing
+            st->hash[n] = @(hv);
+            uint32_t s = st->seq[n].unsignedIntValue + 1;
+            st->seq[n] = @(s);
+            WinshotHeader hd = {WINSHOT_MAGIC, wid, w, h, stride, 0, s, (uint32_t)st->buf.length};
+            if (!write_all(fd, &hd, sizeof hd) || !write_all(fd, st->buf.bytes, st->buf.length)) return NO;
         }
+    }
+    return YES;
+}
+
+static int cmd_stream(NSArray<NSNumber *> *wids, int interval_ms, BOOL once) {
+    PumpState *st = pump_new();
+    for (;;) {
+        if (!pump_once(1, wids, st)) return 0;
         if (once) return 0;
         usleep((useconds_t)interval_ms * 1000);
     }
+}
+
+// ---------------------------------------------------------------- serve (LaunchAgent)
+
+// Control frame: normal header with window_id 0, format 1, payload = UTF-8 text.
+static BOOL send_control(int fd, NSString *text) {
+    const char *u = text.UTF8String;
+    WinshotHeader h = {WINSHOT_MAGIC, 0, 0, 0, 0, 1, 0, (uint32_t)strlen(u)};
+    return write_all(fd, &h, sizeof h) && write_all(fd, u, h.payload);
+}
+
+static NSString *hello_text(void) {
+    return [NSString stringWithFormat:@"HELLO v1 perm=%s backend=%s",
+            CGPreflightScreenCaptureAccess() ? "granted" : "denied", g_use_sck ? "sck" : "cg"];
+}
+
+// Handle one command line from the client. Returns NO to drop the client.
+static BOOL serve_command(int fd, NSString *line, NSMutableArray<NSNumber *> *wids, int *interval, PumpState *st) {
+    NSArray<NSString *> *tok = [line componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    if (tok.count == 0) return YES;
+    NSString *c = tok[0].uppercaseString;
+    if ([c isEqualToString:@"SUB"] && tok.count >= 2) {        // SUB <wid,wid,...> [interval_ms]
+        NSMutableArray *ids = [NSMutableArray array];
+        for (NSString *s in [tok[1] componentsSeparatedByString:@","])
+            if (s.longLongValue > 0) [ids addObject:@(s.longLongValue)];
+        [wids setArray:ids];
+        for (NSNumber *k in [st->hash allKeys]) if (![ids containsObject:k]) { [st->hash removeObjectForKey:k]; [st->seq removeObjectForKey:k]; }
+        for (NSNumber *k in [st->dead allObjects]) if (![ids containsObject:k]) [st->dead removeObject:k];
+        if (tok.count >= 3) *interval = MAX(10, MIN(2000, tok[2].intValue));
+        return YES;
+    }
+    if ([c isEqualToString:@"UNSUB"]) { [wids removeAllObjects]; [st->hash removeAllObjects]; return YES; }
+    if ([c isEqualToString:@"FULL"]) { [st->hash removeAllObjects]; return YES; }   // resend everything
+    if ([c isEqualToString:@"BACKEND"] && tok.count >= 2) { g_use_sck = [tok[1].lowercaseString isEqualToString:@"sck"]; return send_control(fd, hello_text()); }
+    if ([c isEqualToString:@"PING"]) return send_control(fd, @"PONG");
+    return send_control(fd, [NSString stringWithFormat:@"ERR unknown command: %@", c]);
+}
+
+static int cmd_serve(int port, BOOL any_addr, int default_interval) {
+    signal(SIGPIPE, SIG_IGN);
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1;
+    setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(any_addr ? INADDR_ANY : INADDR_LOOPBACK);
+    a.sin_port = htons((uint16_t)port);
+    if (bind(lfd, (struct sockaddr *)&a, sizeof a) != 0 || listen(lfd, 2) != 0) {
+        fprintf(stderr, "wsm_winshot: cannot listen on port %d\n", port);
+        return 4;
+    }
+    fprintf(stderr, "wsm_winshot: serving on %s:%d (%s)\n", any_addr ? "0.0.0.0" : "127.0.0.1", port, g_use_sck ? "sck" : "cg");
+    for (;;) {                                  // one client at a time; a new host connection replaces the old
+        int fd = accept(lfd, NULL, NULL);
+        if (fd < 0) continue;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        PumpState *st = pump_new();
+        NSMutableArray<NSNumber *> *wids = [NSMutableArray array];
+        NSMutableData *in = [NSMutableData data];
+        int interval = default_interval;
+        BOOL perm = CGPreflightScreenCaptureAccess();
+        time_t perm_check = time(NULL);
+        BOOL alive = send_control(fd, hello_text());
+        while (alive) {
+            struct timeval tv = {interval / 1000, (interval % 1000) * 1000};
+            if (wids.count == 0) { tv.tv_sec = 1; tv.tv_usec = 0; }
+            fd_set rf; FD_ZERO(&rf); FD_SET(fd, &rf);
+            int sr = select(fd + 1, &rf, NULL, NULL, &tv);
+            if (sr > 0) {
+                char tmp[1024];
+                ssize_t n = read(fd, tmp, sizeof tmp);
+                if (n <= 0) break;
+                [in appendBytes:tmp length:(NSUInteger)n];
+                if (in.length > 65536) break;
+                for (;;) {
+                    const char *b = in.bytes; const char *nl = memchr(b, '\n', in.length);
+                    if (!nl) break;
+                    NSString *line = [[NSString alloc] initWithBytes:b length:(NSUInteger)(nl - b) encoding:NSUTF8StringEncoding] ?: @"";
+                    [in replaceBytesInRange:NSMakeRange(0, (NSUInteger)(nl - b) + 1) withBytes:NULL length:0];
+                    if (!serve_command(fd, [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet], wids, &interval, st)) { alive = NO; break; }
+                }
+                if (!alive) break;
+            } else if (sr < 0 && errno != EINTR) break;
+            if (time(NULL) - perm_check >= 2) {          // report grant changes (user toggling the setting)
+                perm_check = time(NULL);
+                BOOL now = CGPreflightScreenCaptureAccess();
+                if (now != perm) { perm = now; if (!send_control(fd, hello_text())) break; }
+            }
+            if (wids.count && !pump_once(fd, wids, st)) break;
+        }
+        close(fd);
+    }
+}
+
+// ---------------------------------------------------------------- bench
+
+static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+static int cmp_dbl(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
+
+static void report(const char *name, double *v, int n, double bytes) {
+    qsort(v, (size_t)n, sizeof(double), cmp_dbl);
+    double med = v[n / 2];
+    printf("%-14s min %.2f  median %.2f  max %.2f ms   %.1f MB/s (median)\n", name, v[0], med, v[n - 1],
+           med > 0 ? bytes / 1048576.0 / (med / 1000.0) : 0.0);
+}
+
+static int cmd_bench(CGWindowID wid, int count) {
+    if (count < 1) count = 30;
+    double *cap = calloc((size_t)count, sizeof(double)), *conv = calloc((size_t)count, sizeof(double));
+    NSMutableData *buf = [NSMutableData data];
+    int ok = 0; uint32_t w = 0, h = 0, stride = 0;
+    for (int i = 0; i < count; i++) {
+        @autoreleasepool {
+            uint64_t t0 = now_ns();
+            CGImageRef img = capture(wid);
+            uint64_t t1 = now_ns();
+            if (!img) continue;
+            BOOL good = to_bgra(img, buf, &w, &h, &stride);
+            volatile uint64_t hv = good ? fnv1a(buf.bytes, buf.length) : 0; (void)hv;
+            uint64_t t2 = now_ns();
+            CGImageRelease(img);
+            cap[ok] = (t1 - t0) / 1e6; conv[ok] = (t2 - t1) / 1e6; ok++;
+        }
+    }
+    if (ok == 0) { fprintf(stderr, "all %d captures failed (permission %s)\n", count, CGPreflightScreenCaptureAccess() ? "granted" : "DENIED"); return 4; }
+    printf("window %u  %ux%u  backend %s  %d/%d captures ok\n", wid, w, h, g_use_sck ? "sck" : "cg", ok, count);
+    report("capture", cap, ok, (double)w * h * 4);
+    report("bgra+hash", conv, ok, (double)w * h * 4);
+    double *tot = calloc((size_t)ok, sizeof(double));
+    for (int i = 0; i < ok; i++) tot[i] = cap[i] + conv[i];
+    report("total", tot, ok, (double)w * h * 4);
+    return 0;
 }
 
 int main(int argc, const char *argv[]) {
@@ -235,7 +409,7 @@ int main(int argc, const char *argv[]) {
         if (argc < 2) goto usage;
         // Gives the process a WindowServer connection (needed by ScreenCaptureKit).
         [NSApplication sharedApplication];
-        BOOL request = NO, once = NO; int interval = 100;
+        BOOL request = NO, once = NO, any_addr = NO; int interval = 100, port = 4445, count = 30;
         NSMutableArray<NSString *> *pos = [NSMutableArray array];
         for (int i = 2; i < argc; i++) {
             if (!strcmp(argv[i], "--sck")) g_use_sck = YES;
@@ -243,6 +417,9 @@ int main(int argc, const char *argv[]) {
             else if (!strcmp(argv[i], "--request")) request = YES;
             else if (!strcmp(argv[i], "--once")) once = YES;
             else if (!strcmp(argv[i], "--interval") && i + 1 < argc) interval = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--count") && i + 1 < argc) count = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "--bind-any")) any_addr = YES;
             else [pos addObject:@(argv[i])];
         }
         if (interval < 10) interval = 10;
@@ -250,6 +427,8 @@ int main(int argc, const char *argv[]) {
         if (!strcmp(cmd, "check")) return cmd_check(request);
         if (!strcmp(cmd, "list")) return cmd_list();
         if (!strcmp(cmd, "png") && pos.count == 2) return cmd_png((CGWindowID)pos[0].longLongValue, pos[1].UTF8String);
+        if (!strcmp(cmd, "serve")) return cmd_serve(port, any_addr, interval);
+        if (!strcmp(cmd, "bench") && pos.count == 1) return cmd_bench((CGWindowID)pos[0].longLongValue, count);
         if (!strcmp(cmd, "stream") && pos.count == 1) {
             NSMutableArray *ids = [NSMutableArray array];
             for (NSString *s in [pos[0] componentsSeparatedByString:@","])

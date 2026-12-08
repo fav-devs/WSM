@@ -1,73 +1,87 @@
-# Per-window capture (design note, draft)
+# Per-window capture (design note)
 
-Status: guest helper `src/wsm-guest-agent/wsm_winshot.m` written, **not yet compiled or run** (no macOS
-toolchain on the Windows dev box). Host-side integration not started.
+Status: guest helper `src/wsm-guest-agent/wsm_winshot.m` compiled and verified in the live guest
+(macOS 26.7.3): `png --cg/--sck` and `stream` return only the requested window's own pixels even when it is
+covered. `serve`/`bench` and the host client (`winshot_client.cpp`, opt-in `WSM_WINSHOT=1`) are written but
+**not yet tested live**.
 
 ## Problem
 
-`WindowStreamer::capture_loop` (`src/wsm-runtime/src/window_streamer.cpp`) crops every window out of one
-shared framebuffer (VNC `fb_` or a QMP screendump). Where another window overlaps, those pixels belong to
-the other app. The code masks them (`cover` rects, `clean[wid]` memory, `settled` = 250 ms after the
-stacking signature changes, ~`:1488-1575`). The masking depends on a window list that lags the pixels, so
-gaps show another window's content.
+`WindowStreamer::capture_loop` crops every window out of one shared framebuffer (VNC `fb_` or screendump).
+Where windows overlap, the pixels belong to the window on top. The code masks them (`cover` rects,
+`clean[wid]`, `settled` = 250 ms after the stack changes) but depends on a window list that lags the pixels.
 
-## Replacement: pull one window's own pixels
+## Facts established in the guest
 
-`wsm_winshot` captures a window by id with `CGWindowListCreateImage(kCGWindowListOptionIncludingWindow)`
-(resolved through `dlsym`; obsoleted in the macOS 15 SDK) or ScreenCaptureKit
-(`SCScreenshotManager` + `SCContentFilter initWithDesktopIndependentWindow:`). Both return only that window,
-regardless of what is stacked above it. Both need Screen Recording permission.
+- `CGWindowListCopyWindowInfo` needs no permission. Capturing does (Screen Recording, TCC).
+- The grant only applies to processes started by launchd **in the Aqua session** (a LaunchAgent). The same
+  binary over `ssh`, or via `launchctl asuser`, reports `denied`. So frames cannot come over ssh stdout.
+- `CGWindowListCreateImage` is obsoleted in the macOS 15 SDK; the helper resolves it with `dlsym`.
+  ScreenCaptureKit (`--sck`) gives near-identical output.
+- SIP is on: `TCC.db` cannot be edited; the grant is made once in System Settings.
 
-### Transport
+## Design
 
-Keep the existing SSH channel (`guest_exec`/`spawn`, `ssh_base()`). Run one long-lived process:
+### Guest: `wsm_winshot serve` as a LaunchAgent
 
-    ssh wsm@127.0.0.1 /usr/local/bin/wsm_winshot stream 101,102,103 --interval 33
+`com.wsm.winshot` (`src/wsm-guest-agent/com.wsm.winshot.plist`, installed to
+`~wsm/Library/LaunchAgents/`, `RunAtLoad` + `KeepAlive`, `LimitLoadToSessionType=Aqua`) runs
+`wsm_winshot serve --port 4445 --cg` and listens on 127.0.0.1:4445 in the guest.
+Protocol (details in the header comment of `wsm_winshot.m`): text commands in (`SUB <wids> [ms]`, `UNSUB`,
+`FULL`, `BACKEND cg|sck`, `PING`), 32-byte-header binary BGRA frames out, plus control frames
+(`HELLO v1 perm=granted|denied backend=...`). Each window is hashed every tick and only sent when its pixels
+changed. One client at a time.
 
-Stdout carries only binary frames (32-byte header + BGRA payload, see the top of `wsm_winshot.m`). The helper
-hashes each window's pixels and **writes nothing when unchanged**, so an idle desktop costs no bandwidth.
-`guest_exec` is line/text oriented (`on_line`), so a new binary reader is needed (read exactly 32 bytes,
-then `payload`). Window ids come from the existing JXA poller, so the set must be re-sent when windows
-appear or vanish: restart the stream process (cheap) or later add a stdin command channel.
-A zero-size header means "cannot capture this window now".
+### Host: `WinshotClient` (`src/wsm-runtime/src/winshot_client.cpp`)
 
-Possible refinement: dirty rectangles. Phase 1 sends whole frames and keeps the existing row-diff
-(`o.y0..y1`, `present_bgra_frame` partial upload) on the host.
+1. `ssh -N -L 127.0.0.1:<free port>:127.0.0.1:4445 wsm@127.0.0.1` (same ssh options/key/port as
+   `ssh_base()`, via `ssh_tunnel_command`). Owned child process, restarted on failure.
+2. TCP to the local end, wait for `HELLO`. `usable()` = connected and `perm=granted`.
+3. `apply_window_list` calls `set_windows()` with the app-layer window ids; the client sends `SUB` when the
+   set changes, re-sends `FULL`+`SUB` on every (re)connect or grant change.
+4. A receive thread stores the newest frame per window and kicks `capture_loop` (`cap_kick_`).
+5. In `capture_loop`, per window: if `serving(wid)` (valid frame received, session healthy) the frame is
+   taken with `take()` (nothing new -> nothing to do) and goes straight into the existing tail (alpha,
+   `round_window_pixels`, row diff, `present_bgra_frame`). The crop-and-mask block (`cover`, `clean`, `redo`,
+   `settled`, geometry waits) is skipped for that window.
 
-### Host integration (later)
+### Fallback (per window, automatic)
 
-In `capture_loop`, if the winshot stream is live: for each received frame, build `Out{wid, pw, ph, ...}`
-straight from the payload (already BGRA, skip the `bpp==3` swizzle), then run the existing tail:
-alpha fix, `round_window_pixels`, row diff, `present_bgra_frame`. Deleted in that mode:
-the `cover` computation, `clean`/`redo`/`settled` logic and the `changed_ms`/`prev.count` waits that exist
-only to hide stale geometry. Sizes come from the frame, not from `g.w*sx`. The VNC/screendump path stays
-for the menu-bar probing and as the fallback.
+Windows without a valid winshot frame - helper not running, tunnel down, `perm=denied`, window not yet
+delivered, zero-size "cannot capture" frame, menus/popups (layer >= 20, not subscribed) - use the old
+crop-and-mask path unchanged. Connection loss kicks the capture loop so the fallback starts immediately.
+With `WSM_WINSHOT` unset nothing changes. The VNC/screendump frame is still needed for menu-bar probing
+and the fallback.
 
-### Fallback
+Env: `WSM_WINSHOT=1` enable, `WSM_WINSHOT_PORT` (guest port, default 4445), `WSM_WINSHOT_INTERVAL` (ms per
+poll, default 33, clamp 10..2000). Log lines go to `logs\window-stream.log` (`winshot: ...`).
 
-Run `wsm_winshot check` (exit 0 granted, 3 denied) at start and on a timer. Missing helper, denied
-permission, or repeated zero-size frames for a visible window: use the old crop-and-mask path for that
-window (or all windows), logged once to `window-stream.log`. No behaviour change when the feature is off.
+### TCC identity (open decision)
 
-### One-time Screen Recording grant
+TCC ties the grant to the binary's path + code signature. Ad-hoc/linker-signed binaries have a cdhash
+requirement, so **every rebuild loses the grant**. Options:
+1. Sign with a stable self-signed certificate created once in the guest (designated requirement =
+   identifier + certificate hash; survives rebuilds). Needs `security`/`codesign` in the guest (CLT has them).
+2. Wrap in a minimal `WsmWinshot.app` with a fixed bundle id and sign it the same way (best for the
+   Settings UI: shows a proper name/icon).
+3. Do nothing: re-grant after each helper update (only acceptable for development).
+Proposal: option 2 with a self-signed identity generated at provisioning. Not implemented.
 
-SIP is on, so `TCC.db` cannot be edited; the user must approve it once in
-System Settings > Privacy & Security > Screen & System Audio Recording. TCC attributes the grant to the
-responsible process, so the helper must run from the user's GUI (Aqua) session, not under `sshd`
-(an ssh-launched process is denied). Plan options, to be validated in the live VM:
+### Open risks
 
-1. A LaunchAgent (`gui/<uid>`, `com.wsm.winshot`) runs a small resident helper in the Aqua session that
-   serves frames; the SSH side talks to it over a local socket/FIFO. The grant is made once to that binary.
-2. Wrap the helper in a minimal `.app` bundle with a stable bundle id and code signature (ad-hoc) so the
-   grant survives rebuilds.
-WSM detection: `wsm_winshot check --request` triggers the system prompt; the host runs the check, and while
-it reports `denied` shows a one-line "grant Screen Recording to WSM Window Helper in the Mac" hint with the
-fallback active. Open question: can the grant be done unattended during provisioning (`wsm-offline-setup.sh`)
-under SIP? Not verified.
+- macOS 26 shows "<app> is requesting to bypass the system private window picker and directly access your
+  screen and audio" for the legacy CG path (seen with a test binary; not yet confirmed for `wsm_winshot`).
+  Whether `--sck` avoids it is untested; if so make `--sck` the default (`BACKEND sck`, or the plist flag).
+  The OS may also re-ask periodically.
+- Transient system windows appear in `list` (e.g. `universalAccessAuthWarn`); the JXA poller's skip list
+  already filters them for the host path.
+- Full-frame sends: a moving window costs width*height*4 bytes per frame through ssh (CPU for encryption).
+  Dirty rectangles or compression (LZ4/zstd) are the next step if `bench` shows it is needed.
+- Per-frame cost of hashing every byte (FNV-1a) - `bench` reports it separately.
 
-## Untested / open
+### One-time Screen Recording grant (optional automation)
 
-- Compilation, capture, timings and permission behaviour of `wsm_winshot` in the guest.
-- Whether ScreenCaptureKit returns occluded/other-Space windows and its latency compared with CG.
-- Retina/pixel scale in the guest (VM screen scale vs `sx`, `sy`).
-- Hash cost per tick for large windows (FNV-1a over every byte; may need sampling or dirty rects).
+Detection: `HELLO ... perm=denied` (also `wsm_winshot check`); WSM shows a hint and runs on the fallback.
+Guidance: `open "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"` in the guest.
+Automation is feasible (WSM knows the guest password and already injects keystrokes over QMP: open the pane,
+toggle, type the password) but is out of scope for now.

@@ -1,5 +1,6 @@
 #include "wsm/child_processes.hpp"
 #include "wsm/window_streamer.hpp"
+#include "wsm/winshot_client.hpp"
 #include "wsm/setup_assistant.hpp"
 #include "wsm/ssh_private_key.hpp"
 #include "wsm/ssh_tools.hpp"
@@ -256,10 +257,19 @@ WindowStreamer::WindowStreamer(compositor::RootlessCompositor& compositor, std::
 
 WindowStreamer::~WindowStreamer() { stop(); }
 
-std::string WindowStreamer::ssh_base() const {
+std::string WindowStreamer::ssh_options() const {
     return ssh_tool_command("ssh") + " -i " + quote_arg(ssh_private_key_path(root_)) +
            " -p " + std::to_string(runtime_ssh_port(root_)) + " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR"
-           " -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 wsm@127.0.0.1 ";
+           " -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 ";
+}
+
+std::string WindowStreamer::ssh_base() const { return ssh_options() + "wsm@127.0.0.1 "; }
+
+std::string WindowStreamer::ssh_tunnel_command(uint16_t local_port) const {
+    char v[8]{};
+    const int remote = GetEnvironmentVariableA("WSM_WINSHOT_PORT", v, sizeof(v)) > 0 ? std::atoi(v) : 4445;
+    return ssh_options() + "-N -o ExitOnForwardFailure=yes -L 127.0.0.1:" + std::to_string(local_port) +
+           ":127.0.0.1:" + std::to_string(remote > 0 ? remote : 4445) + " wsm@127.0.0.1";
 }
 
 int WindowStreamer::guest_exec(const std::string& command, std::string* out, uint32_t timeout_ms,
@@ -659,6 +669,16 @@ void WindowStreamer::prewarm_apps() {
 void WindowStreamer::start() {
     if (running_.exchange(true)) return;
     std::filesystem::create_directories(root_ + "\\cache\\tmp");
+    {
+        char v[4]{};
+        if (GetEnvironmentVariableA("WSM_WINSHOT", v, sizeof(v)) > 0 && v[0] == '1') {
+            winshot_ = std::make_unique<WinshotClient>(
+                [this](uint16_t port) { return ssh_tunnel_command(port); },
+                [this] { cap_kick_.store(true); cap_cv_.notify_one(); },
+                [this](const std::string& m) { std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n"; });
+            winshot_->start();
+        }
+    }
     watch_thread_ = std::thread(&WindowStreamer::watch_loop, this);
     capture_thread_ = std::thread(&WindowStreamer::capture_loop, this);
     menubar_thread_ = std::thread(&WindowStreamer::menubar_loop, this);
@@ -670,6 +690,7 @@ void WindowStreamer::start() {
 
 void WindowStreamer::stop() {
     if (!running_.exchange(false)) return;
+    if (winshot_) winshot_->stop();
     if (watch_proc_) TerminateProcess(static_cast<HANDLE>(watch_proc_), 0);
     in_cv_.notify_all();
     if (vnc_sock_ != static_cast<uintptr_t>(INVALID_SOCKET)) closesocket(static_cast<SOCKET>(vnc_sock_));
@@ -1002,6 +1023,12 @@ void WindowStreamer::apply_window_list(const std::string& list) {
             }
         }
         seen[g.wid] = g;
+    }
+
+    if (winshot_) {
+        std::vector<uint32_t> wids;
+        for (auto& [wid, g] : seen) if (app_layer(g.layer) && wid != kMenuBarWid) wids.push_back(wid);
+        winshot_->set_windows(wids);
     }
 
     std::vector<uint32_t> gone;
@@ -1488,6 +1515,18 @@ void WindowStreamer::capture_loop() {
         struct Out { uint32_t wid; int pw, ph, y0, y1; bool full; std::vector<uint8_t> px; double radius = 24; };
         std::vector<Out> outs;
         for (const GuestWin& g : list) {
+            // Per-window capture (WSM_WINSHOT=1): the guest helper delivers this window's own pixels,
+            // so nothing from windows on top of it can appear and no masking is needed. Windows it
+            // does not serve (helper down, permission denied, no frame yet) use the crop path below.
+            if (winshot_ && winshot_->serving(g.wid)) {
+                WinshotClient::Frame wf;
+                if (!winshot_->take(g.wid, wf)) continue;     // unchanged: the last frame stays up
+                Out o{g.wid, wf.w, wf.h, 0, wf.h - 1, true, std::move(wf.bgra)};
+                o.radius = full.count(g.wid) ? 0.0 : (app_layer(g.layer) ? 24.0 : 8.0) * std::min(sx, sy);
+                for (size_t i = 3; i < o.px.size(); i += 4) o.px[i] = 255;
+                outs.push_back(std::move(o));
+                continue;
+            }
             int px = static_cast<int>(g.x * sx), py = static_cast<int>(g.y * sy);
             int pw = static_cast<int>(g.w * sx), ph = static_cast<int>(g.h * sy);
             if (px < 0) { pw += px; px = 0; }

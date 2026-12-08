@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Install as ~/Library/LaunchAgents/com.wsm.winshot.plist (the wsm user's GUI session), then:
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wsm.winshot.plist
+     It must be a LaunchAgent: Screen Recording is only honoured for processes started in the
+     Aqua session, never for sshd children. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.wsm.winshot</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/wsm/bin/wsm_winshot</string>
+        <string>serve</string>
+        <string>--port</string>
+        <string>4445</string>
+        <string>--cg</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardOutPath</key>
+    <string>/tmp/wsm-winshot.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/wsm-winshot.err</string>
+</dict>
+</plist>

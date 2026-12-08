@@ -20,6 +20,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <mutex>
 #include <string>
@@ -27,6 +28,8 @@
 #include <vector>
 
 namespace wsm::runtime {
+
+class WinshotClient;
 
 class WindowStreamer {
 public:
@@ -170,6 +173,10 @@ public:
     void on_focus_lost();
 private:
     std::string ssh_base() const;
+    std::string ssh_options() const;                     // everything before the host
+    std::string ssh_tunnel_command(uint16_t local_port) const;   // ssh -N -L for wsm_winshot
+    // Opt-in per-window capture from the guest helper (WSM_WINSHOT=1), docs/per-window-capture.md.
+    std::unique_ptr<WinshotClient> winshot_;
     int scp(const std::string& from, const std::string& to, uint32_t timeout_ms) const;
 
     compositor::RootlessCompositor& compositor_;
