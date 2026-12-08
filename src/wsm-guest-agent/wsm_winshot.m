@@ -328,9 +328,12 @@ static uint64_t mono_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); 
         dead = YES;
         return self;
     }
+    __weak StreamCap *weak = self;                               // the stream holds this block: no retain cycle
     [stream startCaptureWithCompletionHandler:^(NSError *e) {
-        if (e) { fprintf(stderr, "stream %u: start: %s\n", self->wid, e.localizedDescription.UTF8String); self->dead = YES; }
-        else self->started = YES;
+        StreamCap *me = weak;
+        if (!me) return;
+        if (e) { fprintf(stderr, "stream %u: start: %s\n", me->wid, e.localizedDescription.UTF8String); me->dead = YES; }
+        else me->started = YES;
     }];
     return self;
 }
@@ -360,8 +363,9 @@ static uint64_t mono_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); 
         size_t nw = (size_t)MAX(1.0, r.size.width * scale), nh = (size_t)MAX(1.0, r.size.height * scale);
         if (r.size.width >= 1 && (nw != cfg_w || nh != cfg_h)) {
             SCStreamConfiguration *cfg = [self configForPointSize:r.size intervalMs:g_stream_interval_ms];
+            CGWindowID w_id = wid;
             [stream updateConfiguration:cfg completionHandler:^(NSError *e) {
-                if (e) fprintf(stderr, "stream %u: update: %s\n", self->wid, e.localizedDescription.UTF8String);
+                if (e) fprintf(stderr, "stream %u: update: %s\n", w_id, e.localizedDescription.UTF8String);
             }];
         }
     }

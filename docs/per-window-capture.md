@@ -121,3 +121,54 @@ Detection: `HELLO ... perm=denied` (also `wsm_winshot check`); WSM shows a hint 
 Guidance: `open "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"` in the guest.
 Automation is feasible (WSM knows the guest password and already injects keystrokes over QMP: open the pane,
 toggle, type the password) but is out of scope for now.
+
+## Geometry assumptions (checked in the code)
+
+With per-window frames nothing relies on "Windows geometry == Mac geometry":
+- Mouse input is mapped as `guest window origin + client coordinates` (`on_mouse_move`/`queue_abs` use `g.x + ev.x`),
+  not through the Windows window position, so moving a Windows-side window does not move the Mac window and input
+  stays correct. The per-app offset (`pid_offset_`) is only used to place the Windows window (`sync_host_window`).
+- A new frame size goes through `present_bgra_frame` -> `ensure_swapchain(width, height)`; a size change forces a
+  whole-frame present (`o.full`), so there is no stretched or stale partial update. Resize from a Windows edge
+  (`on_resize_drag`) still drags the same edge of the Mac window; the Mac window bounds then change, the Windows window
+  bounds follow (`create_or_update_window`) and winshot frames arrive at the new size.
+- Not verified live: the in-between frames while a resize drag is in flight (frame size and Windows client size
+  differ for a moment).
+
+## Text input (Unicode, IME)
+
+`VK_PACKET` key events (SendInput with `KEYEVENTF_UNICODE`, used by on-screen keyboards, `type_text` tools, emoji
+pickers) and IME results were dropped because `vk_to_qcode` has no mapping for them. The compositor now:
+- treats `VK_PACKET`/`VK_PROCESSKEY` key messages as non-keys and remembers a `VK_PACKET` key-down;
+- turns the `WM_CHAR` that follows it, and every `WM_IME_CHAR`, into `on_text(window_id, utf8)` (surrogate pairs joined);
+- ignores the `WM_CHAR`s that ordinary physical keys produce (those keys are already sent as key events).
+`WindowStreamer::on_text` (`wsm/text_input.hpp`, unit tested by `wsm_text_input_tests`): (a) if every character is typeable
+on a US layout (letters, digits, punctuation, space, Enter, Tab, with Shift as needed) it sends the same QMP key events as
+real key presses; (b) otherwise the whole run is sent through the helper as `TYPE <base64 utf8>`, which injects Unicode key
+events with `CGEventKeyboardSetUnicodeString` into the frontmost app (so ordering stays correct; mixing the two paths
+could reorder characters). (b) needs the **Accessibility** permission for `wsm_winshot` (a second one-time grant, see the
+roadmap; `HELLO ... ax=granted|denied`, `wsm_winshot check --request` shows the prompt). Without the helper or the
+grant the US-typeable characters are still typed and the rest is dropped (one line in `window-stream.log`).
+Known gaps: Caps Lock is not considered; physical keys on non-US layouts still map as US keys; AltGr is forwarded
+as Option (existing behaviour); dead keys/IME composition UI are Windows-side only. Untested live: the compositor change and
+the helper's `TYPE` (written, not run).
+
+## `--sckstream` (persistent ScreenCaptureKit stream per window) - prototype
+
+Why: the guest's `replayd` (the system screen-capture service) gained ~26-30 Mach ports per second (about 87,000 seen)
+while the helper polled with either `CGWindowListCreateImage` or `SCScreenshotManager`, and stayed flat when the helper
+was stopped; each poll creates and tears down capture objects. A long-lived `SCStream` per window is created once, and
+the system pushes a frame only when the window's content changes (idle frames are skipped via
+`SCStreamFrameInfoStatus`), so an unchanged window costs nothing.
+Implementation (`StreamCap` in `wsm_winshot.m`): `SCStream` + `initWithDesktopIndependentWindow`, BGRA, `queueDepth 3`,
+`minimumFrameInterval` from the SUB interval; the output handler keeps the newest complete frame (tight BGRA); the pump
+diffs it (same memcmp row-band detection) and sends the same v2 frames. Stream configuration follows the window size
+(checked 4 times a second from the window list; SCK would otherwise scale the content). Streams are created on first
+use, stopped when a window is unsubscribed or the client disconnects. Select with `--sckstream` or `BACKEND sckstream`.
+Measure: `wsm_winshot bench <wid> --sckstream --seconds 10` while animating the window (frames/s, frame gaps, changed
+bytes, helper CPU %); compare helper CPU with `bench ... --cg` (it now prints nothing about CPU, use `top -pid`).
+To watch replayd: `top -l 1 -pid $(pgrep -x replayd) -stats pid,command,ports,cpu` repeatedly (or
+`sudo lsmp -p $(pgrep -x replayd) | wc -l`), once with `serve --cg` and once with `serve --sckstream` and a subscribed window.
+**Not tested at all** (no macOS here, never compiled): window lifecycle (stream stops when the window closes, ids
+that change), `updateConfiguration` on resize, dirty rectangles (not used yet; the helper still diffs), behaviour with
+windows on other Spaces/minimised, and whether `SCStream` triggers the macOS 26 permission prompt.
