@@ -15,7 +15,9 @@
 //   wsm_winshot serve [--port 4445] [--bind-any] [--interval 100] [--cg|--sck]
 //        long-lived server for a LaunchAgent (Screen Recording is only honoured in the Aqua session,
 //        so ssh-launched processes are denied). Text commands in, binary frames out, see below.
-//   wsm_winshot bench <wid> [--cg|--sck] [--count 30]   in-process timings (capture, BGRA+hash, total)
+//   wsm_winshot bench <wid> [--cg|--sck] [--count 30]   in-process timings (capture, pixel access, diff, total)
+//   --draw  always redraw into DeviceRGB (default: read the captured BGRA backing store directly,
+//           no copy or colour conversion; falls back to drawing when the image is another format)
 //   --cg  (default) CGWindowListCreateImage, resolved with dlsym (obsoleted in the macOS 15 SDK)
 //   --sck ScreenCaptureKit SCScreenshotManager (macOS 14+)
 //
@@ -27,9 +29,16 @@
 // header with width = height = stride = payload = 0, sent once until it works again.
 // serve protocol. Client -> server, one command per line (\n):
 //   SUB <wid,wid,...> [interval_ms]   replace the subscription (10..2000 ms, default --interval)
-//   UNSUB | FULL (resend every window) | BACKEND cg|sck | PING
+//   UNSUB | FULL (resend every window, whole frames) | BACKEND cg|sck | PING
+//   PROTO 2   opt in to partial frames; the server answers with a "HELLO v2 ..." control frame
 // Server -> client: the frames above, plus control frames (window_id 0, format 1, payload = text):
-//   "HELLO v1 perm=granted|denied backend=cg|sck" on connect and whenever permission changes or
+// Change detection is a per-row memcmp against the last frame sent for that window, so only the
+// changed row band is copied/sent in v2. Protocol v1 (default, and `stream`): whole frames only.
+// v2 adds format 2 (partial) frames: 32-byte header (format 2, width/height = whole window,
+// stride = row bytes, payload = 16 + rect bytes), then u32 x, y, w, h of the changed rectangle
+// (full-width row bands today), then the rect's rows tightly packed. The first frame of a window,
+// any size change, and anything after FULL is a whole format-0 frame, so a client always has a base.
+//   "HELLO v<1|2> perm=granted|denied backend=cg|sck" on connect and whenever permission changes or
 //   BACKEND is used, "PONG", "ERR ...". Binds 127.0.0.1 (use ssh -L); --bind-any for QEMU hostfwd.
 // Diagnostics go to stderr only; stdout carries nothing but frames in stream mode.
 // Exit codes: 0 ok, 2 usage, 3 Screen Recording permission missing, 4 capture failed.
@@ -125,27 +134,76 @@ static CGImageRef capture(CGWindowID wid) { return g_use_sck ? capture_sck(wid) 
 
 // ---------------------------------------------------------------- pixels
 
-// Draw `img` into tightly packed BGRA (premultiplied first, little endian). Returns NO on failure.
-static BOOL to_bgra(CGImageRef img, NSMutableData *buf, uint32_t *w, uint32_t *h, uint32_t *stride) {
+static BOOL g_force_draw = NO;   // --draw: always redraw into DeviceRGB (colour-converting) instead of reading raw
+
+// Read access to a captured image as 32-bit BGRA rows. Fast path: when the image already is
+// 8-bit BGRA/BGRX (little-endian, alpha first) its backing store is used directly (no redraw, no
+// colour conversion, rows `stride` apart). Otherwise it is drawn into `scratch` (DeviceRGB, tight).
+typedef struct { CFDataRef data; const uint8_t *p; size_t stride; uint32_t w, h; } Pix;
+
+static BOOL pix_get(CGImageRef img, NSMutableData *scratch, Pix *o) {
     size_t iw = CGImageGetWidth(img), ih = CGImageGetHeight(img);
     if (iw == 0 || ih == 0 || iw * 4 * ih > 64u * 1024 * 1024) return NO;
-    buf.length = iw * 4 * ih;
+    o->data = NULL; o->w = (uint32_t)iw; o->h = (uint32_t)ih;
+    CGBitmapInfo bi = CGImageGetBitmapInfo(img);
+    CGImageAlphaInfo ai = (CGImageAlphaInfo)(bi & kCGBitmapAlphaInfoMask);
+    if (!g_force_draw && CGImageGetBitsPerPixel(img) == 32 && CGImageGetBitsPerComponent(img) == 8 &&
+        (bi & kCGBitmapByteOrderMask) == kCGBitmapByteOrder32Little && !(bi & kCGBitmapFloatComponents) &&
+        (ai == kCGImageAlphaPremultipliedFirst || ai == kCGImageAlphaNoneSkipFirst)) {
+        CFDataRef d = CGDataProviderCopyData(CGImageGetDataProvider(img));
+        size_t bpr = CGImageGetBytesPerRow(img);
+        if (d && bpr >= iw * 4 && (size_t)CFDataGetLength(d) >= bpr * (ih - 1) + iw * 4) {
+            o->data = d; o->p = CFDataGetBytePtr(d); o->stride = bpr;
+            return YES;
+        }
+        if (d) CFRelease(d);
+    }
+    if (scratch.length != iw * 4 * ih) scratch.length = iw * 4 * ih;
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGContextRef ctx = CGBitmapContextCreate(buf.mutableBytes, iw, ih, 8, iw * 4, cs,
+    CGContextRef ctx = CGBitmapContextCreate(scratch.mutableBytes, iw, ih, 8, iw * 4, cs,
                                              kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
     CGColorSpaceRelease(cs);
     if (!ctx) return NO;
-    CGContextClearRect(ctx, CGRectMake(0, 0, iw, ih));
+    CGContextSetBlendMode(ctx, kCGBlendModeCopy);     // overwrite: no clear pass needed
     CGContextDrawImage(ctx, CGRectMake(0, 0, iw, ih), img);
     CGContextRelease(ctx);
-    *w = (uint32_t)iw; *h = (uint32_t)ih; *stride = (uint32_t)(iw * 4);
+    o->p = scratch.bytes; o->stride = iw * 4;
     return YES;
 }
 
-static uint64_t fnv1a(const uint8_t *p, size_t n) {
-    uint64_t h = 1469598103934665603ull;
-    for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ull; }
-    return h;
+static void pix_release(Pix *o) { if (o->data) { CFRelease(o->data); o->data = NULL; } }
+
+// Per-window copy of the last frame sent (tight rows). Change detection is a memcmp against it.
+@interface WinState : NSObject {
+@public
+    NSMutableData *prev;
+    uint32_t w, h, seq;
+}
+@end
+@implementation WinState
+@end
+
+// Compares `px` with the stored previous frame. Returns NO when identical. Otherwise returns the
+// first and last changed row (inclusive) and updates the stored frame for those rows. A new window
+// or a size change counts as fully changed (rows 0..h-1).
+static BOOL diff_update(WinState *ws, const Pix *px, uint32_t *y0, uint32_t *y1) {
+    const size_t rb = (size_t)px->w * 4;
+    if (ws->prev.length != rb * px->h || ws->w != px->w || ws->h != px->h || ws->seq == 0) {
+        ws->prev.length = rb * px->h;
+        uint8_t *dst = ws->prev.mutableBytes;
+        for (uint32_t r = 0; r < px->h; r++) memcpy(dst + r * rb, px->p + r * px->stride, rb);
+        ws->w = px->w; ws->h = px->h;
+        *y0 = 0; *y1 = px->h - 1;
+        return YES;
+    }
+    uint8_t *pv = ws->prev.mutableBytes;
+    uint32_t a = 0, b = px->h - 1;
+    while (a < px->h && memcmp(px->p + a * px->stride, pv + a * rb, rb) == 0) a++;
+    if (a == px->h) return NO;
+    while (b > a && memcmp(px->p + b * px->stride, pv + b * rb, rb) == 0) b--;
+    for (uint32_t r = a; r <= b; r++) memcpy(pv + r * rb, px->p + r * px->stride, rb);
+    *y0 = a; *y1 = b;
+    return YES;
 }
 
 static BOOL write_all(int fd, const void *b, size_t n) {
@@ -210,13 +268,13 @@ static int cmd_png(CGWindowID wid, const char *path) {
 }
 
 // One pass over the subscribed windows: send a frame for each window whose pixels changed.
-// State (hash/seq/dead) lives across passes. Returns NO when the peer is gone.
+// State lives across passes. Returns NO when the peer is gone.
 @interface PumpState : NSObject {
 @public
-    NSMutableDictionary<NSNumber *, NSNumber *> *hash;
-    NSMutableDictionary<NSNumber *, NSNumber *> *seq;
+    NSMutableDictionary<NSNumber *, WinState *> *wins;
     NSMutableSet<NSNumber *> *dead;
-    NSMutableData *buf;
+    NSMutableData *scratch;
+    int proto;                       // 1: whole frames only, 2: partial (changed-rows) frames allowed
 }
 @end
 @implementation PumpState
@@ -224,39 +282,57 @@ static int cmd_png(CGWindowID wid, const char *path) {
 
 static PumpState *pump_new(void) {
     PumpState *st = [PumpState new];
-    st->hash = [NSMutableDictionary dictionary];
-    st->seq = [NSMutableDictionary dictionary];
+    st->wins = [NSMutableDictionary dictionary];
     st->dead = [NSMutableSet set];
-    st->buf = [NSMutableData data];
+    st->scratch = [NSMutableData data];
+    st->proto = 1;
     return st;
 }
+
+// Format 2 (partial): header (format = 2, width/height = whole window, stride = rect row bytes,
+// payload = 16 + rect bytes), then {u32 x, y, w, h} of the changed rectangle (currently always
+// full-width row bands), then the rect's rows, tightly packed.
+typedef struct { WinshotHeader h; uint32_t x, y, w, hh; } WinshotPartial;
 
 static BOOL pump_once(int fd, NSArray<NSNumber *> *wids, PumpState *st) {
     @autoreleasepool {
         for (NSNumber *n in wids) {
             CGWindowID wid = n.unsignedIntValue;
             CGImageRef img = capture(wid);
-            uint32_t w = 0, h = 0, stride = 0;
-            if (!img || !to_bgra(img, st->buf, &w, &h, &stride)) {
+            Pix px = {0};
+            if (!img || !pix_get(img, st->scratch, &px)) {
                 if (img) CGImageRelease(img);
                 if (![st->dead containsObject:n]) {          // tell the host once
                     [st->dead addObject:n];
-                    [st->hash removeObjectForKey:n];
+                    [st->wins removeObjectForKey:n];
                     WinshotHeader z = {WINSHOT_MAGIC, wid, 0, 0, 0, 0, 0, 0};
                     if (!write_all(fd, &z, sizeof z)) return NO;
                 }
                 continue;
             }
-            CGImageRelease(img);
             [st->dead removeObject:n];
-            uint64_t hv = fnv1a(st->buf.bytes, st->buf.length);
-            NSNumber *old = st->hash[n];
-            if (old && old.unsignedLongLongValue == hv) continue;   // unchanged: send nothing
-            st->hash[n] = @(hv);
-            uint32_t s = st->seq[n].unsignedIntValue + 1;
-            st->seq[n] = @(s);
-            WinshotHeader hd = {WINSHOT_MAGIC, wid, w, h, stride, 0, s, (uint32_t)st->buf.length};
-            if (!write_all(fd, &hd, sizeof hd) || !write_all(fd, st->buf.bytes, st->buf.length)) return NO;
+            WinState *ws = st->wins[n];
+            if (!ws) { ws = [WinState new]; ws->prev = [NSMutableData data]; st->wins[n] = ws; }
+            uint32_t y0 = 0, y1 = 0;
+            BOOL changed = diff_update(ws, &px, &y0, &y1);
+            const uint32_t w = px.w, h = px.h;
+            pix_release(&px);
+            CGImageRelease(img);
+            if (!changed) continue;                           // unchanged: send nothing
+            ws->seq++;
+            const size_t rb = (size_t)w * 4;
+            const uint8_t *base = ws->prev.bytes;
+            BOOL ok;
+            if (st->proto >= 2 && (y0 != 0 || y1 != h - 1)) {
+                const uint32_t rows = y1 - y0 + 1;
+                WinshotPartial pp = {{WINSHOT_MAGIC, wid, w, h, (uint32_t)rb, 2, ws->seq, 16 + (uint32_t)(rb * rows)},
+                                     0, y0, w, rows};
+                ok = write_all(fd, &pp, sizeof pp) && write_all(fd, base + (size_t)y0 * rb, rb * rows);
+            } else {
+                WinshotHeader hd = {WINSHOT_MAGIC, wid, w, h, (uint32_t)rb, 0, ws->seq, (uint32_t)(rb * h)};
+                ok = write_all(fd, &hd, sizeof hd) && write_all(fd, base, rb * h);
+            }
+            if (!ok) return NO;
         }
     }
     return YES;
@@ -280,8 +356,8 @@ static BOOL send_control(int fd, NSString *text) {
     return write_all(fd, &h, sizeof h) && write_all(fd, u, h.payload);
 }
 
-static NSString *hello_text(void) {
-    return [NSString stringWithFormat:@"HELLO v1 perm=%s backend=%s",
+static NSString *hello_text(int proto) {
+    return [NSString stringWithFormat:@"HELLO v%d perm=%s backend=%s", proto,
             CGPreflightScreenCaptureAccess() ? "granted" : "denied", g_use_sck ? "sck" : "cg"];
 }
 
@@ -295,14 +371,18 @@ static BOOL serve_command(int fd, NSString *line, NSMutableArray<NSNumber *> *wi
         for (NSString *s in [tok[1] componentsSeparatedByString:@","])
             if (s.longLongValue > 0) [ids addObject:@(s.longLongValue)];
         [wids setArray:ids];
-        for (NSNumber *k in [st->hash allKeys]) if (![ids containsObject:k]) { [st->hash removeObjectForKey:k]; [st->seq removeObjectForKey:k]; }
+        for (NSNumber *k in [st->wins allKeys]) if (![ids containsObject:k]) [st->wins removeObjectForKey:k];
         for (NSNumber *k in [st->dead allObjects]) if (![ids containsObject:k]) [st->dead removeObject:k];
         if (tok.count >= 3) *interval = MAX(10, MIN(2000, tok[2].intValue));
         return YES;
     }
-    if ([c isEqualToString:@"UNSUB"]) { [wids removeAllObjects]; [st->hash removeAllObjects]; return YES; }
-    if ([c isEqualToString:@"FULL"]) { [st->hash removeAllObjects]; return YES; }   // resend everything
-    if ([c isEqualToString:@"BACKEND"] && tok.count >= 2) { g_use_sck = [tok[1].lowercaseString isEqualToString:@"sck"]; return send_control(fd, hello_text()); }
+    if ([c isEqualToString:@"UNSUB"]) { [wids removeAllObjects]; [st->wins removeAllObjects]; return YES; }
+    if ([c isEqualToString:@"FULL"]) { [st->wins removeAllObjects]; return YES; }   // resend everything, whole frames
+    if ([c isEqualToString:@"PROTO"] && tok.count >= 2) {      // PROTO 2: allow partial (changed rows) frames
+        st->proto = tok[1].intValue >= 2 ? 2 : 1;
+        return send_control(fd, hello_text(st->proto));
+    }
+    if ([c isEqualToString:@"BACKEND"] && tok.count >= 2) { g_use_sck = [tok[1].lowercaseString isEqualToString:@"sck"]; return send_control(fd, hello_text(st->proto)); }
     if ([c isEqualToString:@"PING"]) return send_control(fd, @"PONG");
     return send_control(fd, [NSString stringWithFormat:@"ERR unknown command: %@", c]);
 }
@@ -331,7 +411,7 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
         int interval = default_interval;
         BOOL perm = CGPreflightScreenCaptureAccess();
         time_t perm_check = time(NULL);
-        BOOL alive = send_control(fd, hello_text());
+        BOOL alive = send_control(fd, hello_text(st->proto));
         while (alive) {
             struct timeval tv = {interval / 1000, (interval % 1000) * 1000};
             if (wids.count == 0) { tv.tv_sec = 1; tv.tv_usec = 0; }
@@ -355,7 +435,7 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
             if (time(NULL) - perm_check >= 2) {          // report grant changes (user toggling the setting)
                 perm_check = time(NULL);
                 BOOL now = CGPreflightScreenCaptureAccess();
-                if (now != perm) { perm = now; if (!send_control(fd, hello_text())) break; }
+                if (now != perm) { perm = now; if (!send_control(fd, hello_text(st->proto))) break; }
             }
             if (wids.count && !pump_once(fd, wids, st)) break;
         }
@@ -378,29 +458,42 @@ static void report(const char *name, double *v, int n, double bytes) {
 
 static int cmd_bench(CGWindowID wid, int count) {
     if (count < 1) count = 30;
-    double *cap = calloc((size_t)count, sizeof(double)), *conv = calloc((size_t)count, sizeof(double));
-    NSMutableData *buf = [NSMutableData data];
-    int ok = 0; uint32_t w = 0, h = 0, stride = 0;
+    double *cap = calloc((size_t)count, sizeof(double)), *pixt = calloc((size_t)count, sizeof(double));
+    double *dif = calloc((size_t)count, sizeof(double));
+    NSMutableData *scratch = [NSMutableData data];
+    WinState *ws = [WinState new];
+    ws->prev = [NSMutableData data];
+    int ok = 0; uint32_t w = 0, h = 0; BOOL raw = NO;
     for (int i = 0; i < count; i++) {
         @autoreleasepool {
             uint64_t t0 = now_ns();
             CGImageRef img = capture(wid);
             uint64_t t1 = now_ns();
             if (!img) continue;
-            BOOL good = to_bgra(img, buf, &w, &h, &stride);
-            volatile uint64_t hv = good ? fnv1a(buf.bytes, buf.length) : 0; (void)hv;
+            Pix px = {0};
+            if (!pix_get(img, scratch, &px)) { CGImageRelease(img); continue; }
             uint64_t t2 = now_ns();
+            uint32_t y0, y1;
+            BOOL changed = diff_update(ws, &px, &y0, &y1);
+            ws->seq++;
+            uint64_t t3 = now_ns();
+            (void)changed;
+            w = px.w; h = px.h; raw = px.data != NULL;
+            pix_release(&px);
             CGImageRelease(img);
-            cap[ok] = (t1 - t0) / 1e6; conv[ok] = (t2 - t1) / 1e6; ok++;
+            cap[ok] = (t1 - t0) / 1e6; pixt[ok] = (t2 - t1) / 1e6; dif[ok] = (t3 - t2) / 1e6; ok++;
         }
     }
     if (ok == 0) { fprintf(stderr, "all %d captures failed (permission %s)\n", count, CGPreflightScreenCaptureAccess() ? "granted" : "DENIED"); return 4; }
-    printf("window %u  %ux%u  backend %s  %d/%d captures ok\n", wid, w, h, g_use_sck ? "sck" : "cg", ok, count);
-    report("capture", cap, ok, (double)w * h * 4);
-    report("bgra+hash", conv, ok, (double)w * h * 4);
+    printf("window %u  %ux%u  backend %s  pixels %s  %d/%d captures ok\n", wid, w, h, g_use_sck ? "sck" : "cg",
+           raw ? "raw" : "drawn", ok, count);
+    const double bytes = (double)w * h * 4;
     double *tot = calloc((size_t)ok, sizeof(double));
-    for (int i = 0; i < ok; i++) tot[i] = cap[i] + conv[i];
-    report("total", tot, ok, (double)w * h * 4);
+    for (int i = 0; i < ok; i++) tot[i] = cap[i] + pixt[i] + dif[i];
+    report("capture", cap, ok, bytes);
+    report("pixel access", pixt, ok, bytes);
+    report("diff (memcmp)", dif, ok, bytes);
+    report("total", tot, ok, bytes);
     return 0;
 }
 
@@ -420,6 +513,7 @@ int main(int argc, const char *argv[]) {
             else if (!strcmp(argv[i], "--port") && i + 1 < argc) port = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--count") && i + 1 < argc) count = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--bind-any")) any_addr = YES;
+            else if (!strcmp(argv[i], "--draw")) g_force_draw = YES;
             else [pos addObject:@(argv[i])];
         }
         if (interval < 10) interval = 10;

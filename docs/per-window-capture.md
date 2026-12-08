@@ -1,9 +1,15 @@
 # Per-window capture (design note)
 
-Status: guest helper `src/wsm-guest-agent/wsm_winshot.m` compiled and verified in the live guest
-(macOS 26.7.3): `png --cg/--sck` and `stream` return only the requested window's own pixels even when it is
-covered. `serve`/`bench` and the host client (`winshot_client.cpp`, opt-in `WSM_WINSHOT=1`) are written but
-**not yet tested live**.
+Status: guest helper `src/wsm-guest-agent/wsm_winshot.m` verified in the live guest (macOS 26.7.3):
+`png --cg/--sck`, `stream`, `bench` and `serve` over an ssh tunnel work and return only the requested window's
+own pixels even when it is covered. Protocol v2 (changed-row frames, memcmp change detection, raw pixel access)
+and the host client (`winshot_client.cpp`, opt-in `WSM_WINSHOT=1`) are written, built and unit-tested on
+Windows (frame decoder only) but **not yet tested live**.
+
+Measured in the guest before v2 (1100x780, median of 30): CG capture 18.7 ms + BGRA conversion and full FNV
+hash 34.2 ms = 52.9 ms; SCK 42.6 + 17.4 = 60.0 ms. v2 removes the redraw (the captured BGRA store is read
+directly, `--draw` restores the old behaviour) and replaces the hash by a per-row memcmp against the last
+frame sent. Target: under ~25 ms per cycle on CG. Not yet re-measured.
 
 ## Problem
 
@@ -27,10 +33,13 @@ Where windows overlap, the pixels belong to the window on top. The code masks th
 `com.wsm.winshot` (`src/wsm-guest-agent/com.wsm.winshot.plist`, installed to
 `~wsm/Library/LaunchAgents/`, `RunAtLoad` + `KeepAlive`, `LimitLoadToSessionType=Aqua`) runs
 `wsm_winshot serve --port 4445 --cg` and listens on 127.0.0.1:4445 in the guest.
-Protocol (details in the header comment of `wsm_winshot.m`): text commands in (`SUB <wids> [ms]`, `UNSUB`,
-`FULL`, `BACKEND cg|sck`, `PING`), 32-byte-header binary BGRA frames out, plus control frames
-(`HELLO v1 perm=granted|denied backend=...`). Each window is hashed every tick and only sent when its pixels
-changed. One client at a time.
+Protocol (details in the header comment of `wsm_winshot.m` and `winshot_protocol.hpp`): text commands in
+(`SUB <wids> [ms]`, `UNSUB`, `FULL`, `PROTO 2`, `BACKEND cg|sck`, `PING`), 32-byte-header binary BGRA frames out,
+plus control frames (`HELLO v<1|2> perm=granted|denied backend=...`). Each window is compared (row memcmp)
+with the last frame sent and only sent when it changed. v1 (default) sends whole frames; after `PROTO 2` the
+server sends only the changed row band as a format-2 frame (header + `x,y,w,h` + rows). The first frame, a
+size change and anything after `FULL` are whole frames, so the client always has a base. One client at a
+time. A v1 client keeps working unchanged.
 
 ### Host: `WinshotClient` (`src/wsm-runtime/src/winshot_client.cpp`)
 
@@ -45,6 +54,14 @@ changed. One client at a time.
    `round_window_pixels`, row diff, `present_bgra_frame`). The crop-and-mask block (`cover`, `clean`, `redo`,
    `settled`, geometry waits) is skipped for that window.
 
+Robustness: the receive path is an incremental decoder (`winshot_protocol.hpp`, unit test
+`wsm_winshot_protocol_tests`) that handles fragmented reads, validates headers before waiting for bodies,
+caps frames at 64 MB / 16384 px and drops the connection on any inconsistency. Reconnect uses 1 s -> 15 s
+backoff (reset after a HELLO); the tunnel is restarted every attempt on a fresh free port (a taken port makes
+ssh exit via `ExitOnForwardFailure`, a foreign listener fails the magic check). `stop()` interrupts connect,
+recv and backoff waits. If a partial frame arrives without its base the client asks for `FULL`.
+Memory: the decoder buffer (reused) + one picture per subscribed window + one copy per presented frame.
+
 ### Fallback (per window, automatic)
 
 Windows without a valid winshot frame - helper not running, tunnel down, `perm=denied`, window not yet
@@ -55,6 +72,25 @@ and the fallback.
 
 Env: `WSM_WINSHOT=1` enable, `WSM_WINSHOT_PORT` (guest port, default 4445), `WSM_WINSHOT_INTERVAL` (ms per
 poll, default 33, clamp 10..2000). Log lines go to `logs\window-stream.log` (`winshot: ...`).
+
+### How to tell winshot from fallback (WSM_WINSHOT=1)
+
+`logs\window-stream.log` gets `winshot: HELLO v2 perm=granted backend=cg` on connect, `winshot: connection lost,
+retrying` on drops, and every ~10 s while frames flow
+`winshot: usable=1 windows=N serving=M full=F partial=P used=U MB=...`. `serving < windows` means some
+windows are on the crop fallback; `used` counts frames taken by the capture loop (rises while windows change).
+`usable=0` = tunnel/helper down or permission denied (everything on the fallback).
+
+### Signing recipe (reported working in the guest; stable TCC identity)
+
+A self-signed identity in a dedicated, unlocked keychain works over ssh (`security import` into the login keychain
+fails with "User interaction is not allowed"; trusting the cert in the System keychain needs GUI auth and is not
+needed to sign by sha1). Roughly: create keychain `~/Library/Keychains/wsmsign.keychain-db`, unlock it, generate a
+code-signing certificate "WSM Dev Signing", import key+cert, then
+`codesign --force -s <cert sha1> -i com.wsm.winshot --keychain <that keychain> ~/bin/wsm_winshot`.
+The resulting designated requirement is `identifier "com.wsm.winshot" and certificate leaf = H"<sha1>"`, so rebuilds
+keep the grant. Switching from an ad-hoc signature needs `sudo tccutil reset ScreenCapture` once. (Exact
+commands were run by the tester, not by this repo; document them in the provisioning script when it is written.)
 
 ### TCC identity (open decision)
 

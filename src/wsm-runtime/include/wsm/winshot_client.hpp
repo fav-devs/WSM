@@ -3,8 +3,9 @@
 // docs/per-window-capture.md). Opt-in (WSM_WINSHOT=1). Not used when the flag is off.
 //
 // An ssh -L tunnel (127.0.0.1:<free port> -> guest 127.0.0.1:4445) carries a TCP connection that
-// speaks the wsm_winshot serve protocol: "SUB <wids> [ms]\n" in, 32-byte frame headers + BGRA out.
+// speaks the wsm_winshot serve protocol: text commands in, frames out (winshot_protocol.hpp).
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -19,13 +20,13 @@ class WinshotClient {
 public:
     // ssh_tunnel_command(local_port) returns the full command line of the ssh process that
     // forwards 127.0.0.1:local_port to the helper's port inside the guest.
-    // on_activity is called (from the receive thread) when a new frame or state arrives.
+    // on_activity is called (from the receive thread) when new frames or state arrive.
     WinshotClient(std::function<std::string(uint16_t)> ssh_tunnel_command, std::function<void()> on_activity,
                   std::function<void(const std::string&)> log);
     ~WinshotClient();
 
     void start();
-    void stop();
+    void stop();   // idempotent; returns promptly (interrupts connect, recv and backoff waits)
 
     // Windows to stream (guest window ids). Cheap; only sends when the set changed.
     void set_windows(const std::vector<uint32_t>& wids);
@@ -36,7 +37,8 @@ public:
     bool serving(uint32_t wid) const;
 
     struct Frame { int w = 0, h = 0; uint32_t seq = 0; std::vector<uint8_t> bgra; };
-    // Takes the newest frame of `wid` if it is newer than the last one taken (moves the pixels out).
+    // Copies the window's current picture if it changed since the last take. Returns false when
+    // there is nothing new (or the window is not served).
     bool take(uint32_t wid, Frame& out);
 
     std::string status() const;   // one line for diagnostics
@@ -48,6 +50,7 @@ private:
     void close_tunnel();
     bool send_line(const std::string& line);
     void resend_subscription();
+    bool wait_ms(int ms);   // interruptible sleep; false when stopping
 
     std::function<std::string(uint16_t)> tunnel_cmd_;
     std::function<void()> on_activity_;
@@ -55,7 +58,8 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> usable_{false};
     std::thread thread_;
-    void* tunnel_proc_ = nullptr;      // HANDLE of the ssh process
+    std::mutex tunnel_mu_;
+    void* tunnel_proc_ = nullptr;      // HANDLE of the ssh process (tunnel_mu_)
     std::atomic<uintptr_t> sock_{~static_cast<uintptr_t>(0)};
     mutable std::mutex mu_;
     std::map<uint32_t, Slot> slots_;
@@ -63,6 +67,10 @@ private:
     std::string last_sub_;
     std::mutex send_mu_;
     std::string hello_;
+    std::mutex stop_mu_;
+    std::condition_variable stop_cv_;
+    // Counters for diagnostics (logged every ~10 s while frames flow).
+    std::atomic<uint64_t> frames_full_{0}, frames_partial_{0}, bytes_{0}, taken_{0};
 };
 
 } // namespace wsm::runtime

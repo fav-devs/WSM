@@ -1,4 +1,5 @@
 #include "wsm/winshot_client.hpp"
+#include "wsm/winshot_protocol.hpp"
 #include "wsm/child_processes.hpp"
 
 #include <winsock2.h>
@@ -9,29 +10,10 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
-#include <sstream>
 
 namespace wsm::runtime {
 
 namespace {
-
-constexpr uint32_t kMagic = 0x54485357u;   // 'WSHT'
-constexpr uint32_t kMaxPayload = 64u * 1024 * 1024;
-
-struct Hdr { uint32_t magic, wid, width, height, stride, format, seq, payload; };
-static_assert(sizeof(Hdr) == 32, "wsm_winshot frame header is 32 bytes");
-
-bool recv_exact(SOCKET s, void* buf, size_t n) {
-    char* p = static_cast<char*>(buf);
-    while (n) {
-        int r = recv(s, p, static_cast<int>(std::min<size_t>(n, 1u << 20)), 0);
-        if (r <= 0) return false;
-        p += r; n -= static_cast<size_t>(r);
-    }
-    return true;
-}
-
-SOCKET invalid() { return INVALID_SOCKET; }
 
 bool free_loopback_port(uint16_t& port) {
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -48,6 +30,12 @@ bool free_loopback_port(uint16_t& port) {
     return ok;
 }
 
+int64_t mono_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+constexpr uintptr_t kNoSocket = ~static_cast<uintptr_t>(0);
+
 } // namespace
 
 WinshotClient::WinshotClient(std::function<std::string(uint16_t)> ssh_tunnel_command, std::function<void()> on_activity,
@@ -62,13 +50,25 @@ void WinshotClient::start() {
 }
 
 void WinshotClient::stop() {
-    if (!running_.exchange(false)) return;
-    if (sock_ != static_cast<uintptr_t>(invalid())) closesocket(static_cast<SOCKET>(sock_));
-    close_tunnel();
-    if (thread_.joinable()) thread_.join();
+    if (running_.exchange(false)) {
+        { std::lock_guard<std::mutex> lk(stop_mu_); }
+        stop_cv_.notify_all();
+        const uintptr_t s = sock_.load();
+        if (s != kNoSocket) shutdown(static_cast<SOCKET>(s), SD_BOTH);   // unblocks recv; run() closes it
+        std::lock_guard<std::mutex> lk(tunnel_mu_);
+        if (tunnel_proc_) TerminateProcess(static_cast<HANDLE>(tunnel_proc_), 0);
+    }
+    if (thread_.joinable() && thread_.get_id() != std::this_thread::get_id()) thread_.join();
+}
+
+bool WinshotClient::wait_ms(int ms) {
+    std::unique_lock<std::mutex> lk(stop_mu_);
+    stop_cv_.wait_for(lk, std::chrono::milliseconds(ms), [this] { return !running_.load(); });
+    return running_.load();
 }
 
 void WinshotClient::close_tunnel() {
+    std::lock_guard<std::mutex> lk(tunnel_mu_);
     if (tunnel_proc_) {
         TerminateProcess(static_cast<HANDLE>(tunnel_proc_), 0);
         CloseHandle(static_cast<HANDLE>(tunnel_proc_));
@@ -93,7 +93,9 @@ bool WinshotClient::open_tunnel(uint16_t& port) {
     if (nul_out != INVALID_HANDLE_VALUE) CloseHandle(nul_out);
     if (!ok) return false;
     CloseHandle(pi.hThread);
+    std::lock_guard<std::mutex> lk(tunnel_mu_);
     tunnel_proc_ = pi.hProcess;
+    if (!running_.load()) TerminateProcess(pi.hProcess, 0);   // stop() raced with the spawn
     return true;
 }
 
@@ -126,8 +128,8 @@ void WinshotClient::set_windows(const std::vector<uint32_t>& wids_in) {
 
 bool WinshotClient::send_line(const std::string& line) {
     std::lock_guard<std::mutex> lk(send_mu_);
-    const uintptr_t s = sock_;
-    if (s == static_cast<uintptr_t>(invalid())) return false;
+    const uintptr_t s = sock_.load();
+    if (s == kNoSocket) return false;
     const char* p = line.data();
     size_t n = line.size();
     while (n) {
@@ -156,9 +158,11 @@ bool WinshotClient::take(uint32_t wid, Frame& out) {
     std::lock_guard<std::mutex> lk(mu_);
     auto it = slots_.find(wid);
     if (it == slots_.end() || !it->second.ok || !it->second.fresh) return false;
-    out = std::move(it->second.frame);
+    out.w = it->second.frame.w; out.h = it->second.frame.h; out.seq = it->second.frame.seq;
+    out.bgra = it->second.frame.bgra;               // copy: the slot keeps its picture as the base for partial frames
     it->second.taken_seq = out.seq;
     it->second.fresh = false;
+    taken_.fetch_add(1);
     return true;
 }
 
@@ -167,77 +171,117 @@ std::string WinshotClient::status() const {
     size_t ok = 0;
     for (auto& [w, s] : slots_) ok += s.ok ? 1 : 0;
     return std::string("usable=") + (usable_.load() ? "1" : "0") + " windows=" + std::to_string(slots_.size()) +
-           " serving=" + std::to_string(ok) + " hello=\"" + hello_ + "\"";
+           " serving=" + std::to_string(ok) + " full=" + std::to_string(frames_full_.load()) +
+           " partial=" + std::to_string(frames_partial_.load()) + " used=" + std::to_string(taken_.load()) +
+           " MB=" + std::to_string(bytes_.load() >> 20) + " hello=\"" + hello_ + "\"";
 }
 
 void WinshotClient::run() {
+    int backoff = 1000;
     while (running_.load()) {
         uint16_t port = 0;
-        if (!open_tunnel(port)) { log_("winshot: cannot start ssh tunnel"); Sleep(3000); continue; }
-        // The tunnel needs a moment (ssh handshake); retry the TCP connect while it lives.
+        if (!open_tunnel(port)) {
+            log_("winshot: cannot start ssh tunnel");
+            if (!wait_ms(backoff)) break;
+            backoff = std::min(backoff * 2, 15000);
+            continue;
+        }
+        // The tunnel needs a moment (ssh handshake); retry the TCP connect while it lives. If its port
+        // was taken meanwhile, ssh exits (ExitOnForwardFailure) and a fresh port is tried.
         SOCKET s = INVALID_SOCKET;
         for (int i = 0; i < 40 && running_.load(); ++i) {
-            if (WaitForSingleObject(static_cast<HANDLE>(tunnel_proc_), 0) == WAIT_OBJECT_0) break;
+            HANDLE proc;
+            { std::lock_guard<std::mutex> lk(tunnel_mu_); proc = static_cast<HANDLE>(tunnel_proc_); }
+            if (!proc || WaitForSingleObject(proc, 0) == WAIT_OBJECT_0) break;
             s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             sockaddr_in a{};
             a.sin_family = AF_INET;
             a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             a.sin_port = htons(port);
-            if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0) {
-                // ssh accepts the forward before the guest end is reachable; a dead helper closes at once.
-                // Real liveness is the HELLO frame below.
-                break;
-            }
+            if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0) break;
             closesocket(s); s = INVALID_SOCKET;
-            Sleep(250);
+            if (!wait_ms(250)) break;
         }
-        if (s == INVALID_SOCKET) { close_tunnel(); Sleep(3000); continue; }
+        if (s == INVALID_SOCKET || !running_.load()) {
+            if (s != INVALID_SOCKET) closesocket(s);
+            close_tunnel();
+            if (!running_.load() || !wait_ms(backoff)) break;
+            backoff = std::min(backoff * 2, 15000);
+            continue;
+        }
         BOOL nodelay = TRUE;
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
-        sock_ = static_cast<uintptr_t>(s);
+        sock_.store(static_cast<uintptr_t>(s));
+        if (!running_.load()) { shutdown(s, SD_BOTH); }
+        send_line("PROTO 2\n");                         // partial (changed rows) frames; before SUB, TCP keeps the order
 
+        winshot::FrameDecoder dec;
         bool got_hello = false;
-        for (;;) {
-            Hdr h{};
-            if (!recv_exact(s, &h, sizeof(h)) || h.magic != kMagic || h.payload > kMaxPayload) break;
-            if (h.format == 1) {                         // control text
-                std::string text(h.payload, '\0');
-                if (h.payload && !recv_exact(s, text.data(), h.payload)) break;
-                if (text.rfind("HELLO", 0) == 0) {
-                    const bool granted = text.find("perm=granted") != std::string::npos;
-                    { std::lock_guard<std::mutex> lk(mu_); hello_ = text; }
-                    if (!got_hello || granted != usable_.load()) log_("winshot: " + text);
+        int64_t last_log = mono_ms();
+        std::vector<uint8_t> chunk(256 * 1024);
+        auto sink = [&](const winshot::Event& e) {
+            using K = winshot::Event;
+            if (e.kind == K::Control) {
+                if (e.text.rfind("HELLO", 0) == 0) {
+                    const bool granted = e.text.find("perm=granted") != std::string::npos;
+                    const bool was_usable = usable_.load();
+                    { std::lock_guard<std::mutex> lk(mu_); hello_ = e.text; }
+                    if (!got_hello || granted != was_usable) log_("winshot: " + e.text);
                     got_hello = true;
+                    backoff = 1000;
                     usable_.store(granted);
-                    if (granted) resend_subscription();
-                    else { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) sl.ok = false; }
-                    if (on_activity_) on_activity_();
+                    if (granted && !was_usable) resend_subscription();
+                    else if (!granted) { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }
                 }
-                continue;
+                return;
             }
-            std::vector<uint8_t> px(h.payload);
-            if (h.payload && !recv_exact(s, px.data(), h.payload)) break;
+            bool need_full = false;
             {
                 std::lock_guard<std::mutex> lk(mu_);
-                auto it = slots_.find(h.wid);
-                if (it == slots_.end()) continue;        // not (or no longer) subscribed
+                auto it = slots_.find(e.wid);
+                if (it == slots_.end()) return;          // not (or no longer) subscribed
                 Slot& sl = it->second;
-                if (h.width == 0 || h.height == 0) { sl.ok = false; sl.fresh = false; }
-                else if (h.format == 0 && h.stride == h.width * 4u && h.payload == h.stride * h.height) {
-                    sl.frame.w = static_cast<int>(h.width); sl.frame.h = static_cast<int>(h.height);
-                    sl.frame.seq = h.seq; sl.frame.bgra = std::move(px);
+                Frame& fr = sl.frame;
+                if (e.kind == K::Gone) { sl.ok = false; sl.fresh = false; }
+                else if (e.kind == K::Full) {
+                    fr.w = static_cast<int>(e.width); fr.h = static_cast<int>(e.height); fr.seq = e.seq;
+                    fr.bgra.assign(e.px, e.px + e.px_len);   // reuses the slot's capacity
                     sl.ok = true; sl.fresh = true;
+                    frames_full_.fetch_add(1);
+                } else {                                 // Partial: needs the picture it applies to
+                    if (!sl.ok || fr.w != static_cast<int>(e.width) || fr.h != static_cast<int>(e.height) ||
+                        fr.bgra.size() != static_cast<size_t>(e.width) * e.height * 4) {
+                        sl.ok = false; sl.fresh = false; need_full = true;
+                    } else {
+                        const size_t rb = static_cast<size_t>(e.w) * 4;
+                        for (uint32_t r = 0; r < e.h; ++r)
+                            std::memcpy(&fr.bgra[(static_cast<size_t>(e.y + r) * e.width + e.x) * 4], e.px + r * rb, rb);
+                        fr.seq = e.seq; sl.fresh = true;
+                        frames_partial_.fetch_add(1);
+                    }
                 }
             }
+            if (need_full) { send_line("FULL\n"); }      // lost the base: ask for whole frames again
+        };
+        for (;;) {
+            int r = recv(s, reinterpret_cast<char*>(chunk.data()), static_cast<int>(chunk.size()), 0);
+            if (r <= 0) break;
+            bytes_.fetch_add(static_cast<uint64_t>(r));
+            if (!dec.feed(chunk.data(), static_cast<size_t>(r), sink)) { log_("winshot: protocol error: " + dec.error()); break; }
             if (on_activity_) on_activity_();
+            if (mono_ms() - last_log > 10000) { last_log = mono_ms(); log_("winshot: " + status()); }
         }
         usable_.store(false);
-        sock_ = static_cast<uintptr_t>(invalid());
-        closesocket(s);
+        sock_.store(kNoSocket);
+        { std::lock_guard<std::mutex> lk(send_mu_); closesocket(s); }
         close_tunnel();
         { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }
-        if (on_activity_) on_activity_();             // fall back to the crop path now
-        if (running_.load()) { log_("winshot: connection lost, retrying"); Sleep(2000); }
+        if (on_activity_) on_activity_();                // fall back to the crop path now
+        if (running_.load()) {
+            log_("winshot: connection lost, retrying");
+            if (!wait_ms(backoff)) break;
+            backoff = std::min(backoff * 2, 15000);
+        }
     }
 }
 
