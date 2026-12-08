@@ -1,6 +1,7 @@
 #include "wsm/child_processes.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/winshot_client.hpp"
+#include "wsm/text_input.hpp"
 #include "wsm/setup_assistant.hpp"
 #include "wsm/ssh_private_key.hpp"
 #include "wsm/ssh_tools.hpp"
@@ -1709,6 +1710,33 @@ void WindowStreamer::capture_loop() {
             }
         }
     }
+}
+
+bool WindowStreamer::on_text(uint64_t window_id, const std::string& utf8) {
+    if ((window_id & kIdBase) == 0) return false;
+    if (utf8.empty()) return true;
+    const text::Plan plan = text::plan_text(utf8);
+    if (plan.all_keys) {                                    // plain US characters: normal key events
+        for (const std::string& e : plan.events) queue_events(e);
+        return true;
+    }
+    // The whole run goes to the helper so the characters stay in order (key events and the helper's
+    // injection travel on different paths).
+    if (winshot_ && winshot_->send_text(utf8)) {
+        last_input_ms_.store(now_ms());
+        last_activity_ms_.store(now_ms());
+        return true;
+    }
+    static std::atomic<bool> warned{false};
+    if (!warned.exchange(true))
+        std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+            << "text input: non-US characters need the wsm_winshot helper (WSM_WINSHOT=1, Accessibility granted); typing only the US-keyboard characters\n";
+    for (char32_t c : text::utf8_to_codepoints(utf8)) {
+        text::KeyStroke k;
+        if (!text::us_keystroke(c, k)) continue;
+        for (const std::string& e : text::stroke_events(k)) queue_events(e);
+    }
+    return true;
 }
 
 void WindowStreamer::queue_events(const std::string& events_json, bool urgent) {

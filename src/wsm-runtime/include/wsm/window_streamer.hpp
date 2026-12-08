@@ -44,6 +44,9 @@ public:
     bool on_mouse_button(const proto::InputMouseButtonEvent& ev);
     bool on_scroll(const proto::InputScrollEvent& ev);
     bool on_key(const proto::InputKeyEvent& ev);
+    // Text that is not a physical key (VK_PACKET/IME/emoji, UTF-8): US-typeable runs go out as key
+    // events; anything else through the guest helper (TYPE, needs its Accessibility grant).
+    bool on_text(uint64_t window_id, const std::string& utf8);
     void debug_key(const std::string& qcode);   // diagnostics: a key press through the real input path
     bool on_window_action(const proto::WindowActionEvent& ev);
     // Why an opened app shows no window (#155): "<reason> <detail>" from wsm-app-check.sh, or empty.

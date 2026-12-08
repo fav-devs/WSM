@@ -129,6 +129,23 @@ uint32_t vk_to_mac_keycode(uint32_t vk) noexcept {
 
 struct RootlessCompositor::Impl {
     InputCallbacks callbacks;
+    // Text input (UI thread only). A VK_PACKET key-down is followed by exactly one WM_CHAR carrying its
+    // UTF-16 unit; that WM_CHAR is text. WM_CHARs produced by ordinary keys are not: those keys are
+    // already sent as key events.
+    bool packet_pending = false;
+    wchar_t high_surrogate = 0;
+    void push_text_unit(uint64_t wid, wchar_t u) {
+        wchar_t units[2];
+        int n = 0;
+        if (u >= 0xD800 && u <= 0xDBFF) { high_surrogate = u; return; }
+        if (u >= 0xDC00 && u <= 0xDFFF) {
+            if (!high_surrogate) return;
+            units[0] = high_surrogate; units[1] = u; n = 2; high_surrogate = 0;
+        } else { high_surrogate = 0; units[0] = u; n = 1; }
+        char buf[16];
+        const int len = WideCharToMultiByte(CP_UTF8, 0, units, n, buf, sizeof(buf), nullptr, nullptr);
+        if (len > 0 && callbacks.on_text) callbacks.on_text(wid, std::string(buf, static_cast<size_t>(len)));
+    }
     std::atomic<bool> running{false};
     std::thread pump_thread;
     DWORD pump_thread_id = 0;
@@ -724,10 +741,25 @@ struct RootlessCompositor::Impl {
                     self->callbacks.on_scroll(ev);
                 }
                 return 0;
+            case WM_CHAR: {
+                const bool text = self->packet_pending;       // produced by a VK_PACKET key-down
+                self->packet_pending = false;
+                if (text) self->push_text_unit(wid, static_cast<wchar_t>(wParam));
+                return 0;
+            }
+            case WM_IME_CHAR:                                  // a character composed by an IME
+                self->push_text_unit(wid, static_cast<wchar_t>(wParam));
+                return 0;
             case WM_KEYDOWN:
             case WM_KEYUP:
             case WM_SYSKEYDOWN:
             case WM_SYSKEYUP:
+                if (wParam == VK_PACKET || wParam == VK_PROCESSKEY) {
+                    // Unicode text (SendInput KEYEVENTF_UNICODE) or a key the IME consumed: not a physical
+                    // key. The character itself arrives as WM_CHAR / WM_IME_CHAR (on_text).
+                    if (wParam == VK_PACKET && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)) self->packet_pending = true;
+                    return 0;
+                }
                 // AltGr (Croatian, German ... layouts: @ [ ] { } \ | €) arrives as a fake Left
                 // Ctrl immediately followed by Right Alt with the same timestamp. Ctrl is Command
                 // in the runtime, so AltGr+V reached macOS as Command+Option+V, a shortcut, and

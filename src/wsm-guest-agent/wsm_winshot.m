@@ -3,10 +3,12 @@
 // Build (in the guest, Command Line Tools only, no Xcode):
 //   clang -O2 -Wall -fobjc-arc wsm_winshot.m -o wsm_winshot \
 //     -framework Foundation -framework AppKit -framework CoreGraphics \
-//     -framework ImageIO -framework UniformTypeIdentifiers -framework ScreenCaptureKit
+//     -framework ImageIO -framework UniformTypeIdentifiers -framework ScreenCaptureKit \
+//     -framework ApplicationServices -framework CoreMedia -framework CoreVideo
 //
 // Usage:
-//   wsm_winshot check [--request]            print Screen Recording status; exit 0 if granted
+//   wsm_winshot check [--request]            print Screen Recording + Accessibility status; exit 0 if
+//                                            Screen Recording is granted (--request shows the prompts)
 //   wsm_winshot list                         one line per on-screen layer-0 window:
 //                                            wid|pid|x|y|w|h|owner|title
 //   wsm_winshot png <wid> <out.png> [--sck|--cg]
@@ -20,6 +22,10 @@
 //           no copy or colour conversion; falls back to drawing when the image is another format)
 //   --cg  (default) CGWindowListCreateImage, resolved with dlsym (obsoleted in the macOS 15 SDK)
 //   --sck ScreenCaptureKit SCScreenshotManager (macOS 14+)
+//   --sckstream  prototype: one persistent SCStream per subscribed window (desktop-independent window
+//         filter). The system pushes a frame only when the window's content changed, so nothing is
+//         polled and no capture object is created per frame (the polling backends make replayd gain
+//         ~30 Mach ports a second). `bench <wid> --sckstream [--seconds N]` reports frames/s and CPU.
 //
 // Stream frame = 32-byte little-endian header followed by `payload` bytes of BGRA8888
 // (premultiplied first, byte order B,G,R,A), rows `stride` bytes apart:
@@ -31,6 +37,8 @@
 //   SUB <wid,wid,...> [interval_ms]   replace the subscription (10..2000 ms, default --interval)
 //   UNSUB | FULL (resend every window, whole frames) | BACKEND cg|sck | PING
 //   PROTO 2   opt in to partial frames; the server answers with a "HELLO v2 ..." control frame
+//   TYPE <base64 utf8>   type text into the frontmost app (CGEventKeyboardSetUnicodeString); needs the
+//        Accessibility permission, else the reply is the control frame "ERR accessibility: ..."
 // Server -> client: the frames above, plus control frames (window_id 0, format 1, payload = text):
 // Change detection is a per-row memcmp against the last frame sent for that window, so only the
 // changed row band is copied/sent in v2. Protocol v1 (default, and `stream`): whole frames only.
@@ -38,7 +46,7 @@
 // stride = row bytes, payload = 16 + rect bytes), then u32 x, y, w, h of the changed rectangle
 // (full-width row bands today), then the rect's rows tightly packed. The first frame of a window,
 // any size change, and anything after FULL is a whole format-0 frame, so a client always has a base.
-//   "HELLO v<1|2> perm=granted|denied backend=cg|sck" on connect and whenever permission changes or
+//   "HELLO v<1|2> perm=granted|denied backend=cg|sck|sckstream ax=granted|denied" on connect and whenever permission changes or
 //   BACKEND is used, "PONG", "ERR ...". Binds 127.0.0.1 (use ssh -L); --bind-any for QEMU hostfwd.
 // Diagnostics go to stderr only; stdout carries nothing but frames in stream mode.
 // Exit codes: 0 ok, 2 usage, 3 Screen Recording permission missing, 4 capture failed.
@@ -49,7 +57,11 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
 #include <dlfcn.h>
+#include <sys/resource.h>
 #include <errno.h>
 #include <signal.h>
 #include <time.h>
@@ -69,6 +81,9 @@ typedef struct {
 #define WINSHOT_MAGIC 0x54485357u
 
 static BOOL g_use_sck = NO;
+static BOOL g_use_stream = NO;          // --sckstream (persistent SCStream per window)
+static int g_stream_interval_ms = 33;   // minimum frame interval for streams (from SUB / --interval)
+static const char *backend_name(void) { return g_use_stream ? "sckstream" : g_use_sck ? "sck" : "cg"; }
 
 // ---------------------------------------------------------------- capture backends
 
@@ -222,6 +237,12 @@ static int cmd_check(BOOL request) {
     BOOL ok = CGPreflightScreenCaptureAccess();
     if (!ok && request) ok = CGRequestScreenCaptureAccess();   // shows the system prompt once
     printf("screen_recording=%s\n", ok ? "granted" : "denied");
+    BOOL ax = AXIsProcessTrusted();
+    if (!ax && request) {                                      // shows the system prompt once
+        NSDictionary *o = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+        ax = AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)o);
+    }
+    printf("accessibility=%s\n", ax ? "granted" : "denied");
     return ok ? 0 : 3;
 }
 
@@ -267,6 +288,156 @@ static int cmd_png(CGWindowID wid, const char *path) {
     return rc;
 }
 
+// ---------------------------------------------------------------- --sckstream backend
+
+// One persistent SCStream for one window. Frames arrive on a private queue only when the content
+// changed; the newest complete frame is kept (tight BGRA) for the pump to diff and send.
+@interface StreamCap : NSObject <SCStreamOutput, SCStreamDelegate> {
+@public
+    CGWindowID wid;
+    SCStream *stream;
+    dispatch_queue_t queue;
+    NSLock *lock;
+    NSMutableData *latest;
+    uint32_t w, h;
+    uint64_t seq, consumed;            // frames stored / frames the pump has taken
+    uint64_t callbacks, complete;      // statistics: sample callbacks, complete frames
+    BOOL started, dead;
+    size_t cfg_w, cfg_h;
+    CGFloat scale;
+    uint64_t last_size_check_ns;
+}
+@end
+
+static uint64_t mono_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+@implementation StreamCap
+- (instancetype)initWithWindow:(SCWindow *)win intervalMs:(int)ms {
+    if (!(self = [super init])) return nil;
+    wid = win.windowID;
+    lock = [[NSLock alloc] init];
+    latest = [NSMutableData data];
+    queue = dispatch_queue_create("com.wsm.winshot.stream", DISPATCH_QUEUE_SERIAL);
+    SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:win];
+    scale = filter.pointPixelScale > 0 ? filter.pointPixelScale : 1.0;
+    SCStreamConfiguration *cfg = [self configForPointSize:win.frame.size intervalMs:ms];
+    stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
+    NSError *err = nil;
+    if (![stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&err]) {
+        fprintf(stderr, "stream %u: addStreamOutput: %s\n", wid, err.localizedDescription.UTF8String);
+        dead = YES;
+        return self;
+    }
+    [stream startCaptureWithCompletionHandler:^(NSError *e) {
+        if (e) { fprintf(stderr, "stream %u: start: %s\n", self->wid, e.localizedDescription.UTF8String); self->dead = YES; }
+        else self->started = YES;
+    }];
+    return self;
+}
+- (SCStreamConfiguration *)configForPointSize:(CGSize)sz intervalMs:(int)ms {
+    SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+    cfg_w = (size_t)MAX(1.0, sz.width * scale);
+    cfg_h = (size_t)MAX(1.0, sz.height * scale);
+    cfg.width = cfg_w; cfg.height = cfg_h;
+    cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+    cfg.showsCursor = NO;
+    cfg.queueDepth = 3;
+    cfg.minimumFrameInterval = CMTimeMake(ms, 1000);
+    return cfg;
+}
+// The window was resized: SCK scales content to the configured size, so the configuration follows
+// the window (polled at 4 Hz from the window list; cheap, and no attachment semantics to rely on).
+- (void)followWindowSize {
+    uint64_t now = mono_ns();
+    if (now - last_size_check_ns < 250000000ull || !started || dead) return;
+    last_size_check_ns = now;
+    CFArrayRef l = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, wid);
+    if (!l) return;
+    if (CFArrayGetCount(l) > 0) {
+        NSDictionary *d = (__bridge NSDictionary *)CFArrayGetValueAtIndex(l, 0);
+        CGRect r = CGRectZero;
+        CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)d[(id)kCGWindowBounds], &r);
+        size_t nw = (size_t)MAX(1.0, r.size.width * scale), nh = (size_t)MAX(1.0, r.size.height * scale);
+        if (r.size.width >= 1 && (nw != cfg_w || nh != cfg_h)) {
+            SCStreamConfiguration *cfg = [self configForPointSize:r.size intervalMs:g_stream_interval_ms];
+            [stream updateConfiguration:cfg completionHandler:^(NSError *e) {
+                if (e) fprintf(stderr, "stream %u: update: %s\n", self->wid, e.localizedDescription.UTF8String);
+            }];
+        }
+    }
+    CFRelease(l);
+}
+- (void)stop { dead = YES; [stream stopCaptureWithCompletionHandler:^(NSError *e) { (void)e; }]; }
+- (void)stream:(SCStream *)s didStopWithError:(NSError *)error {
+    fprintf(stderr, "stream %u stopped: %s\n", wid, error.localizedDescription.UTF8String);
+    dead = YES;
+}
+- (void)stream:(SCStream *)s didOutputSampleBuffer:(CMSampleBufferRef)sb ofType:(SCStreamOutputType)type {
+    if (type != SCStreamOutputTypeScreen) return;
+    callbacks++;
+    CFArrayRef atts = CMSampleBufferGetSampleAttachmentsArray(sb, false);
+    if (!atts || CFArrayGetCount(atts) == 0) return;
+    NSDictionary *a = (__bridge NSDictionary *)CFArrayGetValueAtIndex(atts, 0);
+    NSNumber *status = a[SCStreamFrameInfoStatus];
+    if (!status || status.integerValue != SCFrameStatusComplete) return;     // idle / blank / suspended
+    CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(sb);
+    if (!pb) return;
+    complete++;
+    CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+    const size_t pw = CVPixelBufferGetWidth(pb), ph = CVPixelBufferGetHeight(pb), bpr = CVPixelBufferGetBytesPerRow(pb);
+    const uint8_t *base = CVPixelBufferGetBaseAddress(pb);
+    if (base && pw > 0 && ph > 0 && pw * 4 * ph <= 64u * 1024 * 1024) {
+        [lock lock];
+        if (latest.length != pw * 4 * ph) latest.length = pw * 4 * ph;
+        uint8_t *dst = latest.mutableBytes;
+        for (size_t r = 0; r < ph; r++) memcpy(dst + r * pw * 4, base + r * bpr, pw * 4);
+        w = (uint32_t)pw; h = (uint32_t)ph;
+        seq++;
+        [lock unlock];
+    }
+    CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+}
+@end
+
+static NSMutableDictionary<NSNumber *, StreamCap *> *g_streams;
+
+static StreamCap *stream_cap(CGWindowID wid) {
+    if (!g_streams) g_streams = [NSMutableDictionary dictionary];
+    StreamCap *c = g_streams[@(wid)];
+    if (c && c->dead) { [c stop]; [g_streams removeObjectForKey:@(wid)]; c = nil; }
+    if (c) return c;
+    SCWindow *win = find_sck_window(wid, NO) ?: find_sck_window(wid, YES);
+    if (!win) return nil;
+    c = [[StreamCap alloc] initWithWindow:win intervalMs:g_stream_interval_ms];
+    if (c) g_streams[@(wid)] = c;
+    return c;
+}
+
+// Stop streams for windows nobody subscribes to any more (all of them when `keep` is nil).
+static void stream_prune(NSArray<NSNumber *> *keep) {
+    for (NSNumber *k in [g_streams allKeys])
+        if (!keep || ![keep containsObject:k]) { [g_streams[k] stop]; [g_streams removeObjectForKey:k]; }
+}
+static void stream_resend_all(void) { for (StreamCap *c in g_streams.allValues) c->consumed = 0; }
+
+// 0 = cannot capture (gone), 1 = new frame copied into `scratch` and described by `px`, 2 = nothing new yet.
+static int stream_get(CGWindowID wid, NSMutableData *scratch, Pix *px) {
+    StreamCap *c = stream_cap(wid);
+    if (!c) return 0;
+    [c followWindowSize];
+    [c->lock lock];
+    int r = 2;
+    if (c->seq != c->consumed && c->w > 0) {
+        if (scratch.length != c->latest.length) scratch.length = c->latest.length;
+        memcpy(scratch.mutableBytes, c->latest.bytes, c->latest.length);
+        px->data = NULL; px->p = scratch.bytes; px->stride = (size_t)c->w * 4; px->w = c->w; px->h = c->h;
+        c->consumed = c->seq;
+        r = 1;
+    }
+    [c->lock unlock];
+    return r;
+}
+
 // One pass over the subscribed windows: send a frame for each window whose pixels changed.
 // State lives across passes. Returns NO when the peer is gone.
 @interface PumpState : NSObject {
@@ -298,9 +469,18 @@ static BOOL pump_once(int fd, NSArray<NSNumber *> *wids, PumpState *st) {
     @autoreleasepool {
         for (NSNumber *n in wids) {
             CGWindowID wid = n.unsignedIntValue;
-            CGImageRef img = capture(wid);
+            CGImageRef img = NULL;
             Pix px = {0};
-            if (!img || !pix_get(img, st->scratch, &px)) {
+            BOOL got = NO;
+            if (g_use_stream) {
+                int r = stream_get(wid, st->scratch, &px);
+                if (r == 2) continue;                          // no new frame from the stream
+                got = (r == 1);
+            } else {
+                img = capture(wid);
+                got = img && pix_get(img, st->scratch, &px);
+            }
+            if (!got) {
                 if (img) CGImageRelease(img);
                 if (![st->dead containsObject:n]) {          // tell the host once
                     [st->dead addObject:n];
@@ -317,7 +497,7 @@ static BOOL pump_once(int fd, NSArray<NSNumber *> *wids, PumpState *st) {
             BOOL changed = diff_update(ws, &px, &y0, &y1);
             const uint32_t w = px.w, h = px.h;
             pix_release(&px);
-            CGImageRelease(img);
+            if (img) CGImageRelease(img);
             if (!changed) continue;                           // unchanged: send nothing
             ws->seq++;
             const size_t rb = (size_t)w * 4;
@@ -357,8 +537,34 @@ static BOOL send_control(int fd, NSString *text) {
 }
 
 static NSString *hello_text(int proto) {
-    return [NSString stringWithFormat:@"HELLO v%d perm=%s backend=%s", proto,
-            CGPreflightScreenCaptureAccess() ? "granted" : "denied", g_use_sck ? "sck" : "cg"];
+    return [NSString stringWithFormat:@"HELLO v%d perm=%s backend=%s ax=%s", proto,
+            CGPreflightScreenCaptureAccess() ? "granted" : "denied", backend_name(),
+            AXIsProcessTrusted() ? "granted" : "denied"];
+}
+
+// Types UTF-8 text into the frontmost app: Unicode key events (any character, any layout), at most
+// 20 UTF-16 units per event pair. Needs the Accessibility permission (AXIsProcessTrusted).
+static BOOL type_text(NSString *text) {
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+    NSUInteger n = text.length;
+    for (NSUInteger i = 0; i < n;) {
+        NSUInteger len = MIN((NSUInteger)20, n - i);
+        if (len < n - i && CFStringIsSurrogateHighCharacter([text characterAtIndex:i + len - 1])) len--;   // keep pairs whole
+        UniChar buf[20];
+        [text getCharacters:buf range:NSMakeRange(i, len)];
+        for (int down = 1; down >= 0; down--) {
+            CGEventRef e = CGEventCreateKeyboardEvent(src, 0, down ? true : false);
+            if (!e) continue;
+            CGEventSetFlags(e, 0);                              // do not inherit held modifiers
+            CGEventKeyboardSetUnicodeString(e, (UniCharCount)len, buf);
+            CGEventPost(kCGHIDEventTap, e);
+            CFRelease(e);
+        }
+        usleep(2000);
+        i += len;
+    }
+    if (src) CFRelease(src);
+    return YES;
 }
 
 // Handle one command line from the client. Returns NO to drop the client.
@@ -373,16 +579,32 @@ static BOOL serve_command(int fd, NSString *line, NSMutableArray<NSNumber *> *wi
         [wids setArray:ids];
         for (NSNumber *k in [st->wins allKeys]) if (![ids containsObject:k]) [st->wins removeObjectForKey:k];
         for (NSNumber *k in [st->dead allObjects]) if (![ids containsObject:k]) [st->dead removeObject:k];
-        if (tok.count >= 3) *interval = MAX(10, MIN(2000, tok[2].intValue));
+        if (tok.count >= 3) { *interval = MAX(10, MIN(2000, tok[2].intValue)); g_stream_interval_ms = *interval; }
+        if (g_use_stream) stream_prune(ids);
         return YES;
     }
-    if ([c isEqualToString:@"UNSUB"]) { [wids removeAllObjects]; [st->wins removeAllObjects]; return YES; }
-    if ([c isEqualToString:@"FULL"]) { [st->wins removeAllObjects]; return YES; }   // resend everything, whole frames
+    if ([c isEqualToString:@"UNSUB"]) { [wids removeAllObjects]; [st->wins removeAllObjects]; stream_prune(nil); return YES; }
+    if ([c isEqualToString:@"FULL"]) { [st->wins removeAllObjects]; stream_resend_all(); return YES; }   // resend everything, whole frames
     if ([c isEqualToString:@"PROTO"] && tok.count >= 2) {      // PROTO 2: allow partial (changed rows) frames
         st->proto = tok[1].intValue >= 2 ? 2 : 1;
         return send_control(fd, hello_text(st->proto));
     }
-    if ([c isEqualToString:@"BACKEND"] && tok.count >= 2) { g_use_sck = [tok[1].lowercaseString isEqualToString:@"sck"]; return send_control(fd, hello_text(st->proto)); }
+    if ([c isEqualToString:@"TYPE"] && tok.count >= 2) {       // TYPE <base64 utf8>: text into the frontmost app
+        NSData *d = [[NSData alloc] initWithBase64EncodedString:tok[1] options:0];
+        NSString *txt = d && d.length <= 4096 ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+        if (!txt) return send_control(fd, @"ERR bad TYPE payload");
+        if (!AXIsProcessTrusted()) return send_control(fd, @"ERR accessibility: grant Accessibility to wsm_winshot");
+        type_text(txt);
+        return YES;
+    }
+    if ([c isEqualToString:@"BACKEND"] && tok.count >= 2) {   // BACKEND cg|sck|sckstream
+        NSString *b = tok[1].lowercaseString;
+        if (g_use_stream && ![b isEqualToString:@"sckstream"]) stream_prune(nil);
+        g_use_stream = [b isEqualToString:@"sckstream"];
+        g_use_sck = [b isEqualToString:@"sck"] || g_use_stream;
+        [st->wins removeAllObjects];                            // new backend: resend whole frames
+        return send_control(fd, hello_text(st->proto));
+    }
     if ([c isEqualToString:@"PING"]) return send_control(fd, @"PONG");
     return send_control(fd, [NSString stringWithFormat:@"ERR unknown command: %@", c]);
 }
@@ -400,7 +622,7 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
         fprintf(stderr, "wsm_winshot: cannot listen on port %d\n", port);
         return 4;
     }
-    fprintf(stderr, "wsm_winshot: serving on %s:%d (%s)\n", any_addr ? "0.0.0.0" : "127.0.0.1", port, g_use_sck ? "sck" : "cg");
+    fprintf(stderr, "wsm_winshot: serving on %s:%d (%s)\n", any_addr ? "0.0.0.0" : "127.0.0.1", port, backend_name());
     for (;;) {                                  // one client at a time; a new host connection replaces the old
         int fd = accept(lfd, NULL, NULL);
         if (fd < 0) continue;
@@ -440,6 +662,7 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
             if (wids.count && !pump_once(fd, wids, st)) break;
         }
         close(fd);
+        stream_prune(nil);                      // no client: no streams (the helper then costs nothing)
     }
 }
 
@@ -456,7 +679,57 @@ static void report(const char *name, double *v, int n, double bytes) {
            med > 0 ? bytes / 1048576.0 / (med / 1000.0) : 0.0);
 }
 
+static double cpu_seconds(void) {
+    struct rusage ru;
+    getrusage(RUSAGE_SELF, &ru);
+    return ru.ru_utime.tv_sec + ru.ru_stime.tv_sec + (ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1e6;
+}
+
+// --sckstream: how many frames the system pushes while the window changes, and what it costs.
+// Animate the window (scroll, video, a spinning page) while this runs; a static window sends one frame.
+static int cmd_bench_stream(CGWindowID wid, int seconds) {
+    if (seconds < 1) seconds = 5;
+    g_stream_interval_ms = 10;                                   // ask for the maximum rate
+    NSMutableData *scratch = [NSMutableData data];
+    WinState *ws = [WinState new];
+    ws->prev = [NSMutableData data];
+    const uint64_t t0 = mono_ns();
+    const double cpu0 = cpu_seconds();
+    uint64_t frames = 0, changed_frames = 0, bytes = 0, last_ns = 0;
+    double gaps[4096]; int ngaps = 0;
+    uint32_t w = 0, h = 0;
+    while (mono_ns() - t0 < (uint64_t)seconds * 1000000000ull) {
+        @autoreleasepool {
+            Pix px = {0};
+            int r = stream_get(wid, scratch, &px);
+            if (r == 0) { fprintf(stderr, "stream for window %u failed (permission %s)\n", wid, CGPreflightScreenCaptureAccess() ? "granted" : "DENIED"); stream_prune(nil); return 4; }
+            if (r == 1) {
+                uint64_t now = mono_ns();
+                if (last_ns && ngaps < 4096) gaps[ngaps++] = (now - last_ns) / 1e6;
+                last_ns = now;
+                frames++;
+                uint32_t y0, y1;
+                if (diff_update(ws, &px, &y0, &y1)) { changed_frames++; bytes += (uint64_t)(y1 - y0 + 1) * px.w * 4; }
+                ws->seq++;
+                w = px.w; h = px.h;
+            }
+        }
+        usleep(1000);
+    }
+    const double wall = (mono_ns() - t0) / 1e9, cpu = cpu_seconds() - cpu0;
+    StreamCap *c = g_streams[@(wid)];
+    printf("window %u  %ux%u  backend sckstream  %d s\n", wid, w, h, seconds);
+    printf("frames taken %llu (%.1f/s), changed after diff %llu, sample callbacks %llu, complete %llu\n", frames, frames / wall,
+           changed_frames, c ? c->callbacks : 0ull, c ? c->complete : 0ull);
+    printf("changed rows sent: %.1f MB (%.1f MB/s)\n", bytes / 1048576.0, bytes / 1048576.0 / wall);
+    printf("helper CPU: %.1f %% of one core (user+system over %.1f s)\n", 100.0 * cpu / wall, wall);
+    if (ngaps > 0) report("frame gap", gaps, ngaps, 0);
+    stream_prune(nil);
+    return 0;
+}
+
 static int cmd_bench(CGWindowID wid, int count) {
+    if (g_use_stream) return cmd_bench_stream(wid, count < 1 ? 5 : count);   // --count = seconds here
     if (count < 1) count = 30;
     double *cap = calloc((size_t)count, sizeof(double)), *pixt = calloc((size_t)count, sizeof(double));
     double *dif = calloc((size_t)count, sizeof(double));
@@ -485,7 +758,7 @@ static int cmd_bench(CGWindowID wid, int count) {
         }
     }
     if (ok == 0) { fprintf(stderr, "all %d captures failed (permission %s)\n", count, CGPreflightScreenCaptureAccess() ? "granted" : "DENIED"); return 4; }
-    printf("window %u  %ux%u  backend %s  pixels %s  %d/%d captures ok\n", wid, w, h, g_use_sck ? "sck" : "cg",
+    printf("window %u  %ux%u  backend %s  pixels %s  %d/%d captures ok\n", wid, w, h, backend_name(),
            raw ? "raw" : "drawn", ok, count);
     const double bytes = (double)w * h * 4;
     double *tot = calloc((size_t)ok, sizeof(double));
@@ -505,8 +778,10 @@ int main(int argc, const char *argv[]) {
         BOOL request = NO, once = NO, any_addr = NO; int interval = 100, port = 4445, count = 30;
         NSMutableArray<NSString *> *pos = [NSMutableArray array];
         for (int i = 2; i < argc; i++) {
-            if (!strcmp(argv[i], "--sck")) g_use_sck = YES;
-            else if (!strcmp(argv[i], "--cg")) g_use_sck = NO;
+            if (!strcmp(argv[i], "--sck")) { g_use_sck = YES; g_use_stream = NO; }
+            else if (!strcmp(argv[i], "--sckstream")) { g_use_sck = YES; g_use_stream = YES; }
+            else if (!strcmp(argv[i], "--cg")) { g_use_sck = NO; g_use_stream = NO; }
+            else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) count = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--request")) request = YES;
             else if (!strcmp(argv[i], "--once")) once = YES;
             else if (!strcmp(argv[i], "--interval") && i + 1 < argc) interval = atoi(argv[++i]);
@@ -517,6 +792,7 @@ int main(int argc, const char *argv[]) {
             else [pos addObject:@(argv[i])];
         }
         if (interval < 10) interval = 10;
+        g_stream_interval_ms = interval;
         const char *cmd = argv[1];
         if (!strcmp(cmd, "check")) return cmd_check(request);
         if (!strcmp(cmd, "list")) return cmd_list();

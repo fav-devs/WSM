@@ -1,5 +1,6 @@
 #include "wsm/winshot_client.hpp"
 #include "wsm/winshot_protocol.hpp"
+#include "wsm/text_input.hpp"
 #include "wsm/child_processes.hpp"
 
 #include <winsock2.h>
@@ -157,6 +158,11 @@ bool WinshotClient::serving(uint32_t wid) const {
     return it != slots_.end() && it->second.ok;
 }
 
+bool WinshotClient::send_text(const std::string& utf8) {
+    if (!usable_.load() || utf8.empty() || utf8.size() > 4096) return false;
+    return send_line("TYPE " + text::base64(utf8) + "\n");
+}
+
 std::string WinshotClient::why_not(uint32_t wid) const {
     if (!usable_.load()) return "not usable (tunnel/helper down or permission denied)";
     std::lock_guard<std::mutex> lk(mu_);
@@ -244,6 +250,8 @@ void WinshotClient::run() {
                     usable_.store(granted);
                     if (granted && !was_usable) resend_subscription();
                     else if (!granted) { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }
+                } else if (e.text.rfind("PONG", 0) != 0) {
+                    log_("winshot: helper says: " + e.text);          // e.g. "ERR accessibility" after TYPE
                 }
                 return;
             }

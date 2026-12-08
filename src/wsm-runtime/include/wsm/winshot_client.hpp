@@ -43,6 +43,10 @@ public:
     // there is nothing new (or the window is not served).
     bool take(uint32_t wid, Frame& out);
 
+    // Types UTF-8 text into the frontmost Mac app through the helper (CGEventKeyboardSetUnicodeString).
+    // False when the helper is not usable or the text is too long (> 4 KiB).
+    bool send_text(const std::string& utf8);
+
     std::string status() const;   // one line for diagnostics
 
 private:

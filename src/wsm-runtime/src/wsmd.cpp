@@ -635,6 +635,7 @@ int main() {
 
     input_cbs.hit_caption = [&](uint64_t id, int x, int y) { return streamer.hit_caption(id, x, y); };
     input_cbs.on_files_dropped = [&](uint64_t id, const std::vector<std::wstring>& paths) { streamer.open_dropped_files(id, paths); };
+    input_cbs.on_text = [&](uint64_t id, const std::string& text) { streamer.on_text(id, text); };
     input_cbs.on_focus_lost = [&](uint64_t) { streamer.on_focus_lost(); };
     input_cbs.on_resize = [&](uint64_t id, int phase, int edge, int x, int y, int w, int h) {
         streamer.on_resize_drag(id, phase, edge, x, y, w, h);
