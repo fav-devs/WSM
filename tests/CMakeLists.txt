@@ -86,3 +86,7 @@ add_test(NAME wsm_icon_builder_tests COMMAND wsm_icon_builder_tests)
 add_executable(wsm_window_sync_tests wsm_window_sync_tests.cpp)
 target_link_libraries(wsm_window_sync_tests PRIVATE wsm-compositor)
 add_test(NAME wsm_window_sync_tests COMMAND wsm_window_sync_tests)
+
+add_executable(wsm_full_session_tests wsm_full_session_tests.cpp)
+target_link_libraries(wsm_full_session_tests PRIVATE wsm-appman)
+add_test(NAME wsm_full_session_tests COMMAND wsm_full_session_tests)
