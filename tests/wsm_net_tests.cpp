@@ -149,6 +149,8 @@ static void test_forwards() {
     CHECK(hmp_ok("{\"return\": \"\\r\\n\"}"));
     CHECK(!hmp_ok("{\"return\": \"invalid host forwarding rule 'x'\\r\\n\"}", &m) && m.find("invalid") != std::string::npos);
     CHECK(!hmp_ok("{\"error\":{\"desc\":\"x\"}}", &m));
+    // replies recorded from QEMU 11.1 (hostfwd_add twice on the same rule)
+    CHECK(hmp_ok("{\"return\": \"\"}") && !hmp_ok("{\"return\": \"Could not set up host forwarding rule 'tcp:127.0.0.1:28080-:80'\\r\\n\"}", &m) && m.find("Could not set up") != std::string::npos);
 }
 
 static net::Adapter adapter(const char* id, const char* name, const char* desc, unsigned type, bool up) {
