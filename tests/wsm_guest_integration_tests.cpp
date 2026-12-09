@@ -106,7 +106,7 @@ int main() {
         r = g.handle_api("POST", "/api/companion/push", "", 3101);
         CHECK(r && r->status == 200 && lines(g).size() == 1);
         r = g.handle_api("GET", "/api/companion/log", "", 3102);
-        CHECK(r && r->status == 200 && r->json.find("a.txt") == std::string::npos);
+        CHECK(r && r->status == 200 && r->json.find("a.txt") == std::string::npos && r->json.find("\"now_ms\":3102") != std::string::npos);
 
         // Disconnect: the Mac apps are forgotten and the queue is emptied.
         g.mac_command(macapps::Verb::Activate, "com.apple.Safari");

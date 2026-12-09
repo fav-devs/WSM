@@ -167,6 +167,14 @@ after each connect, once per connection, unless provisioning is running or
 
 Wrong methods get 405. `Updater::handle_api` is the synchronous form of the same endpoints (tests, tools).
 
+### Manager
+
+Settings › Updates has a "WSM tools in macOS" row (`refreshGuest` in `src/wsm-manager/app.js`). It shows the
+installed version and the plan from `GET /api/guest/status`: up to date, ready to install, macOS not running,
+host too old, or no bundle. "Check now" posts `/api/guest/check`; "Update" (or "Install") posts
+`/api/guest/update`; "Reinstall" (only when up to date) posts `{"force":true}` after a confirm. While `busy` the
+row polls every 1.5 s. A failed last install is shown with its message.
+
 ### Where it is wired
 
 - `src/wsm-runtime/src/wsmd.cpp`: `gb::AsyncUpdater guest_updater(<install>\guest, kWsmVersion)`,

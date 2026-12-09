@@ -500,7 +500,7 @@ function confirmDialog(title, text, okLabel = "OK") {
 
 // ---------- views ----------
 // One shell, several pages. #settings, #desktop, #files ... deep-link to a page (WsmManager.exe --settings uses #settings).
-const VIEWS = ["library", "desktop", "files", "developer", "snapshots", "performance", "network", "settings"];
+const VIEWS = ["library", "desktop", "running", "files", "developer", "snapshots", "performance", "network", "settings"];
 let currentView = "library";
 const viewEl = (v) => (v === "settings" ? $("settings") : $("view-" + v));
 function isSettingsOpen() { return currentView === "settings"; }
@@ -520,9 +520,10 @@ function showView(v, focus = true) {
   if (was === "settings" && v !== "settings") resetPasswordUi();
   if (focus) viewEl(v).querySelector("h1").focus({ preventScroll: true });
   try { history.replaceState(null, "", v === "library" ? location.pathname + location.search : "#" + v); } catch {}
-  if (v === "settings") { refreshClipboard(); refreshHotkeys(); refreshShell(); refreshNotify(); refreshLinks(); refreshSecond(); refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
+  if (v === "settings") { refreshClipboard(); refreshHotkeys(); refreshShell(); refreshNotify(); refreshLinks(); refreshSecond(); refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshGuest(); refreshUiScale(); }
   if (v === "desktop") { refreshDesktop(); refreshSession(); } else if (was === "desktop") sessHidePassword();
   if (v === "performance") { refreshProfiles(); refreshResources(); refreshHostUse(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
+  if (v === "running") refreshRunning(); else clearTimeout(runningPoll);
   if (v === "files") refreshShare();
   if (v === "developer") refreshDev();
   if (v === "snapshots") refreshSnapshots();
@@ -1618,6 +1619,151 @@ function agoText(ms) {
   return `${Math.round(m / 60)} h ago`;
 }
 let devData = null, devTimer = 0;
+// ---------- Running on the Mac (docs/mac-apps-mirroring.md) ----------
+let runningPoll = 0;
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+function runningCount(r) {
+  const n = r && r.known ? (r.apps || []).filter((a) => a.policy !== "prohibited").length : 0;
+  const c = $("running-count");
+  c.hidden = !n; c.textContent = n ? String(n) : "";
+}
+async function refreshRunningCount() {
+  if (currentView === "running") return;
+  try { runningCount(await api("/api/mac/apps")); } catch {}
+}
+function appRow(a) {
+  const row = el("div", "row");
+  const info = el("div");
+  const t = el("div", "t", a.name || a.bundle);
+  if (a.badge) { const b = el("span", "tag badge num", a.badge); b.title = "Badge on its Dock icon"; t.append(b); }
+  if (a.active) t.append(el("span", "tag ok", "In front"));
+  if (a.hidden) t.append(el("span", "tag quiet", "Hidden"));
+  info.append(t);
+  let where;
+  if (a.windows_on_host > 0) where = `${plural(a.windows_on_host, "window", "windows")} on Windows`;
+  else if (a.policy === "accessory") where = "In the Mac menu bar";
+  else if (a.mac_windows === 0) where = "No windows open";
+  else if (a.mac_windows > 0) where = `${plural(a.mac_windows, "window", "windows")} on the Mac`;
+  else where = "";
+  info.append(el("div", "d", where));
+  const ctl = el("div", "ctl");
+  const btn = (label, verb, cls = "btn sm") => { const b = el("button", cls, label); b.type = "button"; b.onclick = () => macAppAction(verb, a, b); return b; };
+  ctl.append(btn("Show", "activate"));
+  if (a.policy === "regular" && !a.hidden) ctl.append(btn("Hide", "hide"));
+  if (a.can_quit) ctl.append(btn("Quit", "quit", "btn sm danger"));
+  row.append(info, ctl);
+  return row;
+}
+async function refreshRunning() {
+  clearTimeout(runningPoll);
+  let r;
+  try { r = await api("/api/mac/apps"); } catch { $("running-note").textContent = NO_SERVICE; return; }
+  const list = $("running-list"), note = $("running-note");
+  runningCount(r);
+  const apps = r && Array.isArray(r.apps) ? r.apps : [];
+  list.replaceChildren();
+  if (!r || r.known === undefined) { note.textContent = "Not available in this version of WSM."; list.hidden = true; return; }
+  if (!r.known) { note.textContent = "macOS isn't running, or WSM hasn't heard from it yet. Apps appear here a few seconds after macOS starts."; list.hidden = true; }
+  else if (!apps.length) { note.textContent = "No apps are open on the Mac."; list.hidden = true; }
+  else {
+    note.textContent = "";
+    list.hidden = false;
+    const shown = apps.filter((a) => a.policy !== "prohibited"), helpers = apps.filter((a) => a.policy === "prohibited");
+    shown.forEach((a) => list.append(appRow(a)));
+    if (helpers.length) {
+      const row = el("div", "row"), info = el("div");
+      info.append(el("div", "t", plural(helpers.length, "background helper", "background helpers")),
+                  el("div", "d", helpers.map((a) => a.name || a.bundle).join(", ")));
+      row.append(info, el("div"));
+      list.append(row);
+    }
+  }
+  refreshCompanionLog();
+  if (currentView === "running") runningPoll = setTimeout(refreshRunning, 3000);
+}
+async function macAppAction(verb, a, button) {
+  if (verb === "quit" && !(await confirmDialog(`Quit ${a.name || a.bundle}?`, "The app may ask to save changes first, on the Mac.", "Quit"))) return;
+  if (button) button.disabled = true;
+  const r = await api(`/api/mac/apps/${verb}`, { method: "POST", body: JSON.stringify({ bundle: a.bundle }) }).catch(() => ({ ok: false, error: "" }));
+  if (!r.ok) {
+    const why = { "mac not connected": "macOS isn't running.", "not running": `${a.name} isn't running any more.`, protected: `WSM doesn't quit ${a.name}: macOS needs it.` }[r.error];
+    toast(why || "That didn't work. Try again in a moment.", "bad");
+  }
+  setTimeout(refreshRunning, 600);
+}
+$("running-sync").onclick = async () => {
+  await api("/api/mac/apps/sync", { method: "POST" }).catch(() => {});
+  setTimeout(refreshRunning, 800);
+};
+
+// WSM Companion: what the Mac asked for (no targets are kept, docs/companion.md).
+const COMPANION_KIND = { app: "Open a Windows app", window: "Show a Windows window", file: "Open a file", folder: "Open a folder", url: "Open a link" };
+async function refreshCompanionLog() {
+  let r;
+  try { r = await api("/api/companion/log"); } catch { return; }
+  const ul = $("companion-log");
+  ul.replaceChildren();
+  const off = !r || !Array.isArray(r.log);
+  $("companion-push").disabled = off;
+  if (off) { ul.append(el("li", "", r && r.error === "companion off" ? "WSM Companion is turned off on this PC." : "Not available in this version of WSM.")); return; }
+  const log = r.log.slice(-8).reverse(), now = typeof r.now_ms === "number" ? r.now_ms : null;
+  if (!log.length) { ul.append(el("li", "", "Nothing yet.")); return; }
+  for (const e of log) {
+    const li = el("li");
+    li.append(el("span", "when", now !== null ? agoText(Math.max(0, now - e.at)) : ""),
+              el("span", "", COMPANION_KIND[e.kind] || "Request"),
+              el("span", e.outcome === "allowed" ? "ok" : "no", e.outcome === "allowed" ? "Done" : `Refused: ${e.outcome}`));
+    ul.append(li);
+  }
+}
+$("companion-push").onclick = async () => {
+  const r = await api("/api/companion/push", { method: "POST" }).catch(() => ({ ok: false }));
+  toast(r.ok ? "Sent to the Mac." : "macOS isn't running.", r.ok ? "" : "bad");
+};
+
+// ---------- WSM tools in macOS: the guest payload (docs/guest-bundle.md) ----------
+let guestPoll = 0, guestState = null;
+async function refreshGuest() {
+  clearTimeout(guestPoll);
+  let g;
+  try { g = await api("/api/guest/status"); } catch { return; }
+  const note = $("guest-note"), check = $("guest-check"), upd = $("guest-update"), re = $("guest-reinstall");
+  if (!g || g.host_version === undefined) { note.textContent = "Not available in this version of WSM."; check.disabled = true; upd.hidden = re.hidden = true; return; }
+  guestState = g;
+  const gi = g.guest || {}, b = g.bundle;
+  $("guest-version").textContent = gi.installed ? gi.version : "";
+  let text;
+  if (g.busy) text = "Working in macOS. Installing can take a few minutes.";
+  else switch (g.action) {
+    case "none": text = "Up to date." + (g.checked_ms ? ` Checked ${new Date(g.checked_ms).toLocaleString()}.` : ""); break;
+    case "install": text = gi.installed ? `Version ${b ? b.version : ""} is ready to install.` : "Not installed in macOS yet."; break;
+    case "guest_unreachable": text = "macOS isn't running. WSM checks when it starts."; break;
+    case "host_too_old": text = `These tools need WSM ${b ? b.min_host_version : ""} or later.`; break;
+    case "no_bundle": text = "This copy of WSM has no macOS tools to install."; break;
+    default: text = g.reason === "not checked yet" || !g.reason ? "Not checked yet." : g.reason;
+  }
+  if (!g.busy && g.last && g.last.ran && g.last.exit_code !== 0) text += ` The last install didn't finish: ${g.last.message || "error " + g.last.exit_code}.`;
+  note.textContent = text;
+  check.disabled = !!g.busy;
+  check.textContent = g.busy ? "Working" : "Check now";
+  upd.hidden = g.busy || g.action !== "install";
+  upd.textContent = gi.installed ? "Update" : "Install";
+  re.hidden = g.busy || g.action !== "none" || !gi.installed;
+  if (g.busy && isSettingsOpen()) guestPoll = setTimeout(refreshGuest, 1500);
+}
+async function guestJob(path, body) {
+  const r = await api(path, { method: "POST", body: body ? JSON.stringify(body) : "" }).catch(() => ({ ok: false }));
+  if (!r.ok) toast(r.error === "busy" ? "WSM is already working on it." : "That didn't start. Try again in a moment.", "bad");
+  refreshGuest();
+}
+$("guest-check").onclick = () => guestJob("/api/guest/check");
+$("guest-update").onclick = () => guestJob("/api/guest/update", {});
+$("guest-reinstall").onclick = async () => {
+  if (!(await confirmDialog("Reinstall WSM's tools in macOS?", "Mac apps keep running. The tools are rebuilt in macOS, which can take a few minutes.", "Reinstall"))) return;
+  guestJob("/api/guest/update", { force: true });
+};
+
 async function refreshDev() {
   let r; try { r = await api("/api/dev/status"); } catch { r = null; }
   if (!r || !r.mac) { devData = null; $("dev-note").textContent = "Not available in this version of WSM."; $("dev-refresh").disabled = true; return; }
@@ -1686,7 +1832,7 @@ $("copy-report").onclick = async () => { const b = $("copy-report"); b.disabled 
 let palItems = [], palSel = 0;
 function paletteSource() {
   const items = [];
-  const pages = [["library", "Apps"], ["desktop", "Mac desktop"], ["files", "Files"], ["developer", "Developer"], ["snapshots", "Snapshots"], ["performance", "Performance"], ["network", "Network"], ["settings", "Settings"]];
+  const pages = [["library", "Apps"], ["desktop", "Mac desktop"], ["running", "Running on the Mac"], ["files", "Files"], ["developer", "Developer"], ["snapshots", "Snapshots"], ["performance", "Performance"], ["network", "Network"], ["settings", "Settings"]];
   pages.forEach(([v, l]) => items.push({ label: `Go to ${l}`, hint: "Page", run: () => showView(v) }));
   items.push({ label: desk && desk.active ? "Back to app windows" : "Open Mac desktop", hint: "Action", run: toggleDesktop });
   if (sess && sessAvail !== false) items.push({ label: ["active", "login_screen", "signing_in"].includes(sess.state) ? "Show macOS full session" : "Start macOS full session", hint: "Action", run: () => { showView("desktop"); sessPrimary(); } });
@@ -1932,6 +2078,7 @@ setInterval(refreshRuntime, 2500);
 refreshHost(); setInterval(refreshHost, 5000);
 // Pick up App Store registrations even if an automatic job starts and finishes between polls.
 setInterval(refreshApps, 10000);
+refreshRunningCount(); setInterval(refreshRunningCount, 10000);
 
 // Deep link: WsmManager.exe --settings opens straight to Settings.
 { const h = location.hash.slice(1); if (VIEWS.includes(h)) showView(h, false); }

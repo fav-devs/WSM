@@ -133,7 +133,7 @@ public:
         }
         if (path.rfind("/api/companion/", 0) == 0) {
             if (!companion_on_) return ApiResponse{503, "{\"ok\":false,\"error\":\"companion off\"}"};
-            if (auto r = companion::handle_api(method, path, hub_, send(companion::kMaxWLine))) return ApiResponse{r->status, r->json};
+            if (auto r = companion::handle_api(method, path, hub_, send(companion::kMaxWLine), now_ms)) return ApiResponse{r->status, r->json};
             return ApiResponse{404, "{\"ok\":false,\"error\":\"not found\"}"};
         }
         return std::nullopt;

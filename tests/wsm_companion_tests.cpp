@@ -142,6 +142,8 @@ int main() {
         r = handle_api("POST", "/api/companion/snapshot", h, send);
         CHECK(r && r->status == 405);
         CHECK(handle_api("GET", "/api/companion/log", h, send)->status == 200);
+        CHECK(handle_api("GET", "/api/companion/log", h, send, 777)->json.rfind("{\"now_ms\":777,\"log\":[", 0) == 0);
+        CHECK(h.log_json().rfind("{\"log\":[", 0) == 0);
         CHECK(!handle_api("GET", "/api/mac/apps", h, send));
     }
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }

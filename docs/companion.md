@@ -118,7 +118,7 @@ The routes are `companion::handle_api(method, path, hub, send)`. In wsmd, `send`
 |---|---|
 | `GET /api/companion/snapshot` | the W document as the Mac sees it (launch targets stay out) |
 | `POST /api/companion/push` | resends W now: `{"ok":true}`, or 503 `{"ok":false}` when the Mac is not connected |
-| `GET /api/companion/log` | `{"log":[{"at":<ms>,"kind":"url","outcome":"allowed\|<reason>"}]}` |
+| `GET /api/companion/log` | `{"now_ms":<ms>,"log":[{"at":<ms>,"kind":"url","outcome":"allowed\|<reason>"}]}` (`at` and `now_ms` use the same monotonic clock) |
 
 Wrong methods get 405. `stub_snapshot()` feeds the Manager page without Windows APIs.
 

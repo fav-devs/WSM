@@ -158,6 +158,16 @@ A Mac app's Dock badge (the `badge` field of `A`) appears over its windows' task
   window's DPI, and puts it back after `TaskbarButtonCreated` (Explorer restarted, the button was rebuilt).
 - The screen-reader text is "Mail: 3 new", or "Slack: badge" for text badges.
 
+### Manager: "Running" page
+
+The web Manager has a **Running** page (`#running`, `src/wsm-manager/app.js` `refreshRunning`). It lists the
+same apps from `GET /api/mac/apps` every 3 s while it is open, with Show, Hide and Quit (Quit asks first and is
+missing for `can_quit:false`), the Dock badge, and "In front"/"Hidden" tags. Background helpers
+(`prohibited`) are folded into one line. The nav entry shows the count of apps, polled every 10 s. App names
+come from the guest, so the page builds rows with `textContent`, never `innerHTML`. The same page shows the WSM
+Companion log (`/api/companion/log`, with `now_ms` for "2 min ago") and a "Send now" button
+(`/api/companion/push`).
+
 ### Daemon endpoints
 
 The routes are `macapps::handle_api(method, path, body, model, now, send)`. In wsmd, `send` queues the

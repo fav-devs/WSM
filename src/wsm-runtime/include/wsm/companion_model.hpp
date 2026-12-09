@@ -305,8 +305,9 @@ public:
         while (log_.size() > 50) log_.pop_front();
         return d;
     }
-    std::string log_json() const {
-        std::string o = "{\"log\":[";
+    // `at` is the daemon's monotonic clock; now_ms (same clock, when given) lets a client show "2 min ago".
+    std::string log_json(int64_t now_ms = -1) const {
+        std::string o = now_ms >= 0 ? "{\"now_ms\":" + std::to_string(now_ms) + ",\"log\":[" : std::string("{\"log\":[");
         for (size_t i = 0; i < log_.size(); ++i)
             o += (i ? "," : "") + std::string("{\"at\":") + std::to_string(log_[i].at_ms) + ",\"kind\":" + mj::quote(log_[i].kind) +
                  ",\"outcome\":" + mj::quote(log_[i].outcome) + "}";
@@ -322,17 +323,17 @@ private:
 // Daemon endpoints (docs/companion.md):
 //   GET  /api/companion/snapshot   the W document as the Mac sees it (launch targets stay out)
 //   POST /api/companion/push       resend W now                         -> {"ok":bool}
-//   GET  /api/companion/log        the last 50 L decisions (kind + outcome, no targets)
+//   GET  /api/companion/log        the last 50 L decisions (kind + outcome, no targets) and now_ms
 struct ApiResponse { int status = 200; std::string json; };
 inline std::optional<ApiResponse> handle_api(const std::string& method, const std::string& path, Hub& hub,
-                                             const std::function<bool(const std::string&)>& send) {
+                                             const std::function<bool(const std::string&)>& send, int64_t now_ms = -1) {
     if (path == "/api/companion/snapshot") {
         if (method != "GET") return ApiResponse{405, "{\"ok\":false,\"error\":\"method\"}"};
         return ApiResponse{200, w_json(hub.current())};
     }
     if (path == "/api/companion/log") {
         if (method != "GET") return ApiResponse{405, "{\"ok\":false,\"error\":\"method\"}"};
-        return ApiResponse{200, hub.log_json()};
+        return ApiResponse{200, hub.log_json(now_ms)};
     }
     if (path == "/api/companion/push") {
         if (method != "POST") return ApiResponse{405, "{\"ok\":false,\"error\":\"method\"}"};
