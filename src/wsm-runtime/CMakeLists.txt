@@ -15,6 +15,7 @@ add_library(wsm-appman STATIC
     src/webdav_server.cpp
     src/updater.cpp
     src/guest_bundle.cpp
+    src/companion_host.cpp
     src/restore_manager.cpp
     src/session_secret.cpp
     src/guest_script.cpp
@@ -41,6 +42,7 @@ target_link_libraries(wsm-appman PUBLIC
     windowscodecs
     advapi32
     psapi
+    dwmapi
     winhttp
     bcrypt
     crypt32
