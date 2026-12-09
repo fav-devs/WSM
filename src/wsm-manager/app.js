@@ -524,6 +524,7 @@ function showView(v, focus = true) {
   if (v === "desktop") { refreshDesktop(); refreshSession(); } else if (was === "desktop") sessHidePassword();
   if (v === "performance") { refreshProfiles(); refreshResources(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
   if (v === "files") refreshShare();
+  if (v === "snapshots") refreshSnapshots();
   if (v === "network") refreshNetwork();
 }
 document.querySelectorAll(".nav button").forEach((b) => (b.onclick = () => showView(b.dataset.view)));
@@ -734,6 +735,153 @@ function trackProfileRestart() {
   };
   poll();
 }
+
+
+// ---------- Snapshots & backups (restore points, clones, which Mac is active) ----------
+// GET/POST /api/snapshots, GET /api/snapshots/space, GET /api/vms, POST /api/vm/clone, POST /api/vm/activate.
+// A daemon without them keeps the section hidden. One background job at a time, polled while it runs.
+let snap = null, snapSpace = null, snapVms = null, snapPoll = null, snapJobSeen = "";
+const bytesText = (b) => b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1048576))} MB`;
+const snapDate = (t) => new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const SNAP_REASON = { update: "Before update", repair: "Before repair", restore: "Before restore", risky: "Before a risky change" };
+async function refreshSnapshots() {
+  let s, sp, v;
+  try { [s, sp, v] = await Promise.all([api("/api/snapshots"), api("/api/snapshots/space"), api("/api/vms")]); } catch { return; }
+  if (!s || s.ok !== true || !Array.isArray(s.points) || !sp || sp.ok !== true) { snap = null; $("snap-group").hidden = true; $("snap-unavailable").hidden = false; $("snap-create").disabled = true; return; }
+  snap = s; snapSpace = sp; snapVms = v && Array.isArray(v.vms) ? v.vms : [];
+  renderSnapshots();
+  clearTimeout(snapPoll);
+  if (s.job && s.job.state === "running" && currentView === "snapshots") snapPoll = setTimeout(refreshSnapshots, 1000);
+}
+function renderSnapshots() {
+  const s = snap, sp = snapSpace; if (!s) return;
+  $("snap-group").hidden = !s.installed; $("snap-unavailable").hidden = !!s.installed;
+  const job = s.job || {}, running = job.state === "running";
+  // job banner
+  $("snap-job-row").hidden = !running && !(job.state === "error");
+  const jr = $("snap-job-row");
+  if (running) {
+    jr.dataset.tone = "info";
+    $("snap-job-title").textContent = ({ create: "Creating a restore point", restore: "Restoring", delete: "Deleting a restore point", clone: "Cloning the Mac", activate: "Switching Macs" })[job.op] || "Working";
+    $("snap-job-text").textContent = " " + (job.message || "") + (job.percent >= 0 && job.percent < 100 ? ` ${Math.round(job.percent)}%` : "") + ". Keep WSM open.";
+    const bar = $("snap-job-bar"); bar.classList.toggle("working", !(job.percent >= 0));
+    bar.firstElementChild.style.width = job.percent >= 0 ? `${job.percent}%` : "";
+  } else if (job.state === "error") {
+    jr.dataset.tone = "bad"; $("snap-job-title").textContent = "That didn't work"; $("snap-job-text").textContent = " " + (job.error || "Unknown error.");
+    $("snap-job-bar").classList.remove("working"); $("snap-job-bar").firstElementChild.style.width = "0";
+  }
+  if (job.state === "done" && snapJobSeen !== String(job.finished || job.op + job.message)) { snapJobSeen = String(job.finished || job.op + job.message); if (job.op) toast("Done.", "ok"); }
+  // space
+  const used = sp.disk_file_bytes, free = sp.free_bytes;
+  $("snap-space-note").textContent = `The Mac's disk takes ${bytesText(used)}. ${bytesText(free)} is free on this drive.`;
+  const m = $("snap-meter"); m.style.width = `${Math.min(100, Math.round(used / Math.max(1, used + free) * 100))}%`; m.classList.toggle("low", free < sp.reserve_bytes * 2);
+  $("snap-space-detail").textContent = s.points.length
+    ? `Restore points keep older data, so the disk grows as you change files: about ${bytesText(sp.points_estimate_bytes)} so far across ${s.points.length} point${s.points.length === 1 ? "" : "s"}. Deleting a point makes room inside the disk for new data; it does not give space back to Windows.`
+    : "A new restore point needs almost no space now. The disk grows as you change files afterwards.";
+  const blocked = [!sp.can_create && sp.create_blocked_reason, s.journal_pending && "WSM is finishing an interrupted operation. The Mac starts again when it is done."].filter(Boolean);
+  $("snap-blocked-row").hidden = !blocked.length; $("snap-blocked-text").textContent = blocked.join(" ");
+  // controls
+  const busy = running || s.journal_pending;
+  $("snap-create").disabled = busy || !sp.can_create;
+  $("snap-clone").disabled = busy || !sp.can_clone;
+  $("snap-clone").title = sp.can_clone ? `Needs about ${bytesText(sp.clone_need_bytes + sp.reserve_bytes)} free` : sp.clone_blocked_reason;
+  $("snap-clone-note").textContent = `Makes a full copy of the Mac as a second Mac with its own network identity, for experiments such as a beta Xcode. It needs about ${bytesText(sp.clone_need_bytes)} of free space plus the safety margin, and takes a while. The original is not changed.`;
+  $("snap-keep").value = String(s.settings.max_auto);
+  if (![...$("snap-keep").options].some((o) => o.value === String(s.settings.max_auto))) { const o = new Option(String(s.settings.max_auto), String(s.settings.max_auto)); $("snap-keep").add(o); $("snap-keep").value = o.value; }
+  $("snap-reserve").value = String(s.settings.reserve_gb);
+  if (![...$("snap-reserve").options].some((o) => o.value === String(s.settings.reserve_gb))) { const o = new Option(`${s.settings.reserve_gb} GB`, String(s.settings.reserve_gb)); $("snap-reserve").add(o); $("snap-reserve").value = o.value; }
+  setSwitch($("snap-upd"), s.settings.auto_update); setSwitch($("snap-rep"), s.settings.auto_repair);
+  // list
+  const list = $("snap-list"); list.textContent = "";
+  if (!s.points.length) { const e = document.createElement("p"); e.className = "snap-empty"; e.textContent = "No restore points yet."; list.append(e); }
+  for (const p of s.points) {
+    const row = document.createElement("div"); row.className = "row snap-item";
+    const label = p.kind === "auto" ? (SNAP_REASON[p.reason] || "Automatic") : "Yours";
+    const meta = [snapDate(p.created), p.in_image ? (p.grown_bytes ? `about +${bytesText(p.grown_bytes)} since` : "no growth yet") : "missing from the disk image"].join(" · ");
+    const left = document.createElement("div");
+    const t = document.createElement("div"); t.className = "t";
+    const nm = document.createElement("span"); nm.textContent = p.name;
+    const tg = document.createElement("span"); tg.className = "tag" + (p.kind === "auto" ? " quiet" : ""); tg.textContent = label;
+    t.append(nm, tg);
+    const d = document.createElement("div"); d.className = "d"; d.textContent = meta + (p.notes ? ` · ${p.notes}` : "");
+    left.append(t, d);
+    const ctl = document.createElement("div"); ctl.className = "ctl";
+    const mk = (txt, cls, fn, aria) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn sm " + cls; b.textContent = txt; b.disabled = busy || !p.in_image && txt !== "Delete"; b.setAttribute("aria-label", `${txt} ${p.name}`); b.onclick = fn; return b; };
+    ctl.append(mk("Restore", "", () => snapRestore(p)), mk("Clone", "", () => snapCloneFrom(p)), mk("Delete", "danger", () => snapDelete(p)));
+    row.append(left, ctl); list.append(row);
+  }
+  // Macs
+  const vms = $("snap-vms"); vms.textContent = "";
+  if (snapVms.length > 1) {
+    for (const v of snapVms) {
+      const row = document.createElement("div"); row.className = "row snap-item";
+      const left = document.createElement("div");
+      const t = document.createElement("div"); t.className = "t";
+      const nm = document.createElement("span"); nm.textContent = v.label;
+      t.append(nm);
+      if (v.active) { const tg = document.createElement("span"); tg.className = "tag"; tg.textContent = "Active Mac"; t.append(tg); }
+      const d = document.createElement("div"); d.className = "d"; d.textContent = `${bytesText(v.disk_bytes)} · network port ${v.ssh_port}` + (v.source ? ` · cloned from ${v.source}` : "");
+      left.append(t, d);
+      const ctl = document.createElement("div"); ctl.className = "ctl";
+      if (!v.active) { const b = document.createElement("button"); b.type = "button"; b.className = "btn sm"; b.textContent = "Make active"; b.disabled = busy; b.setAttribute("aria-label", `Make ${v.label} the active Mac`); b.onclick = () => snapActivate(v); ctl.append(b); }
+      row.append(left, ctl); vms.append(row);
+    }
+  }
+  if ($("free-space")) $("free-space").title = s.points.length ? "Not available while restore points exist: it rewrites the disk and would discard them." : "Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open.";
+}
+// Every action needs the Mac off: when it runs, ask once and let WSM shut it down cleanly first.
+async function snapAsk(title, text, ok, extra) {
+  const running = snap && snap.vm_running;
+  const body = running ? text + " macOS is running: WSM shuts it down cleanly first and open Mac apps close. It starts again when you open an app." : text;
+  if (!(await confirmDialog(title, body, ok))) return null;
+  return { ...extra, shutdown_first: !!running };
+}
+async function snapPost(path, body) {
+  let r;
+  try { r = await api(path, { method: "POST", body: JSON.stringify(body) }); } catch { r = { ok: false, error: NO_SERVICE }; }
+  if (!r.ok) toast(r.error || "That didn't work.", "bad");
+  await refreshSnapshots();
+  return r;
+}
+$("snap-create").onclick = async () => {
+  const name = $("snap-name").value.trim() || "Restore point " + new Date().toLocaleDateString();
+  const b = await snapAsk("Create a restore point?", "The Mac is saved exactly as it is now.", "Create", { action: "create", name, notes: $("snap-notes").value.trim() });
+  if (!b) return;
+  const r = await snapPost("/api/snapshots", b);
+  if (r.ok) { $("snap-name").value = ""; $("snap-notes").value = ""; }
+};
+async function snapRestore(p) {
+  const safe = snap.settings.safety_before_restore ? " WSM first saves today's state as \"Before restore\" so you can undo this." : " This can't be undone.";
+  const b = await snapAsk("Restore this restore point?", `Changes since ${snapDate(p.created)} will be lost: files, apps and settings in macOS go back to \"${p.name}\".` + safe, "Restore", { action: "restore", seq: p.seq });
+  if (b) await snapPost("/api/snapshots", b);
+}
+async function snapDelete(p) {
+  const b = await snapAsk("Delete this restore point?", `\"${p.name}\" is removed. The Mac itself is not changed. The space is reused inside the disk, not returned to Windows.`, "Delete", { action: "delete", seq: p.seq });
+  if (b) await snapPost("/api/snapshots", b);
+}
+async function snapCloneFrom(p) {
+  const label = $("snap-clone-name").value.trim() || `${p.name} clone`;
+  const b = await snapAsk(`Clone "${p.name}"?`, `A new Mac "${label}" is made from this restore point. It needs about ${bytesText(snapSpace.clone_need_bytes)} of free space and takes a while.`, "Clone", { label, from_seq: p.seq, compress: true });
+  if (b) await snapPost("/api/vm/clone", b);
+}
+$("snap-clone").onclick = async () => {
+  const label = $("snap-clone-name").value.trim() || "Clone";
+  const b = await snapAsk("Clone this Mac?", `A copy of the Mac as it is now is made as "${label}". It needs about ${bytesText(snapSpace.clone_need_bytes)} of free space and takes a while.`, "Clone", { label, from_seq: 0, compress: true });
+  if (b) { const r = await snapPost("/api/vm/clone", b); if (r.ok) $("snap-clone-name").value = ""; }
+};
+async function snapActivate(v) {
+  const b = await snapAsk(`Use "${v.label}" as your Mac?`, "WSM switches to this Mac. Your apps, files and the other Mac stay as they are and you can switch back here.", "Switch", { dir: v.dir });
+  if (b) await snapPost("/api/vm/activate", b);
+}
+async function snapSetting(patch) {
+  const r = await api("/api/snapshots", { method: "POST", body: JSON.stringify({ action: "settings", ...patch }) }).catch(() => ({ ok: false }));
+  if (!r.ok) toast(r.error || "Couldn't save the setting.", "bad");
+  refreshSnapshots();
+}
+$("snap-keep").onchange = () => snapSetting({ max_auto: Number($("snap-keep").value) });
+$("snap-reserve").onchange = () => snapSetting({ reserve_gb: Number($("snap-reserve").value) });
+$("snap-upd").onclick = () => snapSetting({ auto_update: !isOn($("snap-upd")) });
+$("snap-rep").onclick = () => snapSetting({ auto_repair: !isOn($("snap-rep")) });
 
 // ---------- WSM updates ----------
 let updateState = null, updatePoll = null;
@@ -1492,7 +1640,7 @@ async function checkStorage() {
 
 $("free-space").onclick = async () => {
   const r = await api("/api/vm/compact", { method: "POST" }).catch(() => null);
-  toast(r && r.ok ? "WSM will free up space the next time no Mac app is open for a few minutes." : "Couldn't schedule that. Try again.", r && r.ok ? "ok" : "bad");
+  toast(r && r.ok ? "WSM will free up space the next time no Mac app is open for a few minutes." : (r && r.error) || "Couldn't schedule that. Try again.", r && r.ok ? "ok" : "bad");
 };
 
 refreshApps();

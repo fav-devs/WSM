@@ -77,6 +77,14 @@ add_executable(wsm_resource_profiles_tests wsm_resource_profiles_tests.cpp)
 target_include_directories(wsm_resource_profiles_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_resource_profiles_tests COMMAND wsm_resource_profiles_tests)
 
+add_executable(wsm_restore_points_tests wsm_restore_points_tests.cpp)
+target_include_directories(wsm_restore_points_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_restore_points_tests COMMAND wsm_restore_points_tests)
+
+add_executable(wsm_restore_manager_tests wsm_restore_manager_tests.cpp)
+target_link_libraries(wsm_restore_manager_tests PRIVATE wsm-appman)
+add_test(NAME wsm_restore_manager_tests COMMAND wsm_restore_manager_tests)
+
 add_executable(wsm_handle_inheritance_tests wsm_handle_inheritance_tests.cpp)
 target_link_libraries(wsm_handle_inheritance_tests PRIVATE wsm-appman ws2_32)
 add_test(NAME wsm_handle_inheritance_tests COMMAND wsm_handle_inheritance_tests)

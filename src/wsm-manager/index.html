@@ -189,14 +189,73 @@
         </div>
       </div>
 
-      <!-- Snapshots -->
+      <!-- Snapshots: restore points, clones, which Mac is active (docs/snapshots.md) -->
       <div class="view" id="view-snapshots" hidden aria-labelledby="snapshots-title">
-        <header class="toolbar"><div class="tb-title"><h1 id="snapshots-title" tabindex="-1">Snapshots</h1></div><div class="tb-actions"><button class="btn primary" type="button" disabled>Take snapshot</button></div></header>
+        <header class="toolbar"><div class="tb-title"><h1 id="snapshots-title" tabindex="-1">Snapshots</h1><p>Save the Mac as it is now and come back to it later. The Mac is shut down while this happens.</p></div>
+          <div class="tb-actions"><button class="btn primary" id="snap-create" type="button">Create restore point</button></div></header>
         <div class="content">
-          <section class="empty" aria-labelledby="snap-t"><h2 id="snap-t">Snapshots are coming soon</h2>
-            <p>Save the macOS disk and go back to it later.</p></section>
-          <h2 class="gh">Backups</h2>
-          <div class="group"><div class="row"><div><div class="t">Last backup</div><div class="d">None</div></div><div class="ctl"><button class="btn sm" type="button" disabled>Back up now</button></div></div></div>
+          <section class="empty" id="snap-unavailable" aria-labelledby="snap-t" hidden><h2 id="snap-t">Snapshots aren't available</h2>
+            <p>This version of WSM's background service doesn't support restore points yet, or macOS isn't installed. Update WSM, then check here again.</p></section>
+          <div id="snap-group" class="content" hidden>
+            <div class="notice" id="snap-job-row" data-tone="info" role="status" hidden><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-info"/></svg>
+              <div><b id="snap-job-title">Working</b><span id="snap-job-text"></span>
+                <div class="bar" id="snap-job-bar" aria-hidden="true"><i></i></div></div></div>
+            <div class="notice" id="snap-blocked-row" data-tone="warn" role="status" hidden><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-warn"/></svg><div id="snap-blocked-text"></div></div>
+
+            <h2 class="gh">Disk space</h2>
+            <div class="group"><div class="row stack"><div>
+              <div class="t">Disk space</div>
+              <div class="d" id="snap-space-note">&ndash;</div>
+              <div class="meter wide" aria-hidden="true"><i id="snap-meter"></i></div>
+              <div class="d" id="snap-space-detail"></div>
+            </div></div></div>
+
+            <h2 class="gh">New restore point</h2>
+            <div class="group"><div class="row stack">
+              <div><div class="t" id="l-snap-new">Create a restore point</div>
+                <div class="d">Saves the Mac exactly as it is now. It takes a few seconds and almost no space at first; it grows as you change files.</div></div>
+              <div class="pw-line">
+                <input type="text" id="snap-name" maxlength="60" placeholder="Name, for example Before Xcode update" aria-labelledby="l-snap-new" />
+                <input type="text" id="snap-notes" maxlength="200" placeholder="Notes (optional)" aria-label="Notes for the restore point" />
+              </div>
+            </div></div>
+
+            <h2 class="gh">Restore points</h2>
+            <div class="group" id="snap-list" aria-label="Restore points"></div>
+
+            <h2 class="gh">Automatic restore points</h2>
+            <div class="group">
+              <div class="row">
+                <div><div class="t"><label for="snap-keep">Automatic restore points to keep</label></div><div class="d">WSM makes one before an update, before a repair and before it restores another. The oldest automatic ones are deleted past this number; yours are never deleted by WSM.</div></div>
+                <div class="ctl"><select id="snap-keep"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="5">5</option><option value="10">10</option><option value="-1">All</option></select></div>
+              </div>
+              <div class="row">
+                <div><div class="t" id="l-snap-upd">Before WSM updates</div><div class="d">Make a restore point when the Mac is shut down for an update.</div></div>
+                <div class="sw"><span class="state" id="snap-upd-state" aria-hidden="true">On</span><button class="switch" id="snap-upd" type="button" role="switch" aria-checked="true" aria-labelledby="l-snap-upd"></button></div>
+              </div>
+              <div class="row">
+                <div><div class="t" id="l-snap-rep">Before repairs</div><div class="d">Make a restore point before the repair action, when the Mac is shut down (a running Mac can't be saved).</div></div>
+                <div class="sw"><span class="state" id="snap-rep-state" aria-hidden="true">On</span><button class="switch" id="snap-rep" type="button" role="switch" aria-checked="true" aria-labelledby="l-snap-rep"></button></div>
+              </div>
+              <div class="row">
+                <div><div class="t"><label for="snap-reserve">Keep free on this drive</label></div><div class="d">WSM won't create a restore point or clone if less than this would stay free. A full drive can damage the Mac's disk.</div></div>
+                <div class="ctl"><select id="snap-reserve"><option value="4">4 GB</option><option value="8">8 GB</option><option value="16">16 GB</option><option value="32">32 GB</option></select></div>
+              </div>
+            </div>
+
+            <h2 class="gh">Clones</h2>
+            <div class="group">
+              <div class="row stack">
+                <div><div class="t" id="l-snap-clone">Clone this Mac</div>
+                  <div class="d" id="snap-clone-note">Makes a full copy of the Mac as a second Mac for experiments. The original is not changed.</div></div>
+                <div class="pw-line">
+                  <input type="text" id="snap-clone-name" maxlength="60" placeholder="Name for the clone" aria-labelledby="l-snap-clone" />
+                  <button class="btn" id="snap-clone" type="button">Clone</button>
+                </div>
+              </div>
+              <div id="snap-vms" aria-label="Macs"></div>
+            </div>
+          </div>
         </div>
       </div>
 
