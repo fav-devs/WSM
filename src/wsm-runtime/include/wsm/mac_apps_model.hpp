@@ -21,6 +21,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -400,6 +401,63 @@ inline std::optional<ApiResponse> handle_api(const std::string& method, const st
         return ApiResponse{ok ? 200 : 503, std::string("{\"ok\":") + (ok ? "true" : "false") + (ok ? "}" : ",\"error\":\"mac not connected\"}")};
     }
     return std::nullopt;
+}
+
+// ---------------------------------------------------------------- `wsm mac-app` (CLI and jump list)
+//   wsm mac-app list [--json]                  the Mac's running apps
+//   wsm mac-app activate|hide|quit <bundle>    POST /api/mac/apps/<verb>
+//   wsm mac-app sync                           ask the Mac for a fresh A line
+// call: one request to wsmd (status 0 = wsmd not running). args: the words after "mac-app".
+// Returns the process exit code: 0 ok, 1 failed, 2 usage.
+using DaemonCall = std::function<int(const std::string& method, const std::string& path, const std::string& body, std::string& out)>;
+inline int cli_command(const std::vector<std::string>& args, const DaemonCall& call, std::ostream& out, std::ostream& err) {
+    auto usage = [&] { err << "usage: wsm mac-app list [--json] | activate|hide|quit <bundle id> | sync\n"; return 2; };
+    const std::string sub = args.empty() ? "list" : args[0];
+    std::string body;
+    auto failed = [&](int code) {
+        if (code == 0) { err << "WSM is not running (wsmd does not answer on 127.0.0.1:17421)\n"; return 1; }
+        mj::Value v;
+        std::string e = mj::parse(body, v) && v.is_obj() ? v.str("error") : "";
+        if (code == 503 && e.empty()) e = "mac not connected";
+        err << "wsm mac-app " << sub << ": " << (e.empty() ? "request failed (" + std::to_string(code) + ")" : e) << "\n";
+        return 1;
+    };
+    if (sub == "list") {
+        const bool json = args.size() > 1 && args[1] == "--json";
+        if (args.size() > (json ? 2u : 1u)) return usage();
+        const int code = call("GET", "/api/mac/apps", "", body);
+        if (code != 200) return failed(code);
+        if (json) { out << body << "\n"; return 0; }
+        mj::Value v;
+        if (!mj::parse(body, v) || !v.is_obj()) { err << "wsm mac-app list: bad answer from wsmd\n"; return 1; }
+        if (!v.boolean("known", false)) { out << "The Mac is not connected (no app list).\n"; return 0; }
+        const mj::Value* apps = v.get("apps");
+        if (!apps || !apps->is_arr() || apps->a.empty()) { out << "No apps running.\n"; return 0; }
+        for (const auto& a : apps->a) {
+            if (!a.is_obj()) continue;
+            std::string flags;
+            const std::string policy = a.str("policy");
+            if (policy == "accessory") flags += " [menu bar]";
+            else if (policy == "prohibited") flags += " [background]";
+            if (a.boolean("active", false)) flags += " [front]";
+            if (a.boolean("hidden", false)) flags += " [hidden]";
+            if (!a.str("badge").empty()) flags += " (" + a.str("badge") + ")";
+            out << a.str("name") << "  " << a.str("bundle") << flags << "\n";
+        }
+        return 0;
+    }
+    if (sub == "sync") {
+        if (args.size() != 1) return usage();
+        const int code = call("POST", "/api/mac/apps/sync", "", body);
+        return code == 200 ? 0 : failed(code);
+    }
+    if (sub == "activate" || sub == "hide" || sub == "quit") {
+        if (args.size() != 2) return usage();
+        if (!bundle_valid(args[1])) { err << "wsm mac-app: not a bundle id: " << args[1] << "\n"; return 2; }
+        const int code = call("POST", "/api/mac/apps/" + sub, "{\"bundle\":" + mj::quote(args[1]) + "}", body);
+        return code == 200 ? 0 : failed(code);
+    }
+    return usage();
 }
 
 // Sample data for UI work without a Mac (Manager page, tray): what a typical A line gives.

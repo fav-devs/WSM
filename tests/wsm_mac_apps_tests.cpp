@@ -1,6 +1,7 @@
 // Running-apps mirroring, host model (src/wsm-runtime/include/wsm/mac_apps_model.hpp). Pure: runs anywhere.
 #include "wsm/mac_apps_model.hpp"
 #include <iostream>
+#include <sstream>
 using namespace wsm::runtime;
 using namespace wsm::runtime::macapps;
 static int failures = 0;
@@ -163,6 +164,51 @@ int main() {
     {
         auto s = stub_model(t);
         CHECK(s.apps().size() == 4 && s.find("com.apple.Safari")->windows_on_host == 2 && s.menu().ax);
+    }
+    // `wsm mac-app` against the real endpoints (a fake wsmd).
+    {
+        auto m = stub_model(t);
+        std::vector<std::string> sent;
+        bool online = true, running = true;
+        std::string last_path;
+        DaemonCall call = [&](const std::string& method, const std::string& path, const std::string& body, std::string& out) {
+            if (!running) return 0;
+            last_path = path;
+            auto r = handle_api(method, path, body, m, t, [&](const std::string& l) { if (online) sent.push_back(l); return online; });
+            if (!r) { out = "{\"ok\":false,\"error\":\"not found\"}"; return 404; }
+            out = r->json;
+            return r->status;
+        };
+        std::ostringstream o, e;
+        CHECK(cli_command({}, call, o, e) == 0);
+        CHECK(o.str().find("Safari  com.apple.Safari [front]") != std::string::npos);
+        CHECK(o.str().find("Mail  com.apple.mail (3)") != std::string::npos);
+        CHECK(o.str().find("Menu Bar Clock  com.example.menubar [menu bar]") != std::string::npos);
+        CHECK(o.str().find("Sync Helper  com.example.sync [background]") != std::string::npos);
+        o.str("");
+        CHECK(cli_command({"list", "--json"}, call, o, e) == 0 && o.str().rfind("{\"known\":true", 0) == 0);
+        CHECK(cli_command({"activate", "com.apple.mail"}, call, o, e) == 0 && sent.back() == "ACTIVATE com.apple.mail");
+        CHECK(cli_command({"hide", "com.apple.Safari"}, call, o, e) == 0 && sent.back() == "HIDE com.apple.Safari");
+        CHECK(cli_command({"sync"}, call, o, e) == 0 && sent.back() == "APPS_SYNC");
+        const size_t n = sent.size();
+        e.str("");
+        CHECK(cli_command({"quit", "com.apple.finder"}, call, o, e) == 1 && e.str().find("protected") != std::string::npos);
+        e.str("");
+        CHECK(cli_command({"quit", "com.example.gone"}, call, o, e) == 1 && e.str().find("not running") != std::string::npos);
+        last_path.clear();
+        CHECK(cli_command({"quit", "a;rm -rf /"}, call, o, e) == 2 && last_path.empty());   // refused before wsmd
+        CHECK(cli_command({"frobnicate"}, call, o, e) == 2);
+        CHECK(cli_command({"activate"}, call, o, e) == 2);
+        CHECK(cli_command({"list", "extra"}, call, o, e) == 2);
+        CHECK(sent.size() == n);
+        online = false; e.str("");
+        CHECK(cli_command({"activate", "com.apple.mail"}, call, o, e) == 1 && e.str().find("mac not connected") != std::string::npos);
+        running = false; e.str("");
+        CHECK(cli_command({"list"}, call, o, e) == 1 && e.str().find("WSM is not running") != std::string::npos);
+        running = true;
+        Model empty;
+        m = empty; o.str("");
+        CHECK(cli_command({"list"}, call, o, e) == 0 && o.str().find("not connected") != std::string::npos);
     }
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }
     std::cout << "wsm_mac_apps_tests: ok\n";
