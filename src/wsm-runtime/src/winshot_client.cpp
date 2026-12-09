@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 
 namespace wsm::runtime {
@@ -156,6 +157,13 @@ bool WinshotClient::serving(uint32_t wid) const {
     std::lock_guard<std::mutex> lk(mu_);
     auto it = slots_.find(wid);
     return it != slots_.end() && it->second.ok;
+}
+
+bool WinshotClient::send_command(const std::string& line) {
+    if (!usable_.load() || line.empty() || line.size() > 200) return false;
+    for (unsigned char c : line)
+        if (!(std::isalnum(c) || c == ' ' || c == '_' || c == '.' || c == '-')) return false;
+    return send_line(line + "\n");
 }
 
 bool WinshotClient::send_text(const std::string& utf8) {

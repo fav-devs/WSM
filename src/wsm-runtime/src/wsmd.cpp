@@ -15,6 +15,8 @@
 #include "wsm/webdav_server.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/window_streamer.hpp"
+#include "wsm/desktop_api.hpp"
+#include "wsm/desktop_hotkey.hpp"
 #include "wsm/app_installer.hpp"
 #include "wsm/diagnostic_output.hpp"
 #include "wsm/reims_registry.hpp"
@@ -987,9 +989,58 @@ int main() {
     wsm::runtime::TrayIcon tray;
     tray.start([&](wsm::runtime::TrayAction action) { tray_request.store(static_cast<int>(action)); });
 
+    // ---- Mac Desktop mode (docs/desktop-mode.md): API, hotkey, tray entry
+    const std::string desktop_options_file = wsm_root + "\\runtime\\config\\desktop-options.json";
+    const std::string desktop_hotkey_file = wsm_root + "\\runtime\\config\\desktop-hotkey";
+    std::mutex desktop_cfg_mu;
+    wsm::runtime::desktop::Request desktop_last;           // settings of the last explicit open: used by the hotkey and the tray
+    {
+        std::string saved = read_file_text(desktop_options_file), perr;
+        if (!saved.empty() && !wsm::runtime::desktop::parse_request(saved, desktop_last, perr)) desktop_last = {};
+        desktop_last.action = "open";
+    }
+    auto json_text = [](std::string s) { for (char& c : s) if (c == '"' || c == '\\' || c == '\n' || c == '\r') c = ' '; return s; };
+    auto desktop_apply = [&](wsm::runtime::desktop::Request r, bool remember, std::string& err) -> bool {
+        std::string action = r.action;
+        if (action == "toggle") action = streamer.desktop_active() ? "close" : "open";
+        if (action == "close") { streamer.desktop_close(); return true; }
+        if (remember) {
+            std::lock_guard<std::mutex> lk(desktop_cfg_mu);
+            desktop_last = r;
+            std::ofstream(desktop_options_file, std::ios::trunc)
+                << "{\"monitor\":" << (r.monitor ? std::to_string(*r.monitor) : std::string("null")) << ",\"scale\":\"" << r.scale
+                << "\",\"borderless\":" << (r.borderless ? "true" : "false") << ",\"modifiers\":\"" << r.modifiers
+                << "\",\"capture_keys\":" << (r.capture_keys ? "true" : "false") << ",\"guest_cursor\":" << (r.guest_cursor ? "true" : "false")
+                << ",\"match_resolution\":" << (r.match_resolution ? "true" : "false") << "}\n";
+        }
+        wsm::runtime::WindowStreamer::DesktopOptions o;
+        o.monitor = r.monitor ? *r.monitor : -1; o.scale = r.scale; o.borderless = r.borderless; o.modifiers = r.modifiers;
+        o.capture_keys = r.capture_keys; o.guest_cursor = r.guest_cursor; o.match_resolution = r.match_resolution;
+        return streamer.desktop_open(o, err);
+    };
+    auto desktop_toggle_saved = [&] {                      // hotkey / tray: toggle with the last settings, off the caller's thread
+        std::thread([&] {
+            wsm::runtime::desktop::Request r;
+            { std::lock_guard<std::mutex> lk(desktop_cfg_mu); r = desktop_last; }
+            r.action = "toggle";
+            std::string err;
+            if (!desktop_apply(r, false, err)) std::ofstream(wsm_root + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: " << err << "\n";
+        }).detach();
+    };
+    wsm::runtime::DesktopHotkey desktop_hotkey;
+    std::string desktop_hotkey_text = [&] {
+        std::string t = read_file_text(desktop_hotkey_file);
+        while (!t.empty() && (t.back() == '\n' || t.back() == '\r' || t.back() == ' ')) t.pop_back();
+        if (const char* env = std::getenv("WSM_DESKTOP_HOTKEY")) t = env;
+        return t.empty() ? std::string("Ctrl+Alt+M") : t;
+    }();
+    desktop_hotkey.start(desktop_toggle_saved);
+    { std::string herr; if (!desktop_hotkey.set(desktop_hotkey_text, herr)) { desktop_hotkey_text = "Ctrl+Alt+M"; desktop_hotkey.set(desktop_hotkey_text, herr); } }
+
     std::mutex api_mutex;
     while (g_running.load()) {
         const auto tray_action = tray_request.exchange(-1);
+        if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Desktop)) desktop_toggle_saved();
         if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Open)) {
             wchar_t executable[32768]{}; GetModuleFileNameW(nullptr, executable, 32768);
             const auto manager = std::filesystem::path(executable).parent_path() / "WsmManager.exe";
@@ -1224,6 +1275,34 @@ int main() {
             resp = http_response(200, "OK", read_file_text(ui_dir + "\\styles.css"), "text/css; charset=utf-8");
         } else if (method == "GET" && path == "/ui/app.js") {
             resp = http_response(200, "OK", read_file_text(ui_dir + "\\app.js"), "application/javascript; charset=utf-8");
+        } else if (method == "GET" && path == "/api/desktop") {
+            std::string st = streamer.desktop_state_json();
+            st.pop_back();
+            st += ",\"hotkey\":\"" + json_text(desktop_hotkey_text) + "\",\"hotkey_status\":\"" + json_text(desktop_hotkey.status()) + "\"}";
+            resp = http_response(200, "OK", st);
+        } else if (method == "POST" && path == "/api/desktop") {
+            wsm::runtime::desktop::Request r;
+            std::string err;
+            if (!wsm::runtime::desktop::parse_request(extract_http_body(req), r, err)) {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_text(err) + "\"}");
+            } else {
+                const bool ok = desktop_apply(r, r.action == "open", err);
+                resp = http_response(ok ? 200 : 409, ok ? "OK" : "Conflict",
+                                     ok ? "{\"ok\":true,\"state\":" + streamer.desktop_state_json() + "}"
+                                        : "{\"ok\":false,\"error\":\"" + json_text(err) + "\"}");
+            }
+        } else if (method == "GET" && path == "/api/settings/desktop-hotkey") {
+            resp = http_response(200, "OK", "{\"hotkey\":\"" + json_text(desktop_hotkey_text) + "\",\"status\":\"" + json_text(desktop_hotkey.status()) + "\"}");
+        } else if (method == "POST" && path == "/api/settings/desktop-hotkey") {
+            std::string value = extract_http_body(req), herr;      // "Ctrl+Alt+M"; empty turns the hotkey off
+            while (!value.empty() && (value.back() == '\n' || value.back() == '\r' || value.back() == ' ')) value.pop_back();
+            if (desktop_hotkey.set(value, herr)) {
+                desktop_hotkey_text = value;
+                std::ofstream(desktop_hotkey_file, std::ios::trunc) << value << "\n";
+                resp = http_response(200, "OK", "{\"ok\":true}");
+            } else {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_text(herr) + "\"}");
+            }
         } else if (method == "GET" && path == "/api/health") {
             resp = http_response(200, "OK", "{\"status\":\"ok\",\"version\":\"0.1.0\",\"service\":\"wsmd\"}");
         } else if (method == "GET" && path == "/api/share") {

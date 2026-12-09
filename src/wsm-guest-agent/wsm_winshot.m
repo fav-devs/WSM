@@ -37,6 +37,8 @@
 //   SUB <wid,wid,...> [interval_ms]   replace the subscription (10..2000 ms, default --interval)
 //   UNSUB | FULL (resend every window, whole frames) | BACKEND cg|sck | PING
 //   PROTO 2   opt in to partial frames; the server answers with a "HELLO v2 ..." control frame
+//   DISPLAY <w> <h> | DISPLAY RESTORE | MODES   switch the guest display mode (Desktop mode); replies
+//        "DISPLAY set WxH" / "DISPLAY restored" / "MODES ..." / "ERR display ..." (session-only change)
 //   TYPE <base64 utf8>   type text into the frontmost app (CGEventKeyboardSetUnicodeString); needs the
 //        Accessibility permission, else the reply is the control frame "ERR accessibility: ..."
 // Server -> client: the frames above, plus control frames (window_id 0, format 1, payload = text):
@@ -571,6 +573,70 @@ static BOOL type_text(NSString *text) {
     return YES;
 }
 
+// ---------------------------------------------------------------- display modes (Desktop mode)
+
+// Desktop mode can ask the guest to switch to the Windows monitor's resolution. Whether the virtual GPU
+// offers other modes at all is untested; DISPLAY then answers "ERR display ..." and nothing changes.
+static CGDisplayModeRef g_saved_mode;          // the mode before the first DISPLAY, for DISPLAY RESTORE
+
+static BOOL set_display_mode(CGDisplayModeRef mode) {
+    CGDisplayConfigRef cfg;
+    if (CGBeginDisplayConfiguration(&cfg) != kCGErrorSuccess) return NO;
+    CGConfigureDisplayWithDisplayMode(cfg, CGMainDisplayID(), mode, NULL);
+    // For the session only: a reboot or logout brings the previous mode back.
+    return CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession) == kCGErrorSuccess;
+}
+
+// "DISPLAY <w> <h>": the mode with that size in points, else the largest mode of the same aspect ratio that
+// is not bigger. "DISPLAY RESTORE": back to the mode before the first DISPLAY. "MODES": list them.
+static NSString *display_command(NSArray<NSString *> *tok) {
+    CGDirectDisplayID d = CGMainDisplayID();
+    if (tok.count >= 2 && [tok[1].uppercaseString isEqualToString:@"RESTORE"]) {
+        if (!g_saved_mode) return @"DISPLAY nothing to restore";
+        BOOL ok = set_display_mode(g_saved_mode);
+        CGDisplayModeRelease(g_saved_mode); g_saved_mode = NULL;
+        return ok ? @"DISPLAY restored" : @"ERR display restore failed";
+    }
+    NSDictionary *opts = @{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes: @YES};
+    CFArrayRef all = CGDisplayCopyAllDisplayModes(d, (__bridge CFDictionaryRef)opts);
+    if (!all) return @"ERR display no modes";
+    if (tok.count < 3) {                                                          // MODES (any other form): list them
+        NSMutableString *s = [NSMutableString stringWithString:@"MODES"];
+        for (CFIndex i = 0; i < CFArrayGetCount(all); i++) {
+            CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(all, i);
+            [s appendFormat:@" %zux%zu@%zux%zu", CGDisplayModeGetWidth(m), CGDisplayModeGetHeight(m), CGDisplayModeGetPixelWidth(m), CGDisplayModeGetPixelHeight(m)];
+        }
+        CFRelease(all);
+        return s;
+    }
+    long w = tok[1].longLongValue, h = tok[2].longLongValue;
+    CGDisplayModeRef best = NULL;
+    double want = h > 0 ? (double)w / h : 0, best_area = 0;
+    for (CFIndex i = 0; i < CFArrayGetCount(all); i++) {
+        CGDisplayModeRef m = (CGDisplayModeRef)CFArrayGetValueAtIndex(all, i);
+        if (!CGDisplayModeIsUsableForDesktopGUI(m)) continue;
+        long mw = (long)CGDisplayModeGetWidth(m), mh = (long)CGDisplayModeGetHeight(m);
+        if (mw == w && mh == h) { best = m; best_area = 1e18; break; }
+        double a = mh > 0 ? (double)mw / mh : 0, area = (double)mw * mh;
+        if (fabs(a - want) < 0.02 && mw <= w && mh <= h && area > best_area) { best = m; best_area = area; }
+    }
+    NSString *reply;
+    if (!best) reply = [NSString stringWithFormat:@"ERR display no mode for %ldx%ld", w, h];
+    else {
+        CGDisplayModeRef cur = CGDisplayCopyDisplayMode(d);
+        if (CGDisplayModeGetWidth(cur) == CGDisplayModeGetWidth(best) && CGDisplayModeGetHeight(cur) == CGDisplayModeGetHeight(best)) {
+            CGDisplayModeRelease(cur);
+            reply = [NSString stringWithFormat:@"DISPLAY already %zux%zu", CGDisplayModeGetWidth(best), CGDisplayModeGetHeight(best)];
+        } else {
+            if (!g_saved_mode) g_saved_mode = cur; else CGDisplayModeRelease(cur);
+            reply = set_display_mode(best) ? [NSString stringWithFormat:@"DISPLAY set %zux%zu", CGDisplayModeGetWidth(best), CGDisplayModeGetHeight(best)]
+                                           : @"ERR display change failed";
+        }
+    }
+    CFRelease(all);
+    return reply;
+}
+
 // Handle one command line from the client. Returns NO to drop the client.
 static BOOL serve_command(int fd, NSString *line, NSMutableArray<NSNumber *> *wids, int *interval, PumpState *st) {
     NSArray<NSString *> *tok = [line componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
@@ -601,6 +667,7 @@ static BOOL serve_command(int fd, NSString *line, NSMutableArray<NSNumber *> *wi
         type_text(txt);
         return YES;
     }
+    if ([c isEqualToString:@"DISPLAY"] || [c isEqualToString:@"MODES"]) return send_control(fd, display_command(tok));
     if ([c isEqualToString:@"BACKEND"] && tok.count >= 2) {   // BACKEND cg|sck|sckstream
         NSString *b = tok[1].lowercaseString;
         if (g_use_stream && ![b isEqualToString:@"sckstream"]) stream_prune(nil);

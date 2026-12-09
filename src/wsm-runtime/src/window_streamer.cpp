@@ -2,6 +2,8 @@
 #include "wsm/window_streamer.hpp"
 #include "wsm/winshot_client.hpp"
 #include "wsm/text_input.hpp"
+#include "wsm/desktop_input.hpp"
+#include "wsm/desktop_window.hpp"
 #include "wsm/setup_assistant.hpp"
 #include "wsm/ssh_private_key.hpp"
 #include "wsm/ssh_tools.hpp"
@@ -690,6 +692,7 @@ void WindowStreamer::start() {
 }
 
 void WindowStreamer::stop() {
+    desktop_close();
     if (!running_.exchange(false)) return;
     if (winshot_) winshot_->stop();
     if (watch_proc_) TerminateProcess(static_cast<HANDLE>(watch_proc_), 0);
@@ -839,6 +842,7 @@ void WindowStreamer::watch_loop() {
                             if (!running_.load()) return;
                             // scp doesn't create folders, and cache cleanup inside macOS can remove it.
                             quick("mkdir -p ~/Library/Caches/WSM/icons ~/Library/Caches/WSM/inbox", nullptr, 15000);
+                            desktop_sync_guest();   // Dock visible only while Desktop mode is on (before trim, which honours the marker)
                             if (copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-trim.sh", "Library/Caches/WSM/wsm-trim.sh")) {
                                 std::string out;
                                 int trc = guest_exec("zsh ~/Library/Caches/WSM/wsm-trim.sh", &out, 120000);
@@ -1026,7 +1030,7 @@ void WindowStreamer::apply_window_list(const std::string& list) {
         seen[g.wid] = g;
     }
 
-    if (winshot_) {
+    if (winshot_ && !desktop_active_.load()) {
         std::vector<uint32_t> wids;
         for (auto& [wid, g] : seen) if (app_layer(g.layer) && wid != kMenuBarWid) wids.push_back(wid);
         winshot_->set_windows(wids);
@@ -1132,7 +1136,7 @@ void WindowStreamer::apply_window_list(const std::string& list) {
             }
         }
     }
-    if (!disconnected) leave_native_fullscreen();
+    if (!disconnected && !desktop_active_.load()) leave_native_fullscreen();   // desktop mode: macOS full screen is the user's
 }
 
 // Caller holds mu_.
@@ -1428,7 +1432,7 @@ void WindowStreamer::capture_loop() {
             for (auto it = frames_by_win_.begin(); it != frames_by_win_.end();)
                 it = alive(it->first) ? std::next(it) : frames_by_win_.erase(it);
         }
-        if (list.empty()) {
+        if (list.empty() && !desktop_active_.load()) {
             std::unique_lock<std::mutex> lk(cap_mu_);
             cap_cv_.wait_for(lk, std::chrono::milliseconds(150));
             continue;
@@ -1462,7 +1466,7 @@ void WindowStreamer::capture_loop() {
             dx0 = dirty_x0_; dy0 = dirty_y0_; dx1 = dirty_x1_; dy1 = dirty_y1_;
             dirty_x0_ = dirty_y0_ = INT_MAX; dirty_x1_ = dirty_y1_ = 0;
             if (fw <= 0 || fh <= 0) { fb_lock.unlock(); Sleep(50); continue; }
-            if (now_ms() - last_full > 2000) { dx0 = 0; dy0 = 0; dx1 = fw; dy1 = fh; last_full = now_ms(); }
+            if (!desktop_active_.load() && now_ms() - last_full > 2000) { dx0 = 0; dy0 = 0; dx1 = fw; dy1 = fh; last_full = now_ms(); }
         } else {
             // The newest screendump from dump_loop (it already captures the next one meanwhile).
             dump_wanted_ms_.store(now_ms());
@@ -1484,6 +1488,19 @@ void WindowStreamer::capture_loop() {
             dx0 = 0; dy0 = 0; dx1 = fw; dy1 = fh;
         }
 
+        if (desktop_active_.load()) {
+            // Mac Desktop mode: the whole screen goes to one Windows window; no cropping, no masking.
+            present_desktop(src, fw, fh, bpp, dx0, dy0, dx1, dy1);
+            if (fb_lock.owns_lock()) fb_lock.unlock();
+            if (vnc) {
+                std::unique_lock<std::mutex> lk(cap_mu_);
+                cap_cv_.wait_for(lk, std::chrono::milliseconds(250), [&] { return cap_kick_.exchange(false); });
+            } else {
+                std::unique_lock<std::mutex> lk(cap_mu_);
+                cap_cv_.wait_for(lk, std::chrono::milliseconds(100), [&] { return cap_kick_.exchange(false); });
+            }
+            continue;
+        }
         int sw, sh;
         { std::lock_guard<std::mutex> lk(mu_); sw = screen_w_; sh = screen_h_; }
         double sx = static_cast<double>(fw) / sw, sy = static_cast<double>(fh) / sh;
@@ -1714,18 +1731,23 @@ void WindowStreamer::capture_loop() {
 
 bool WindowStreamer::on_text(uint64_t window_id, const std::string& utf8) {
     if ((window_id & kIdBase) == 0) return false;
-    if (utf8.empty()) return true;
+    forward_text(utf8);
+    return true;
+}
+
+void WindowStreamer::forward_text(const std::string& utf8) {
+    if (utf8.empty()) return;
     const text::Plan plan = text::plan_text(utf8);
     if (plan.all_keys) {                                    // plain US characters: normal key events
         for (const std::string& e : plan.events) queue_events(e);
-        return true;
+        return;
     }
     // The whole run goes to the helper so the characters stay in order (key events and the helper's
     // injection travel on different paths).
     if (winshot_ && winshot_->send_text(utf8)) {
         last_input_ms_.store(now_ms());
         last_activity_ms_.store(now_ms());
-        return true;
+        return;
     }
     static std::atomic<bool> warned{false};
     if (!warned.exchange(true))
@@ -1736,7 +1758,204 @@ bool WindowStreamer::on_text(uint64_t window_id, const std::string& utf8) {
         if (!text::us_keystroke(c, k)) continue;
         for (const std::string& e : text::stroke_events(k)) queue_events(e);
     }
+    return;
+}
+
+// ===================================================================================================
+// Mac Desktop mode
+// ===================================================================================================
+
+bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
+    desktop::ScaleMode sm;
+    desktop::ModifierMode mm;
+    if (!desktop::parse_scale(o.scale, sm)) { err = "scale must be fit, fill, integer or native"; return false; }
+    if (!desktop::parse_modifier_mode(o.modifiers, mm)) { err = "modifiers must be windows or mac"; return false; }
+    std::lock_guard<std::mutex> lk(desktop_mu_);
+    if (desktop_ && desktop_->is_open()) {                     // already open: apply the changed settings
+        mod_mode_ = mm;
+        desktop_opts_ = o;
+        desktop_->set_scale(sm);
+        desktop_->set_fullscreen(o.borderless);
+        desktop_->set_capture_system_keys(o.capture_keys);
+        return true;
+    }
+    if (!running_.load()) { err = "the window streamer is not running"; return false; }
+    if (!watching_.load()) { err = "macOS is not running yet (no desktop to show)"; return false; }
+    mod_mode_ = mm;
+    desktop_opts_ = o;
+    DesktopWindow::Callbacks cb;
+    cb.on_pointer_move = [this](int ax, int ay) { queue_events(desktop::abs_event(ax, ay), false); };
+    cb.on_button = [this](int b, bool down, int ax, int ay) { desk_button(b, down, ax, ay); };
+    cb.on_wheel = [this](float dy, float dx) {
+        for (const std::string& e : desk_wheel_.add(dy, dx)) queue_events(e);
+    };
+    cb.on_key = [this](uint32_t vk, bool down, bool repeat) { desk_key(vk, down, repeat); };
+    cb.on_text = [this](const std::string& t) { forward_text(t); };
+    cb.on_focus_lost = [this] { release_held_input(true); };
+    cb.on_focus_gained = [this] {
+        // Caps Lock: bring the guest's state in line with Windows' (a held tap, macOS ignores instant ones).
+        const bool want = (GetKeyState(VK_CAPITAL) & 1) != 0;
+        if (want != desk_caps_) {
+            desk_caps_ = want;
+            std::thread([this] {
+                queue_events(desktop::key_event("caps_lock", true));
+                Sleep(150);
+                queue_events(desktop::key_event("caps_lock", false));
+            }).detach();
+        }
+    };
+    cb.on_closed = [this] { std::thread([this] { desktop_close(); }).detach(); };   // called on the window thread
+    auto win = std::make_unique<DesktopWindow>(cb);
+    DesktopWindow::Options wo;
+    wo.monitor = o.monitor;
+    wo.scale = sm;
+    wo.fullscreen = o.borderless;
+    wo.capture_system_keys = o.capture_keys;
+    wo.guest_cursor = o.guest_cursor;
+    wo.title = L"macOS";
+    if (!win->open(wo, err)) return false;
+
+    desk_src_w_ = desk_src_h_ = 0;
+    desk_force_full_ = true;
+    desktop_ = std::move(win);
+    desktop_active_.store(true);
+    compositor_.set_parked(true);                              // hide the per-app windows (the apps keep running)
+    if (winshot_) winshot_->set_windows({});                   // UNSUB: stop per-window capture while the desktop is shown
+    release_held_input(true);
+    {
+        std::lock_guard<std::mutex> fl(fb_mu_);                // first frame: the whole screen
+        dirty_x0_ = 0; dirty_y0_ = 0; dirty_x1_ = fb_w_; dirty_y1_ = fb_h_;
+    }
+    cap_kick_.store(true);
+    cap_cv_.notify_one();
+    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+        << "desktop mode: opened (monitor " << o.monitor << ", " << o.scale << (o.borderless ? ", fullscreen" : ", windowed") << ")\n";
+    std::thread([this, mr = o.match_resolution] { desktop_prepare_guest(true, mr); }).detach();
     return true;
+}
+
+void WindowStreamer::desktop_close() {
+    std::unique_ptr<DesktopWindow> win;
+    {
+        std::lock_guard<std::mutex> lk(desktop_mu_);
+        const bool was_active = desktop_active_.exchange(false);
+        if (!was_active && !desktop_) return;
+        win = std::move(desktop_);
+    }
+    if (win) win->close();
+    win.reset();
+    compositor_.set_parked(false);                             // the app windows come back where they were
+    release_held_input(true);
+    cap_kick_.store(true);
+    cap_cv_.notify_one();
+    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: closed\n";
+    if (running_.load()) std::thread([this] { desktop_prepare_guest(false, false); }).detach();
+}
+
+std::string WindowStreamer::desktop_state_json() const {
+    std::lock_guard<std::mutex> lk(desktop_mu_);
+    DesktopWindow::Info i;
+    if (desktop_) i = desktop_->info();
+    std::ostringstream o;
+    o << "{\"active\":" << (desktop_active_.load() ? "true" : "false")
+      << ",\"monitors\":" << DesktopWindow::monitor_count()
+      << ",\"monitor\":" << i.monitor
+      << ",\"scale\":\"" << desktop::scale_name(desktop_ ? i.scale : desktop::ScaleMode::Fit) << "\""
+      << ",\"fullscreen\":" << (i.fullscreen ? "true" : "false")
+      << ",\"keys_captured\":" << (i.keys_captured ? "true" : "false")
+      << ",\"focused\":" << (i.focused ? "true" : "false")
+      << ",\"modifiers\":\"" << (mod_mode_ == desktop::ModifierMode::Windows ? "windows" : "mac") << "\""
+      << ",\"source\":\"" << i.source_w << "x" << i.source_h << "\""
+      << ",\"client\":\"" << i.client_w << "x" << i.client_h << "\""
+      << ",\"frames_rendered\":" << i.frames_rendered
+      << ",\"uploads\":" << i.uploads
+      << ",\"gpu\":\"" << i.adapter << "\""
+      << ",\"vnc\":" << (vnc_live_.load() ? "true" : "false")
+      << ",\"guest_resolution_changed\":" << (desk_res_changed_ ? "true" : "false") << "}";
+    return o.str();
+}
+
+// Called from the capture loop with the frame source (VNC framebuffer BGRX, or a screendump RGB).
+void WindowStreamer::present_desktop(const uint8_t* src, int fw, int fh, int bpp, int dx0, int dy0, int dx1, int dy1) {
+    std::lock_guard<std::mutex> lk(desktop_mu_);
+    if (!desktop_ || !src || fw <= 0 || fh <= 0) return;
+    const bool resized = fw != desk_src_w_ || fh != desk_src_h_ || desk_force_full_;
+    if (bpp == 4) {
+        if (resized) { dx0 = 0; dy0 = 0; dx1 = fw; dy1 = fh; }
+        dx0 = std::max(dx0, 0); dy0 = std::max(dy0, 0); dx1 = std::min(dx1, fw); dy1 = std::min(dy1, fh);
+        if (dx1 <= dx0 || dy1 <= dy0) return;                              // nothing changed: no work at all
+        if (desktop_->upload(src, fw, fh, static_cast<size_t>(fw) * 4, dx0, dy0, dx1 - dx0, dy1 - dy0)) {
+            desk_src_w_ = fw; desk_src_h_ = fh; desk_force_full_ = false;
+        }
+    } else {                                                                // screendump fallback: RGB -> BGRX, whole frame
+        desk_scratch_.resize(static_cast<size_t>(fw) * fh * 4);
+        for (size_t i = 0, n = static_cast<size_t>(fw) * fh; i < n; ++i) {
+            desk_scratch_[i * 4] = src[i * 3 + 2]; desk_scratch_[i * 4 + 1] = src[i * 3 + 1]; desk_scratch_[i * 4 + 2] = src[i * 3]; desk_scratch_[i * 4 + 3] = 255;
+        }
+        if (desktop_->upload(desk_scratch_.data(), fw, fh, static_cast<size_t>(fw) * 4, 0, 0, fw, fh)) {
+            desk_src_w_ = fw; desk_src_h_ = fh; desk_force_full_ = false;
+        }
+    }
+}
+
+// Guest side of the mode: Dock visible (wsm-desktop.sh), optional resolution match through the helper.
+void WindowStreamer::desktop_prepare_guest(bool on, bool match_resolution) {
+    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-desktop.sh", "Library/Caches/WSM/wsm-desktop.sh")) {
+        quick("mkdir -p ~/Library/Caches/WSM", nullptr, 15000);
+        if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-desktop.sh", "Library/Caches/WSM/wsm-desktop.sh")) {
+            std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: could not copy wsm-desktop.sh into macOS\n";
+            return;
+        }
+    }
+    std::string out;
+    guest_exec(std::string("zsh ~/Library/Caches/WSM/wsm-desktop.sh ") + (on ? "on" : "off"), &out, 60000);
+    if (on && match_resolution && winshot_ && winshot_->usable()) {
+        int w = 0, h = 0;
+        for (int i = 0; i < 20 && running_.load(); ++i) {                   // the window needs a moment to get its final size
+            { std::lock_guard<std::mutex> lk(desktop_mu_); if (desktop_) { auto in = desktop_->info(); w = in.client_w; h = in.client_h; } }
+            if (w > 0) break;
+            Sleep(100);
+        }
+        if (w > 0 && h > 0 && winshot_->send_command("DISPLAY " + std::to_string(w) + " " + std::to_string(h))) desk_res_changed_ = true;
+    } else if (!on && desk_res_changed_ && winshot_ && winshot_->send_command("DISPLAY RESTORE")) {
+        desk_res_changed_ = false;
+    }
+}
+
+// On every (re)connect: the Dock settings follow the daemon's state, so a crash in Desktop mode
+// (or a stale marker) never leaves the Dock showing in rootless mode, or hidden in Desktop mode.
+void WindowStreamer::desktop_sync_guest() {
+    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-desktop.sh", "Library/Caches/WSM/wsm-desktop.sh")) return;
+    std::string out;
+    guest_exec(std::string("zsh ~/Library/Caches/WSM/wsm-desktop.sh sync ") + (desktop_active_.load() ? "on" : "off"), &out, 60000);
+}
+
+void WindowStreamer::desk_button(int button, bool down, int ax, int ay) {
+    if (!desktop::button_name(button)) return;
+    queue_events(desktop::abs_event(ax, ay));
+    if (button < 3) {
+        const uint32_t bit = 1u << button;
+        std::lock_guard<std::mutex> lk(held_mu_);
+        if (down) held_buttons_ |= bit; else held_buttons_ &= ~bit;
+    }
+    queue_events(desktop::button_event(button, down));
+}
+
+void WindowStreamer::desk_key(uint32_t vk, bool down, bool repeat) {
+    std::string q = desktop::modifier_qcode(vk, mod_mode_);
+    if (q.empty()) q = vk_to_qcode(vk);
+    if (q.empty()) return;
+    if (down && repeat) {                                                   // macOS repeats keys itself
+        std::lock_guard<std::mutex> lk(held_mu_);
+        if (held_keys_.count(q)) return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(held_mu_);
+        if (down) held_keys_[q] = vk; else held_keys_.erase(q);
+    }
+    if (q == "meta_l" || q == "meta_r") command_down_.store(down);
+    if (vk == VK_CAPITAL && down && !repeat) desk_caps_ = !desk_caps_;
+    queue_events(desktop::key_event(q, down));
 }
 
 void WindowStreamer::queue_events(const std::string& events_json, bool urgent) {
@@ -2109,7 +2328,7 @@ void WindowStreamer::menubar_loop() {
     int64_t edge_since = 0, edge_last = 0;   // pointer resting against the top edge (no room above the window)
     while (running_.load()) {
         Sleep(40);
-        if (now_ms() - last_fit > 1000) { last_fit = now_ms(); fit_offscreen_windows(); }
+        if (!desktop_active_.load() && now_ms() - last_fit > 1000) { last_fit = now_ms(); fit_offscreen_windows(); }
         const uint64_t fid = focused_host_id_.load();
         const float k = compositor_.ui_scale();
         POINT cur{};

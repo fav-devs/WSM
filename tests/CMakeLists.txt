@@ -52,3 +52,14 @@ add_test(NAME wsm_winshot_client_tests COMMAND wsm_winshot_client_tests)
 add_executable(wsm_text_input_tests wsm_text_input_tests.cpp)
 target_include_directories(wsm_text_input_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_text_input_tests COMMAND wsm_text_input_tests)
+
+add_executable(wsm_desktop_tests wsm_desktop_tests.cpp)
+target_include_directories(wsm_desktop_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_desktop_tests COMMAND wsm_desktop_tests)
+
+add_executable(wsm_desktop_render_tests wsm_desktop_render_tests.cpp)
+target_link_libraries(wsm_desktop_render_tests PRIVATE wsm-appman)
+add_test(NAME wsm_desktop_render_tests COMMAND wsm_desktop_render_tests)
+
+add_executable(wsm_desktop_bench wsm_desktop_bench.cpp)      # manual: measures renderer CPU on this PC
+target_link_libraries(wsm_desktop_bench PRIVATE wsm-appman)

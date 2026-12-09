@@ -40,6 +40,7 @@ constexpr UINT WM_WSM_DESTROY          = WM_APP + 2;
 constexpr UINT WM_WSM_QUIT             = WM_APP + 3;
 constexpr UINT WM_WSM_RESCALE          = WM_APP + 4;   // UI scale changed: re-place every window
 constexpr UINT WM_WSM_FULLSCREEN       = WM_APP + 5;   // wParam window id, lParam 1 = on (set_fullscreen)
+constexpr UINT WM_WSM_PARK             = WM_APP + 6;   // lParam 1 = hide every app window (desktop mode)
 
 std::wstring utf8_to_wide(const std::string& s) {
     if (s.empty()) return {};
@@ -132,6 +133,7 @@ struct RootlessCompositor::Impl {
     // Text input (UI thread only). A VK_PACKET key-down is followed by exactly one WM_CHAR carrying its
     // UTF-16 unit; that WM_CHAR is text. WM_CHARs produced by ordinary keys are not: those keys are
     // already sent as key events.
+    std::atomic<bool> parked{false};   // desktop mode: app windows stay hidden
     bool packet_pending = false;
     wchar_t high_surrogate = 0;
     void push_text_unit(uint64_t wid, wchar_t u) {
@@ -430,6 +432,15 @@ struct RootlessCompositor::Impl {
                 return 0;
             } else if (msg == WM_WSM_QUIT) {
                 PostQuitMessage(0);
+                return 0;
+            } else if (msg == WM_WSM_PARK) {
+                std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                self->parked.store(lParam != 0);
+                for (auto& [id, entry] : self->windows) {
+                    if (!entry->hwnd) continue;
+                    if (lParam != 0) ShowWindow(entry->hwnd, SW_HIDE);
+                    else if (entry->visible) ShowWindow(entry->hwnd, entry->menu ? SW_SHOWNOACTIVATE : SW_SHOWNA);
+                }
                 return 0;
             } else if (msg == WM_WSM_FULLSCREEN) {
                 bool differs = false;
@@ -853,7 +864,7 @@ struct RootlessCompositor::Impl {
             ensure_swapchain(*entry, static_cast<uint32_t>(w), static_cast<uint32_t>(h));
 
             hwnd_to_id[hwnd] = desc.window_id;
-            if (entry->visible) {
+            if (entry->visible && !parked.load()) {
                 ShowWindow(hwnd, menu ? SW_SHOWNOACTIVATE : SW_SHOW);
                 if (!menu) SetForegroundWindow(hwnd);
             }
@@ -882,7 +893,7 @@ struct RootlessCompositor::Impl {
             }
             if (!entry.in_move) entry.anchor_right = false;   // an edge drag has settled
             layout(entry);
-            if (!entry.visible) ShowWindow(entry.hwnd, SW_HIDE);
+            if (!entry.visible || parked.load()) { if (IsWindowVisible(entry.hwnd)) ShowWindow(entry.hwnd, SW_HIDE); }
             else if (!IsWindowVisible(entry.hwnd)) ShowWindow(entry.hwnd, SW_SHOWNOACTIVATE);
         }
     }
@@ -910,6 +921,11 @@ float RootlessCompositor::ui_scale() const { return impl_->drawn_scale.load(); }
 
 void RootlessCompositor::set_frame_density(float pixels_per_point) {
     if (pixels_per_point > 0.1f && pixels_per_point < 8.0f) impl_->frame_density.store(pixels_per_point);
+}
+
+void RootlessCompositor::set_parked(bool parked) {
+    impl_->parked.store(parked);
+    if (impl_->control_hwnd) PostMessageW(impl_->control_hwnd, WM_WSM_PARK, 0, parked ? 1 : 0);
 }
 
 void RootlessCompositor::set_fullscreen(uint64_t window_id, bool on) {

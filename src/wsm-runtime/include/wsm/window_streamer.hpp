@@ -12,6 +12,8 @@
 // Limits (honest): frame rate is bounded by screendump (~5-10 fps); windows that overlap
 // inside the runtime show whatever is on top there; the macOS menu bar is not mirrored yet.
 #include "wsm/compositor.hpp"
+#include "wsm/desktop_input.hpp"
+#include "wsm/desktop_window.hpp"
 #include "wsm/protocol.hpp"
 
 #include <atomic>
@@ -47,6 +49,21 @@ public:
     // Text that is not a physical key (VK_PACKET/IME/emoji, UTF-8): US-typeable runs go out as key
     // events; anything else through the guest helper (TYPE, needs its Accessibility grant).
     bool on_text(uint64_t window_id, const std::string& utf8);
+
+    // ---- Mac Desktop mode: the whole macOS screen in one Windows window (docs/desktop-mode.md)
+    struct DesktopOptions {
+        int monitor = -1;                 // -1 = the monitor under the cursor
+        std::string scale = "fit";        // fit | fill | integer | native
+        bool borderless = true;           // fullscreen on the monitor; false = normal window
+        std::string modifiers = "windows";   // windows: Ctrl->Cmd, Win->Ctrl | mac: Ctrl->Ctrl, Win->Cmd
+        bool capture_keys = true;         // Win key, Alt+Tab ... go to the Mac while the window has focus
+        bool guest_cursor = false;        // hide the Windows cursor over the picture
+        bool match_resolution = false;    // ask the guest to switch to the window's resolution (needs the helper)
+    };
+    bool desktop_open(const DesktopOptions& options, std::string& err);
+    void desktop_close();
+    bool desktop_active() const noexcept { return desktop_active_.load(); }
+    std::string desktop_state_json() const;
     void debug_key(const std::string& qcode);   // diagnostics: a key press through the real input path
     bool on_window_action(const proto::WindowActionEvent& ev);
     // Why an opened app shows no window (#155): "<reason> <detail>" from wsm-app-check.sh, or empty.
@@ -176,6 +193,24 @@ public:
     void on_focus_lost();
 private:
     std::string ssh_base() const;
+    // Desktop mode internals
+    std::atomic<bool> desktop_active_{false};
+    mutable std::mutex desktop_mu_;
+    std::unique_ptr<DesktopWindow> desktop_;
+    DesktopOptions desktop_opts_;
+    desktop::ModifierMode mod_mode_ = desktop::ModifierMode::Windows;
+    desktop::WheelAccumulator desk_wheel_;
+    bool desk_caps_ = false;                       // our idea of the guest's Caps Lock state
+    int desk_src_w_ = 0, desk_src_h_ = 0;          // size of the texture the desktop window holds
+    bool desk_force_full_ = true;
+    std::vector<uint8_t> desk_scratch_;            // RGB screendump -> BGRA (fallback path only)
+    bool desk_res_changed_ = false;
+    void present_desktop(const uint8_t* src, int fw, int fh, int bpp, int dx0, int dy0, int dx1, int dy1);
+    void desktop_prepare_guest(bool on, bool match_resolution);
+    void desktop_sync_guest();
+    void desk_key(uint32_t vk, bool down, bool repeat);
+    void desk_button(int button, bool down, int ax, int ay);
+    void forward_text(const std::string& utf8);
     std::string ssh_options() const;                     // everything before the host
     std::string ssh_tunnel_command(uint16_t local_port) const;   // ssh -N -L for wsm_winshot
     // Opt-in per-window capture from the guest helper (WSM_WINSHOT=1), docs/per-window-capture.md.

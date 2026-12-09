@@ -6,6 +6,7 @@ add_library(wsm-appman STATIC
     src/runtime_host.cpp
     src/window_streamer.cpp
     src/winshot_client.cpp
+    src/desktop_window.cpp
     src/setup_assistant.cpp
     src/runtime_storage.cpp
     src/app_installer.cpp
@@ -20,6 +21,9 @@ target_link_libraries(wsm-appman PUBLIC
     wsm-compositor
     wsm-services
     ws2_32
+    d3d11
+    dxgi
+    d3dcompiler
     ole32
     shell32
     advapi32

@@ -46,6 +46,9 @@ public:
     // Types UTF-8 text into the frontmost Mac app through the helper (CGEventKeyboardSetUnicodeString).
     // False when the helper is not usable or the text is too long (> 4 KiB).
     bool send_text(const std::string& utf8);
+    // Sends one protocol command line to the helper (letters, digits, space, '_', '.', '-' only).
+    // Used for DISPLAY <w> <h> / DISPLAY RESTORE (guest resolution in Desktop mode).
+    bool send_command(const std::string& line);
 
     std::string status() const;   // one line for diagnostics
 
