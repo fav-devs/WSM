@@ -217,3 +217,24 @@ Reading: with the client's caching, warm metadata reaches native class and bulk 
 Cold per-file operations are limited by the server (WinNFSd answers ~1 ms per call and does not batch), and coherence is bounded by `actimeo`.
 A purpose-built server (async, READDIRPLUS with attributes, NTFS-aware, with a change journal feeding short cache invalidation) is what the design needs;
 none of that was built yet. Cleanup after the test: the share was unmounted by restarting the Mac, the server and test data were removed.
+
+## Design A (own macOS file-system kext): experiment 1 result (2026-12-09)
+
+Question: can a custom VFS kext load and mount on this Mac (macOS 26.7.3, SIP on)? **Yes.**
+
+* `src/wsm-fs-kext/` (`WsmFs.c`): a read-only in-memory file system "wsmfs" built on the Kernel.framework KPIs. It compiles and links as an x86_64 kext
+  with Xcode 26.5; `kmutil libraries` shows all 51 imports resolve to `com.apple.kpi.bsd` / `com.apple.kpi.libkern` (so `vfs_fsadd`, `vnode_create`, `uio_*`,
+  `cache_enter/lookup`, `cluster_read/write`, `cluster_pagein/pageout`, `ubc_*`, `buf_*`, `vnode_notify` are all available to third-party kexts).
+  Not exported: `vnode_pagein`/`vnode_pageout` (use `cluster_pagein`/`cluster_pageout`, as HFS/osxfuse do). `kextlibs` is useless on macOS 11+; use `kmutil libraries`.
+* Loading: injected through OpenCore (Kernel > Add) into a **disposable dev VM** (overlay on the real disk, copy of the OpenCore image). A kext with no IOKit personality
+  is in the boot collection but not started automatically: `sudo kmutil load -b com.wsm.kext.WsmFs` starts it (works with SIP enabled) and the kernel log shows
+  `WsmFs: registered file system "wsmfs"`.
+* Mounting: `mount("wsmfs", dir, MNT_RDONLY, NULL)` from a small C program works; `stat` of `hello.txt` returns 17 bytes, mode r--r--r--.
+* Found: `ls`/`cat` on that mount from an ssh session failed with "Operation not permitted" because the volume was not marked local (the privacy control treats it as a
+  network volume). The fix, adding `VFS_TBLLOCALVOL` and `MNT_LOCAL`, is in the source but was not yet verified on a running dev VM.
+* Dev workflow (scripts in `packaging/qemu/virtio-fs-wsm/`): `devvm.ps1 -Setup` (real VM must be stopped; overlay + copies under `C:\wsmq\dev`, ~2.4 GB after a boot), `devvm.ps1`
+  (ssh 127.0.0.1:2223, needs a `wsmdev` ssh alias), `inject-kext.sh` (run in the dev VM), `devcycle.sh`. Verified that the real `disk.qcow2` is unchanged afterwards
+  (same size and timestamp). Never run the dev VM and the real VM together; discard the overlay after the real VM has run.
+* Still open: the round-trip floor and shared-memory bulk path (`src/wsm-probe-kext/` + `packaging/qemu/virtio-fs-wsm/wsm-probe-pci.c`, written, device compiled in the QEMU tree,
+  never run), then the real client. Disk budget: the QEMU rebuild needs ~7.5 GB, the overlay ~2.5 GB; C: must stay above 12 GB (it was at 6 GB during this session, so the build
+  tree and overlay were deleted).

@@ -1,0 +1,24 @@
+#!/bin/bash
+# Runs INSIDE THE DEV VM (never the real one) as: sudo bash inject-kext.sh <Name.kext dir> [remove]
+# Adds a kext to the OpenCore image's EFI/OC/Kexts and a Kernel>Add entry, so it loads at the next boot.
+set -e
+K="$1"; NAME=$(basename "$K"); BIN=$(basename "$K" .kext)
+EFI=$(diskutil list | awk '/OPENCORE/ {print $NF}' | head -1)
+[ -n "$EFI" ] || { echo "OpenCore EFI partition not found"; exit 1; }
+diskutil mount "$EFI" >/dev/null
+OC=/Volumes/OPENCORE/EFI/OC; P=$OC/config.plist; PB=/usr/libexec/PlistBuddy
+cp "$P" "$P.bak-$(date +%s)" 2>/dev/null || true
+# drop an existing entry for this bundle
+i=0; while $PB -c "Print :Kernel:Add:$i:BundlePath" "$P" >/dev/null 2>&1; do
+  if [ "$($PB -c "Print :Kernel:Add:$i:BundlePath" "$P")" = "$NAME" ]; then $PB -c "Delete :Kernel:Add:$i" "$P"; else i=$((i+1)); fi; done
+rm -rf "$OC/Kexts/$NAME"
+if [ "$2" != "remove" ]; then
+  cp -R "$K" "$OC/Kexts/$NAME"
+  N=$($PB -c "Print :Kernel:Add" "$P" | grep -c "^    Dict")
+  $PB -c "Add :Kernel:Add:$N dict" "$P"
+  for kv in "BundlePath string $NAME" "Comment string com.wsm.dev" "Enabled bool true" "ExecutablePath string Contents/MacOS/$BIN" "PlistPath string Contents/Info.plist" "Arch string x86_64" "MinKernel string 20.0.0" "MaxKernel string"; do
+    set -- $kv; key=$1; typ=$2; shift 2; $PB -c "Add :Kernel:Add:$N:$key $typ $*" "$P"; done
+fi
+$PB -c "Print :Kernel:Add" "$P" | grep -E "BundlePath|Enabled"
+sync; diskutil unmount "$EFI" >/dev/null
+echo "done: $NAME $([ "$2" = remove ] && echo removed || echo injected) (reboot the dev VM)"
