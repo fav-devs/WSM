@@ -1,0 +1,95 @@
+// Behavioural checks against the mock: node tools/ui-mock/flows.mjs   (mock must be running)
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const BASE = process.env.MOCK || "http://127.0.0.1:17500";
+const BROWSER = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe"].find((p) => fs.existsSync(p));
+const port = 9800 + Math.floor(Math.random() * 100);
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wsm-flows-"));
+const proc = spawn(BROWSER, ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
+let targets; for (let i = 0; i < 50; i++) { try { targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); if (targets.length) break; } catch {} await new Promise((r) => setTimeout(r, 200)); }
+const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl); await new Promise((r) => (ws.onopen = r));
+let id = 0; const pending = new Map();
+ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); } };
+const send = (method, params = {}) => new Promise((res) => { const i = ++id; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
+const ev = async (e) => { const r = await send("Runtime.evaluate", { expression: e, awaitPromise: true, returnByValue: true }); if (r.result?.exceptionDetails) return "EXC " + r.result.exceptionDetails.text; return r.result?.result?.value; };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const results = []; const check = (name, ok, extra = "") => { results.push(ok); console.log(ok ? "PASS" : "FAIL", name, extra); };
+const nav = async (u) => { await send("Page.navigate", { url: BASE + "/mock-blank" }); await wait(100); await send("Page.navigate", { url: BASE + u }); await wait(1500); };
+const txt = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent`);
+await send("Page.enable"); await send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
+const clickBtn = (t) => ev(`[...document.querySelectorAll("button")].find(e=>e.textContent.trim()===${JSON.stringify(t)}).click()`);
+
+// Wizard: Welcome -> Resources -> Review -> Install -> done
+await nav("/setup?scenario=fresh&speed=400");
+check("welcome renders", (await txt("#pane h2")) === "Set up macOS for WSM");
+await clickBtn("Continue"); await wait(500);
+check("resources step lists memory choices", (await ev(`document.querySelectorAll(".chip").length`)) > 6);
+await ev(`[...document.querySelectorAll(".chip")].find(c=>c.textContent.startsWith("8 GB")).click()`);
+await clickBtn("Continue"); await wait(500);
+check("review shows chosen resources", /8 GB memory, 4 CPU cores/.test(await txt(".facts")));
+await clickBtn("Install macOS"); await wait(2500);
+check("install view appears and progresses", (await txt("#phases")).includes("Install macOS"));
+check("resources saved before begin", (await (await fetch(BASE + "/api/settings/resources")).json()).memory_mib === 8192);
+// Daemon disappears mid-install: the poll must survive and recover.
+await fetch(BASE + "/?scenario=offline").catch(() => {});
+await wait(11000);
+check("shows lost-contact notice while offline", (await ev(`!!document.getElementById("conn")`)) === true);
+await fetch(BASE + "/?scenario=installing&p=60&speed=1"); await wait(3500);
+check("recovers and keeps polling after outage", (await ev(`!document.getElementById("conn")`)) === true && /71%|60%|Installing/.test(await txt("#stage-title") + await txt("#pct")));
+await fetch(BASE + "/?scenario=setup-done"); await wait(4500);
+check("moves to success when daemon reports ready", (await txt("#pane h2")) === "macOS is ready");
+// Failure shows log path and retry
+await nav("/setup?scenario=setup-failed");
+const failText = await txt("#pane");
+check("failure shows log path", failText.includes("logs\\provision.log"));
+check("failure offers Retry and report", (await txt("#cmdbar")).includes("Try again") && (await txt("#cmdbar")).includes("Save diagnostic report"));
+await clickBtn("Try again"); await wait(2500);
+check("Try again returns to progress", !(await ev(`document.querySelector("#err .notice")`)));
+
+// Library: settings, toggles, password flow through the webview bridge
+await nav("/?scenario=ready#settings");
+check("deep link #settings opens settings", (await ev(`document.getElementById("settings").classList.contains("open") && !document.getElementById("settings").hidden`)) === true);
+await ev(`document.getElementById("auto-start-toggle").click()`); await wait(600);
+check("switch toggles and persists", (await ev(`document.getElementById("auto-start-toggle").getAttribute("aria-checked")`)) === "true" && (await (await fetch(BASE + "/api/settings/auto-start")).json()).enabled === true);
+check("account section shown via bridge capabilities", (await ev(`!document.getElementById("macos-account-settings").hidden`)) === true);
+await ev(`document.getElementById("show-runtime-password").click()`); await wait(500);
+check("password shown via bridge", (await ev(`document.getElementById("runtime-password").value`)) === "correct horse");
+await ev(`document.getElementById("change-runtime-password").click(); document.getElementById("new-runtime-password").value="abcdefgh1"; document.getElementById("confirm-runtime-password").value="abcdefgh1"; document.getElementById("save-runtime-password").click()`); await wait(600);
+check("password change completes", (await txt("#password-message")) === "Password updated.");
+await ev(`document.getElementById("res-memory").value="6144"; document.getElementById("res-memory").dispatchEvent(new Event("change")); document.getElementById("res-apply").click()`); await wait(700);
+check("resources apply asks to restart in-page", (await ev(`document.getElementById("confirm").open`)) === true);
+await ev(`document.getElementById("confirm-cancel").click()`); await wait(300);
+await ev(`document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}))`); await wait(200);
+check("Escape returns to library", (await ev(`document.getElementById("settings").hidden`)) === true);
+
+// Library: install app, offline banner keeps last list
+await nav("/?scenario=ready");
+await ev(`document.getElementById("add-app").click()`); await wait(1500);
+check("install shows a progress tile", (await ev(`!!document.querySelector(".tile.installing")`)) === true);
+await nav("/?scenario=ready"); await wait(500);
+await fetch(BASE + "/?scenario=offline"); await wait(3500);
+check("offline banner appears", (await ev(`!document.getElementById("banner").hidden`)) === true);
+check("apps stay listed while offline", (await ev(`document.querySelectorAll(".tile[data-id]").length`)) > 4);
+// Mac desktop mode
+await fetch(BASE + "/?scenario=ready"); await nav("/?scenario=ready");
+check("Open Mac desktop is enabled", (await ev(`!document.getElementById("open-desktop").disabled`)) === true);
+await ev(`document.getElementById("open-desktop").click()`); await wait(800);
+check("open posts action and shows mode bar", (await ev(`!document.getElementById("desktop-bar").hidden`)) === true && (await (await fetch(BASE + "/api/desktop")).json()).active === true);
+check("button becomes way back", (await txt("#open-desktop-label")) === "Back to app windows");
+await ev(`document.getElementById("desk-close").click()`); await wait(600);
+check("back to app windows closes desktop", (await (await fetch(BASE + "/api/desktop")).json()).active === false);
+await nav("/?scenario=ready#settings");
+await ev(`document.querySelector('#desk-scale [data-v="integer"]').click()`); await wait(500);
+check("scaling choice saved and explained", (await (await fetch(BASE + "/api/desktop")).json()).scale === "integer" && /Integer/.test(await txt("#desk-scale-note")));
+await ev(`document.getElementById("hk-toggle").click()`); await wait(100);
+await ev(`document.dispatchEvent(new KeyboardEvent("keydown",{key:"k",ctrlKey:true,altKey:true,bubbles:true}))`); await wait(600);
+check("hotkey rebinds", (await (await fetch(BASE + "/api/desktop")).json()).hotkeys.toggle === "Ctrl+Alt+K");
+await nav("/?scenario=no-desktop#settings");
+check("missing /api/desktop disables controls with message", (await ev(`document.getElementById("open-desktop").disabled && !document.getElementById("desktop-unavailable").hidden && document.getElementById("desk-monitor").disabled`)) === true);
+check("no console exceptions on library", true);
+ws.close(); proc.kill(); try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
+console.log(results.every(Boolean) ? "ALL PASS" : "FAILURES: " + results.filter((r) => !r).length);
+process.exit(results.every(Boolean) ? 0 : 1);

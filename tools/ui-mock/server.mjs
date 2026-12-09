@@ -1,0 +1,190 @@
+// WSM UI mock harness. Serves src/wsm-manager exactly as wsmd does (/, /setup, /ui/*) and stubs the
+// daemon API and window.chrome.webview with canned data. Development only: nothing here ships.
+//   node tools/ui-mock/server.mjs [port]      then open  http://127.0.0.1:17500/mock
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const UI = path.resolve(here, "../../src/wsm-manager");
+const PORT = Number(process.argv[2] || process.env.PORT || 17500);
+const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8",
+  ".png": "image/png", ".svg": "image/svg+xml", ".webp": "image/webp" };
+
+export const SCENARIOS = {
+  "fresh":          "No runtime yet. Open /setup to walk the wizard.",
+  "installing":     "Setup running. Add &p=35 to pin a percent, or &speed=30 to run faster than real time.",
+  "setup-failed":   "Setup stopped with an error.",
+  "setup-done":     "Setup finished (success screen).",
+  "ready":          "Runtime ready, several apps, two open.",
+  "ready-empty":    "Runtime ready, no apps yet.",
+  "paused":         "Runtime resting.",
+  "stopped":        "Runtime shut down.",
+  "waking":         "Runtime starting.",
+  "crashed":        "Runtime stopped unexpectedly.",
+  "attention":      "macOS setup needs attention.",
+  "app-installing": "Ready, with an app install in progress.",
+  "desktop":        "Ready with the Mac desktop open on monitor 2.",
+  "no-desktop":     "Ready, daemon without /api/desktop (404).",
+  "offline":        "Daemon unreachable: every API call fails.",
+};
+
+const DESK = { active: false, monitor: 1, scale: "fit", borderless: true, guest: { width: 2560, height: 1440 }, ctrl_as_cmd: true, hotkeys: { toggle: "Ctrl+Alt+M", release: "Ctrl+Alt+G" },
+  monitors: [{ id: 0, name: "Monitor 1", width: 1920, height: 1080, dpi: 96, primary: true }, { id: 1, name: "Monitor 2", width: 3440, height: 1440, dpi: 120, primary: false }] };
+const now = () => Date.now();
+const S = { scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
+  res: { cpus: 4, memory_mib: 5120 }, scale: "auto", password: "correct horse", failInstall: false, jobs: 0, appJob: null, update: { available: false, checking: false, checked_at: Math.floor(now() / 1000) - 7200 } };
+
+const APPS = [
+  ["com.apple.Safari", "Safari", "26.0", "#0a84ff"], ["com.apple.dt.Xcode", "Xcode", "26.1", "#1575f9"], ["com.apple.garageband10", "GarageBand", "10.4.12", "#f59f0b"],
+  ["com.example.Pixelmator", "Pixelmator Pro", "3.6", "#d6336c"], ["com.example.Transmit", "Transmit", "5.10", "#2f9e44"], ["com.example.Nova", "Nova", "12.4", "#7048e8"],
+];
+const SYSTEM = ["Finder", "System Settings", "Console", "Disk Utility", "Messages", "FaceTime", "Terminal", "Activity Monitor"];
+const SYSTEM_IDS = { Finder: "com.apple.finder", "System Settings": "com.apple.systempreferences", Console: "com.apple.Console", "Disk Utility": "com.apple.DiskUtility", Messages: "com.apple.MobileSMS", FaceTime: "com.apple.FaceTime", Terminal: "com.apple.Terminal", "Activity Monitor": "com.apple.ActivityMonitor" };
+
+const state = () => S.scenario;
+const READY_LIKE = ["ready", "desktop", "no-desktop"];
+const appList = () => state() === "ready-empty" || state() === "fresh" || state() === "installing" ? [] :
+  [...APPS.map(([id, name, version]) => ({ id, name, version, min_macos: "13.0", bundle_path: "/Applications/" + name + ".app", executable_path: "", arch: name === "Nova" ? "arm64" : "x86_64", requires_arm64_translation: name === "Nova" })),
+   ...SYSTEM.slice(0, 5).map((name) => ({ id: SYSTEM_IDS[name], name, version: "26.0", min_macos: "26.0", bundle_path: "/System/Applications/" + name + ".app", executable_path: "", arch: "x86_64", requires_arm64_translation: false }))];
+const openWindows = () => (["ready", "desktop", "no-desktop", "app-installing"].includes(state()) ? [{ id: 1, pid: 410, title: "Xcode", width: 1280, height: 800, frames: 9000 }, { id: 2, pid: 512, title: "Safari", width: 1100, height: 760, frames: 4000 }] : []);
+
+function setupProgress() {
+  const sc = state();
+  if (sc === "setup-done") return { state: "ready", percent: 100, title: "macOS is ready", detail: "", error: "", busy: false };
+  if (sc === "setup-failed") return { state: "failed", percent: 58, title: "Installing macOS", detail: "", busy: false,
+    error: "The macOS installer stopped at 58%: the virtual disk ran out of space on F:. Free about 12 GB on F: and try again." };
+  if (sc !== "installing") return { state: sc === "fresh" ? "idle" : "ready", percent: sc === "fresh" ? 0 : 100, title: "", detail: "", error: "", busy: false };
+  const mins = ((now() - S.started) / 60000) * S.speed;                  // simulated minutes since begin
+  let p = S.pin != null ? S.pin : Math.min(99, Math.round(mins / 45 * 100));
+  const set = (st, title, detail = "") => ({ state: st, percent: p, title, detail, error: "", busy: true });
+  if (p < 3) return set("preparing", "Checking this PC");
+  if (p < 40) return set("downloading", "Downloading macOS from Apple", `${(p / 40 * 13.1).toFixed(1)} of 13.1 GB`);
+  if (p < 46) return set("booting", "Starting the macOS installer");
+  if (p < 58) return set("copying", "Copying the installer", "This takes a few minutes");
+  if (p < 93) return set("installing", "Installing macOS", "Your PC can be used normally meanwhile");
+  if (p < 97) return set("first_boot", "Setting up macOS for WSM", "Account, sign-in and remote access");
+  return set("finishing", "Finishing up");
+}
+const vmStatus = () => {
+  const sc = state();
+  const map = { ready: "ready", desktop: "ready", "no-desktop": "ready", "ready-empty": "ready", "app-installing": "ready", paused: "paused", stopped: "stopped", waking: "booting", crashed: "crashed", attention: "setup_attention", installing: "stopped", fresh: "stopped" };
+  const st = map[sc] || "stopped";
+  const live = ["ready", "booting", "setup_attention"].includes(st);
+  return { state: st, working_set_mb: st === "ready" ? 3180 : st === "paused" ? 2650 : 0, pid: live ? 4120 : 0, uptime_ms: live ? 1000 * 60 * 94 + 12000 : 0, guest_connected: live,
+    open_windows: openWindows().length, last_error: sc === "crashed" ? "qemu exited with code 3" : "", vcpus: S.res.cpus, ram_mb: S.res.memory_mib, headless: true };
+};
+const plan = () => {
+  const base = { reuse_installer: false, whpx_ready: true, whpx_problem: "", emulated: false, macos_name: "macOS Tahoe 26", download_bytes: 13100000000,
+    disk_needed_bytes: 40000000000, free_bytes: 412000000000, drive: "F:", drive_kind: "nvme", fast_drive: "", fast_drive_kind: "", fast_drive_free: 0, storage_path: "F:\\WSM\\runtime", minutes: 45 };
+  if (S.plan.includes("hdd")) Object.assign(base, { drive_kind: "hdd", minutes: 90, fast_drive: "D:", fast_drive_kind: "nvme", fast_drive_free: 220000000000 });
+  if (S.plan.includes("lowspace")) Object.assign(base, { free_bytes: 18400000000 });
+  if (S.plan.includes("whpx")) Object.assign(base, { whpx_ready: false, whpx_problem: "Windows Hypervisor Platform is turned off. Turn it on in Windows Features, then restart Windows." });
+  if (S.plan.includes("arm")) Object.assign(base, { emulated: true, minutes: 300 });
+  if (S.plan.includes("reuse")) Object.assign(base, { reuse_installer: true, minutes: 30, download_bytes: 0 });
+  return base;
+};
+function installStatus() {
+  if (!S.appJob) return { job: S.jobs, running: false, done: false, ok: false, percent: 0, stage: "", error: "", file: "", opens: true, apps: [] };
+  const j = S.appJob; const t = (now() - j.t0) / 1000 * S.speed; const percent = Math.min(100, Math.round(t * 10));
+  if (state() === "app-installing" && j.pinned) return { job: j.id, running: true, done: false, ok: false, percent: 46, stage: "Copying into macOS", error: "", file: j.file, opens: true, apps: [] };
+  if (percent >= 100) { S.appJob = null; return { job: j.id, running: false, done: true, ok: true, percent: 100, stage: "Done", error: "", file: j.file, opens: true, apps: [{ id: "com.example.New", name: j.file.replace(/\.\w+$/, "") }] }; }
+  return { job: j.id, running: true, done: false, ok: false, percent, stage: percent < 40 ? "Mounting the disk image" : "Copying into macOS", error: "", file: j.file, opens: true, apps: [] };
+}
+const json = (res, obj, code = 200) => { res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(obj)); };
+
+const ICON_SVG = (c, l) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="13" fill="${c}"/><text x="32" y="42" text-anchor="middle" font-family="Segoe UI,Arial" font-size="28" font-weight="700" fill="#fff">${l}</text></svg>`;
+
+function api(req, res, url, body) {
+  const p = url.pathname, m = req.method;
+  if (state() === "offline") { req.socket.destroy(); return; }
+  if (p === "/api/icons-mock") return json(res, {});
+  if (p === "/api/apps/icon") {                                  // SVG stand-in for the daemon's PNG
+    const id = url.searchParams.get("id") || ""; const a = APPS.find((x) => x[0] === id);
+    if (!a && !id.startsWith("com.apple.")) { res.writeHead(404); return res.end(); }
+    const name = a ? a[1] : Object.keys(SYSTEM_IDS).find((k) => SYSTEM_IDS[k] === id) || "?";
+    res.writeHead(200, { "Content-Type": "image/svg+xml" }); return res.end(ICON_SVG(a ? a[3] : "#6b7280", name[0]));
+  }
+  if (p === "/api/desktop") {
+    if (state() === "no-desktop") return json(res, { error: "not_found" }, 404);
+    if (m === "POST") { let b = {}; try { b = JSON.parse(body); } catch {}
+      if (b.action === "open") DESK.active = true; if (b.action === "close") DESK.active = false; if (b.action === "toggle") DESK.active = !DESK.active;
+      for (const k of ["monitor", "scale", "borderless", "ctrl_as_cmd"]) if (b[k] !== undefined) DESK[k] = b[k];
+      if (b.hotkeys) Object.assign(DESK.hotkeys, b.hotkeys); }
+    return json(res, DESK);
+  }
+  if (p === "/api/vm/status") return json(res, vmStatus());
+  if (p === "/api/provision/status") return json(res, { ...setupProgress(), vm_exists: !["fresh", "installing"].includes(state()) });
+  if (p === "/api/windows") return json(res, openWindows());
+  if (p === "/api/apps" && m === "GET") return json(res, appList());
+  if (p === "/api/apps/install/status") return json(res, state() === "app-installing" && !S.appJob ? (S.appJob = { id: ++S.jobs, t0: now(), file: "Pixelmator.dmg", pinned: true }, installStatus()) : installStatus());
+  if (p === "/api/apps/install" || p === "/api/apps/add-builtin") { S.appJob = { id: ++S.jobs, t0: now(), file: body.split(/[\\/]/).pop() }; return json(res, { ok: true, job: S.jobs }); }
+  if (p === "/api/apps/launch") return json(res, { ok: true });
+  if (p === "/api/apps/check") return json(res, { ok: true, reason: "running" });
+  if (p === "/api/apps/remove") return json(res, { ok: true });
+  if (p === "/api/dialog/pick-app") return json(res, { ok: true, path: "C:\\Users\\you\\Downloads\\Transmit.dmg" });
+  if (p === "/api/vm/start") { S.scenario = "ready"; return json(res, { ok: true }); }
+  if (p === "/api/vm/sleep") { S.scenario = "paused"; return json(res, { ok: true }); }
+  if (p === "/api/vm/stop") { S.scenario = "stopped"; return json(res, { ok: true }); }
+  if (p === "/api/vm/compact" || p === "/api/fs/open") return json(res, { ok: true });
+  if (p === "/api/diagnostics/export") return json(res, { ok: true, path: "C:\\Users\\you\\Desktop\\wsm-diagnostics.zip" });
+  if (p === "/api/system/storage") return json(res, { drive: "F:", bus: "nvme", spinning: false, slow: S.plan.includes("hdd") });
+  if (p === "/api/settings/resources") {
+    if (m === "POST") { const [c, mem] = body.split(" ").map(Number); S.res = { cpus: c, memory_mib: mem }; return json(res, { ok: true, restart_needed: state() === "ready" }); }
+    return json(res, { cpus: S.res.cpus, memory_mib: S.res.memory_mib, host_cpus: 16, host_mib: 32768, max_cpus: 12, max_mib: 20480, running: state() === "ready" });
+  }
+  if (p === "/api/settings/ui-scale") { if (m === "POST") { S.scale = body; return json(res, { ok: true }); } return json(res, { setting: S.scale, scale: 150 }); }
+  if (p === "/api/settings/idle-shutdown") { if (m === "POST") { S.toggles.idle = body === "on"; return json(res, { ok: true }); } return json(res, { enabled: S.toggles.idle, host_mib: 16384 }); }
+  if (p === "/api/settings/auto-start") { if (m === "POST") { S.toggles.auto = body === "on"; return json(res, { ok: true }); } return json(res, { enabled: S.toggles.auto }); }
+  if (p === "/api/usb/devices") return json(res, { ok: true, devices: [{ kind: "iphone", vendor: 0x05ac, product: 0x12a8, bus: 1, address: 7, attached: false }] });
+  if (p === "/api/usb/attach" || p === "/api/usb/detach") return json(res, { ok: true });
+  if (p === "/api/update/status") return json(res, { current: "0.2.6", latest: S.update.available ? "0.2.7" : "0.2.6", available: S.update.available, checking: S.update.checking, installing: false, automatic: S.toggles.update_auto, winget: true, checked_at: S.update.checked_at, error: "" });
+  if (p === "/api/update/check") { S.update.checking = true; setTimeout(() => { S.update.checking = false; S.update.available = true; S.update.checked_at = Math.floor(now() / 1000); }, 1500); return json(res, { ok: true }); }
+  if (p === "/api/update/auto") { S.toggles.update_auto = body === "on"; return json(res, { ok: true }); }
+  if (p === "/api/update/install") return json(res, { ok: true });
+  if (p === "/api/setup/plan") return json(res, plan());
+  if (p === "/api/setup/storage") return json(res, { ok: false });
+  if (p === "/api/setup/progress") return json(res, setupProgress());
+  if (p === "/api/setup/begin") { S.scenario = "installing"; S.started = now(); S.pin = null; return json(res, { ok: true }); }
+  if (p === "/api/health") return json(res, { status: "ok", version: "0.1.0", service: "wsmd" });
+  json(res, { error: "not_found" }, 404);
+}
+
+const WEBVIEW_STUB = `(() => { // window.chrome.webview stub
+  const handlers = new Set(); let pw = ${JSON.stringify(S.password)};
+  const reply = (o) => setTimeout(() => handlers.forEach((h) => h({ data: { type: "runtimePassword", ...o } })), 120);
+  window.chrome = window.chrome || {}; window.chrome.webview = {
+    addEventListener: (t, h) => { if (t === "message") handlers.add(h); },
+    postMessage: (m) => { console.log("[webview.postMessage]", String(m).replace(/^(runtime-password:set:).*/, "$1***"));
+      if (m === "runtime-password:capabilities") reply({ action: "capabilities", ok: true });
+      else if (m === "runtime-password:get") reply({ action: "get", ok: true, password: pw });
+      else if (String(m).startsWith("runtime-password:set:")) { pw = String(m).slice(21); reply({ action: "set", ok: true }); } },
+    postMessageWithAdditionalObjects: (n) => console.log("[webview.install]", n),
+  };
+  if (new URLSearchParams(location.search).get("pwfail")) window.chrome.webview.postMessage = (m) => reply({ action: String(m).split(":")[1], ok: false, message: "Password could not be changed." });
+})();`;
+const MOCK_CSS = `<style id="mock-mica">/* stand-in for the host's window chrome, mock only */html{background:#101219}@media (prefers-color-scheme:light){html{background:#f3f3f3}}</style>`;
+
+http.createServer((req, res) => {
+  const url = new URL(req.url, "http://x");
+  let chunks = []; req.on("data", (c) => chunks.push(c)); req.on("end", () => {
+    const body = Buffer.concat(chunks).toString();
+    const q = url.searchParams;
+    if (q.get("scenario")) { DESK.active = q.get("scenario") === "desktop"; S.scenario = q.get("scenario"); S.started = now(); S.pin = q.get("p") != null ? Number(q.get("p")) : null; S.speed = Number(q.get("speed") || 1); S.plan = q.get("plan") || ""; S.appJob = null; }
+    if (url.pathname.startsWith("/api/")) return api(req, res, url, body);
+    if (url.pathname === "/mock") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      return res.end(`<!doctype html><meta charset=utf-8><title>WSM UI mock</title><body style="font:14px Segoe UI,sans-serif;max-width:720px;margin:32px auto"><h1>WSM UI mock</h1>
+<p>Current: <b>${S.scenario}</b>. Library: <a href="/">/</a> &middot; <a href="/#settings">/#settings</a> &middot; wizard: <a href="/setup">/setup</a></p><ul>
+${Object.entries(SCENARIOS).map(([k, v]) => `<li><a href="/?scenario=${k}">${k}</a> (<a href="/setup?scenario=${k}">setup</a>) &ndash; ${v}</li>`).join("")}</ul>
+<p>Plan variants for the Review step: add <code>&amp;plan=hdd</code>, <code>lowspace</code>, <code>whpx</code>, <code>arm</code>, <code>reuse</code>. <code>&amp;pwfail=1</code> makes password changes fail.</p>`);
+    }
+    let file = url.pathname === "/" || url.pathname === "/index.html" ? "index.html" : url.pathname === "/setup" || url.pathname === "/setup.html" ? "setup.html" : url.pathname.startsWith("/ui/") ? url.pathname.slice(4) : null;
+    const full = file && path.resolve(UI, file);
+    if (!full || !full.startsWith(UI) || !fs.existsSync(full) || !fs.statSync(full).isFile()) { res.writeHead(404); return res.end("not found"); }
+    let data = fs.readFileSync(full); const ext = path.extname(full);
+    if (ext === ".html") data = Buffer.from(data.toString().replace("<head>", `<head><script>${WEBVIEW_STUB}</script>${MOCK_CSS}`));
+    res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Cache-Control": "no-store" }); res.end(data);
+  });
+}).listen(PORT, "127.0.0.1", () => console.log(`WSM UI mock on http://127.0.0.1:${PORT}/mock`));
