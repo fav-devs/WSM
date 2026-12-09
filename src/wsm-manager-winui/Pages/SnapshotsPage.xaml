@@ -16,50 +16,66 @@
         </InfoBar>
         <InfoBar x:Name="BlockedBar" IsOpen="False" IsClosable="False" Severity="Warning"/>
 
-        <TextBlock Text="Disk space" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
-        <tk:SettingsCard x:Name="SpaceCard" Header="–">
-          <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEDA2;"/></tk:SettingsCard.HeaderIcon>
-          <tk:SettingsCard.Description>
-            <StackPanel Spacing="6" Margin="0,4,0,0">
-              <ProgressBar x:Name="SpaceMeter" Maximum="100" MinWidth="240" HorizontalAlignment="Left" Width="320" AutomationProperties.Name="Disk space used by the Mac"/>
-              <TextBlock x:Name="SpaceDetail" TextWrapping="Wrap"/>
+        <!-- Disk space: the Mac's disk against the free space on this drive. -->
+        <Border Style="{StaticResource Tile}">
+          <Grid ColumnSpacing="18">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <FontIcon Glyph="&#xEDA2;" FontSize="36" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center"/>
+            <StackPanel Grid.Column="1" Spacing="8">
+              <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <TextBlock x:Name="DiskText" Text="–" Style="{StaticResource SubtitleTextBlockStyle}"/>
+                  <TextBlock Text="Mac disk" Style="{StaticResource TileLabel}" VerticalAlignment="Bottom" Margin="0,0,0,3"/>
+                </StackPanel>
+                <local:Badge x:Name="FreeBadge" Grid.Column="1" Glyph="&#xEDA2;"/>
+              </Grid>
+              <Grid x:Name="SpaceBar" Height="10" CornerRadius="5" Background="{ThemeResource ControlFillColorSecondaryBrush}" AutomationProperties.Name="Mac disk and free space on this drive">
+                <Grid.ColumnDefinitions><ColumnDefinition x:Name="BarDisk" Width="0*"/><ColumnDefinition x:Name="BarFree" Width="1*"/></Grid.ColumnDefinitions>
+                <Rectangle Fill="{ThemeResource AccentFillColorDefaultBrush}"/>
+              </Grid>
+              <TextBlock x:Name="SpaceDetail" Style="{StaticResource TileLabel}" Visibility="Collapsed"/>
             </StackPanel>
-          </tk:SettingsCard.Description>
-        </tk:SettingsCard>
+          </Grid>
+        </Border>
 
-        <TextBlock Text="New restore point" Style="{StaticResource SectionHeader}"/>
-        <tk:SettingsExpander Header="Create a restore point" IsExpanded="True"
-                             Description="Takes a few seconds and almost no space at first; it grows as you change files.">
-          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE722;"/></tk:SettingsExpander.HeaderIcon>
-          <Button x:Name="CreateButton" Content="Create" IsEnabled="False" Click="Create_Click"/>
-          <tk:SettingsExpander.ItemsHeader>
-            <StackPanel Orientation="Horizontal" Spacing="8" Margin="58,12,16,12">
-              <TextBox x:Name="SnapName" Header="Name" PlaceholderText="Before Xcode update" MaxLength="60" Width="240"/>
-              <TextBox x:Name="SnapNotes" Header="Notes (optional)" MaxLength="200" Width="280"/>
-            </StackPanel>
-          </tk:SettingsExpander.ItemsHeader>
-        </tk:SettingsExpander>
-
+        <!-- Restore points as a timeline: now on top, older points below. -->
         <TextBlock Text="Restore points" Style="{StaticResource SectionHeader}"/>
-        <StackPanel x:Name="PointList" Style="{StaticResource CardStack}" AutomationProperties.Name="Restore points"/>
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <Rectangle x:Name="NowLine" Width="2" HorizontalAlignment="Center" Margin="0,40,0,0" Fill="{ThemeResource ControlStrongStrokeColorDefaultBrush}"/>
+          <Border Width="30" Height="30" CornerRadius="15" VerticalAlignment="Top" Margin="0,18,0,0" Background="{ThemeResource AccentFillColorDefaultBrush}">
+            <FontIcon Glyph="&#xE7F8;" FontSize="14" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"/>
+          </Border>
+          <tk:SettingsExpander Grid.Column="1" Header="Now" IsExpanded="False" Margin="0,0,0,4">
+            <Button x:Name="CreateButton" Content="Create restore point" IsEnabled="False" Click="Create_Click"/>
+            <tk:SettingsExpander.ItemsHeader>
+              <StackPanel Orientation="Horizontal" Spacing="8" Margin="16,12,16,12">
+                <TextBox x:Name="SnapName" Header="Name" PlaceholderText="Before Xcode update" MaxLength="60" Width="240"/>
+                <TextBox x:Name="SnapNotes" Header="Notes (optional)" MaxLength="200" Width="280"/>
+              </StackPanel>
+            </tk:SettingsExpander.ItemsHeader>
+          </tk:SettingsExpander>
+        </Grid>
+        <StackPanel x:Name="PointList" AutomationProperties.Name="Restore points"/>
 
         <TextBlock Text="Automatic restore points" Style="{StaticResource SectionHeader}"/>
-        <tk:SettingsCard Header="Automatic restore points to keep" Description="Older automatic ones are deleted past this number. Yours never are.">
+        <tk:SettingsCard Header="Automatic restore points to keep" Description="Yours are never deleted.">
           <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE81C;"/></tk:SettingsCard.HeaderIcon>
           <ComboBox x:Name="KeepBox" MinWidth="100" SelectionChanged="Keep_Changed" AutomationProperties.Name="Automatic restore points to keep">
             <ComboBoxItem Content="1" Tag="1"/><ComboBoxItem Content="2" Tag="2"/><ComboBoxItem Content="3" Tag="3"/>
             <ComboBoxItem Content="5" Tag="5"/><ComboBoxItem Content="10" Tag="10"/><ComboBoxItem Content="All" Tag="-1"/>
           </ComboBox>
         </tk:SettingsCard>
-        <tk:SettingsCard Header="Before WSM updates" Description="Made when the Mac is shut down for an update.">
+        <tk:SettingsCard Header="Before WSM updates">
           <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE895;"/></tk:SettingsCard.HeaderIcon>
           <ToggleSwitch x:Name="UpdSwitch" Toggled="Upd_Toggled" AutomationProperties.Name="Restore point before WSM updates"/>
         </tk:SettingsCard>
-        <tk:SettingsCard Header="Before repairs" Description="Made before a repair, when the Mac is shut down.">
+        <tk:SettingsCard Header="Before repairs">
           <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE90F;"/></tk:SettingsCard.HeaderIcon>
           <ToggleSwitch x:Name="RepSwitch" Toggled="Rep_Toggled" AutomationProperties.Name="Restore point before repairs"/>
         </tk:SettingsCard>
-        <tk:SettingsCard Header="Keep free on this drive" Description="No restore point or clone if less would stay free.">
+        <tk:SettingsCard Header="Keep free on this drive" Description="No restore point or clone below this.">
           <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7BA;"/></tk:SettingsCard.HeaderIcon>
           <ComboBox x:Name="ReserveBox" MinWidth="100" SelectionChanged="Reserve_Changed" AutomationProperties.Name="Keep free on this drive">
             <ComboBoxItem Content="4 GB" Tag="4"/><ComboBoxItem Content="8 GB" Tag="8"/><ComboBoxItem Content="16 GB" Tag="16"/><ComboBoxItem Content="32 GB" Tag="32"/>
@@ -67,8 +83,7 @@
         </tk:SettingsCard>
 
         <TextBlock Text="Backups outside this PC" Style="{StaticResource SectionHeader}"/>
-        <tk:SettingsExpander Header="Backup folder" IsExpanded="True"
-                             Description="A USB drive or network folder. Choose Export on a restore point. Usually 20 to 40 GB.">
+        <tk:SettingsExpander Header="Backup folder" IsExpanded="True" Description="Each export takes 20 to 40 GB.">
           <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8F1;"/></tk:SettingsExpander.HeaderIcon>
           <tk:SettingsExpander.ItemsHeader>
             <StackPanel Orientation="Horizontal" Spacing="8" Margin="58,12,16,12">
@@ -78,8 +93,7 @@
             </StackPanel>
           </tk:SettingsExpander.ItemsHeader>
         </tk:SettingsExpander>
-        <tk:SettingsExpander Header="Import a backup"
-                             Description="Makes a new Mac from a wsm-backup folder after checking its checksums. Your current Mac is not changed.">
+        <tk:SettingsExpander Header="Import a backup">
           <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8B5;"/></tk:SettingsExpander.HeaderIcon>
           <tk:SettingsExpander.ItemsHeader>
             <StackPanel Orientation="Horizontal" Spacing="8" Margin="58,12,16,12">

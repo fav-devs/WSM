@@ -35,9 +35,10 @@ public sealed partial class SettingsPage : Page
 
     void RenderRuntime()
     {
-        RuntimeCard.Description = Wsm.Status.Text;
+        RuntimeBadge.Set(Wsm.StateLabel, Badge.ToneOf(Wsm.Status.Tone));
+        ToolTipService.SetToolTip(RuntimeBadge, Wsm.Status.Text);
         double used = Wsm.Vm.D("working_set_mb"), ram = Wsm.Vm.D("ram_mb");
-        RuntimeMem.Text = used > 0 ? $"{Fmt.Gb(used)} in use of {Fmt.Gb(ram)}" : ram > 0 ? $"Up to {Fmt.Gb(ram)} while Mac apps are open" : "";
+        RuntimeMem.Text = used > 0 ? $"{Fmt.Gb(used)} of {Fmt.Gb(ram)}" : ram > 0 ? $"Up to {Fmt.Gb(ram)}" : "";
     }
 
     // ---------- general ----------
@@ -66,7 +67,7 @@ public sealed partial class SettingsPage : Page
         if (item == null) { item = new ComboBoxItem { Content = setting + "%", Tag = setting }; ScaleBox.Items.Add(item); }
         ScaleBox.SelectedItem = item;
         rendering = false;
-        ScaleCard.Description = setting == "auto" ? $"Auto uses Windows scaling ({r.Json.I("scale")}%)." : "How big Mac apps appear.";
+        ScaleCard.Note(setting == "auto" ? $"Follows Windows: {r.Json.I("scale")}%." : null);
     }
     async void Scale_Changed(object s, SelectionChangedEventArgs e)
     {
@@ -80,12 +81,19 @@ public sealed partial class SettingsPage : Page
 
     async Task RefreshStorage()
     {
-        var s = (await Api.Get("/api/system/storage")).Json;
-        if (s.S("drive") is not { Length: > 0 } drive) return;
+        var r = await Api.Get("/api/system/storage");
+        if (r.Offline || r.Json is null) return;
+        var s = r.Json;
         StorageCard.Visibility = Visibility.Visible;
-        var bus = s.S("bus");
-        StorageCard.Description = s.B("slow") ? $"The runtime is on a hard disk ({drive}). Mac apps start much faster from an SSD."
-            : $"The runtime is on {drive}{(bus == "nvme" ? " (NVMe SSD)" : bus == "usb" ? " (USB drive)" : "")}.";
+        // Only a real drive letter is shown: some wsmd builds report "\\" when the disk's path starts with \\?\.
+        var drive = s.S("drive") ?? "";
+        bool known = System.Text.RegularExpressions.Regex.IsMatch(drive, "^[A-Za-z]:$");
+        var bus = s.S("bus") switch { "nvme" => "NVMe SSD", "usb" => "USB drive", "sata" => "SATA", _ => "" };
+        DriveBadge.Text = known ? (bus.Length > 0 ? $"{drive.ToUpperInvariant()} · {bus}" : drive.ToUpperInvariant()) : bus;
+        DriveBadge.Visibility = DriveBadge.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        bool slow = known && s.B("slow");
+        DriveBadge.Tone = slow ? "busy" : "neutral";
+        StorageCard.Note(slow ? "On a hard disk: Mac apps start much faster from an SSD." : null);
     }
     async void FreeSpace_Click(object s, RoutedEventArgs e) => await Diagnostics.FreeUpSpace();
 
@@ -105,8 +113,7 @@ public sealed partial class SettingsPage : Page
             var selected = r.S("selected") ?? "";
             GpuBox.SelectedItem = GpuBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == selected && selected.Length > 0) ?? GpuBox.Items[0];
             var cur = adapters.FirstOrDefault(a => a.S("id") == selected);
-            GpuCard.Description = cur.B("experimental") ? "This card may render incorrectly: macOS can stay black. Choose Auto to go back."
-                : "Auto uses the best card. Others, especially AMD, may render incorrectly.";
+            GpuCard.Note(cur.B("experimental") ? "macOS may stay black on this card. Choose Auto to go back." : "Cards other than Auto, especially AMD, may render incorrectly.");
             GpuCard.Visibility = Visibility.Visible;
         }
         finally { rendering = false; }
@@ -140,16 +147,15 @@ public sealed partial class SettingsPage : Page
         bool checking = u.B("checking"), installing = u.B("installing");
         UpdateButton.IsEnabled = !(checking || installing);
         var latest = u.S("latest");
-        if (installing) { UpdateCard.Description = $"Installing WSM {latest}. WSM closes and opens again."; UpdateButton.Content = "Updating"; }
-        else if (checking) { UpdateCard.Description = "Checking for updates."; UpdateButton.Content = "Checking"; }
-        else if (u.B("available")) { UpdateCard.Description = $"WSM {latest} is available." + (u.B("winget") ? " It installs through winget." : ""); UpdateButton.Content = $"Update to {latest}"; }
-        else if (u.S("error") is { Length: > 0 } err) { UpdateCard.Description = err; UpdateButton.Content = "Check for updates"; }
-        else if (u.D("checked_at") > 0)
-        {
-            UpdateCard.Description = $"Up to date. Checked {DateTimeOffset.FromUnixTimeSeconds((long)u.D("checked_at")).LocalDateTime:g}.";
-            UpdateButton.Content = "Check for updates";
-        }
-        else { UpdateCard.Description = "Checks once a day."; UpdateButton.Content = "Check for updates"; }
+        string? note = null;
+        if (installing) { note = "WSM closes and opens again."; UpdateButton.Content = $"Installing {latest}"; }
+        else if (checking) UpdateButton.Content = "Checking";
+        else if (u.B("available")) UpdateButton.Content = $"Update to {latest}";
+        else { note = u.S("error") is { Length: > 0 } err ? err : null; UpdateButton.Content = "Check for updates"; }
+        UpdateCard.Note(note);
+        ToolTipService.SetToolTip(UpdateButton, u.D("checked_at") > 0
+            ? $"Last checked {DateTimeOffset.FromUnixTimeSeconds((long)u.D("checked_at")).LocalDateTime:g}" + (u.B("winget") ? ". Installs through winget." : "")
+            : null);
         if (checking) updatePoll.Start();
     }
     async void Update_Click(object s, RoutedEventArgs e) { await Updates.Run(update); await RefreshUpdate(); }

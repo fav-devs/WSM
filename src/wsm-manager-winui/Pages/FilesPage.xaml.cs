@@ -14,7 +14,12 @@ public sealed partial class FilesPage : Page
     async Task Refresh()
     {
         var share = await Api.Get("/api/share");
-        if (share.Json.Bn("enabled") is bool on) { rendering = true; ShareSwitch.IsOn = on; rendering = false; }
+        if (share.Json.Bn("enabled") is bool on)
+        {
+            rendering = true; ShareSwitch.IsOn = on; rendering = false;
+            ShareBadge.Set(on ? "On" : "Off", on ? "good" : "neutral");
+        }
+        else ShareBadge.Set(share.Offline ? "No connection" : "Unknown", share.Offline ? "bad" : "neutral");
         ShareSwitch.IsEnabled = !share.Offline;
         // Mac Files (wsmfs): wsmd has no endpoint for it yet. When GET /api/files/status exists the buttons light up.
         var r = await Api.Get("/api/files/status");
@@ -24,12 +29,10 @@ public sealed partial class FilesPage : Page
         OpenButton.IsEnabled = live;
         StartButton.IsEnabled = live && !s.B("running");
         StopButton.IsEnabled = live && s.B("running");
-        if (live)
-        {
-            ProviderCard.Description = s.B("running") ? "Running. The WSM Mac folder is available in File Explorer." : "Stopped. The WSM Mac folder is empty until it starts.";
-            if (s.S("path") is { Length: > 0 } p) path = p;
-        }
-        PathCard.Description = path;
+        ProviderBadge.Set(!live ? "Coming soon" : s.B("running") ? "Running" : "Stopped", !live ? "neutral" : s.B("running") ? "good" : "busy", !live ? "\uE753" : "");
+        ProviderCard.Note(live ? (s.B("running") ? null : "The folder is empty until it starts.") : "For now: wsmfs mount in a terminal.");
+        if (live && s.S("path") is { Length: > 0 } p) path = p;
+        PathText.Text = path;
     }
 
     async Task FilesCall(string action, string ok)

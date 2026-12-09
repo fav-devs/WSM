@@ -87,12 +87,13 @@ public sealed partial class SnapshotsPage : Page
         // space
         double used = sp.D("disk_file_bytes"), free = sp.D("free_bytes");
         var points = s.A("points").Items().ToList();
-        SpaceCard.Header = $"The Mac's disk takes {Fmt.Bytes(used)}. {Fmt.Bytes(free)} is free on this drive.";
-        SpaceMeter.Value = Math.Min(100, Math.Round(used / Math.Max(1, used + free) * 100));
-        SpaceMeter.ShowError = free < sp.D("reserve_bytes") * 2;
-        SpaceDetail.Text = points.Count > 0
-            ? $"Restore points keep older data, so the disk grows as you change files: about {Fmt.Bytes(sp.D("points_estimate_bytes"))} so far across {points.Count} point{(points.Count == 1 ? "" : "s")}. Deleting one frees room inside the disk, not on Windows."
-            : "A new restore point needs almost no space now. The disk grows as you change files afterwards.";
+        DiskText.Text = Fmt.Bytes(used);
+        bool low = free < sp.D("reserve_bytes") * 2;
+        FreeBadge.Set($"{Fmt.Bytes(free)} free", low ? "busy" : "neutral", low ? "\uE7BA" : "\uEDA2");
+        BarDisk.Width = new GridLength(used, GridUnitType.Star); BarFree.Width = new GridLength(Math.Max(0, free), GridUnitType.Star);
+        ToolTipService.SetToolTip(SpaceBar, $"Mac disk {Fmt.Bytes(used)}, free on this drive {Fmt.Bytes(free)}");
+        SpaceDetail.Text = points.Count > 0 ? $"Restore points hold about {Fmt.Bytes(sp.D("points_estimate_bytes"))}. Deleting one frees room inside the disk, not on Windows." : "";
+        SpaceDetail.Visibility = points.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         var blocked = new List<string>();
         if (!sp.B("can_create") && sp.S("create_blocked_reason") is { Length: > 0 } why) blocked.Add(why);
         if (s.B("journal_pending")) blocked.Add("WSM is finishing an interrupted operation. The Mac starts again when it is done.");
@@ -104,7 +105,7 @@ public sealed partial class SnapshotsPage : Page
         CloneButton.IsEnabled = !busy && sp.B("can_clone");
         ImportButton.IsEnabled = !busy;
         ToolTipService.SetToolTip(CloneButton, sp.B("can_clone") ? $"Needs about {Fmt.Bytes(sp.D("clone_need_bytes") + sp.D("reserve_bytes"))} free" : sp.S("clone_blocked_reason"));
-        CloneCard.Description = $"A full copy as a second Mac, for experiments like a beta Xcode. Needs about {Fmt.Bytes(sp.D("clone_need_bytes"))} plus the safety margin.";
+        CloneCard.Note($"Needs about {Fmt.Bytes(sp.D("clone_need_bytes") + sp.D("reserve_bytes"))} free.");
 
         rendering = true;
         try
@@ -116,18 +117,21 @@ public sealed partial class SnapshotsPage : Page
         }
         finally { rendering = false; }
 
-        // restore points
+        // restore points: one timeline row each, newest first
         PointList.Children.Clear();
-        if (points.Count == 0) PointList.Children.Add(new SettingsCard { Header = "No restore points yet" });
-        foreach (var p in points)
+        NowLine.Visibility = points.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var ordered = points.OrderByDescending(p => p.D("created")).ToList();
+        for (int k = 0; k < ordered.Count; ++k)
         {
+            var p = ordered[k];
             bool auto = p.S("kind") == "auto", inImage = p.B("in_image");
             var name = p.S("name") ?? "";
             var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            header.Children.Add(new TextBlock { Text = name });
-            header.Children.Add(new Border { Style = (Style)Application.Current.Resources["Tag"], Child = new TextBlock { Text = auto ? Reason.GetValueOrDefault(p.S("reason") ?? "", "Automatic") : "Yours", FontSize = 12 } });
-            var meta = When(p, "created") + " · " + (inImage ? (p.D("grown_bytes") > 0 ? $"about +{Fmt.Bytes(p.D("grown_bytes"))} since" : "no growth yet") : "missing from the disk image")
-                + (p.S("notes") is { Length: > 0 } notes ? " · " + notes : "");
+            header.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center });
+            var kind = new Badge(); kind.Set(auto ? Reason.GetValueOrDefault(p.S("reason") ?? "", "Automatic") : "Yours", auto ? "neutral" : "accent", auto ? "\uE823" : "\uE77B");
+            header.Children.Add(kind);
+            if (!inImage) { var miss = new Badge(); miss.Set("Missing from the disk", "bad"); header.Children.Add(miss); }
+            var meta = When(p, "created") + (inImage && p.D("grown_bytes") > 0 ? $" · +{Fmt.Bytes(p.D("grown_bytes"))} since" : "") + (p.S("notes") is { Length: > 0 } notes ? " · " + notes : "");
 
             var restore = new Button { Content = "Restore", IsEnabled = !busy && inImage };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(restore, $"Restore {name}");
@@ -146,9 +150,30 @@ public sealed partial class SnapshotsPage : Page
             var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 14 }, Flyout = menu };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(more, $"More options for {name}");
             ToolTipService.SetToolTip(more, "More options");
-            var ctl = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { restore, more } };
-            PointList.Children.Add(new SettingsCard { Header = header, Description = meta, HeaderIcon = new FontIcon { Glyph = auto ? "\uE823" : "\uE722" }, Content = ctl });
+            var card = new SettingsCard { Header = header, Description = meta, Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { restore, more } }, Margin = new Thickness(0, 0, 0, 4) };
+
+            // The timeline rail: a line through every row, a dot per point (accent for yours).
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            row.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle
+            {
+                Width = 2, HorizontalAlignment = HorizontalAlignment.Center, Fill = Vis.Res("ControlStrongStrokeColorDefaultBrush"),
+                Height = k == ordered.Count - 1 ? 30 : double.NaN,                       // the last one ends at its dot
+                VerticalAlignment = k == ordered.Count - 1 ? VerticalAlignment.Top : VerticalAlignment.Stretch,
+            });
+            row.Children.Add(new Border
+            {
+                Width = 22, Height = 22, CornerRadius = new CornerRadius(11), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 22, 0, 0),
+                BorderThickness = new Thickness(2), BorderBrush = Vis.Res(auto ? "ControlStrongStrokeColorDefaultBrush" : "AccentFillColorDefaultBrush"),
+                Background = Vis.Res("SolidBackgroundFillColorBaseBrush"),
+                Child = new FontIcon { Glyph = auto ? "\uE823" : "\uE722", FontSize = 10, Foreground = Vis.Res(auto ? "TextFillColorSecondaryBrush" : "AccentTextFillColorPrimaryBrush") },
+            });
+            Grid.SetColumn(card, 1);
+            row.Children.Add(card);
+            PointList.Children.Add(row);
         }
+        if (ordered.Count == 0) { var none = new SettingsCard { Header = "No restore points yet", Margin = new Thickness(40, 0, 0, 0) }; PointList.Children.Add(none); }
 
         // Macs, when there is more than one
         VmList.Children.Clear();

@@ -7,22 +7,25 @@
     <StackPanel Style="{StaticResource CardStack}">
 
       <TextBlock Text="Terminal" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
-      <tk:SettingsCard Header="SSH into macOS" Description="ssh wsm">
+      <tk:SettingsCard Header="SSH into macOS">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE756;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+        <Border Style="{StaticResource Tag}"><TextBlock Text="ssh wsm" FontFamily="Cascadia Mono, Consolas" IsTextSelectionEnabled="True"/></Border>
         <Button Click="CopySsh_Click">
-          <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE8C8;" FontSize="14"/><TextBlock Text="Copy command"/></StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE8C8;" FontSize="14"/><TextBlock Text="Copy"/></StackPanel>
         </Button>
+        </StackPanel>
       </tk:SettingsCard>
       <tk:SettingsCard Header="Open Windows Terminal" IsEnabled="False">
         <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
       </tk:SettingsCard>
 
       <TextBlock Text="Developer tools" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard Header="Xcode" Description="Not checked" IsEnabled="False">
+      <tk:SettingsCard Header="Xcode" IsEnabled="False">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE943;"/></tk:SettingsCard.HeaderIcon>
         <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
       </tk:SettingsCard>
-      <tk:SettingsCard Header="Command Line Tools" Description="Not checked" IsEnabled="False">
+      <tk:SettingsCard Header="Command Line Tools" IsEnabled="False">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE756;"/></tk:SettingsCard.HeaderIcon>
         <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
       </tk:SettingsCard>

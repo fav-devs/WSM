@@ -21,7 +21,7 @@ public sealed partial class LinksPage : Page
         if (r.Json.A("rules") is not JsonArray rules)
         {
             LinksCard.IsEnabled = DefaultCard.IsEnabled = LinkRulesCard.IsEnabled = false;
-            LinksCard.Description = r.Offline ? Wsm.NoService : "This version of WSM can't route links.";
+            LinksCard.Note(r.Offline ? Wsm.NoService : "This version of WSM can't route links.");
             return;
         }
         links = r.Json;
@@ -29,7 +29,7 @@ public sealed partial class LinksPage : Page
         try
         {
             LinksCard.IsEnabled = DefaultCard.IsEnabled = LinkRulesCard.IsEnabled = true;
-            LinksCard.Description = "Uses your default Windows browser.";
+            LinksCard.Note(null);
             LinksSwitch.IsOn = links.B("mac_to_windows");
             var def = links.S("default") ?? "windows";
             LinksDefault.SelectedItem = LinksDefault.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == def);

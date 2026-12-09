@@ -39,11 +39,15 @@ WebView2 window opens as before.
 - `Actions.cs`: app open/install/remove and the install job poller, system apps, diagnostics, updates, Ctrl+K palette.
 - `Bridge.cs`: P/Invoke to `wsm_manager_bridge.dll`.
 - `PageShell.cs`: the frame every page uses, after PowerToys Settings: a fixed page title (with optional buttons beside
-  it), an optional intro (130 x 86 tile, one or two lines), and a 900 px column of cards centered in the window.
-- `MainWindow.xaml`: title bar with the search box centered on the window (a passthrough region, so it takes clicks
-  inside the drag area), and the navigation pane: Apps and General; a Mac group (Desktop, Files, Network, Snapshots,
-  Performance); Developer; an Integration group (Notifications, Links, Devices); and footer items pinned at the bottom
-  (Set up and repair, Command palette, Copy bug report details) above the runtime panel.
+  it) and a 900 px column of cards centered in the window. No intro blurb.
+- `Visuals.cs`: `Badge` (colored status pill with a glyph), `MonitorPreview` (drawn monitor showing the Mac desktop's
+  scaling and fullscreen state), the node and link pieces of the Network diagram, and `Note()`, which sets or clears a
+  card's description.
+- `MainWindow.xaml`: title bar with the search box and a command palette button (Ctrl+K) centered on the window
+  (passthrough regions, so they take clicks inside the drag area), and the navigation pane: Apps and General; a Mac
+  group (Desktop, Files, Network, Snapshots, Performance); an Integration group (Notifications, Links, Devices);
+  Developer. The pane ends with a compact runtime panel (status, sleep/wake and shut down buttons, memory meter).
+  Repair and bug report details live on General only.
 - `Pages/`: Setup wizard, Apps, General (`SettingsPage`), Desktop (with the full session), Files, Network, Snapshots,
   Performance, Developer, Notifications, Links, Devices.
 

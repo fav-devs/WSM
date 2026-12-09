@@ -8,7 +8,15 @@
       <InfoBar x:Name="Unavailable" IsOpen="False" IsClosable="False" Severity="Warning" Title="Not available"
                Message="This version of WSM's background service has no network settings. Update WSM."/>
       <StackPanel x:Name="Group" Style="{StaticResource CardStack}" Visibility="Collapsed">
-        <TextBlock Text="Connection mode" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
+        <!-- Mac, then NAT or LAN, then this PC: lit when connected, dashed while macOS is off. -->
+        <Border Style="{StaticResource Tile}" Padding="24,18,24,20">
+          <StackPanel Spacing="14">
+            <local:Badge x:Name="NetBadge" Text="Checking"/>
+            <Grid x:Name="Diagram" ColumnSpacing="4" AutomationProperties.Name="Network diagram"/>
+          </StackPanel>
+        </Border>
+
+        <TextBlock Text="Connection mode" Style="{StaticResource SectionHeader}"/>
         <tk:SettingsExpander x:Name="ModeCard" Header="How macOS connects" IsExpanded="False">
           <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE968;"/></tk:SettingsExpander.HeaderIcon>
           <ComboBox x:Name="ModeBox" MinWidth="180" SelectionChanged="Mode_Changed" AutomationProperties.Name="How macOS connects">
@@ -22,20 +30,17 @@
           </tk:SettingsExpander.Items>
         </tk:SettingsExpander>
         <InfoBar x:Name="BridgeNotice" IsOpen="False" IsClosable="False" Severity="Warning"/>
-        <tk:SettingsCard x:Name="RestartCard" Header="Restart macOS to apply" Visibility="Collapsed"
-                         Description="The mode changes the next time macOS starts. Open Mac apps close if you restart now.">
+        <tk:SettingsCard x:Name="RestartCard" Header="Restart macOS to apply" Visibility="Collapsed" Description="Open Mac apps close.">
           <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE72C;"/></tk:SettingsCard.HeaderIcon>
           <Button Content="Restart macOS" Style="{StaticResource AccentButtonStyle}" Click="Restart_Click"/>
         </tk:SettingsCard>
 
-        <TextBlock Text="Status" Style="{StaticResource SectionHeader}"/>
-        <tk:SettingsExpander x:Name="ConnCard" Header="Connection" IsExpanded="True">
+        <tk:SettingsExpander x:Name="ConnCard" Header="Connection details">
           <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE839;"/></tk:SettingsExpander.HeaderIcon>
         </tk:SettingsExpander>
 
         <TextBlock Text="Port forwards" Style="{StaticResource SectionHeader}"/>
-        <tk:SettingsExpander x:Name="FwdCard" Header="Active forwards" IsExpanded="True"
-                             Description="Reach a server in macOS from this PC or your network. Applies at once.">
+        <tk:SettingsExpander x:Name="FwdCard" Header="Active forwards" IsExpanded="True">
           <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8AB;"/></tk:SettingsExpander.HeaderIcon>
           <tk:SettingsExpander.ItemsHeader>
             <StackPanel Margin="58,12,16,12" Spacing="8">
@@ -61,7 +66,7 @@
         </tk:SettingsExpander>
 
         <TextBlock Text="Troubleshooting" Style="{StaticResource SectionHeader}"/>
-        <tk:SettingsExpander x:Name="TestCard" Header="Test connection" Description="Checks the router, the internet, name lookup and a web page from inside macOS.">
+        <tk:SettingsExpander x:Name="TestCard" Header="Test connection">
           <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE9D9;"/></tk:SettingsExpander.HeaderIcon>
           <Button x:Name="TestButton" Content="Test connection" Click="Test_Click"/>
         </tk:SettingsExpander>

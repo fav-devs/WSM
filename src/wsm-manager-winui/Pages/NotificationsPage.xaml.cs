@@ -25,7 +25,7 @@ public sealed partial class NotificationsPage : Page
         if (r.Json.Bn("enabled") is not bool enabled)
         {
             NotifyCard.IsEnabled = DndCard.IsEnabled = BodyCard.IsEnabled = NotifyAppsCard.IsEnabled = false;
-            NotifyCard.Description = r.Offline ? Wsm.NoService : "This version of WSM can't show Mac notifications.";
+            NotifyCard.Note(r.Offline ? Wsm.NoService : "This version of WSM can't show Mac notifications.");
             return;
         }
         notify = r.Json;
@@ -33,7 +33,7 @@ public sealed partial class NotificationsPage : Page
         try
         {
             NotifyCard.IsEnabled = true;
-            NotifyCard.Description = "Off by default.";
+            NotifyCard.Note(null);
             NotifySwitch.IsOn = enabled;
             // Like PowerToys, the rows under the switch are greyed while it is off.
             DndCard.IsEnabled = BodyCard.IsEnabled = NotifyAppsCard.IsEnabled = enabled;
@@ -82,8 +82,8 @@ public sealed partial class NotificationsPage : Page
     {
         NotifyTest.IsEnabled = false;
         var r = await Api.Post("/api/notify/test", "{}");
-        NotifyTestCard.Description = r.Offline ? Wsm.NoService : r.Ok
-            ? "Sent. If nothing appeared, check Focus Assist and Windows notification settings." : r.Error ?? "Couldn't send it.";
+        if (r.Ok) Ui.Toast("Sent. Nothing appeared? Check Focus Assist.", InfoBarSeverity.Success);
+        else Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't send it.", InfoBarSeverity.Error);
         NotifyTest.IsEnabled = true;
     }
 }

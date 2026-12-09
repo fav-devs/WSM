@@ -27,7 +27,7 @@ public sealed partial class DevicesPage : Page
         SecondSwitch.IsEnabled = false;
         var r = await Api.Post("/api/settings/second-display", new JsonObject { ["enabled"] = SecondSwitch.IsOn });
         if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
-        else SecondCard.Description = "Saved. Shut macOS down, then open any Mac app to apply it.";
+        else SecondCard.Note("Saved. Applies after macOS shuts down and starts again.");
         SecondSwitch.IsEnabled = true;
         await RefreshSecond();
     }

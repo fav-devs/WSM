@@ -6,7 +6,7 @@
   <local:PageShell Title="Devices">
     <StackPanel Style="{StaticResource CardStack}">
       <TextBlock Text="Displays" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
-      <tk:SettingsCard x:Name="SecondCard" Description="Its own window on another monitor. Applies the next time macOS starts.">
+      <tk:SettingsCard x:Name="SecondCard" Description="Applies the next time macOS starts.">
         <tk:SettingsCard.Header>
           <StackPanel Orientation="Horizontal" Spacing="8">
             <TextBlock Text="Give macOS a second display"/>
@@ -18,7 +18,7 @@
       </tk:SettingsCard>
 
       <TextBlock Text="USB" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsExpander x:Name="UsbCard" Description="Connect one to macOS. Disconnect it to give it back to Windows.">
+      <tk:SettingsExpander x:Name="UsbCard" Description="Windows can't use a device while macOS has it.">
         <tk:SettingsExpander.Header>
           <StackPanel Orientation="Horizontal" Spacing="8">
             <TextBlock Text="iPhone, iPad and Bluetooth"/>
@@ -34,7 +34,7 @@
 
       <TextBlock Text="Camera and microphone" Style="{StaticResource SectionHeader}"/>
       <tk:SettingsCard Header="Webcam and microphone in macOS" IsEnabled="False"
-                       Description="macOS gets no camera or microphone from Windows yet. A USB webcam can be connected above.">
+                       Description="A USB webcam works through USB devices above.">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE714;"/></tk:SettingsCard.HeaderIcon>
         <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
       </tk:SettingsCard>

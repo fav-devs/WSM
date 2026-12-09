@@ -5,18 +5,46 @@
       xmlns:local="using:WsmManager">
   <local:PageShell Title="Files">
     <StackPanel Style="{StaticResource CardStack}">
+      <!-- The Mac folder in Explorer and the Windows drives in macOS, as two picture tiles. -->
+      <Grid ColumnSpacing="8">
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <Border Style="{StaticResource Tile}">
+          <Grid ColumnSpacing="16" RowSpacing="14">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <FontIcon Glyph="&#xE8B7;" FontSize="40" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Top"/>
+            <StackPanel Grid.Column="1" Spacing="6">
+              <TextBlock Text="Mac files in Explorer" Style="{StaticResource BodyStrongTextBlockStyle}"/>
+              <TextBlock x:Name="PathText" Text="%USERPROFILE%\WSM-Mac" Style="{StaticResource TileLabel}" FontFamily="Cascadia Mono, Consolas"
+                         TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True"/>
+              <local:Badge x:Name="ProviderBadge" Text="Coming soon" Glyph="&#xE753;"/>
+            </StackPanel>
+            <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="8">
+              <Button x:Name="OpenButton" Content="Open in Explorer" IsEnabled="False" Click="Open_Click"/>
+              <Button Click="CopyPath_Click" ToolTipService.ToolTip="Copy path" AutomationProperties.Name="Copy path">
+                <FontIcon Glyph="&#xE8C8;" FontSize="14"/>
+              </Button>
+            </StackPanel>
+          </Grid>
+        </Border>
+        <Border Grid.Column="1" Style="{StaticResource Tile}">
+          <Grid ColumnSpacing="16" RowSpacing="14">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <FontIcon Glyph="&#xEDA2;" FontSize="40" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Top"/>
+            <StackPanel Grid.Column="1" Spacing="6">
+              <TextBlock Text="Windows drives in macOS" Style="{StaticResource BodyStrongTextBlockStyle}"/>
+              <TextBlock Text="~/Windows" Style="{StaticResource TileLabel}" FontFamily="Cascadia Mono, Consolas"/>
+              <local:Badge x:Name="ShareBadge" Text="Checking"/>
+            </StackPanel>
+            <ToggleSwitch x:Name="ShareSwitch" Grid.Column="2" Toggled="Share_Toggled" OnContent="" OffContent="" MinWidth="0" VerticalAlignment="Top"
+                          AutomationProperties.Name="Windows drives in macOS"/>
+            <Button Grid.Row="1" Grid.ColumnSpan="3" Content="Show in Finder" Click="ShowInFinder_Click"/>
+          </Grid>
+        </Border>
+      </Grid>
 
-      <TextBlock Text="Mac files in Explorer" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
-      <tk:SettingsCard x:Name="PathCard" Header="WSM Mac folder" Description="%USERPROFILE%\WSM-Mac">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8B7;"/></tk:SettingsCard.HeaderIcon>
-        <StackPanel Orientation="Horizontal" Spacing="8">
-          <Button Click="CopyPath_Click">
-            <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE8C8;" FontSize="14"/><TextBlock Text="Copy path"/></StackPanel>
-          </Button>
-          <Button x:Name="OpenButton" Content="Open in Explorer" IsEnabled="False" Click="Open_Click"/>
-        </StackPanel>
-      </tk:SettingsCard>
-      <tk:SettingsCard x:Name="ProviderCard" Description="Use wsmfs mount and wsmfs unmount in a terminal for now.">
+      <tk:SettingsCard x:Name="ProviderCard" Description="For now: wsmfs mount in a terminal." Margin="0,4,0,0">
         <tk:SettingsCard.Header>
           <StackPanel Orientation="Horizontal" Spacing="8">
             <TextBlock Text="File provider"/>
@@ -30,22 +58,12 @@
         </StackPanel>
       </tk:SettingsCard>
 
-      <TextBlock Text="Windows files in macOS" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard Header="Windows drives in macOS">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEDA2;"/></tk:SettingsCard.HeaderIcon>
-        <ToggleSwitch x:Name="ShareSwitch" Toggled="Share_Toggled"/>
-      </tk:SettingsCard>
-      <tk:SettingsCard Header="Windows drives in Finder">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEC50;"/></tk:SettingsCard.HeaderIcon>
-        <Button Content="Show in Finder" Click="ShowInFinder_Click"/>
-      </tk:SettingsCard>
-
       <TextBlock Text="Clipboard and drag and drop" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard Header="Shared clipboard" Description="State isn't reported yet.">
+      <tk:SettingsCard Header="Shared clipboard">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE77F;"/></tk:SettingsCard.HeaderIcon>
         <Border Style="{StaticResource Tag}"><TextBlock Text="Status soon"/></Border>
       </tk:SettingsCard>
-      <tk:SettingsCard Header="Drop files to install" Description="Drop a .dmg, .pkg, .zip or .app on the Apps page.">
+      <tk:SettingsCard Header="Drop files on Apps to install">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE896;"/></tk:SettingsCard.HeaderIcon>
         <Border Style="{StaticResource Tag}"><TextBlock Text="Available"/></Border>
       </tk:SettingsCard>

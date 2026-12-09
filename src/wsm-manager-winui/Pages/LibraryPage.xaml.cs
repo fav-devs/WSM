@@ -87,9 +87,11 @@ public sealed partial class LibraryPage : Page
 
     void Render()
     {
-        // Status line
+        // Status: a badge, with the longer sentence as its tooltip
         var s = Wsm.Status;
-        StatusText.Text = s.Text;
+        var label = Wsm.Runtime == "ready" && Wsm.Running.Count > 0 ? $"Running · {Wsm.Running.Count} open" : Wsm.Setup.B("running") ? "Installing" : Wsm.StateLabel;
+        StatusBadge.Set(label, Badge.ToneOf(s.Tone));
+        ToolTipService.SetToolTip(StatusBadge, s.Text);
         (string Label, Action Run)? action = Wsm.Runtime switch
         {
             "crashed" => ("Restart", async () => { await Api.Post("/api/vm/start", "", Api.Slow); await Wsm.RefreshRuntimeAsync(); }),

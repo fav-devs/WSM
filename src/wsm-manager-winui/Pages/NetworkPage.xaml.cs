@@ -44,9 +44,6 @@ public sealed partial class NetworkPage : Page
         {
             ModeBox.SelectedItem = ModeBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == shownMode);
             bool bridged = shownMode == "bridged";
-            ModeCard.Description = bridged
-                ? "The Mac gets its own address on your network, so phones, other PCs, AirPlay and Bonjour find it."
-                : "NAT keeps the Mac private behind this PC. It always works and needs no setup.";
             ModeCard.IsExpanded = bridged;
             AdapterCard.Visibility = bridged ? Visibility.Visible : Visibility.Collapsed;
 
@@ -64,8 +61,7 @@ public sealed partial class NetworkPage : Page
             }
             AdapterBox.SelectedItem = AdapterBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == current) ?? AdapterBox.Items[0];
             var chosen = adapters.FirstOrDefault(a => a.S("id") == current);
-            AdapterCard.Description = chosen == null ? "Pick the adapter connected to your router."
-                : chosen.S("kind") == "wifi" ? "Wi-Fi shares this PC's address for the Mac." : "The Mac appears on the network as its own device.";
+            AdapterCard.Note(chosen == null ? "Pick the one connected to your router." : chosen.S("kind") == "wifi" ? "Wi-Fi shares this PC's address (IPv4 only)." : null);
 
             string title = "", text2 = "";
             if (bridged)
@@ -99,16 +95,13 @@ public sealed partial class NetworkPage : Page
             Fact("DNS", g.S("dns"), true);
             Fact("Mac name", g.S("hostname") is { Length: > 0 } h ? h + ".local" : null);
             var bridge = n.N("bridge");
-            ConnCard.Description = !running ? "macOS isn't running. Addresses show once it starts."
-                : applied == "bridged" && string.IsNullOrEmpty(lan) ? (bridge.B("running") ? "Waiting for the router to give the Mac an address." : "The LAN connection isn't up yet. Check the note above, or test the connection.")
-                : applied == "bridged" && bridge.B("running") ? $"Bridge running: {bridge.I("to_wire")} frames out, {bridge.I("to_guest")} in."
-                : "Connected.";
+            DrawDiagram(n, running, applied, lan, nat, bridge);
 
             // forwards
             FwdCard.Items.Clear();
             var forwards = n.A("forwards").Items().ToList();
             if (forwards.Count == 0)
-                FwdCard.Items.Add(new SettingsCard { Header = "No forwards yet", Description = $"The built-in SSH forward for WSM (port {n.I("ssh_port")}) isn't listed." });
+                FwdCard.Items.Add(new SettingsCard { Header = "No forwards yet" });
             foreach (var f in forwards)
             {
                 string proto = f.S("proto") ?? "tcp"; int host = f.I("host");
@@ -127,6 +120,34 @@ public sealed partial class NetworkPage : Page
             }
         }
         finally { rendering = false; }
+    }
+
+    // Mac, then NAT on this PC or a LAN address on the chosen adapter, then this PC.
+    void DrawDiagram(JsonNode n, bool running, string? applied, string? lan, string? nat, JsonNode? bridge)
+    {
+        bool bridged = (applied ?? shownMode) == "bridged";
+        bool lanUp = bridged && !string.IsNullOrEmpty(lan);
+        string label, tone, glyph = "";
+        if (!running) { label = "macOS is off"; tone = "neutral"; }
+        else if (bridged && !lanUp) { label = bridge.B("running") ? "Waiting for an address" : "LAN not connected"; tone = bridge.B("running") ? "busy" : "bad"; }
+        else { label = "Connected"; tone = "good"; glyph = "\uE839"; }
+        NetBadge.Set(label, tone, glyph);
+        if (running && bridged && lanUp && bridge.B("running")) ToolTipService.SetToolTip(NetBadge, $"{bridge.I("to_wire")} frames out, {bridge.I("to_guest")} in");
+
+        Diagram.Children.Clear(); Diagram.ColumnDefinitions.Clear();
+        foreach (var w in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
+            Diagram.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
+        var adapter = n.A("adapters").Items().FirstOrDefault(a => a.S("id") == n.S("adapter"));
+        var parts = new FrameworkElement[]
+        {
+            Vis.Node("\uE7F8", "Mac", bridged ? lan ?? nat : nat, running, out _),
+            Vis.Link(running && (!bridged || lanUp)),
+            bridged ? Vis.Node("\uE839", "LAN address", adapter?.S("name"), lanUp, out _)
+                    : Vis.Node("\uE72E", "NAT", "private", running, out _),
+            Vis.Link(running && (!bridged || lanUp)),
+            Vis.Node("\uE977", "This PC", null, true, out _),
+        };
+        for (int i = 0; i < parts.Length; ++i) { Grid.SetColumn(parts[i], i); Diagram.Children.Add(parts[i]); }
     }
 
     async Task SetMode(string mode, string adapter)
