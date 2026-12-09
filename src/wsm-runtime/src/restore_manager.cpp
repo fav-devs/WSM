@@ -1,4 +1,5 @@
 #include "wsm/restore_manager.hpp"
+#include "wsm/backup_export.hpp"
 #include "wsm/child_processes.hpp"
 #include "wsm/ssh_port.hpp"
 
@@ -15,6 +16,7 @@
 #include <thread>
 
 namespace fs = std::filesystem;
+namespace bk = wsm::runtime::bk;
 
 namespace wsm::runtime {
 
@@ -696,7 +698,7 @@ bool SnapshotManager::start_job(const std::string& op, bool shutdown_first, std:
             if (!shutdown_ || !shutdown_(e)) { ok = false; if (e.empty()) e = "The Mac didn't shut down."; }
         }
         if (ok) {
-            { std::lock_guard<std::mutex> l(mu_); job_.message = op == "restore" ? "Restoring" : op == "clone" ? "Cloning" : op == "delete" ? "Deleting" : op == "activate" ? "Switching" : "Working"; }
+            { std::lock_guard<std::mutex> l(mu_); job_.message = op == "restore" ? "Restoring" : op == "clone" ? "Cloning" : op == "delete" ? "Deleting" : op == "activate" ? "Switching" : op == "export" ? "Exporting" : op == "import" ? "Importing" : "Working"; }
             ok = fn(e);
         }
         {
@@ -711,5 +713,7 @@ bool SnapshotManager::start_job(const std::string& op, bool shutdown_first, std:
     }).detach();
     return true;
 }
+
+#include "restore_export.inc"
 
 } // namespace wsm::runtime

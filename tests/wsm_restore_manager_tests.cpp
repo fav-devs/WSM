@@ -1,6 +1,7 @@
 // Integration test of SnapshotManager against a scratch root with tiny qcow2 disks (never the real VM).
 // Needs qemu-img: $WSM_TEST_QEMU_IMG or the installed WSM's; skips (exit 0) when there is none.
 #include "wsm/restore_manager.hpp"
+#include "wsm/backup_export.hpp"
 
 #include <windows.h>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 
 namespace fs = std::filesystem;
 using namespace wsm::runtime;
+namespace bk = wsm::runtime::bk;
 static int failures = 0;
 #define CHECK(c) do { if (!(c)) { std::cerr << "FAIL line " << __LINE__ << ": " #c "\n"; ++failures; } } while (0)
 #define CHECK_ERR(c) do { if (!(c)) { std::cerr << "FAIL line " << __LINE__ << ": " #c " (" << err << ")\n"; ++failures; } } while (0)
@@ -149,6 +151,52 @@ int main() {
     CHECK(dest2 == "wsm-clone-my-test-2" && first_byte(disk(dest2)) == 'A' && get(vmp(dest2) + "\\OVMF_VARS.fd") == "VARS-A");
     CHECK(first_byte(disk()) == 'C' && !fs::exists(vmp(dest) + ".partial"));
     CHECK(m.vms().size() == 3);
+
+    // ---- export / import of a restore point to a folder outside WSM (a USB drive or NAS stand-in)
+    {
+        const std::string ext = g_root + "-ext";
+        std::error_code e0; fs::remove_all(ext, e0); fs::create_directories(ext);
+        std::string folder, vmdir;
+        busy = true;
+        CHECK(!m.export_point(s1, ext, true, err, &folder) && err.find("Shut the Mac down") != std::string::npos);
+        busy = false;
+        CHECK(!m.export_point(s1, "relative\\dir", true, err, &folder));                          // not a full path
+        CHECK(!m.export_point(s1, g_root + "\\inside", true, err, &folder) && err.find("outside") != std::string::npos);
+        CHECK(!m.export_point(424242, ext, true, err, &folder) && err.find("isn't in the disk image") != std::string::npos);
+        CHECK_ERR(m.export_point(s1, ext, true, err, &folder));
+        CHECK(fs::exists(folder + "\\manifest.json") && fs::exists(folder + "\\disk.qcow2") && fs::exists(folder + "\\OVMF_VARS.fd") && !fs::exists(folder + "\\export-state.json"));
+        bk::Manifest man; { std::string e; CHECK(bk::manifest_from_json(get(folder + "\\manifest.json"), man, e)); }
+        CHECK(man.seq == s1 && man.files.size() == 3 && man.files[0].name == "disk.qcow2");
+        { std::string hex; bk::Sha256 h; std::string d = get(folder + "\\disk.qcow2"); h.update(d.data(), d.size()); CHECK(h.hex() == man.files[0].sha256 && d.size() == man.files[0].bytes); }
+        CHECK(count_tag(folder + "\\disk.qcow2", "wsm-0") == 0 && first_byte(folder + "\\disk.qcow2") == 'A');   // stand-alone, the state at the point
+        CHECK(!m.export_point(s1, ext, true, err, &folder) && err.find("already exported") != std::string::npos);
+        // resume: manifest and sidecars lost, state says the disk is done -> the finished disk is kept (not rewritten)
+        {
+            const auto t0 = fs::last_write_time(folder + "\\disk.qcow2");
+            bk::State st; st.seq = s1; st.next = bk::Stage::Sidecars; st.disk = man.files[0];
+            put(folder + "\\export-state.json", bk::state_to_json(st));
+            fs::remove(folder + "\\manifest.json"); fs::remove(folder + "\\OVMF_VARS.fd"); fs::remove(folder + "\\opencore.qcow2");
+            Sleep(1100);
+            std::string f2;
+            CHECK_ERR(m.export_point(s1, ext, true, err, &f2));
+            CHECK(fs::last_write_time(folder + "\\disk.qcow2") == t0 && fs::exists(folder + "\\manifest.json") && get(folder + "\\OVMF_VARS.fd") == "VARS-A");
+        }
+        // import: a new Mac, the active disk untouched
+        const uint64_t active_before = fs::file_size(disk());
+        CHECK_ERR(m.import_backup(folder, "From backup", err, &vmdir));
+        CHECK(!vmdir.empty() && fs::exists(disk(vmdir)) && first_byte(disk(vmdir)) == 'A' && get(vmp(vmdir) + "\\OVMF_VARS.fd") == "VARS-A");
+        { std::string t = get(vmp(vmdir) + "\\vm.toml"); CHECK(t.find("name = \"" + vmdir + "\"") == 0 && t.find("52:54:00:30:70:2c") == std::string::npos); }
+        CHECK(fs::file_size(disk()) == active_before && first_byte(disk()) == 'C');
+        // a damaged copy of the backup is refused, nothing half-imported is left, and a folder without a manifest isn't importable
+        { std::fstream f(folder + "\\disk.qcow2", std::ios::binary | std::ios::in | std::ios::out); f.seekp(70000); char c = 'Z'; f.write(&c, 1); }
+        std::string bad;
+        CHECK(!m.import_backup(folder, "Bad", err, &bad) && err.find("damaged") != std::string::npos && bad.empty());
+        { size_t partials = 0; for (auto& de : fs::directory_iterator(vmp() + "\\..")) if (de.path().extension() == ".partial") ++partials; CHECK(partials == 0); }
+        fs::create_directories(ext + "\\empty");
+        CHECK(!m.import_backup(ext + "\\empty", "x", err, &bad) && err.find("no WSM backup") != std::string::npos);
+        busy = true; CHECK(!m.import_backup(folder, "x", err, &bad) && err.find("Shut the Mac down") != std::string::npos); busy = false;
+        fs::remove_all(ext, e0);
+    }
 
     // ---- active VM switch: directories swap, the clone becomes wsm-default, the old Mac is parked by label
     CHECK_ERR(m.activate(dest2, err));

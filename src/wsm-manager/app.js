@@ -520,7 +520,7 @@ function showView(v, focus = true) {
   if (was === "settings" && v !== "settings") resetPasswordUi();
   if (focus) viewEl(v).querySelector("h1").focus({ preventScroll: true });
   try { history.replaceState(null, "", v === "library" ? location.pathname + location.search : "#" + v); } catch {}
-  if (v === "settings") { refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
+  if (v === "settings") { refreshNotify(); refreshLinks(); refreshSecond(); refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
   if (v === "desktop") { refreshDesktop(); refreshSession(); } else if (was === "desktop") sessHidePassword();
   if (v === "performance") { refreshProfiles(); refreshResources(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
   if (v === "files") refreshShare();
@@ -807,7 +807,7 @@ function renderSnapshots() {
     left.append(t, d);
     const ctl = document.createElement("div"); ctl.className = "ctl";
     const mk = (txt, cls, fn, aria) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn sm " + cls; b.textContent = txt; b.disabled = busy || !p.in_image && txt !== "Delete"; b.setAttribute("aria-label", `${txt} ${p.name}`); b.onclick = fn; return b; };
-    ctl.append(mk("Restore", "", () => snapRestore(p)), mk("Clone", "", () => snapCloneFrom(p)), mk("Delete", "danger", () => snapDelete(p)));
+    ctl.append(mk("Restore", "", () => snapRestore(p)), mk("Clone", "", () => snapCloneFrom(p)), mk("Export", "", () => snapExport(p)), mk("Delete", "danger", () => snapDelete(p)));
     row.append(left, ctl); list.append(row);
   }
   // Macs
@@ -869,6 +869,21 @@ $("snap-clone").onclick = async () => {
   const b = await snapAsk("Clone this Mac?", `A copy of the Mac as it is now is made as "${label}". It needs about ${bytesText(snapSpace.clone_need_bytes)} of free space and takes a while.`, "Clone", { label, from_seq: 0, compress: true });
   if (b) { const r = await snapPost("/api/vm/clone", b); if (r.ok) $("snap-clone-name").value = ""; }
 };
+async function snapExport(p) {
+  const dir = $("snap-bk-dir").value.trim();
+  if (!dir) { toast("Enter a backup folder first (a USB drive or network folder).", "bad"); $("snap-bk-dir").focus(); return; }
+  try { localStorage.setItem("wsm-backup-dir", dir); } catch {}
+  const need = snapSpace && snapSpace.clone_need_bytes ? ` It needs up to ${bytesText(snapSpace.clone_need_bytes)} free there.` : "";
+  const b = await snapAsk(`Export "${p.name}"?`, `A backup of this restore point is written to ${dir}.${need} Keep that drive connected until it finishes. If it stops, run it again and finished files are reused.`, "Export", { action: "export", seq: p.seq, dest: dir, compress: true });
+  if (b) await snapPost("/api/snapshots", b);
+}
+$("snap-imp").onclick = async () => {
+  const dir = $("snap-imp-dir").value.trim();
+  if (!dir) { toast("Enter the backup folder to import.", "bad"); $("snap-imp-dir").focus(); return; }
+  const b = await snapAsk("Import this backup?", `A new Mac is made from ${dir}. WSM checks every file against its checksum and needs about as much free space as the backup holds. Your current Mac is not changed.`, "Import", { action: "import", dir, label: "" });
+  if (b) { const r = await snapPost("/api/snapshots", b); if (r.ok) $("snap-imp-dir").value = ""; }
+};
+try { const d = localStorage.getItem("wsm-backup-dir"); if (d) $("snap-bk-dir").value = d; } catch {}
 async function snapActivate(v) {
   const b = await snapAsk(`Use "${v.label}" as your Mac?`, "WSM switches to this Mac. Your apps, files and the other Mac stay as they are and you can switch back here.", "Switch", { dir: v.dir });
   if (b) await snapPost("/api/vm/activate", b);
@@ -955,6 +970,96 @@ $("idle-shutdown-toggle").onclick = async () => {
   } catch { toast("Couldn't change the setting.", "bad"); }
   b.disabled = false;
   refreshIdleShutdown();
+};
+
+
+// ---------- Settings: Notifications and Links (docs/notifications.md, docs/link-handoff.md) ----------
+let notifyCfg = null, linkCfg = null;
+async function refreshNotify() {
+  try { notifyCfg = await api("/api/settings/notifications"); } catch { return; }
+  if (notifyCfg.enabled === undefined) return;
+  setSwitch($("notify-toggle"), notifyCfg.enabled);
+  setSwitch($("notify-dnd-toggle"), notifyCfg.respect_focus_assist);
+  setSwitch($("notify-body-toggle"), notifyCfg.show_body);
+  const rules = new Map((notifyCfg.apps || []).map((r) => [r.bundle, r.mode]));
+  const apps = state.apps.filter((a) => !SYSTEM_APP_IDS.has(a.id));
+  const known = new Set(apps.map((a) => a.id));
+  const rows = [...apps.map((a) => ({ id: a.id, name: a.name })), ...[...rules.keys()].filter((b) => !known.has(b)).map((b) => ({ id: b, name: b }))];
+  $("notify-apps-list").innerHTML = rows.length ? rows.map((r) =>
+    `<li><span class="rule">${esc(r.name)}</span><select data-bundle="${esc(r.id)}" aria-label="Notifications from ${esc(r.name)}"><option value="default">Show</option><option value="silent">Show without sound</option><option value="mute">Mute</option></select></li>`).join("")
+    : '<li class="empty">Apps you install appear here.</li>';
+  $("notify-apps-list").querySelectorAll("select").forEach((sel) => {
+    sel.value = rules.get(sel.dataset.bundle) || "default";
+    sel.onchange = async () => {
+      const next = (notifyCfg.apps || []).filter((x) => x.bundle !== sel.dataset.bundle);
+      if (sel.value !== "default") next.push({ bundle: sel.dataset.bundle, mode: sel.value });
+      await saveNotify({ apps: next });
+    };
+  });
+}
+async function saveNotify(patch) {
+  try {
+    const r = await api("/api/settings/notifications", { method: "POST", body: JSON.stringify(patch) });
+    if (!r.ok) toast("Couldn't change the setting.", "bad");
+  } catch { toast("Couldn't change the setting.", "bad"); }
+  refreshNotify();
+}
+$("notify-toggle").onclick = () => saveNotify({ enabled: !isOn($("notify-toggle")) });
+$("notify-dnd-toggle").onclick = () => saveNotify({ respect_focus_assist: !isOn($("notify-dnd-toggle")) });
+$("notify-body-toggle").onclick = () => saveNotify({ show_body: !isOn($("notify-body-toggle")) });
+$("notify-test").onclick = async () => {
+  const b = $("notify-test"); b.disabled = true;
+  try {
+    const r = await api("/api/notify/test", { method: "POST", body: "{}" });
+    $("notify-test-note").textContent = r.ok ? "Sent. If nothing appeared, check Windows Focus Assist and Settings > System > Notifications." : (r.error || "Couldn't send it.");
+  } catch { $("notify-test-note").textContent = NO_SERVICE; }
+  b.disabled = false;
+};
+
+async function refreshLinks() {
+  try { linkCfg = await api("/api/settings/links"); } catch { return; }
+  if (!Array.isArray(linkCfg.rules)) return;
+  setSwitch($("links-m2w-toggle"), linkCfg.mac_to_windows);
+  $("links-default").value = linkCfg.default || "windows";
+  $("links-rules-list").innerHTML = linkCfg.rules.length ? linkCfg.rules.map((r, i) =>
+    `<li><span class="rule">${esc(r.match)}<small>opens in ${r.target === "mac" ? "macOS" : "Windows"}</small></span><button class="btn sm" type="button" data-i="${i}" aria-label="Remove the rule for ${esc(r.match)}">Remove</button></li>`).join("")
+    : '<li class="empty">No rules. Every link follows the default above.</li>';
+  $("links-rules-list").querySelectorAll("button[data-i]").forEach((b) => (b.onclick = () => saveLinks({ rules: linkCfg.rules.filter((_, i) => i !== Number(b.dataset.i)) })));
+}
+async function saveLinks(patch, msg) {
+  try {
+    const r = await api("/api/settings/links", { method: "POST", body: JSON.stringify(patch) });
+    if (!r.ok) { if (msg) msg.textContent = r.error || "Couldn't save."; toast("Couldn't change the setting.", "bad"); }
+    else if (msg) msg.textContent = "";
+  } catch { toast("Couldn't change the setting.", "bad"); }
+  refreshLinks();
+}
+$("links-m2w-toggle").onclick = () => saveLinks({ mac_to_windows: !isOn($("links-m2w-toggle")) });
+$("links-default").onchange = () => saveLinks({ default: $("links-default").value });
+$("links-form").onsubmit = (e) => {
+  e.preventDefault();
+  const host = $("links-host").value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  const msg = $("links-msg");
+  if (!/^[a-z0-9.*=-]+$/.test(host) || !host.includes(".")) { msg.textContent = "Enter a site like github.com."; return; }
+  const rules = (linkCfg.rules || []).filter((r) => r.match !== host).concat([{ match: host, target: $("links-target").value }]);
+  $("links-host").value = "";
+  saveLinks({ rules }, msg);
+};
+
+
+async function refreshSecond() {
+  let r; try { r = await api("/api/settings/second-display"); } catch { return; }
+  if (!r.settings) return;
+  setSwitch($("second-toggle"), r.settings.enabled);
+}
+$("second-toggle").onclick = async () => {
+  const b = $("second-toggle"); const on = !isOn(b); b.disabled = true;
+  try {
+    const r = await api("/api/settings/second-display", { method: "POST", body: JSON.stringify({ enabled: on }) });
+    if (!r.ok) toast("Couldn't change the setting.", "bad");
+    else $("second-note").textContent = "Saved. macOS needs to restart to apply it: shut it down, then open any Mac app.";
+  } catch { toast("Couldn't change the setting.", "bad"); }
+  b.disabled = false; refreshSecond();
 };
 
 async function refreshAutoStart() {
