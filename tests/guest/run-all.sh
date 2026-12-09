@@ -60,8 +60,9 @@ for t in "$HERE"/test-*.sh; do
     run sh "$t" "$ROOT" "$TMP"
 done
 
-step "host tools (FAT image, OpenCore csr-active-config)"
+step "host tools (FAT image, OpenCore csr-active-config, provisioning payload)"
 run python3 -I "$HERE/test_fat_csr.py" "$ROOT" "$TMP"
+run python3 -I "$HERE/test_provision_image.py" "$ROOT" "$TMP"
 
 step "property lists and JSON parse"
 run python3 -I "$HERE/check_plists.py" "$ROOT"
