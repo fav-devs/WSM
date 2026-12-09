@@ -269,12 +269,18 @@ inline Loaded load_request(const std::string& text, const std::string& path, Env
 }
 
 // True when the request was a /api/config one; `code` and `json` are then the answer.
+inline std::string init_template();
+
 inline bool handle_config_api(const std::string& method, const std::string& path, const std::string& body, Env& env, int& code, std::string& json) {
     auto fail = [&](int c, const std::string& e) { code = c; json = "{\"ok\":false,\"error\":" + mj::quote(e) + "}"; return true; };
     if (path == "/api/config/current" && method == "GET") {
         std::string text, err;
         const bool exists = env.read_file && env.read_file(env.config_path, text, err);
         code = 200; json = "{\"ok\":true,\"path\":" + mj::quote(env.config_path) + ",\"exists\":" + (exists ? "true" : "false") + ",\"text\":" + mj::quote(text) + "}";
+        return true;
+    }
+    if (path == "/api/config/template" && method == "GET") {
+        code = 200; json = "{\"ok\":true,\"text\":" + mj::quote(init_template()) + "}";
         return true;
     }
     if (path == "/api/config/export" && method == "GET") {

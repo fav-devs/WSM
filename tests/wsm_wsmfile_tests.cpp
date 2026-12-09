@@ -502,6 +502,7 @@ static void engine_tests(const fs::path& dir) {
         CHECK(handle_config_api("GET", "/api/config/journal", "", env, code, json) && code == 200);
         CHECK(handle_config_api("POST", "/api/config/rollback", "", env, code, json) && code == 200 && !d.auto_start);
         CHECK(!handle_config_api("GET", "/api/settings/links", "", env, code, json));
+        CHECK(handle_config_api("GET", "/api/config/template", "", env, code, json) && mj::parse(json, v) && v.str("text") == init_template());
         // {} with no text: the saved file is used
         CHECK(handle_config_api("POST", "/api/config/diff", "{}", env, code, json) && mj::parse(json, v) && v.get("plan")->num("changes", 0) == 1);
     }

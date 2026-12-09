@@ -1,0 +1,89 @@
+<Page x:Class="WsmManager.Pages.ConfigurationPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:local="using:WsmManager">
+  <local:PageShell Title="Configuration" Scrolls="False">
+    <local:PageShell.HeaderContent>
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <Button x:Name="ValidateButton" Click="Validate_Click" ToolTipService.ToolTip="Check the file for mistakes">
+          <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE73E;" FontSize="14"/><TextBlock Text="Check"/></StackPanel>
+        </Button>
+        <Button x:Name="DiffButton" Click="Diff_Click" ToolTipService.ToolTip="Show what Apply would change, without changing anything">
+          <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE7C4;" FontSize="14"/><TextBlock Text="Diff"/></StackPanel>
+        </Button>
+        <Button x:Name="ApplyButton" Click="Apply_Click" Style="{StaticResource AccentButtonStyle}" ToolTipService.ToolTip="Change WSM to match this file and save it (Ctrl+S)">
+          <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE74E;" FontSize="14"/><TextBlock Text="Apply"/></StackPanel>
+        </Button>
+        <DropDownButton x:Name="MoreButton" AutomationProperties.Name="More configuration actions">
+          <FontIcon Glyph="&#xE712;" FontSize="14"/>
+          <DropDownButton.Flyout>
+            <MenuFlyout Placement="BottomEdgeAlignedRight">
+              <MenuFlyoutItem Text="Export current settings" Click="Export_Click" ToolTipService.ToolTip="Replace the editor's text with WSM's settings as they are now">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEDE1;"/></MenuFlyoutItem.Icon>
+              </MenuFlyoutItem>
+              <MenuFlyoutItem Text="Save current settings as…" Click="ExportFile_Click">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE792;"/></MenuFlyoutItem.Icon>
+              </MenuFlyoutItem>
+              <MenuFlyoutItem Text="Open a wsm.toml…" Click="Open_Click">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8E5;"/></MenuFlyoutItem.Icon>
+              </MenuFlyoutItem>
+              <MenuFlyoutItem Text="Revert to saved" Click="Revert_Click">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7A7;"/></MenuFlyoutItem.Icon>
+              </MenuFlyoutItem>
+              <MenuFlyoutSeparator/>
+              <MenuFlyoutItem Text="Undo the last apply" Click="Rollback_Click">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7A7;"/></MenuFlyoutItem.Icon>
+              </MenuFlyoutItem>
+              <MenuFlyoutItem Text="Start from a template" Click="Template_Click">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A5;"/></MenuFlyoutItem.Icon>
+              </MenuFlyoutItem>
+              <MenuFlyoutItem Text="Reference (docs/wsmfile.md)" Click="Docs_Click">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE897;"/></MenuFlyoutItem.Icon>
+              </MenuFlyoutItem>
+            </MenuFlyout>
+          </DropDownButton.Flyout>
+        </DropDownButton>
+      </StackPanel>
+    </local:PageShell.HeaderContent>
+
+    <Grid RowSpacing="12">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*" MinHeight="200"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="220"/>
+      </Grid.RowDefinitions>
+
+      <InfoBar x:Name="Status" IsOpen="False" IsClosable="True"/>
+
+      <Grid Grid.Row="1" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <Grid Padding="12,8,8,8" ColumnSpacing="8">
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <TextBlock x:Name="FileLabel" Style="{StaticResource Note}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True"/>
+          <TextBlock x:Name="CursorLabel" Grid.Column="1" Style="{StaticResource Note}" VerticalAlignment="Center"/>
+        </Grid>
+        <TextBox x:Name="Editor" Grid.Row="1" AcceptsReturn="True" TextWrapping="NoWrap" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"
+                 FontFamily="Cascadia Mono, Consolas" FontSize="13" BorderThickness="0" CornerRadius="0,0,8,8"
+                 ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                 AutomationProperties.Name="wsm.toml" PlaceholderText="schema_version = 1&#x0a;&#x0a;[vm]&#x0a;cpus = 6&#x0a;memory_mib = 12288"
+                 TextChanged="Editor_TextChanged" SelectionChanged="Editor_SelectionChanged" PreviewKeyDown="Editor_PreviewKeyDown"/>
+      </Grid>
+
+      <SelectorBar x:Name="Tabs" Grid.Row="2" SelectionChanged="Tabs_SelectionChanged">
+        <SelectorBarItem x:Name="ProblemsTab" Text="Problems" IsSelected="True"/>
+        <SelectorBarItem x:Name="ChangesTab" Text="Changes"/>
+      </SelectorBar>
+
+      <Grid Grid.Row="3" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+        <ListView x:Name="Problems" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Problems_ItemClick"
+                  AutomationProperties.Name="Problems in wsm.toml"/>
+        <ListView x:Name="Changes" SelectionMode="None" Visibility="Collapsed" AutomationProperties.Name="Changes"/>
+        <TextBlock x:Name="EmptyNote" Style="{StaticResource Note}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap"
+                   TextAlignment="Center" Margin="24" IsHitTestVisible="False"/>
+      </Grid>
+    </Grid>
+  </local:PageShell>
+</Page>

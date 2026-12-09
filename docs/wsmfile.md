@@ -132,7 +132,7 @@ same daemon), so the rest of the API keeps answering while an apply runs; one ap
 - `POST /api/config/validate` `{text, path?}` (or the TOML text as the body) -> `{ok, valid, diagnostics:[{severity, file, main, line, col, path, message, text}]}`
 - `POST /api/config/diff` -> `{ok, diagnostics, plan:{steps:[{key, summary, call, undoable, restart_needed, deferred}], notes, changes, restart_needed}, text}`
 - `POST /api/config/apply` `{text, dry_run?, rollback_on_error? (true), save?}` -> `{ok, rolled_back, error, steps:[{key, summary, status, message}], restart_needed, plan}`; `save:true` writes the text to `runtime\config\wsm.toml` after a successful apply (the Manager does this)
-- `GET /api/config/export` -> `{ok, text}`; `GET /api/config/current` -> `{path, exists, text}`
+- `GET /api/config/export` -> `{ok, text}`; `GET /api/config/current` -> `{path, exists, text}`; `GET /api/config/template` -> `{ok, text}` (what `wsm config init` writes)
 - `POST /api/config/rollback`, `GET /api/config/journal`
 
 Without `text`, the saved `runtime\config\wsm.toml` is used. `path` only sets where relative includes are looked up.
