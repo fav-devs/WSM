@@ -1011,11 +1011,13 @@ int main() {
                 << "{\"monitor\":" << (r.monitor ? std::to_string(*r.monitor) : std::string("null")) << ",\"scale\":\"" << r.scale
                 << "\",\"borderless\":" << (r.borderless ? "true" : "false") << ",\"modifiers\":\"" << r.modifiers
                 << "\",\"capture_keys\":" << (r.capture_keys ? "true" : "false") << ",\"guest_cursor\":" << (r.guest_cursor ? "true" : "false")
-                << ",\"match_resolution\":" << (r.match_resolution ? "true" : "false") << "}\n";
+                << ",\"match_resolution\":" << (r.match_resolution ? "true" : "false") << ",\"filter\":\"" << r.filter
+                << "\",\"sharpen\":" << r.sharpen << ",\"span\":\"" << r.span << "\",\"toolbar\":" << (r.toolbar ? "true" : "false") << "}\n";
         }
         wsm::runtime::WindowStreamer::DesktopOptions o;
         o.monitor = r.monitor ? *r.monitor : -1; o.scale = r.scale; o.borderless = r.borderless; o.modifiers = r.modifiers;
         o.capture_keys = r.capture_keys; o.guest_cursor = r.guest_cursor; o.match_resolution = r.match_resolution;
+        o.filter = r.filter; o.sharpen = r.sharpen; o.span = r.span; o.toolbar = r.toolbar;
         return streamer.desktop_open(o, err);
     };
     auto desktop_toggle_saved = [&] {                      // hotkey / tray: toggle with the last settings, off the caller's thread

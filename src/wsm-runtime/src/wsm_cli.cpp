@@ -32,6 +32,7 @@ static void print_usage() {
               << "  wsm desktop [options]   Show the whole macOS desktop in one Windows window (toggle with Ctrl+Alt+M)\n"
               << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"
               << "                          --modifiers windows|mac  --no-capture  --guest-cursor  --match-resolution  --status\n"
+              << "                          --filter auto|nearest|bilinear|bicubic|lanczos  --sharpen 0..1  --span [all|0,2]\n"
               << "  wsm bench               Measure real DirectComposition full-frame & dirty-rect latency\n"
               << "  wsm compositor-verify   Verify hardware DirectComposition rootless surface\n"
               << "  wsm audio-verify        Verify WASAPI low-latency audio endpoint\n";
@@ -47,13 +48,16 @@ int main(int argc, char** argv) {
 
     if (cmd == "desktop") {
         // Talks to wsmd (http://127.0.0.1:17421/api/desktop, see docs/desktop-mode.md).
-        std::string action = "open", monitor = "null", scale = "fit", modifiers = "windows";
+        std::string action = "open", monitor = "null", scale = "fit", modifiers = "windows", filter = "auto", sharpen = "0", span;
         bool borderless = true, capture = true, guest_cursor = false, match = false, status = false;
         for (int i = 2; i < argc; ++i) {
             const std::string a = argv[i];
             if (a == "--monitor" && i + 1 < argc) monitor = argv[++i];
             else if (a == "--scale" && i + 1 < argc) scale = argv[++i];
             else if (a == "--modifiers" && i + 1 < argc) modifiers = argv[++i];
+            else if (a == "--filter" && i + 1 < argc) filter = argv[++i];
+            else if (a == "--sharpen" && i + 1 < argc) sharpen = argv[++i];
+            else if (a == "--span") span = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : "all";
             else if (a == "--windowed") borderless = false;
             else if (a == "--close") action = "close";
             else if (a == "--toggle") action = "toggle";
@@ -76,7 +80,8 @@ int main(int argc, char** argv) {
         if (!status) body = "{\"action\":\"" + action + "\",\"monitor\":" + monitor + ",\"scale\":\"" + scale +
                             "\",\"borderless\":" + (borderless ? "true" : "false") + ",\"modifiers\":\"" + modifiers +
                             "\",\"capture_keys\":" + (capture ? "true" : "false") + ",\"guest_cursor\":" + (guest_cursor ? "true" : "false") +
-                            ",\"match_resolution\":" + (match ? "true" : "false") + "}";
+                            ",\"match_resolution\":" + (match ? "true" : "false") + ",\"filter\":\"" + filter + "\",\"sharpen\":" + sharpen +
+                            ",\"span\":\"" + span + "\"}";
         const std::string req = std::string(status ? "GET" : "POST") + " /api/desktop HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
                                 std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
         send(s, req.data(), static_cast<int>(req.size()), 0);

@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <vector>
 
 using namespace wsm::runtime::desktop;
 static int failures = 0;
@@ -84,6 +85,74 @@ int main() {
         auto g = w.add(0, -1.0f);  CHECK(g.size() == 1 && g[0].find("wheel-left") != std::string::npos);
     }
 
+
+    // ---- filter choice (quality): whole-number ratios are pixel-exact, 1.33x upscales get a sharp kernel
+    {
+        auto d = compute_dest(2560, 1440, 1920, 1080, ScaleMode::Fit);
+        CHECK(d.w == 2560 && d.h == 1440);                                    // whole pixels, no fractional edge
+        CHECK(resolve_filter(Filter::Auto, d, 1920, 1080) == Filter::Bicubic);   // the owner's 1440p monitor
+        auto d1 = compute_dest(1920, 1080, 1920, 1080, ScaleMode::Fit);
+        CHECK(resolve_filter(Filter::Auto, d1, 1920, 1080) == Filter::Nearest);  // 1:1
+        auto d2 = compute_dest(3840, 2160, 1920, 1080, ScaleMode::Fit);
+        CHECK(resolve_filter(Filter::Auto, d2, 1920, 1080) == Filter::Nearest);  // 2x
+        auto d3 = compute_dest(1280, 720, 1920, 1080, ScaleMode::Fit);
+        CHECK(resolve_filter(Filter::Auto, d3, 1920, 1080) == Filter::Lanczos);  // downscale
+        CHECK(resolve_filter(Filter::Bilinear, d, 1920, 1080) == Filter::Bilinear);   // explicit choice wins
+        CHECK(resolve_filter(Filter::Auto, {}, 1920, 1080) == Filter::Bilinear);      // nothing to draw
+        Filter f; CHECK(parse_filter("lanczos", f) && f == Filter::Lanczos && !parse_filter("sinc", f));
+        CHECK(clamp_sharpen(2.0f) == 1.0f && clamp_sharpen(-1.0f) == 0.0f && clamp_sharpen(NAN) == 0.0f && clamp_sharpen(0.3f) == 0.3f);
+    }
+    // ---- monitor sets / span (the owner's three monitors)
+    {
+        std::vector<int> v; bool all = false;
+        CHECK(parse_monitor_set("all", v, all) && all && v.empty());
+        CHECK(parse_monitor_set("0,2", v, all) && !all && v.size() == 2 && v[0] == 0 && v[1] == 2);
+        CHECK(parse_monitor_set("", v, all) && !all && v.empty());
+        CHECK(!parse_monitor_set("0,", v, all) && !parse_monitor_set("a", v, all) && !parse_monitor_set(",1", v, all) && !parse_monitor_set("100", v, all));
+        const std::vector<Rect> mons = {{0, 0, 2560, 1440}, {2560, 360, 1920, 1080}, {-1920, -173, 1920, 1080}};
+        auto u = union_rect(mons);
+        CHECK(u.x == -1920 && u.y == -173 && u.w == 6400 && u.h == 1613);
+        auto u2 = union_rect({mons[0], mons[1]});
+        CHECK(u2.x == 0 && u2.y == 0 && u2.w == 4480 && u2.h == 1440);
+        CHECK(union_rect({}).w == 0);
+        auto g = recommended_guest_size(2560, 1440); CHECK(g.w == 2560 && g.h == 1440);
+        auto g2 = recommended_guest_size(2561, 1439); CHECK(g2.w == 2560 && g2.h == 1438);
+        auto g3 = recommended_guest_size(99999, 10); CHECK(g3.w == 7680 && g3.h == 640);
+    }
+    // ---- fullscreen toolbar geometry and timing
+    {
+        for (int ui : {100, 125, 150, 200}) {
+            auto l = toolbar_layout(2560, ui);
+            CHECK(l.bar.x >= 0 && l.bar.x + l.bar.w <= 2560 && l.bar.y > 0);
+            CHECK(std::abs((l.bar.x + l.bar.w / 2) - 1280) <= 1);              // centred
+            for (int i = 0; i < kTbCount; ++i) {
+                CHECK(l.btn[i].x >= 0 && l.btn[i].x + l.btn[i].w <= l.bar.w);   // inside the bar
+                CHECK(l.btn[i].y >= 0 && l.btn[i].y + l.btn[i].h <= l.bar.h);
+                if (i) CHECK(l.btn[i].x >= l.btn[i - 1].x + l.btn[i - 1].w);    // no overlap, in order
+            }
+        }
+        auto l = toolbar_layout(2560, 100);
+        CHECK(toolbar_hit(l, l.btn[3].x + 5, l.btn[3].y + 5) == 3 && toolbar_hit(l, -1, 0) == -1 && toolbar_hit(l, l.btn[0].x + 1, l.btn[0].y + l.btn[0].h + 1) == -1);
+        CHECK(toolbar_focus_step(0, -1) == kTbCount - 1 && toolbar_focus_step(kTbCount - 1, 1) == 0 && toolbar_focus_step(2, 1) == 3);
+        auto narrow = toolbar_layout(400, 100); CHECK(narrow.bar.w <= 400);
+
+        ToolbarVisibility v;
+        using In = ToolbarVisibility::In;
+        CHECK(!v.update(In{1000, false, false, false}));
+        CHECK(!v.update(In{1100, true, false, false}));                         // just arrived at the top edge
+        CHECK(!v.update(In{1300, true, false, false}));                         // not long enough (menu bar sweep)
+        CHECK(v.update(In{1500, true, false, false}));                          // rested 400 ms: shown
+        CHECK(v.update(In{3000, false, false, false}));                         // 1.5 s after leaving: still there
+        CHECK(!v.update(In{3600, false, false, false}));                        // > 2 s idle: hidden
+        v.update(In{4000, true, false, false}); CHECK(v.update(In{4400, true, false, false}));
+        CHECK(v.update(In{6000, false, true, false}) && v.update(In{9000, false, true, false}));   // hovering the bar keeps it
+        CHECK(v.update(In{10000, false, false, false}) && !v.update(In{11100, false, false, false}));
+        ToolbarVisibility k; k.show(1000, true);                                // keyboard-opened: stays until dismissed
+        CHECK(k.visible() && k.keyboard() && k.update(In{60000, false, false, false}));
+        k.hide(); CHECK(!k.visible() && !k.update(In{60001, false, false, false}));
+        ToolbarVisibility c; c.update(In{1000, true, false, true}); CHECK(!c.update(In{2000, true, false, true}));   // dragging at the edge never opens it
+    }
+
     // ---- hotkeys
     { auto h = parse_hotkey("Ctrl+Alt+M"); CHECK(h.valid && h.mods == 3 && h.vk == 'M'); }
     { auto h = parse_hotkey("ctrl+shift+f12"); CHECK(h.valid && h.mods == 6 && h.vk == 0x7B); }
@@ -109,6 +178,12 @@ int main() {
         CHECK(!parse_request("{\"monitor\":-1}", r, err));
         CHECK(!parse_request("{\"monitor\":\"x\"}", r, err));
         CHECK(!parse_request("open", r, err));
+        CHECK(parse_request("{}", r, err) && r.filter == "auto" && r.sharpen == 0.0 && r.span.empty() && r.toolbar);
+        CHECK(parse_request("{\"filter\":\"lanczos\",\"sharpen\":0.25,\"span\":\"0,2\",\"toolbar\":false}", r, err) &&
+              r.filter == "lanczos" && r.sharpen == 0.25 && r.span == "0,2" && !r.toolbar);
+        CHECK(parse_request("{\"span\":\"all\"}", r, err) && r.span == "all");
+        CHECK(!parse_request("{\"filter\":\"sinc\"}", r, err) && !parse_request("{\"sharpen\":2}", r, err) && !parse_request("{\"sharpen\":\"x\"}", r, err));
+        CHECK(!parse_request("{\"span\":\"a,b\"}", r, err) && !parse_request("{\"toolbar\":1}", r, err));
     }
 
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }

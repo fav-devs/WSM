@@ -18,6 +18,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <shellapi.h>
 #include <tlhelp32.h>
 #include <shlobj.h>
 
@@ -1771,6 +1772,11 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
     desktop::ModifierMode mm;
     if (!desktop::parse_scale(o.scale, sm)) { err = "scale must be fit, fill, integer or native"; return false; }
     if (!desktop::parse_modifier_mode(o.modifiers, mm)) { err = "modifiers must be windows or mac"; return false; }
+    desktop::Filter fl = desktop::Filter::Auto;
+    if (!desktop::parse_filter(o.filter, fl)) { err = "filter must be auto, nearest, bilinear, bicubic or lanczos"; return false; }
+    std::vector<int> span_set; bool span_all = false;
+    if (!desktop::parse_monitor_set(o.span, span_set, span_all)) { err = "span must be \"all\" or a list of monitor numbers"; return false; }
+    const bool want_span = span_all || !span_set.empty();
     std::lock_guard<std::mutex> lk(desktop_mu_);
     if (desktop_ && desktop_->is_open()) {                     // already open: apply the changed settings
         mod_mode_ = mm;
@@ -1778,6 +1784,10 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
         desktop_->set_scale(sm);
         desktop_->set_fullscreen(o.borderless);
         desktop_->set_capture_system_keys(o.capture_keys);
+        desktop_->set_filter(fl);
+        desktop_->set_sharpen(static_cast<float>(o.sharpen));
+        if (want_span) desktop_->set_monitor(-2);
+        else if (o.monitor >= 0) desktop_->set_monitor(o.monitor);
         return true;
     }
     if (!running_.load()) { err = "the window streamer is not running"; return false; }
@@ -1806,6 +1816,14 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
         }
     };
     cb.on_closed = [this] { std::thread([this] { desktop_close(); }).detach(); };   // called on the window thread
+    cb.on_log = [this](const std::string& t) { std::ofstream(root_ + "\logs\window-stream.log", std::ios::app) << "desktop mode: " << t << "\n"; };
+    cb.on_open_settings = [] {                                                       // toolbar "Settings": the Manager (Desktop page)
+        wchar_t self[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, self, MAX_PATH);
+        std::wstring dir(self);
+        dir.erase(dir.find_last_of(L"\/") + 1);
+        ShellExecuteW(nullptr, L"open", (dir + L"WsmManager.exe").c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
+    };
     auto win = std::make_unique<DesktopWindow>(cb);
     DesktopWindow::Options wo;
     wo.monitor = o.monitor;
@@ -1813,6 +1831,12 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
     wo.fullscreen = o.borderless;
     wo.capture_system_keys = o.capture_keys;
     wo.guest_cursor = o.guest_cursor;
+    wo.filter = fl;
+    wo.sharpen = static_cast<float>(o.sharpen);
+    wo.span = want_span;
+    wo.span_monitors = span_set;
+    wo.show_toolbar = o.toolbar;
+    if (want_span) wo.fullscreen = true;
     wo.title = L"macOS";
     if (!win->open(wo, err)) return false;
 
@@ -1863,6 +1887,10 @@ std::string WindowStreamer::desktop_state_json() const {
       << ",\"monitor\":" << i.monitor
       << ",\"scale\":\"" << desktop::scale_name(desktop_ ? i.scale : desktop::ScaleMode::Fit) << "\""
       << ",\"fullscreen\":" << (i.fullscreen ? "true" : "false")
+      << ",\"filter\":\"" << desktop::filter_name(i.filter) << "\",\"filter_used\":\"" << desktop::filter_name(i.filter_used) << "\""
+      << ",\"sharpen\":" << i.sharpen << ",\"hq_filters\":" << (i.hq_filters ? "true" : "false")
+      << ",\"dest\":\"" << i.dest_w << "x" << i.dest_h << "\",\"span\":" << (i.span ? "true" : "false")
+      << ",\"toolbar_visible\":" << (i.toolbar_visible ? "true" : "false")
       << ",\"keys_captured\":" << (i.keys_captured ? "true" : "false")
       << ",\"focused\":" << (i.focused ? "true" : "false")
       << ",\"modifiers\":\"" << (mod_mode_ == desktop::ModifierMode::Windows ? "windows" : "mac") << "\""
