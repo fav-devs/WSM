@@ -29,6 +29,13 @@
               <Line X1="0" X2="1" Stretch="Fill" VerticalAlignment="Bottom" Stroke="{ThemeResource CardStrokeColorDefaultBrush}" StrokeThickness="1"/>
               <Polygon x:Name="SparkArea" Fill="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0.18"/>
               <Polyline x:Name="Spark" Stroke="{ThemeResource AccentFillColorDefaultBrush}" StrokeThickness="2" StrokeLineJoin="Round"/>
+              <!-- No samples yet (macOS off or just started): a flat dashed line and a sleeping Mac instead of an empty box. -->
+              <Grid x:Name="SparkEmpty" Visibility="Collapsed">
+                <Line X1="0" X2="1" Stretch="Fill" VerticalAlignment="Center" Stroke="{ThemeResource ControlStrongStrokeColorDefaultBrush}" StrokeThickness="2" StrokeDashArray="3,3"/>
+                <Border HorizontalAlignment="Center" VerticalAlignment="Center" Padding="10,0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                  <FontIcon Glyph="&#xE708;" FontSize="28" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                </Border>
+              </Grid>
             </Grid>
           </Grid>
         </Border>

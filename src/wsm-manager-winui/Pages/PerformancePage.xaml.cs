@@ -98,6 +98,7 @@ public sealed partial class PerformancePage : Page
             area.Add(new Point(pts[^1].X, h));
         }
         Spark.Points = pts;
+        SparkEmpty.Visibility = hist.Count > 1 ? Visibility.Collapsed : Visibility.Visible;
         SparkArea.Points = area;
     }
 
