@@ -61,6 +61,8 @@ add_executable(wsm_desktop_render_tests wsm_desktop_render_tests.cpp)
 target_link_libraries(wsm_desktop_render_tests PRIVATE wsm-appman)
 add_test(NAME wsm_desktop_render_tests COMMAND wsm_desktop_render_tests)
 
+add_executable(wsm_desktop_shot wsm_desktop_shot.cpp)       # manual: evidence screenshots of the renderer on a real monitor
+target_link_libraries(wsm_desktop_shot PRIVATE wsm-appman)
 add_executable(wsm_desktop_bench wsm_desktop_bench.cpp)      # manual: measures renderer CPU on this PC
 target_link_libraries(wsm_desktop_bench PRIVATE wsm-appman)
 add_executable(wsmfs_sftp_tests wsmfs_sftp_tests.cpp)

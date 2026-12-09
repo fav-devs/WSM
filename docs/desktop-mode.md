@@ -152,6 +152,68 @@ reims vGPU exposes any other mode is unknown.** If `MODES` shows a single mode, 
 resolution a persisted setting that is applied through the VM's device property at the next start (a VM
 restart), which needs a decision (see the end).
 
+## Quality, full-screen toolbar, multiple screens (branch `feature/desktop-quality`)
+
+Owner feedback: full screen looked soft, no toolbar, no obvious way out, one screen only.
+
+### What the guest can really offer (measured on the live VM, macOS 26)
+
+- `CGDisplayCopyAllDisplayModes` (with duplicate/low-res modes) returns **one** mode: 1920x1080, 1x, no HiDPI. So
+  `DISPLAY`/`match_resolution` cannot work; there is nothing to switch to.
+- QEMU's VNC server does answer ExtendedDesktopSize, but a client `SetDesktopSize` (2560x1440) is answered
+  "invalid layout" and the guest stays 1920x1080: the vGPU only follows its own window, which WSM runs with
+  `REIMS_VGPU_WINDOW=0`.
+- The size is the device property `reims-graphics-pci.resolution` (empty = 1920x1080) and `displays` (1..4, default 1);
+  both are read **only at VM start**. `-global reims-graphics-pci.resolution=2560x1440 -global reims-graphics-pci.displays=2`
+  was verified on a scratch QEMU (properties read back, two VNC heads via `-vnc ...,display=gfx,head=1`), **but
+  not with a booted macOS** (no second VM; the live one was not restarted). What macOS then picks (and whether it
+  offers a "looks like 1920x1080" HiDPI mode) is unverified.
+
+So: sharp *without* a restart = better resampling; native 1:1 = a restart with
+`scripts\set-guest-display.ps1 -Resolution 2560x1440` (writes the QEMU args via `reims-ctl set`, keeps WSM's own args;
+`-Reset` undoes it; it restarts nothing).
+
+### Resampling (works now, no restart)
+
+DPI awareness (per-monitor v2), a flip-model swap chain at the exact physical client size (`DXGI_SCALING_NONE`), the
+destination rectangle in whole pixels, no DWM scaling: a real screen capture of the 2560x1440 monitor equals the swap-chain
+read-back bit for bit. What was soft was only the GPU's bilinear filter at 1.333x. `filter` (API, CLI `--filter`, Manager
+"Picture sharpness"): `auto` (default) = nearest at whole-number ratios (1x, 2x: lossless), Catmull-Rom bicubic for
+upscales, Lanczos-3 for downscales; or force `nearest|bilinear|bicubic|lanczos`. `sharpen` 0..1 is an optional unsharp
+mask (0.35 already shows halos; off by default). Resampling is done in the framebuffer's own sRGB-encoded space (no
+conversion; 1:1 stays exact). Shader model 5 GPUs only; older ones stay bilinear (`hq_filters:false` in the state).
+Measured on a real macOS frame, 1920x1080 -> 2560x1440 (mean horizontal edge gradient of a text crop): bilinear 10.0,
+bicubic 12.0 (+20 %), Lanczos 13.2 (+32 %), Lanczos+sharpen 0.35 16.5 (+65 %). Still not native: only a guest at
+2560x1440 is pixel-perfect.
+
+### Full-screen toolbar and exits
+
+- Pointer resting on the top edge row for 350 ms (menu bar clicks never trigger it) or **Ctrl+Alt+F10** shows a floating
+  bar (separate layered window: it takes its own clicks, never forwarded to the Mac, never steals focus; hidden = gone,
+  so nothing blocks the Mac). It hides 2 s after the pointer leaves; keyboard-opened it stays until Esc/F10.
+- Buttons: Exit full screen (-> window), Scale (cycle fit/fill/integer/1:1), Display (cycle monitors, then "Span all"),
+  Keys (Mac/Windows capture), Screenshot (the Mac frame at guest resolution -> PNG in `Pictures\WSM` and the
+  clipboard), Settings (opens the Manager), Close (leave Desktop mode). Keyboard: Ctrl+Alt+F10, then Left/Right/Tab,
+  Enter/Space, Esc.
+- Always available: **Ctrl+Alt+Enter** (full screen <-> window), **hold Esc 1.5 s** (leave full screen), the global
+  desktop hotkey (e.g. Ctrl+Alt+F12), **Ctrl+Alt+Win** (release the keyboard). On entering full screen a hint is
+  shown for 7 s naming these, so the captured Win key can never trap the user.
+
+### Multiple screens: what really works
+
+- **Pick the monitor**: `monitor` (API/CLI/Manager) and the toolbar's Display button move the window.
+- **Span** (`span: "all"` or `"0,2"`, CLI `--span [all|0,2]`, toolbar "Span all"): one borderless window over the
+  bounding box of the chosen monitors (the owner's three: 6400x1613; gaps in the arrangement stay black). With a 1920x1080
+  guest it is stretched, i.e. only useful once the guest size matches (`set-guest-display.ps1 -Resolution 4480x1440` for the
+  1440p + right 1080p pair), which needs a restart.
+- **True second Mac display** (`displays=2`): the vGPU and QEMU support it (verified on a scratch QEMU), but it is **not
+  wired**: it needs a second VNC reader on `head=1`, a second window, and pointer routing across two heads with the single
+  USB tablet (unverified how macOS maps it). Not shipped.
+- `match_resolution` stays a no-op on this vGPU (one mode).
+
+New state fields: `filter`, `filter_used`, `sharpen`, `hq_filters`, `dest`, `span`, `toolbar_visible`.
+Evidence of this work (real macOS frame on the 2560x1440 monitor) is described in the commit/report, not committed (it shows private content).
+
 ## Robustness
 
 | situation | behaviour |
@@ -190,7 +252,7 @@ mode is a 250 ms timeout (VNC) or 100 ms (screendump), not a busy loop.
 
 ## Limitations / known gaps
 
-- Single desktop window at a time (one monitor); multiple windows for several monitors are not implemented.
+- Single desktop window at a time; one monitor or a span across several (see above); a second Mac display is not wired.
 - No desktop icons (see above). No clipboard images/files (text only, as in rootless mode).
 - The Windows cursor, not the guest's, is shown (see above).
 - Num Lock is not synced; Caps Lock sync assumes macOS honours a 150 ms tap.

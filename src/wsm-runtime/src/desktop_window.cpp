@@ -528,7 +528,7 @@ struct DesktopWindow::Impl {
         GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
         const int maxw = mi.rcMonitor.right - mi.rcMonitor.left - 40;
         const int w = std::min(static_cast<int>(tr.right - tr.left) + 40 * ui / 100, maxw), h = 36 * ui / 100;
-        const int x = mi.rcMonitor.left + (mi.rcMonitor.right - mi.rcMonitor.left - w) / 2, y = mi.rcMonitor.top + 14 * ui / 100;
+        const int x = mi.rcMonitor.left + (mi.rcMonitor.right - mi.rcMonitor.left - w) / 2, y = mi.rcMonitor.top + (fullscreen_applied && opt.show_toolbar ? 76 : 14) * ui / 100;   // below the toolbar's row in fullscreen
         if (!indicator) {
             indicator = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
                                         L"WSM.DesktopMode.Indicator", L"", WS_POPUP, x, y, w, h, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
