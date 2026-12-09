@@ -113,6 +113,9 @@ public:
     // Desktop mode: hides every app window (the Mac apps keep running) and keeps new/updated ones hidden
     // until it is switched off; then the windows that should be visible are shown again where they were.
     void set_parked(bool parked);
+    // Global hotkey "show or hide all Mac windows": minimizes every visible app window, or restores the
+    // ones it minimized. Returns true when it just hid them. (Not desktop mode's park.)
+    bool toggle_all_minimized();
 
 private:
     struct Impl;

@@ -41,6 +41,8 @@ const DESK = { active: false, monitors: 2, monitor: 0, scale: "fit", fullscreen:
   filter: "auto", source: "2560x1440", client: "3440x1440", frames_rendered: 0, uploads: 0, gpu: "NVIDIA GeForce RTX 3060", vnc: true, guest_resolution_changed: false };
 const HK = { text: "Ctrl+Alt+M" };
 const deskState = () => (DESK.active ? { ...DESK } : { ...DESK, monitor: 0, source: "0x0", client: "0x0", keys_captured: false, focused: false });
+const HKS = { desktop: "Ctrl+Alt+M", "show-hide": "Ctrl+Alt+H", launcher: "Ctrl+Alt+Space", "pause-resume": "Ctrl+Alt+P" };
+const HKS_BUSY = new Set(["Ctrl+Alt+Space"]);   // pretend another program owns this one (shows the conflict message)
 const deskGet = () => ({ ...deskState(), hotkey: HK.text, hotkey_status: HK.text ? "ok" : "off" });
 const now = () => Date.now();
 
@@ -269,6 +271,31 @@ function api(req, res, url, body) {
   if (p === "/api/settings/desktop-hotkey") {
     if (m === "POST") { const v = body.trim(); if (v && !/^((ctrl|alt|shift|win)\+)+[a-z0-9]$|^((ctrl|alt|shift|win)\+)+f\d+$/i.test(v)) return json(res, { ok: false, error: "not a hotkey (use for example Ctrl+Alt+M)" }, 400); HK.text = v; return json(res, { ok: true }); }
     return json(res, { hotkey: HK.text, status: HK.text ? "ok" : "off" });
+  }
+  if (p === "/api/settings/hotkeys") {
+    const labels = { desktop: "Mac Desktop", "show-hide": "Show or hide all Mac windows", launcher: "Quick launcher", "pause-resume": "Pause or resume macOS" };
+    const defs = { desktop: "Ctrl+Alt+M", "show-hide": "Ctrl+Alt+H", launcher: "Ctrl+Alt+Space", "pause-resume": "Ctrl+Alt+P" };
+    HKS.desktop = HK.text;
+    const view = () => {
+      const keys = Object.keys(defs), conflicts = [];
+      for (let i = 0; i < keys.length; i++) for (let j = i + 1; j < keys.length; j++) if (HKS[keys[i]] && HKS[keys[i]] === HKS[keys[j]]) conflicts.push({ a: keys[i], b: keys[j], chord: HKS[keys[i]] });
+      return { hotkeys: keys.map((k) => ({ action: k, label: labels[k], chord: HKS[k], default: defs[k], status: !HKS[k] ? "off" : HKS_BUSY.has(HKS[k]) ? "another program already uses " + HKS[k] : "ok" })), conflicts };
+    };
+    if (m === "POST") {
+      let b; try { b = JSON.parse(body); } catch { b = {}; }
+      if (!(b.action in defs)) return json(res, { ok: false, error: "unknown action" }, 400);
+      let c = b.chord === "default" ? defs[b.action] : (b.chord || "");
+      if (c) {
+        const parts = c.replace(/\s/g, "").split("+"), key = parts.pop();
+        if (!parts.length || !parts.every((x) => /^(ctrl|alt|shift|win)$/i.test(x)) || !/^([a-z0-9]|f\d{1,2}|space|enter|tab|up|down|left|right)$/i.test(key)) return json(res, { ok: false, error: "not a hotkey (use for example Ctrl+Alt+H)" }, 409);
+        const order = ["Ctrl", "Alt", "Shift", "Win"], mods = order.filter((o) => parts.some((x) => x.toLowerCase() === o.toLowerCase()));
+        c = [...mods, key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1).toLowerCase()].join("+").replace(/\+F(\d+)$/i, "+F$1");
+        const other = Object.keys(defs).find((k) => k !== b.action && HKS[k] === c);
+        if (other) return json(res, { ok: false, error: `${c} is already used by ${labels[other]}` }, 409);
+      }
+      HKS[b.action] = c; if (b.action === "desktop") HK.text = c;
+    }
+    return json(res, view());
   }
   if (p === "/api/share") { if (m === "POST") { S.toggles.share = body.includes("on"); return json(res, { ok: true, enabled: S.toggles.share }); } return json(res, { enabled: S.toggles.share, mac_path: "~/Windows" }); }
   if (p === "/api/system") return json(res, { cpu_name: "AMD Ryzen 7 5800X", logical_cpus: 16, total_ram_mb: 32768, avail_ram_mb: state() === "ready" ? 17400 : 24000, gpu: "NVIDIA GeForce RTX 3060", storage_free_gb: 412 });

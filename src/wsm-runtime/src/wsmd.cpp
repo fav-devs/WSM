@@ -23,6 +23,7 @@
 #include "wsm/resource_profiles.hpp"
 #include "wsm/desktop_hotkey.hpp"
 #include "wsm/tray_menu.hpp"
+#include "wsm/hotkey_manager.hpp"
 #include "wsm/app_installer.hpp"
 #include "wsm/diagnostic_output.hpp"
 #include "wsm/reims_registry.hpp"
@@ -1263,6 +1264,64 @@ int main(int argc, char** argv) {
     desktop_hotkey.start(desktop_toggle_saved);
     { std::string herr; if (!desktop_hotkey.set(desktop_hotkey_text, herr)) { desktop_hotkey_text = "Ctrl+Alt+M"; desktop_hotkey.set(desktop_hotkey_text, herr); } }
 
+    // ---- Global hotkeys (docs/hotkeys.md): show/hide all Mac windows, quick launcher, pause/resume.
+    namespace hk = wsm::runtime::hotkeys;
+    const std::string hotkeys_file = wsm_root + "\runtime\config\hotkeys.json";
+    std::mutex hotkeys_mu;
+    hk::Config hotkeys_cfg = hk::from_json(read_file_text(hotkeys_file), hk::default_config(desktop_hotkey_text));
+    hotkeys_cfg.find(hk::Action::DesktopToggle)->text = desktop_hotkey_text;     // owned by desktop-hotkey
+    hk::HotkeyManager hotkey_mgr;
+    {
+        hk::HotkeyManager::Callbacks cb;
+        cb.on_action = [&](hk::Action a) {
+            if (a == hk::Action::ShowHide) compositor.toggle_all_minimized();
+            else if (a == hk::Action::PauseResume) std::thread([&] {
+                std::string e;
+                if (runtime.status().state == wsm::runtime::RtState::Paused) runtime.resume(e); else runtime.pause(e);
+            }).detach();
+        };
+        cb.list_apps = [&] {
+            std::vector<hk::AppEntry> v;
+            for (auto& a : apps.list()) v.push_back({a.id, a.name});
+            return v;
+        };
+        cb.launch_app = [&](const std::string& id) {
+            std::thread([id] {     // the same path as the Manager's Open: POST /api/apps/launch
+                SOCKET sk = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+                sockaddr_in ad{}; ad.sin_family = AF_INET; ad.sin_port = htons(17421); inet_pton(AF_INET, "127.0.0.1", &ad.sin_addr);
+                if (sk == INVALID_SOCKET) return;
+                if (connect(sk, reinterpret_cast<sockaddr*>(&ad), sizeof(ad)) == 0) {
+                    const std::string rq = "POST /api/apps/launch HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: " +
+                                           std::to_string(id.size()) + "\r\n\r\n" + id;
+                    send(sk, rq.c_str(), static_cast<int>(rq.size()), 0);
+                    char buf[512]; while (recv(sk, buf, sizeof(buf), 0) > 0) {}
+                }
+                closesocket(sk);
+            }).detach();
+        };
+        hotkey_mgr.start(std::move(cb));
+        for (auto a : {hk::Action::ShowHide, hk::Action::Launcher, hk::Action::PauseResume}) hotkey_mgr.set(a, hotkeys_cfg.find(a)->text);
+    }
+    auto hotkeys_status = [&](hk::Action a) { return a == hk::Action::DesktopToggle ? desktop_hotkey.status() : hotkey_mgr.status(a); };
+    auto hotkeys_json = [&] {
+        std::lock_guard<std::mutex> lk(hotkeys_mu);
+        const auto defs = hk::default_config();
+        std::string j = "{\"hotkeys\":[";
+        bool first = true;
+        for (auto& b : hotkeys_cfg.bindings) {
+            if (!first) j += ","; first = false;
+            j += std::string("{\"action\":\"") + hk::action_key(b.action) + "\",\"label\":\"" + hk::action_label(b.action) + "\",\"chord\":\"" +
+                 json_text(b.text) + "\",\"default\":\"" + defs.find(b.action)->text + "\",\"status\":\"" + json_text(hotkeys_status(b.action)) + "\"}";
+        }
+        j += "],\"conflicts\":[";
+        first = true;
+        for (auto& c : hk::find_conflicts(hotkeys_cfg)) {
+            if (!first) j += ","; first = false;
+            j += std::string("{\"a\":\"") + hk::action_key(c.a) + "\",\"b\":\"" + hk::action_key(c.b) + "\",\"chord\":\"" + c.chord + "\"}";
+        }
+        return j + "]}";
+    };
+
     // ---- Full macOS session (docs/full-session.md): a dedicated macOS account and the whole Mac login
     namespace fs = wsm::runtime::fullsession;
     wsm::runtime::fullsession::Hooks fs_hooks;
@@ -1692,6 +1751,34 @@ int main(int argc, char** argv) {
             if (resp.empty()) resp = http_response(200, "OK", std::string("{\"ok\":true,\"adjusted\":") + (adjusted ? "true" : "false") + ",\"status\":" + rp_status_json() + "}");
         } else if (method == "GET" && path == "/api/settings/desktop-hotkey") {
             resp = http_response(200, "OK", "{\"hotkey\":\"" + json_text(desktop_hotkey_text) + "\",\"status\":\"" + json_text(desktop_hotkey.status()) + "\"}");
+        } else if (method == "GET" && path == "/api/settings/hotkeys") {
+            resp = http_response(200, "OK", hotkeys_json());
+        } else if (method == "POST" && path == "/api/settings/hotkeys") {
+            // {"action":"launcher","chord":"Ctrl+Alt+Space"}; an empty chord turns it off, "default" resets it.
+            const std::string body = extract_http_body(req);
+            auto field = [&](const std::string& key) {
+                const size_t k = body.find("\"" + key + "\""); if (k == std::string::npos) return std::string();
+                const size_t a = body.find('"', body.find(':', k)); if (a == std::string::npos) return std::string();
+                const size_t b = body.find('"', a + 1); return b == std::string::npos ? std::string() : body.substr(a + 1, b - a - 1);
+            };
+            hk::Action act{}; std::string chord = field("chord"), why;
+            if (!hk::action_from_key(field("action"), act)) why = "unknown action";
+            else if (chord == "default") chord = hk::default_config().find(act)->text;
+            else if (!chord.empty() && hk::normalize(chord).empty()) why = "not a hotkey (use for example Ctrl+Alt+H)";
+            else chord = hk::normalize(chord);
+            if (why.empty()) {
+                std::lock_guard<std::mutex> lk(hotkeys_mu);
+                hk::Config trial = hotkeys_cfg; trial.find(act)->text = chord;
+                for (auto& c : hk::find_conflicts(trial))
+                    if (c.a == act || c.b == act) { why = c.chord + " is already used by " + hk::action_label(c.a == act ? c.b : c.a); break; }
+                if (why.empty()) {
+                    if (act == hk::Action::DesktopToggle) { std::string herr; if (!desktop_hotkey.set(chord, herr)) why = herr;
+                        else { desktop_hotkey_text = chord; std::ofstream(desktop_hotkey_file, std::ios::trunc) << chord << "\n"; } }
+                    else hotkey_mgr.set(act, chord);
+                    if (why.empty()) { hotkeys_cfg = trial; std::ofstream(hotkeys_file, std::ios::trunc) << hk::to_json(hotkeys_cfg) << "\n"; }
+                }
+            }
+            resp = why.empty() ? http_response(200, "OK", hotkeys_json()) : http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_text(why) + "\"}");
         } else if (method == "POST" && path == "/api/settings/desktop-hotkey") {
             std::string value = extract_http_body(req), herr;      // "Ctrl+Alt+M"; empty turns the hotkey off
             while (!value.empty() && (value.back() == '\n' || value.back() == '\r' || value.back() == ' ')) value.pop_back();

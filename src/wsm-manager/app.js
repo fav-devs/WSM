@@ -520,7 +520,7 @@ function showView(v, focus = true) {
   if (was === "settings" && v !== "settings") resetPasswordUi();
   if (focus) viewEl(v).querySelector("h1").focus({ preventScroll: true });
   try { history.replaceState(null, "", v === "library" ? location.pathname + location.search : "#" + v); } catch {}
-  if (v === "settings") { refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
+  if (v === "settings") { refreshHotkeys(); refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
   if (v === "desktop") { refreshDesktop(); refreshSession(); } else if (was === "desktop") sessHidePassword();
   if (v === "performance") { refreshProfiles(); refreshResources(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
   if (v === "files") refreshShare();
@@ -1194,6 +1194,64 @@ function captureHotkey() {
 }
 $("hk-toggle").onclick = captureHotkey;
 $("hk-off").onclick = async () => { if (await postHotkey("", "Shortcut turned off.")) await refreshDesktop(); };
+
+// ---------- global shortcuts (Settings) ----------
+// GET /api/settings/hotkeys -> {hotkeys:[{action,label,chord,default,status}], conflicts:[{a,b,chord}]}; POST {action, chord} ("" = off, "default" = reset).
+let hotkeys = null, hkCapturing = null;
+async function refreshHotkeys() {
+  try {
+    const r = await fetch(API + "/api/settings/hotkeys");
+    if (!r.ok) throw 0;
+    hotkeys = await r.json(); $("hotkeys-section").hidden = false; renderHotkeys();
+  } catch { $("hotkeys-section").hidden = true; }
+}
+function hkStatusText(h) {
+  if (!h.chord) return "Off.";
+  return h.status === "ok" ? "Works from any window." : `Not active: ${h.status}`;
+}
+function renderHotkeys() {
+  const g = $("hotkeys-group"); if (!hotkeys || hkCapturing) return;
+  g.replaceChildren(...hotkeys.hotkeys.map((h) => {
+    const row = document.createElement("div"); row.className = "row"; row.dataset.action = h.action;
+    const conflict = hotkeys.conflicts.find((c) => c.a === h.action || c.b === h.action);
+    row.innerHTML = `<div><div class="t">${esc(h.label)}</div><div class="d hk-d"></div></div><div class="ctl"><kbd>${esc(h.chord || "Off")}</kbd><button class="btn sm" type="button" data-do="change">Change</button>` +
+      `<button class="btn sm subtle" type="button" data-do="off"${h.chord ? "" : " hidden"}>Turn off</button><button class="btn sm subtle" type="button" data-do="reset"${h.chord === h.default ? " hidden" : ""}>Reset</button></div>`;
+    row.querySelector(".hk-d").textContent = conflict ? `Same shortcut as another action (${conflict.chord}).` : hkStatusText(h);
+    row.querySelector('[data-do="change"]').onclick = () => captureShortcut(row, h);
+    row.querySelector('[data-do="off"]').onclick = () => postShortcut(h.action, "", row);
+    row.querySelector('[data-do="reset"]').onclick = () => postShortcut(h.action, "default", row);
+    return row;
+  }));
+}
+async function postShortcut(action, chord, row) {
+  try {
+    const r = await fetch(API + "/api/settings/hotkeys", { method: "POST", body: JSON.stringify({ action, chord }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) { const d = row.querySelector(".hk-d"); d.textContent = j.error || "That shortcut can't be used."; d.classList.add("bad"); return false; }
+    hotkeys = j; renderHotkeys(); return true;
+  } catch { toast(NO_SERVICE, "bad"); return false; }
+}
+function captureShortcut(row, h) {
+  if (hkCapturing) return;
+  hkCapturing = true;
+  const btn = row.querySelector('[data-do="change"]'), kbd = row.querySelector("kbd"), d = row.querySelector(".hk-d");
+  btn.textContent = "Cancel"; kbd.textContent = "Press keys"; d.textContent = "Press the new shortcut, including Ctrl, Alt, Shift or Win. Esc cancels.";
+  const done = () => { document.removeEventListener("keydown", onKey, true); hkCapturing = null; renderHotkeys(); };
+  const onKey = async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
+    if (e.key === "Escape") { done(); return; }
+    if (!(e.ctrlKey || e.altKey || e.shiftKey || e.metaKey)) { d.textContent = "Include Ctrl, Alt, Shift or Win."; return; }
+    const key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toUpperCase() : e.key.replace(/^Arrow/, "");
+    const combo = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Win", key].filter(Boolean).join("+");
+    document.removeEventListener("keydown", onKey, true);
+    hkCapturing = null;
+    const ok = await postShortcut(h.action, combo, row);
+    if (!ok) { hkCapturing = true; document.addEventListener("keydown", onKey, true); kbd.textContent = "Press keys"; }
+  };
+  document.addEventListener("keydown", onKey, true);
+  btn.onclick = done;
+}
 
 // ---------- clipboard helper ----------
 async function copyText(text, msg) {

@@ -146,6 +146,7 @@ struct RootlessCompositor::Impl {
     // UTF-16 unit; that WM_CHAR is text. WM_CHARs produced by ordinary keys are not: those keys are
     // already sent as key events.
     std::atomic<bool> parked{false};   // desktop mode: app windows stay hidden
+    std::vector<HWND> hidden_by_hotkey;  // minimized by toggle_all_minimized (guarded by `mutex`)
     bool packet_pending = false;
     wchar_t high_surrogate = 0;
     void push_text_unit(uint64_t wid, wchar_t u) {
@@ -1035,6 +1036,23 @@ void RootlessCompositor::set_frame_density(float pixels_per_point) {
 void RootlessCompositor::set_parked(bool parked) {
     impl_->parked.store(parked);
     if (impl_->control_hwnd) PostMessageW(impl_->control_hwnd, WM_WSM_PARK, 0, parked ? 1 : 0);
+}
+
+bool RootlessCompositor::toggle_all_minimized() {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    std::vector<HWND> candidates;
+    for (auto& kv : impl_->windows) {
+        auto& e = *kv.second;
+        if (e.hwnd && !e.menu && !e.fullscreen && IsWindowVisible(e.hwnd) && !IsIconic(e.hwnd)) candidates.push_back(e.hwnd);
+    }
+    if (!candidates.empty()) {
+        impl_->hidden_by_hotkey = candidates;
+        for (HWND h : candidates) ShowWindowAsync(h, SW_MINIMIZE);
+        return true;
+    }
+    for (HWND h : impl_->hidden_by_hotkey) if (IsWindow(h)) ShowWindowAsync(h, SW_RESTORE);
+    impl_->hidden_by_hotkey.clear();
+    return false;
 }
 
 void RootlessCompositor::set_fullscreen(uint64_t window_id, bool on) {

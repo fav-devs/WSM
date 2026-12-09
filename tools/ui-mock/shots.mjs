@@ -66,6 +66,7 @@ export const SCREENS = [
   ["performance-profiles-on", "/?scenario=profiles#performance", [`document.querySelector("#g-profiles").scrollIntoView()`]],
   ["library-profile-restart-dialog", "/?scenario=profiles", [click("#open-desktop")]],
   ["settings", "/?scenario=ready#settings", []],
+  ["settings-shortcuts", "/?scenario=ready#settings", [`document.querySelector("#hotkeys-group").scrollIntoView({block:"center"})`]],
   ["settings-password", "/?scenario=ready#settings", [click("#change-runtime-password"), `document.querySelector("#password-change-form").scrollIntoView({block:"center"})`]],
   ["page-snapshots", "/?scenario=snapshots#snapshots", [`document.querySelector("#snap-group").scrollIntoView({block:"start"})`]],
   ["page-snapshots-restore-confirm", "/?scenario=snapshots#snapshots", [`document.querySelector("#snap-group").scrollIntoView({block:"start"})`, `[...document.querySelectorAll("#snap-list .snap-item")].find(r=>/Xcode installed/.test(r.textContent)).querySelector("button").click()`]],
