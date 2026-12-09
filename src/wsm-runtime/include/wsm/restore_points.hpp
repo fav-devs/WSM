@@ -313,7 +313,8 @@ inline std::string mac_from_bytes(uint8_t b0, uint8_t b1, uint8_t b2) {
     return b;
 }
 
-// vm.toml for a copy: `name`, the absolute socket paths in extra_args, [network] mac and ssh_port.
+// vm.toml for a copy: `name`, the absolute socket paths in extra_args, [network] mac and ssh_port (an empty
+// mac / a port <= 0 keeps the current one, which is what a plain directory swap wants).
 // Text-level so everything else (comments, ordering, quoting) is untouched. `old_dir`/`new_dir` are the VM
 // folders with forward slashes (the form vm.toml uses for the QMP sockets).
 inline std::string replace_all(std::string s, const std::string& from, const std::string& to) {
@@ -340,9 +341,9 @@ inline std::string retarget_vm_toml(const std::string& toml, const std::string& 
         if (top_level && trimmed.rfind("name", 0) == 0 && trimmed.find('=') != std::string::npos &&
             trimmed.compare(0, 4, "name") == 0 && (trimmed.size() == 4 || trimmed[4] == ' ' || trimmed[4] == '='))
             line = "name = \"" + new_name + "\"";
-        else if (in_network && trimmed.rfind("mac", 0) == 0 && trimmed.find('=') != std::string::npos)
+        else if (in_network && !new_mac.empty() && trimmed.rfind("mac", 0) == 0 && trimmed.find('=') != std::string::npos)
             line = "mac = \"" + new_mac + "\"";
-        else if (in_network && trimmed.rfind("ssh_port", 0) == 0 && trimmed.find('=') != std::string::npos)
+        else if (in_network && new_ssh_port > 0 && trimmed.rfind("ssh_port", 0) == 0 && trimmed.find('=') != std::string::npos)
             line = "ssh_port = " + std::to_string(new_ssh_port);
         out += line + eol;
         if (e == std::string::npos) break;

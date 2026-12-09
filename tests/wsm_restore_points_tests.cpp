@@ -113,6 +113,8 @@ int main() {
         CHECK(r.find("cpus = 5") != std::string::npos && r.find("resolution = \"1920x1080\"") != std::string::npos);
         const std::string crlf = retarget_vm_toml("name = \"a\"\r\n[network]\r\nmac = \"x\"\r\nssh_port = 1\r\n", "", "", "n", "52:54:00:00:00:01", 5);
         CHECK(crlf == "name = \"n\"\r\n[network]\r\nmac = \"52:54:00:00:00:01\"\r\nssh_port = 5\r\n");
+        const std::string kept = retarget_vm_toml(toml, old_dir, new_dir, "wsm-default", "", 0);
+        CHECK(kept.find("mac = \"52:54:00:30:70:2c\"") != std::string::npos && kept.find("ssh_port = 2222") != std::string::npos);
         CHECK(mac_from_bytes(0, 0, 0) == "52:54:00:00:00:00");
 
         CHECK(clone_dir_name("My Test", {}) == "wsm-clone-my-test");
