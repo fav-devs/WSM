@@ -210,6 +210,8 @@ static int job_command(const std::string& path, const std::string& body, const c
     if (code == 0) { std::cerr << "WSM is not running (wsmd does not answer on 127.0.0.1:17421)\n"; return 1; }
     if (code != 202) { std::cerr << wsm::runtime::rp::json_string(out, "error") << "\n"; return 1; }
     return wait_for_job(status_path);
+}
+
 // wsm storage ... (docs/native-storage.md). Experimental and explicit: never runs on its own.
 static int storage_command(int argc, char** argv) {
     namespace st = wsm::runtime::storage;
