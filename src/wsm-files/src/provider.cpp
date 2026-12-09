@@ -901,6 +901,11 @@ bool Provider::refresh_dir(Client& c, const std::wstring& rel) {
 }
 
 void Provider::poller_loop() {
+    // Every tick: one cheap lstat per populated folder (a changed folder mtime/size => re-list). Folders are visited
+    // least-recently-checked first under a time budget, so one slow folder cannot starve the others. Content edits do
+    // not change a folder's mtime, so hot folders are also re-listed every relist_s and cold ones every 5 min.
+    // A folder whose change was just seen is re-listed once more on the next tick (mtime has 1 s resolution, so a
+    // second file created in the same second would otherwise be missed).
     while (running_) {
         if (WaitForSingleObject(stop_ev_, DWORD(cfg_.poll_ms)) == WAIT_OBJECT_0) break;
         std::vector<std::pair<std::wstring, DirState>> work;
@@ -909,15 +914,15 @@ void Provider::poller_loop() {
             for (auto& [rel, d] : dirs_) work.push_back({rel, d});
         }
         if (work.empty()) continue;                 // nothing visited yet: leave the guest alone
-        std::sort(work.begin(), work.end(), [](auto& a, auto& b) { return a.second.last_activity > b.second.last_activity; });
+        std::sort(work.begin(), work.end(), [](auto& x, auto& y) { return x.second.last_check < y.second.last_check; });
         if (work.size() > 64) work.resize(64);
-        auto now = Clock::now();
+        auto start = Clock::now();
         for (auto& [rel, d] : work) {
-            if (!running_) break;
+            if (!running_ || Clock::now() - start > std::chrono::seconds(3)) break;
+            auto now = Clock::now();
             bool hot = now - d.last_activity < std::chrono::minutes(2);
-            auto since = now - d.last_relist;
-            if (!hot && since < std::chrono::seconds(60)) continue;
-            bool due_relist = since >= std::chrono::seconds(hot ? cfg_.relist_s : 300) || d.last_relist == Clock::time_point{};
+            bool due_relist = d.recheck || d.last_relist == Clock::time_point{} ||
+                              now - d.last_relist >= std::chrono::seconds(hot ? cfg_.relist_s : 300);
             bool changed = false;
             int rc = session_->run([&](Client& c) -> int {
                 std::string rd; Attrs a;
@@ -926,6 +931,11 @@ void Provider::poller_loop() {
                 if (changed || due_relist) refresh_dir(c, rel);
                 return OK;
             });
+            {
+                std::lock_guard<std::mutex> l(mu_);
+                auto it = dirs_.find(rel);
+                if (it != dirs_.end()) { it->second.last_check = Clock::now(); it->second.recheck = changed; }
+            }
             if (is_connection_error(rc)) break;     // guest down: stop probing this round; back-off lives in Session
         }
     }

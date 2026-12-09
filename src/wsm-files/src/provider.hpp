@@ -56,7 +56,7 @@ public:
     struct Cb;
 private:
     friend struct Cb;
-    struct DirState { std::chrono::steady_clock::time_point last_relist, last_activity; uint32_t mtime = 0; uint64_t size = 0; bool known = false; };
+    struct DirState { std::chrono::steady_clock::time_point last_relist, last_activity; std::chrono::steady_clock::time_point last_check; uint32_t mtime = 0; uint64_t size = 0; bool known = false, recheck = false; };
 
     // path helpers
     std::wstring rel_from_normalized(const wchar_t* normalized) const;
