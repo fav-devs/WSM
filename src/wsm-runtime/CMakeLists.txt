@@ -62,7 +62,7 @@ target_link_libraries(wsm PRIVATE
     wsm-appman
 )
 
-add_executable(wsmd src/wsmd.cpp src/runtime_password.cpp)
+add_executable(wsmd src/wsmd.cpp src/runtime_password.cpp src/wsmfile_service.cpp)
 target_link_libraries(wsmd PRIVATE
     wsm-core
     wsm-compositor

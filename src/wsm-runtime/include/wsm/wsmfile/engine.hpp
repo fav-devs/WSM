@@ -170,6 +170,10 @@ inline ApplyResult apply(const Plan& p, Env& env, bool rollback_on_error = true,
     r.dry_run = dry_run;
     for (auto& s : p.steps) r.steps.push_back({s.key, s.summary, s.deferred ? "deferred" : "pending", "", s.restart_needed});
     if (dry_run) { for (auto& s : r.steps) if (s.status == "pending") s.status = "would_apply"; return r; }
+    // Nothing to run: keep the last real apply's journal, so `wsm config rollback` still undoes it.
+    bool runnable = false;
+    for (auto& s : p.steps) runnable |= !s.deferred;
+    if (!runnable) return r;
     const int64_t started = env.now_ms();
     auto save = [&](const std::string& state) { if (env.write_file && !env.journal_path.empty()) env.write_file(env.journal_path, journal_json(p, r, state, started, env.now_ms())); };
     save("in_progress");

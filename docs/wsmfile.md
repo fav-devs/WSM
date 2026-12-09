@@ -15,7 +15,8 @@ wsm config export [file]        write WSM's current settings as wsm.toml (stdout
 wsm config rollback             undo the last apply (from its journal)
 ```
 
-The default file is `%LOCALAPPDATA%\Programs\WSM\runtime\config\wsm.toml`, next to WSM's other settings files. The
+The default file is `<WSM folder>\runtime\config\wsm.toml` (`%LOCALAPPDATA%\WSM` unless you moved WSM's storage;
+`wsm config path` prints it), next to WSM's other settings files. The
 Manager's **Configuration** page edits that file. Editors with TOML + JSON Schema support (VS Code with *Even Better
 TOML*, any Taplo-based editor) get completion and checks from [`wsmfile.schema.json`](wsmfile.schema.json): put
 `#:schema https://raw.githubusercontent.com/fav-devs/WSM/main/docs/wsmfile.schema.json` on the first line, or map
@@ -46,7 +47,8 @@ TOML*, any Taplo-based editor) get completion and checks from [`wsmfile.schema.j
 `apply` writes a journal (`runtime\config\wsmfile-journal.json`) before the first call and after every step: each
 step's call, the call that puts the previous value back (read just before), and its status. When a step fails, the
 steps already done are undone newest first and the rest are skipped (`--no-rollback` keeps them).
-`wsm config rollback` undoes the last journal's completed steps the same way, also after a crash or power cut.
+`wsm config rollback` undoes the last journal's completed steps the same way, also after a crash or power cut. An
+apply that has nothing to do leaves the journal alone, so the last real change stays the one a rollback undoes.
 
 Steps that cannot be undone are marked `[no undo]` in `diff`: removing an app (`remove_unlisted`), and everything in
 `[guest]` (an installed formula or a written preference is left as it is). An app installed by `apply` is removed

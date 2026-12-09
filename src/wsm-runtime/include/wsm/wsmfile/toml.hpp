@@ -16,6 +16,9 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <sstream>
+#include <locale>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -603,6 +606,69 @@ inline std::string key(const std::string& k) {
     bool bare = !k.empty();
     for (char c : k) if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) bare = false;
     return bare ? k : quote(k);
+}
+
+
+// A whole document (used by `wsm config show` for the merged result). Plain tables become [headers], arrays of
+// tables [[headers]], everything else `key = value`; parsing the output gives the same values back.
+namespace detail {
+inline std::string number(double d) {
+    if (d != d) return "nan";
+    if (d == std::numeric_limits<double>::infinity()) return "inf";
+    if (d == -std::numeric_limits<double>::infinity()) return "-inf";
+    std::ostringstream o; o.imbue(std::locale::classic()); o.precision(17); o << d;
+    std::string s = o.str();
+    if (s.find_first_of(".eE") == std::string::npos) s += ".0";
+    return s;
+}
+inline bool is_aot(const Value& v) {
+    if (!v.is_arr() || v.a.empty()) return false;
+    for (auto& e : v.a) if (!e.is_tab()) return false;
+    return v.aot;
+}
+inline std::string inline_value(const Value& v) {
+    switch (v.t) {
+        case Value::T::Str: return quote(v.s);
+        case Value::T::Int: return std::to_string(v.i);
+        case Value::T::Float: return number(v.f);
+        case Value::T::Bool: return v.b ? "true" : "false";
+        case Value::T::Arr: {
+            std::string o = "[";
+            for (size_t i = 0; i < v.a.size(); ++i) o += (i ? ", " : "") + inline_value(v.a[i]);
+            return o + "]";
+        }
+        case Value::T::Tab: {
+            if (v.tab.empty()) return "{}";
+            std::string o = "{ ";
+            for (size_t i = 0; i < v.tab.size(); ++i) o += (i ? ", " : "") + key(v.tab[i].first) + " = " + inline_value(v.tab[i].second);
+            return o + " }";
+        }
+        default: return "\"\"";
+    }
+}
+inline void write_table(std::string& o, const Value& t, const std::string& prefix) {
+    for (auto& kv : t.tab) {
+        const Value& v = kv.second;
+        if ((v.is_tab() && !v.inline_table) || is_aot(v)) continue;
+        o += key(kv.first) + " = " + inline_value(v) + "\n";
+    }
+    for (auto& kv : t.tab) {
+        const Value& v = kv.second;
+        const std::string name = prefix.empty() ? key(kv.first) : prefix + "." + key(kv.first);
+        if (v.is_tab() && !v.inline_table) {
+            o += "\n[" + name + "]\n";
+            write_table(o, v, name);
+        } else if (is_aot(v)) {
+            for (auto& e : v.a) { o += "\n[[" + name + "]]\n"; write_table(o, e, name); }
+        }
+    }
+}
+}  // namespace detail
+
+inline std::string write(const Value& doc) {
+    std::string o;
+    if (doc.is_tab()) detail::write_table(o, doc, "");
+    return o;
 }
 
 }  // namespace wsm::wsmfile::toml

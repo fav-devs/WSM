@@ -3,6 +3,8 @@
 // Linux:  g++ -std=c++20 -Wall -Wextra -Werror -Isrc/wsm-runtime/include tests/wsm_wsmfile_tests.cpp -o /tmp/t && /tmp/t .
 // (argument: the repository root; default WSM_SOURCE_DIR from CMake)
 #include "wsm/wsmfile/engine.hpp"
+#include "wsm/local_origin.hpp"
+#include "wsm/wsmfile/cli.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -511,6 +513,54 @@ static void engine_tests(const fs::path& dir) {
     }
 }
 
+
+// ---------------------------------------------------------------- wsm config (the CLI) against the fake wsmd
+
+static void cli_tests() {
+    FakeWsmd d; std::map<std::string, std::string> files; Env env = make_env(d, files);
+    cli::Io io;
+    io.call = [&env](const std::string& m, const std::string& p, const std::string& b, std::string& o) {
+        int code = 0;
+        if (handle_config_api(m, p, b, env, code, o)) return code;
+        o = "{\"error\":\"not_found\"}"; return 404;
+    };
+    io.read_file = env.read_file;
+    io.write_file = env.write_file;
+    io.exists = [&files](const std::string& p) { return files.count(p) > 0; };
+    io.default_path = env.config_path;
+    auto run = [&](std::vector<std::string> a, std::string& out, std::string& err) {
+        std::ostringstream o, e; const int rc = cli::run(a, io, o, e); out = o.str(); err = e.str(); return rc;
+    };
+    std::string out, err;
+    CHECK(run({"init"}, out, err) == 0 && files[env.config_path].find("schema_version = 1") != std::string::npos);
+    CHECK(run({"init"}, out, err) == 1);                                    // never overwrites without --force
+    CHECK(run({"validate"}, out, err) == 0 && out.find(": ok") != std::string::npos);
+    CHECK(run({"apply"}, out, err) == 0 && out.find("Nothing to change") != std::string::npos);
+
+    files["C:/me/bad.toml"] = "schema_version = 1\n[vm]\ncpu = 4\n";
+    CHECK(run({"validate", "C:/me/bad.toml"}, out, err) == 1 && err.find("3:1") != std::string::npos && err.find("did you mean") != std::string::npos);
+    CHECK(run({"apply", "C:/me/bad.toml"}, out, err) == 1 && err.find("not valid") != std::string::npos);
+
+    files["C:/me/w.toml"] = "schema_version = 1\n[vm]\nauto_start = true\n[network]\n[[network.forward]]\nhost = 8080\nguest = 80\n";
+    CHECK(run({"diff", "C:/me/w.toml"}, out, err) == 0 && out.find("auto_start") != std::string::npos && out.find("8080") != std::string::npos);
+    CHECK(run({"apply", "C:/me/w.toml", "--dry-run"}, out, err) == 0 && out.find("Dry run") != std::string::npos && !d.auto_start);
+    CHECK_MSG(run({"apply", "C:/me/w.toml"}, out, err) == 0 && d.auto_start, out << err);
+    CHECK(out.find("ok") != std::string::npos);
+    CHECK(run({"apply", "C:/me/w.toml"}, out, err) == 0 && out.find("Nothing to change") != std::string::npos);
+    CHECK(run({"export"}, out, err) == 0 && out.find("auto_start = true") != std::string::npos && out.find("host = 8080") != std::string::npos);
+    CHECK(run({"export", "C:/me/w.toml"}, out, err) == 1);                 // exists
+    CHECK(run({"export", "C:/me/out.toml", "--force"}, out, err) == 0 && files["C:/me/out.toml"].find("auto_start = true") != std::string::npos);
+    CHECK(run({"show", "C:/me/w.toml"}, out, err) == 0 && out.find("[[network.forward]]") != std::string::npos);
+    CHECK(run({"rollback"}, out, err) == 0 && !d.auto_start);
+    CHECK(run({"rollback"}, out, err) == 1);                                // already rolled back
+    CHECK(run({"apply", "C:/me/missing.toml"}, out, err) == 1 && err.find("cannot read") != std::string::npos);
+    CHECK(run({"frobnicate"}, out, err) == 2);
+    CHECK(run({"apply", "--bogus"}, out, err) == 2);
+    io.call = nullptr;
+    CHECK(run({"diff", "C:/me/w.toml"}, out, err) == 1 && err.find("not running") != std::string::npos);
+    CHECK(run({"validate", "C:/me/w.toml"}, out, err) == 0);               // offline is fine
+}
+
 // ---------------------------------------------------------------- schema and docs agree with the validator
 
 static void collect_schema_keys(const mj::Value& node, const std::string& prefix, std::set<std::string>& out) {
@@ -544,6 +594,56 @@ static void schema_tests(const fs::path& root) {
     }
 }
 
+static bool same(const toml::Value& a, const toml::Value& b) {
+    if (a.t != b.t) return false;
+    switch (a.t) {
+        case toml::Value::T::Str: return a.s == b.s;
+        case toml::Value::T::Int: return a.i == b.i;
+        case toml::Value::T::Float: return a.f == b.f || (a.f != a.f && b.f != b.f);
+        case toml::Value::T::Bool: return a.b == b.b;
+        case toml::Value::T::Arr:
+            if (a.a.size() != b.a.size()) return false;
+            for (size_t i = 0; i < a.a.size(); ++i) if (!same(a.a[i], b.a[i])) return false;
+            return true;
+        case toml::Value::T::Tab:
+            if (a.tab.size() != b.tab.size()) return false;
+            for (auto& kv : a.tab) { const toml::Value* o = b.get(kv.first); if (!o || !same(kv.second, *o)) return false; }
+            return true;
+        default: return true;
+    }
+}
+
+// toml::write (wsm config show) gives back the same document, for every valid fixture and a few odd shapes.
+static void writer_tests(const fs::path& dir) {
+    std::vector<std::string> texts = {
+        "a = 1.0\nb = -0.5e-3\nc = inf\n'odd key' = \"x\\ny\"\n[t]\nx.y = [1, [2, 3], { z = 'q' }]\n[[t.list]]\nn = 1\n[[t.list]]\n[t.list.sub]\nm = 2\n",
+        "path = 'C:\\Users\\x'\nempty = []\ninl = {}\n",
+    };
+    for (auto& e : fs::directory_iterator(dir / "valid")) if (e.path().extension() == ".toml") texts.push_back(read(e.path()));
+    for (auto& t : texts) {
+        toml::Value a, b; toml::ParseError err;
+        CHECK_MSG(toml::parse(t, a, err), err.message);
+        const std::string out = toml::write(a);
+        CHECK_MSG(toml::parse(out, b, err), err.message << " in\n" << out);
+        CHECK_MSG(same(a, b), "round trip differs:\n" << out);
+    }
+}
+
+static void origin_tests() {
+    using wsm::http::origin_of; using wsm::http::origin_is_local;
+    CHECK(origin_of("POST /api/config/apply HTTP/1.1\r\nHost: x\r\n\r\n{}").empty());
+    CHECK(origin_of("POST / HTTP/1.1\r\nORIGIN:  https://evil.example \r\nHost: x\r\n\r\n") == "https://evil.example");
+    CHECK(origin_of("POST / HTTP/1.1\r\nHost: x\r\n\r\nOrigin: http://127.0.0.1") .empty());   // only headers count
+    CHECK(origin_is_local(""));
+    CHECK(origin_is_local("null"));
+    CHECK(origin_is_local("http://127.0.0.1:17421"));
+    CHECK(origin_is_local("http://localhost"));
+    CHECK(origin_is_local("http://[::1]:8080"));
+    CHECK(!origin_is_local("http://localhost.evil.com"));
+    CHECK(!origin_is_local("http://127.0.0.1.nip.io"));
+    CHECK(!origin_is_local("https://example.com"));
+}
+
 int main(int argc, char** argv) {
 #ifdef WSM_SOURCE_DIR
     fs::path root = argc > 1 ? fs::path(argv[1]) : fs::path(WSM_SOURCE_DIR);
@@ -552,9 +652,12 @@ int main(int argc, char** argv) {
 #endif
     const fs::path fixtures = root / "tests" / "fixtures" / "wsmfile";
     toml_tests();
+    origin_tests();
     fixture_tests(fixtures);
+    writer_tests(fixtures);
     layering_tests(fixtures);
     engine_tests(fixtures);
+    cli_tests();
     schema_tests(root);
     std::cout << (failures ? "FAILED " : "ok ") << checks - failures << "/" << checks << " checks\n";
     return failures ? 1 : 0;

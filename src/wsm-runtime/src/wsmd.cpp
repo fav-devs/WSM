@@ -20,6 +20,7 @@
 #include "wsm/runtime_host.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/notify_api.hpp"
+#include "wsmfile_service.hpp"
 #include "wsm/notify_service.hpp"
 #include "wsm/desktop_api.hpp"
 #include "wsm/resource_profiles.hpp"
@@ -1629,6 +1630,8 @@ int main(int argc, char** argv) {
         std::istringstream iss(req);
         std::string method, path, query;
         iss >> method >> path;
+        // wsm.toml requests call this daemon's own endpoints: served on their own thread (docs/wsmfile.md).
+        if (wsm::runtime::wsmfile_service::take(client, req, method, path.substr(0, path.find('?')), wsm_root)) continue;
         std::unique_lock<std::mutex> apps_lock(apps_mu);
         if (auto q = path.find('?'); q != std::string::npos) { query = path.substr(q + 1); path = path.substr(0, q); }
 
