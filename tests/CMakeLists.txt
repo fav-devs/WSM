@@ -156,3 +156,7 @@ add_test(NAME wsm_backup_export_tests COMMAND wsm_backup_export_tests)
 add_executable(wsm_wsmfile_tests wsm_wsmfile_tests.cpp)
 target_include_directories(wsm_wsmfile_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_wsmfile_tests COMMAND wsm_wsmfile_tests "${PROJECT_SOURCE_DIR}")
+
+add_executable(wsm_app_library_tests wsm_app_library_tests.cpp)
+target_include_directories(wsm_app_library_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_app_library_tests COMMAND wsm_app_library_tests)
