@@ -192,3 +192,28 @@ macOS's virtio-fs client sends reads and writes of exactly 4 KiB, one request at
 max_readahead 16 KiB, flags 0x60000000). With about 0.25-0.3 ms per request on this stack that is a ceiling of ~12-18 MB/s and ~3,000 metadata operations/s,
 independent of how fast the host side is (measured with a loopback daemon and with an in-process DLL: same result). Native speed therefore needs a local copy
 (design E), not a shared mount.
+
+## Design H: the macOS kernel NFS client (live test 2026-12-09)
+
+Suggested by an independent design review (Opus): the Apple virtio-fs client is the bottleneck, but macOS's in-kernel NFS client batches, reads ahead
+and caches. Test: WinNFSd 2.4 (an old single-threaded NFSv3 server) on 127.0.0.1, reached from the Mac at 10.0.2.2 through QEMU's NAT, mounted with
+`mount -t nfs -o vers=3,tcp,rsize=1048576,wsize=1048576,readahead=128,rdirplus,actimeo=60,port=2049,mountport=1058,locallocks,nolockd`.
+Run from Terminal after allowing its "access files on a network volume" prompt (ssh and root are blocked by that privacy control; a real Mac app gets the
+same one-time prompt).
+
+| | NFS (WinNFSd, old server) | virtio-fs (Apple client) | local APFS |
+|---|---|---|---|
+| seq read, cold | 80 MB/s | 9-18 MB/s | 410-470 MB/s |
+| seq read, warm (page cache) | 7.9 GB/s | same | |
+| seq write | 63 MB/s | 8-16 MB/s | 180-300 MB/s |
+| stat, warm | 152,000/s | (1 s attr timeout) 3,000/s | 83-120k/s |
+| stat, cold | 892/s | 2,500/s | |
+| read small files, warm | 12,400/s | 600/s | 15-20k/s |
+| create / delete | 173 / 148 per s | 175-230 / ~800 | 2.1-3.6k / 6-8k |
+| `ls -l` of a 3,000-file directory, cold | 6.3 s (2 ms/file: this server has no useful readdirplus) | | |
+| Windows edit visible on the Mac | after the attribute cache expires (87 s with actimeo=60) | ~1 s | |
+
+Reading: with the client's caching, warm metadata reaches native class and bulk is 5-6x better than virtio-fs even through an old server and QEMU's NAT.
+Cold per-file operations are limited by the server (WinNFSd answers ~1 ms per call and does not batch), and coherence is bounded by `actimeo`.
+A purpose-built server (async, READDIRPLUS with attributes, NTFS-aware, with a change journal feeding short cache invalidation) is what the design needs;
+none of that was built yet. Cleanup after the test: the share was unmounted by restarting the Mac, the server and test data were removed.
