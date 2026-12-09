@@ -49,10 +49,9 @@ Build: part of the normal CMake project (`target wsmfs`, library `wsmfs-core`); 
 | Rename / delete | `NOTIFY_RENAME` / `NOTIFY_DELETE` perform the remote rename/unlink *before* Windows commits it; failure (e.g. Mac offline) fails the operation instead of diverging |
 | Change on the Mac | polled (below); new/removed/changed entries are reflected in already-visited folders |
 
-Remote change polling (guest stays idle otherwise): nothing is polled until a folder has been listed. Every
-`--poll` (5 s) the provider `lstat`s each populated folder (up to 64, most recently active first); a changed
+Remote change polling (guest stays idle otherwise): nothing is polled until a folder has been listed. Every `--poll` (5 s) the provider `lstat`s each populated folder (up to 64, least recently checked first, 3 s budget per tick); a changed
 directory mtime/size triggers a re-list. A hot folder (active in the last 2 min) is also re-listed every 30 s,
-because editing a file's contents does not change its folder's mtime; cold ones every 5 min. So Mac-side
+because editing a file's contents does not change its folder's mtime; cold ones every 5 min. A folder whose change was just seen is re-listed once more on the next tick (1 s mtime resolution). So Mac-side
 adds/removes/renames appear in ~5-10 s, Mac-side content edits in up to ~30 s. `Provider::remote_dir_changed()` is
 the hook for a future guest-side fsevents helper to push changes instead.
 

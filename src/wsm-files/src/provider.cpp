@@ -151,7 +151,7 @@ int Provider::resolve_remote(Client& c, const std::wstring& rel, bool final_may_
         std::string cand = join(cur, raw);
         Attrs a; int rc = c.lstat(cand, a);
         if (rc == NO_SUCH_FILE) {
-            std::vector<DirEntry> ents; int lr = c.listdir(cur, ents);
+            std::vector<DirEntry> ents; int lr = list_guest(c, cur, ents);
             if (lr) return lr;
             std::wstring want = lower(comps[i]); std::string found;
             for (auto& e : ents) {
@@ -174,9 +174,43 @@ int Provider::resolve_remote(Client& c, const std::wstring& rel, bool final_may_
     return OK;
 }
 
+int Provider::list_guest(Client& c, const std::string& dir, std::vector<DirEntry>& out) {
+    if (dir != cfg_.guest_root) return c.listdir(dir, out);
+    // Guest root: plain `find` + `stat` over ssh, excluding network-mount names, instead of READDIR.
+    if (dir.find('\'') != std::string::npos) return PERMISSION_DENIED;
+    // (find would lstat the wedged mount itself; shell globbing does not touch entries.)
+    std::string skip;
+    for (auto& n : cfg_.guest_skip_names) { if (n.find_first_of("'\" |;$&*?") != std::string::npos) return PERMISSION_DENIED; skip += (skip.empty() ? "" : "|") + n; }
+    std::string cmd = "cd '" + dir + "' && /bin/sh -c 'set --; for f in * .[!.]* ..?*; do " +
+                      (skip.empty() ? std::string() : "case \"$f\" in " + skip + ") continue;; esac; ") +
+                      "[ -L \"$f\" ] || [ -e \"$f\" ] || continue; set -- \"$@\" \"$f\"; done; [ $# -gt 0 ] && exec /usr/bin/stat -f \"%p|%z|%m|%Y|%N\" -- \"$@\"'";
+    std::string text;
+    int rc = ssh_exec(cfg_.ssh, cmd, text, 15000);
+    if (rc) return rc;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t eol = text.find('\n', pos); if (eol == std::string::npos) eol = text.size();
+        std::string line = text.substr(pos, eol - pos); pos = eol + 1;
+        size_t f[4], from = 0; bool ok = true;
+        for (int i = 0; i < 4; ++i) { f[i] = line.find('|', from); if (f[i] == std::string::npos) { ok = false; break; } from = f[i] + 1; }
+        if (!ok) continue;
+        DirEntry e; e.name = line.substr(f[3] + 1);
+        if (e.name.rfind("./", 0) == 0) e.name.erase(0, 2);
+        if (e.name.empty() || e.name.find('/') != std::string::npos) continue;
+        e.attrs.flags = ATTR_SIZE | ATTR_PERMISSIONS | ATTR_ACMODTIME;
+        e.attrs.perm = uint32_t(strtoul(line.substr(0, f[0]).c_str(), nullptr, 8));
+        e.attrs.size = strtoull(line.substr(f[0] + 1, f[1] - f[0] - 1).c_str(), nullptr, 10);
+        e.attrs.mtime = e.attrs.atime = uint32_t(strtoul(line.substr(f[1] + 1, f[2] - f[1] - 1).c_str(), nullptr, 10));
+        e.longname = line.substr(f[2] + 1, f[3] - f[2] - 1);       // symlink target, if any
+        if (out.size() >= kMaxDirEntries) return TOO_LARGE;
+        out.push_back(std::move(e));
+    }
+    return OK;
+}
+
 int Provider::list_mapped(Client& c, const std::string& remote_dir, size_t local_dir_len, std::vector<Entry>& out) {
     std::vector<DirEntry> ents;
-    if (int rc = c.listdir(remote_dir, ents)) return rc;
+    if (int rc = list_guest(c, remote_dir, ents)) return rc;
     std::vector<std::string> names; names.reserve(ents.size());
     for (auto& e : ents) names.push_back(e.name);
     auto mapped = map_directory(names, local_dir_len);
@@ -195,6 +229,18 @@ int Provider::list_mapped(Client& c, const std::string& remote_dir, size_t local
             // Links are shown only if they point at a regular file inside the guest root, read-only.
             Attrs t; std::string real;
             std::string full = join(remote_dir, m.remote);
+            {   // never stat() through a link into a network mount: it can block the whole sftp session
+                std::string target = ents[i].longname;
+                if (target.empty() && c.readlink(full, target)) target.clear();
+                if (target.empty() || target[0] != '/') target = join(remote_dir, target);
+                bool in_mount = false;
+                for (auto& n : cfg_.guest_skip_names) { std::string pre = join(cfg_.guest_root, n); if (target == pre || target.rfind(pre + "/", 0) == 0) in_mount = true; }
+                if (in_mount) {
+                    std::lock_guard<std::mutex> l(mu_);
+                    if (logged_skips_.insert(full).second) logf("skip symlink %s (points into a network mount)", full.c_str());
+                    continue;
+                }
+            }
             if (c.stat(full, t) || !t.is_reg() || c.realpath(full, real) || real.compare(0, cfg_.guest_root.size() + 1, cfg_.guest_root + "/") != 0) {
                 std::string key = full;
                 std::lock_guard<std::mutex> l(mu_);
@@ -855,6 +901,11 @@ bool Provider::refresh_dir(Client& c, const std::wstring& rel) {
 }
 
 void Provider::poller_loop() {
+    // Every tick: one cheap lstat per populated folder (a changed folder mtime/size => re-list). Folders are visited
+    // least-recently-checked first under a time budget, so one slow folder cannot starve the others. Content edits do
+    // not change a folder's mtime, so hot folders are also re-listed every relist_s and cold ones every 5 min.
+    // A folder whose change was just seen is re-listed once more on the next tick (mtime has 1 s resolution, so a
+    // second file created in the same second would otherwise be missed).
     while (running_) {
         if (WaitForSingleObject(stop_ev_, DWORD(cfg_.poll_ms)) == WAIT_OBJECT_0) break;
         std::vector<std::pair<std::wstring, DirState>> work;
@@ -863,15 +914,15 @@ void Provider::poller_loop() {
             for (auto& [rel, d] : dirs_) work.push_back({rel, d});
         }
         if (work.empty()) continue;                 // nothing visited yet: leave the guest alone
-        std::sort(work.begin(), work.end(), [](auto& a, auto& b) { return a.second.last_activity > b.second.last_activity; });
+        std::sort(work.begin(), work.end(), [](auto& x, auto& y) { return x.second.last_check < y.second.last_check; });
         if (work.size() > 64) work.resize(64);
-        auto now = Clock::now();
+        auto start = Clock::now();
         for (auto& [rel, d] : work) {
-            if (!running_) break;
+            if (!running_ || Clock::now() - start > std::chrono::seconds(3)) break;
+            auto now = Clock::now();
             bool hot = now - d.last_activity < std::chrono::minutes(2);
-            auto since = now - d.last_relist;
-            if (!hot && since < std::chrono::seconds(60)) continue;
-            bool due_relist = since >= std::chrono::seconds(hot ? cfg_.relist_s : 300) || d.last_relist == Clock::time_point{};
+            bool due_relist = d.recheck || d.last_relist == Clock::time_point{} ||
+                              now - d.last_relist >= std::chrono::seconds(hot ? cfg_.relist_s : 300);
             bool changed = false;
             int rc = session_->run([&](Client& c) -> int {
                 std::string rd; Attrs a;
@@ -880,6 +931,11 @@ void Provider::poller_loop() {
                 if (changed || due_relist) refresh_dir(c, rel);
                 return OK;
             });
+            {
+                std::lock_guard<std::mutex> l(mu_);
+                auto it = dirs_.find(rel);
+                if (it != dirs_.end()) { it->second.last_check = Clock::now(); it->second.recheck = changed; }
+            }
             if (is_connection_error(rc)) break;     // guest down: stop probing this round; back-off lives in Session
         }
     }
