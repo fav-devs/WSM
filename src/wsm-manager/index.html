@@ -162,6 +162,63 @@
           </div>
         </section>
 
+        <section class="set-group" id="snap-group" aria-labelledby="g-snap" hidden>
+          <h2 id="g-snap">Snapshots &amp; backups</h2>
+          <div class="set-card">
+            <div class="set-row stack">
+              <div>
+                <div class="t">Disk space</div>
+                <div class="d" id="snap-space-note">&ndash;</div>
+                <div class="meter wide" aria-hidden="true"><i id="snap-meter"></i></div>
+                <div class="d" id="snap-space-detail"></div>
+              </div>
+            </div>
+            <div class="set-row stack" id="snap-job-row" hidden>
+              <div class="notice" data-tone="info" role="status"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-info"/></svg>
+                <div><b id="snap-job-title">Working</b><span id="snap-job-text"></span>
+                  <div class="bar" id="snap-job-bar" aria-hidden="true"><i></i></div></div></div>
+            </div>
+            <div class="set-row stack" id="snap-blocked-row" hidden>
+              <div class="notice" data-tone="warn" role="status"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-warn"/></svg><div id="snap-blocked-text"></div></div>
+            </div>
+            <div class="set-row stack">
+              <div><div class="t" id="l-snap-new">Create a restore point</div>
+                <div class="d">Saves the Mac exactly as it is now, so you can come back to it. It takes a few seconds and almost no space at first; it grows as you change files. The Mac is shut down while it is made.</div></div>
+              <div class="pw-line">
+                <input type="text" id="snap-name" maxlength="60" placeholder="Name, for example Before Xcode update" aria-labelledby="l-snap-new" />
+                <input type="text" id="snap-notes" maxlength="200" placeholder="Notes (optional)" aria-label="Notes for the restore point" />
+                <button class="btn primary" id="snap-create" type="button">Create restore point</button>
+              </div>
+            </div>
+            <div id="snap-list" aria-label="Restore points"></div>
+            <div class="set-row">
+              <div><div class="t"><label for="snap-keep">Automatic restore points to keep</label></div><div class="d">WSM makes one before an update, before a repair and before it restores another. The oldest automatic ones are deleted past this number; yours are never deleted by WSM.</div></div>
+              <div class="ctl"><select id="snap-keep"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="5">5</option><option value="10">10</option><option value="-1">All</option></select></div>
+            </div>
+            <div class="set-row">
+              <div><div class="t" id="l-snap-upd">Before WSM updates</div><div class="d">Make a restore point when the Mac is shut down for an update.</div></div>
+              <div class="switch-line"><span class="state" id="snap-upd-state" aria-hidden="true">On</span><button class="switch" id="snap-upd" type="button" role="switch" aria-checked="true" aria-labelledby="l-snap-upd"></button></div>
+            </div>
+            <div class="set-row">
+              <div><div class="t" id="l-snap-rep">Before repairs</div><div class="d">Make a restore point before the repair action, when the Mac is shut down (a running Mac can't be saved).</div></div>
+              <div class="switch-line"><span class="state" id="snap-rep-state" aria-hidden="true">On</span><button class="switch" id="snap-rep" type="button" role="switch" aria-checked="true" aria-labelledby="l-snap-rep"></button></div>
+            </div>
+            <div class="set-row">
+              <div><div class="t"><label for="snap-reserve">Keep free on this drive</label></div><div class="d">WSM won't create a restore point or clone if less than this would stay free. A full drive can damage the Mac's disk.</div></div>
+              <div class="ctl"><select id="snap-reserve"><option value="4">4 GB</option><option value="8">8 GB</option><option value="16">16 GB</option><option value="32">32 GB</option></select></div>
+            </div>
+            <div class="set-row stack">
+              <div><div class="t" id="l-snap-clone">Clone this Mac</div>
+                <div class="d" id="snap-clone-note">Makes a full copy of the Mac as a second Mac with its own network identity, for experiments such as a beta Xcode. You can clone the current state or a restore point (use Clone on a row above). The original is not changed.</div></div>
+              <div class="pw-line">
+                <input type="text" id="snap-clone-name" maxlength="60" placeholder="Name for the clone" aria-labelledby="l-snap-clone" />
+                <button class="btn" id="snap-clone" type="button">Clone</button>
+              </div>
+            </div>
+            <div id="snap-vms" aria-label="Macs"></div>
+          </div>
+        </section>
+
         <section class="set-group" aria-labelledby="g-desktop">
           <h2 id="g-desktop">Mac desktop</h2>
           <div class="set-card">

@@ -27,6 +27,9 @@ export const SCENARIOS = {
   "app-installing": "Ready, with an app install in progress.",
   "desktop":        "Ready with the Mac desktop open on monitor 2.",
   "profiles":       "Ready, resource profiles on, macOS running lean: opening the Mac desktop asks to restart. &speed=N runs the restart faster.",
+  "snapshots":      "Mac shut down, three restore points (two manual, one automatic) and one clone: Settings > Snapshots & backups.",
+  "snapshots-running": "Ready (macOS running) with restore points: actions offer to shut the Mac down first.",
+  "snapshots-lowspace": "Shut down, one restore point, only 7 GB free: creating and cloning are blocked with the reason.",
   "no-desktop":     "Ready, daemon without /api/desktop (404).",
   "offline":        "Daemon unreachable: every API call fails.",
 };
@@ -45,11 +48,40 @@ const SYSTEM = ["Finder", "System Settings", "Console", "Disk Utility", "Message
 const SYSTEM_IDS = { Finder: "com.apple.finder", "System Settings": "com.apple.systempreferences", Console: "com.apple.Console", "Disk Utility": "com.apple.DiskUtility", Messages: "com.apple.MobileSMS", FaceTime: "com.apple.FaceTime", Terminal: "com.apple.Terminal", "Activity Monitor": "com.apple.ActivityMonitor" };
 
 const state = () => S.scenario;
-const READY_LIKE = ["ready", "desktop", "no-desktop", "profiles"];
+// Snapshots & backups (GET/POST /api/snapshots, GET /api/snapshots/space, GET /api/vms, POST /api/vm/clone|activate).
+const GB = 1024 ** 3;
+const SNAP = { seq: 4, points: [], settings: { max_auto: 3, reserve_gb: 8, auto_update: true, auto_repair: true, safety_before_restore: true }, job: { op: "", state: "idle", message: "", error: "", percent: -1 },
+  vms: [], free: 25 * GB, timer: null };
+function snapReset(sc) {
+  const t = Math.floor(now() / 1000);
+  SNAP.seq = 4; SNAP.job = { op: "", state: "idle", message: "", error: "", percent: -1 };
+  SNAP.free = sc === "snapshots-lowspace" ? 7 * GB : 25 * GB;
+  SNAP.points = sc === "snapshots-lowspace" ? [{ seq: 1, name: "Before Xcode 26", notes: "", kind: "manual", reason: "", created: t - 86400 * 3, disk_bytes: 46 * GB, grown_bytes: 1.2 * GB, in_image: true }] : [
+    { seq: 3, name: "Before WSM update", notes: "", kind: "auto", reason: "update", created: t - 3600 * 5, disk_bytes: 48.1 * GB, grown_bytes: 0.4 * GB, in_image: true },
+    { seq: 2, name: "Xcode installed and signed in", notes: "Command line tools, simulators for iOS 26 downloaded.", kind: "manual", reason: "", created: t - 86400 * 2, disk_bytes: 47.5 * GB, grown_bytes: 1.1 * GB, in_image: true },
+    { seq: 1, name: "Fresh macOS", notes: "Right after setup.", kind: "manual", reason: "", created: t - 86400 * 9, disk_bytes: 21.3 * GB, grown_bytes: 26.8 * GB, in_image: true }];
+  SNAP.vms = [{ dir: "wsm-default", label: "Original Mac", active: true, disk_bytes: 48.1 * GB, ssh_port: 2222, mac: "52:54:00:30:70:2c", created: 0, source: "" }];
+  if (sc === "snapshots") SNAP.vms.push({ dir: "wsm-clone-xcode-beta", label: "Xcode beta", active: false, disk_bytes: 31.4 * GB, ssh_port: 2223, mac: "52:54:00:7e:11:90", created: t - 86400, source: "restore point 2" });
+}
+snapReset("snapshots");
+function snapJob(op, ms, fn, shutdown) {
+  SNAP.job = { op, state: "running", message: shutdown ? "Shutting the Mac down" : "Working", error: "", percent: op === "clone" ? 0 : -1 };
+  if (shutdown) S.scenario = "stopped";
+  const t0 = now();
+  clearInterval(SNAP.timer);
+  SNAP.timer = setInterval(() => {
+    const f = Math.min(1, (now() - t0) / ms * S.speed);
+    if (op === "clone") { SNAP.job.percent = Math.round(f * 100); SNAP.job.message = "Copying the Mac's disk"; }
+    else SNAP.job.message = op === "restore" ? "Restoring" : op === "delete" ? "Deleting" : "Working";
+    if (f >= 1) { clearInterval(SNAP.timer); fn(); SNAP.job = { ...SNAP.job, state: "done", message: "Done", percent: 100 }; }
+  }, 200);
+}
+const snapRunning = () => READY_LIKE.includes(state());
+const READY_LIKE = ["ready", "desktop", "no-desktop", "profiles", "snapshots-running"];
 const appList = () => state() === "ready-empty" || state() === "fresh" || state() === "installing" ? [] :
   [...APPS.map(([id, name, version]) => ({ id, name, version, min_macos: "13.0", bundle_path: "/Applications/" + name + ".app", executable_path: "", arch: name === "Nova" ? "arm64" : "x86_64", requires_arm64_translation: name === "Nova" })),
    ...SYSTEM.slice(0, 5).map((name) => ({ id: SYSTEM_IDS[name], name, version: "26.0", min_macos: "26.0", bundle_path: "/System/Applications/" + name + ".app", executable_path: "", arch: "x86_64", requires_arm64_translation: false }))];
-const openWindows = () => (["ready", "desktop", "no-desktop", "profiles", "app-installing"].includes(state()) ? [{ id: 1, pid: 410, title: "Xcode", width: 1280, height: 800, frames: 9000 }, { id: 2, pid: 512, title: "Safari", width: 1100, height: 760, frames: 4000 }] : []);
+const openWindows = () => (["ready", "desktop", "no-desktop", "profiles", "app-installing", "snapshots-running"].includes(state()) ? [{ id: 1, pid: 410, title: "Xcode", width: 1280, height: 800, frames: 9000 }, { id: 2, pid: 512, title: "Safari", width: 1100, height: 760, frames: 4000 }] : []);
 
 function setupProgress() {
   const sc = state();
@@ -70,7 +102,7 @@ function setupProgress() {
 }
 const vmStatus = () => {
   const sc = state();
-  const map = { ready: "ready", profiles: "ready", desktop: "ready", "no-desktop": "ready", "ready-empty": "ready", "app-installing": "ready", paused: "paused", stopped: "stopped", waking: "booting", crashed: "crashed", attention: "setup_attention", installing: "stopped", fresh: "stopped" };
+  const map = { ready: "ready", "snapshots-running": "ready", snapshots: "stopped", "snapshots-lowspace": "stopped", profiles: "ready", desktop: "ready", "no-desktop": "ready", "ready-empty": "ready", "app-installing": "ready", paused: "paused", stopped: "stopped", waking: "booting", crashed: "crashed", attention: "setup_attention", installing: "stopped", fresh: "stopped" };
   const st = map[sc] || "stopped";
   const live = ["ready", "booting", "setup_attention"].includes(st);
   return { state: st, working_set_mb: st === "ready" ? 3180 : st === "paused" ? 2650 : 0, pid: live ? 4120 : 0, uptime_ms: live ? 1000 * 60 * 94 + 12000 : 0, guest_connected: live,
@@ -157,6 +189,40 @@ function api(req, res, url, body) {
     }
     return json(res, profStatus());
   }
+  if (p === "/api/snapshots/space") {
+    const disk = 48.1 * GB, reserve = SNAP.settings.reserve_gb * GB, can = SNAP.free >= reserve + 8 * 1024 * 1024, canClone = SNAP.free >= 40 * GB + reserve;
+    return json(res, { ok: true, disk_file_bytes: disk, disk_virtual_bytes: 128 * GB, free_bytes: SNAP.free, reserve_bytes: reserve, sidecar_bytes: 6 * 1024 * 1024, clone_need_bytes: 40 * GB,
+      points_estimate_bytes: SNAP.points.reduce((a, x) => a + x.grown_bytes, 0), can_create: can, can_clone: canClone,
+      create_blocked_reason: can ? "" : `Only ${Math.round(SNAP.free / 1048576)} MB is free on this drive; at least ${Math.round((reserve + 8388608) / 1048576)} MB is needed so the Mac keeps room to grow. Delete a restore point or free up space.`,
+      clone_blocked_reason: canClone ? "" : `A clone needs about ${Math.round(40 + SNAP.settings.reserve_gb)} GB free (the Mac's data plus a safety margin); ${Math.round(SNAP.free / GB)} GB is free.` });
+  }
+  if (p === "/api/snapshots" && m === "GET") return json(res, { ok: true, vm_running: snapRunning(), installed: true, journal_pending: false, error: "", settings: SNAP.settings, job: SNAP.job, points: SNAP.points });
+  if (p === "/api/snapshots" && m === "POST") {
+    let b = {}; try { b = JSON.parse(body); } catch {}
+    const sd = !!b.shutdown_first;
+    if (b.action === "settings") { for (const k of Object.keys(SNAP.settings)) if (b[k] !== undefined) SNAP.settings[k] = b[k]; return json(res, { ok: true, settings: SNAP.settings }); }
+    if (b.action === "rename") { const x = SNAP.points.find((q) => q.seq === b.seq); if (x) { x.name = b.name || x.name; x.notes = b.notes || ""; } return json(res, { ok: true }); }
+    if (snapRunning() && !sd) return json(res, { ok: false, error: "Shut the Mac down first: restore points and clones are made while it is off." }, 409);
+    if (SNAP.job.state === "running") return json(res, { ok: false, error: "Another restore point operation is still running." }, 409);
+    if (b.action === "create") { snapJob("create", 2500, () => SNAP.points.unshift({ seq: ++SNAP.seq, name: b.name || "Restore point", notes: b.notes || "", kind: "manual", reason: "", created: Math.floor(now() / 1000), disk_bytes: 48.1 * GB, grown_bytes: 0, in_image: true }), sd); }
+    else if (b.action === "restore") { snapJob("restore", 4000, () => { if (SNAP.settings.safety_before_restore && !b.skip_safety) SNAP.points.unshift({ seq: ++SNAP.seq, name: "Before restore", notes: "Taken automatically before restoring an earlier restore point.", kind: "auto", reason: "restore", created: Math.floor(now() / 1000), disk_bytes: 48.1 * GB, grown_bytes: 0, in_image: true }); }, sd); }
+    else if (b.action === "delete") { snapJob("delete", 1500, () => { SNAP.points = SNAP.points.filter((q) => q.seq !== b.seq); }, sd); }
+    else return json(res, { ok: false, error: "Unknown action." }, 400);
+    return json(res, { ok: true, job: SNAP.job }, 202);
+  }
+  if (p === "/api/vms") return json(res, { ok: true, vms: SNAP.vms, job: SNAP.job });
+  if (p === "/api/vm/clone" && m === "POST") {
+    let b = {}; try { b = JSON.parse(body); } catch {}
+    if (snapRunning() && !b.shutdown_first) return json(res, { ok: false, error: "Shut the Mac down first: restore points and clones are made while it is off." }, 409);
+    snapJob("clone", 9000, () => SNAP.vms.push({ dir: "wsm-clone-" + String(b.label || "clone").toLowerCase().replace(/[^a-z0-9]+/g, "-"), label: b.label || "Clone", active: false, disk_bytes: 31 * GB, ssh_port: 2224 + SNAP.vms.length, mac: "52:54:00:aa:bb:0" + SNAP.vms.length, created: Math.floor(now() / 1000), source: b.from_seq ? "restore point " + b.from_seq : "the Mac as it was" }), !!b.shutdown_first);
+    return json(res, { ok: true, job: SNAP.job }, 202);
+  }
+  if (p === "/api/vm/activate" && m === "POST") {
+    let b = {}; try { b = JSON.parse(body); } catch {}
+    if (snapRunning() && !b.shutdown_first) return json(res, { ok: false, error: "Shut the Mac down first: restore points and clones are made while it is off." }, 409);
+    snapJob("activate", 2000, () => { SNAP.vms.forEach((v) => (v.active = v.dir === b.dir)); }, !!b.shutdown_first);
+    return json(res, { ok: true, job: SNAP.job }, 202);
+  }
   if (p === "/api/vm/status") return json(res, vmStatus());
   if (p === "/api/provision/status") return json(res, { ...setupProgress(), vm_exists: !["fresh", "installing"].includes(state()) });
   if (p === "/api/windows") return json(res, openWindows());
@@ -215,7 +281,7 @@ http.createServer((req, res) => {
   let chunks = []; req.on("data", (c) => chunks.push(c)); req.on("end", () => {
     const body = Buffer.concat(chunks).toString();
     const q = url.searchParams;
-    if (q.get("scenario")) { PROF.enabled = q.get("scenario") === "profiles"; PROF.active = { name: "lean", ...PROF.lean }; PROF.job = null; PROF.error = "";
+    if (q.get("scenario")) { if (q.get("scenario").startsWith("snapshots")) snapReset(q.get("scenario")); PROF.enabled = q.get("scenario") === "profiles"; PROF.active = { name: "lean", ...PROF.lean }; PROF.job = null; PROF.error = "";
       DESK.active = q.get("scenario") === "desktop"; S.scenario = q.get("scenario"); S.started = now(); S.pin = q.get("p") != null ? Number(q.get("p")) : null; S.speed = Number(q.get("speed") || 1); S.plan = q.get("plan") || ""; S.appJob = null; }
     if (url.pathname.startsWith("/api/")) return api(req, res, url, body);
     if (url.pathname === "/mock") {

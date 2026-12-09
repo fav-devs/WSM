@@ -424,3 +424,16 @@ dialog::backdrop { background: rgba(0, 0, 0, .4); }
   :focus-visible { outline: 2px solid Highlight; }
   .notice, .set-card, .facts, .stages, .runtime, dialog, .menu, .toast { border: 1px solid CanvasText; }
 }
+
+/* ---------- Snapshots & backups ---------- */
+.snap-item { border-top: 1px solid var(--line); }
+.snap-item .t { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.snap-item .d { font-size: var(--fs-caption); }
+.snap-item .ctl .btn { white-space: nowrap; }
+.tag.quiet { background: var(--inset); color: var(--ink-2); }
+.snap-empty { padding: var(--s4); border-top: 1px solid var(--line); color: var(--ink-2); }
+#snap-meter { background: var(--accent); }
+#snap-meter.low { background: var(--warn); }
+#snap-job-bar { margin-top: var(--s2); }
+.pw-line input#snap-name, .pw-line input#snap-clone-name { max-width: 260px; font-family: inherit; }
+.pw-line input#snap-notes { max-width: 260px; font-family: inherit; }

@@ -36,6 +36,7 @@ AUDIT=only node tools/ui-mock/shots.mjs x            # contrast, overflow, names
 SIZES=900x600 SCHEMES=dark node tools/ui-mock/shots.mjs out library-ready
 EMU='[{"name":"forced-colors","value":"active"}]' node tools/ui-mock/shots.mjs out
 node tools/ui-mock/flows.mjs                         # behaviour checks: wizard, outage recovery, settings, bridge
+node tools/ui-mock/flows-snapshots.mjs               # Snapshots & backups: create, restore, delete, clone, low space, running Mac
 ```
 
 Restart the server before `flows.mjs` so persisted toggles start clean.
