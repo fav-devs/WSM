@@ -67,6 +67,9 @@ run python3 -I "$HERE/test_provision_image.py" "$ROOT" "$TMP"
 step "property lists and JSON parse"
 run python3 -I "$HERE/check_plists.py" "$ROOT"
 
+step "host window reporter runs the guest pump"
+run python3 -I "$HERE/check_reporter.py" "$ROOT" "$TMP"
+
 if command -v shellcheck >/dev/null 2>&1; then
     step "shellcheck"
     run sh "$HERE/shellcheck.sh" "$ROOT"
