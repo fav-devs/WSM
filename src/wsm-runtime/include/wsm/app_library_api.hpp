@@ -211,7 +211,12 @@ private:
             if (!m.sha.empty()) { args.push_back("--sha"); args.push_back(m.sha); }
             std::string out;
             host_.guest(helper("wsm-lib-update.sh", args), [&](const std::string& l) { out += l + "\n"; }, 10 * 60000);
-            const UpdateOut u = parse_update(out);
+            UpdateOut u = parse_update(out);
+            // A download URL has no version to compare until it is opened: a changed file counts as an update to try.
+            if (m.source.rfind("url:", 0) == 0 && u.update == "unknown" && !u.sha.empty() && u.sha != m.sha) {
+                u.update = "yes";
+                if (u.latest.empty()) u.latest = "a new download";
+            }
             std::lock_guard<std::mutex> l(mu_);
             auto& meta = st_.apps[a.id];
             meta.latest = u.latest; meta.update = u.update; meta.reason = u.reason; meta.checked_ms = host_.now_ms();
@@ -221,7 +226,8 @@ private:
                 if (policy == "auto") auto_ids.push_back(a.id);
                 else if (meta.notified != u.latest) {
                     meta.notified = u.latest;
-                    host_.notify(a.name + " " + u.latest + " is available", "Open WSM's Apps page to update it.");
+                    host_.notify(u.latest == "a new download" ? "A new download of " + a.name + " is available" : a.name + " " + u.latest + " is available",
+                                 "Open WSM's Apps page to update it.");
                 }
             }
         }
@@ -258,8 +264,9 @@ private:
         {
             std::lock_guard<std::mutex> l(mu_);
             auto& meta = st_.apps[id];
-            if (!u.sha.empty() && updated) meta.sha = u.sha;
-            if (updated) { meta.update = "no"; meta.notified.clear(); }
+            // The download's checksum is remembered once it was opened, so an unchanged or older file is not offered again.
+            if (!u.sha.empty() && (updated || u.result == "nothing")) meta.sha = u.sha;
+            if (updated || u.result == "nothing") { meta.update = "no"; meta.notified.clear(); }
             if (u.result != "nothing")
                 add_history(meta, {host_.now_ms(), "update", u.current, updated ? u.latest : "", u.result.empty() ? "fail" : u.result,
                                    u.message.empty() ? "the update did not finish" : u.message});

@@ -381,6 +381,29 @@ static void api_tests() {
     CHECK(j.v.boolean("ok", false) && h.versions["com.b"] == "2.5");
     CHECK(h.all_commands().find("'--pin' '3.0'") != std::string::npos);
 
+    // A download URL: a changed file is offered; once opened (even when it held nothing newer) it is not offered again.
+    h.apps.push_back({"com.u", "Ufo", "1.0", "/Applications/Ufo.app", ""});
+    CHECK(call(lib, "POST", "/api/library/install", R"({"source":"cask:x","id":"bad id"})").code == 400);
+    lib.note_source("com.u", "url:https://example.com/Ufo.zip", "ask");
+    h.replies["'check' '--app' '/Applications/Ufo.app'"] = "CURRENT 1.0 -\nLATEST - -\nUPDATE unknown\nSHA256 " + std::string(64, '1') + "\nREASON the download changed\n";
+    h.replies["'apply' '--app' '/Applications/Ufo.app'"] = "SHA256 " + std::string(64, '1') + "\nRESULT nothing the download holds no newer version of Ufo\n";
+    finish(lib, call(lib, "POST", "/api/library/check", "{}"));
+    r = call(lib, "GET", "/api/library");
+    const mj::Value* ufo = nullptr;
+    for (auto& x : r.v.get("apps")->a) if (x.str("id") == "com.u") ufo = &x;
+    CHECK(ufo && ufo->boolean("update_available", false) && ufo->str("latest") == "a new download");
+    CHECK(std::any_of(h.toasts.begin(), h.toasts.end(), [](auto& t) { return t.first == "A new download of Ufo is available"; }));
+    j = finish(lib, call(lib, "POST", "/api/library/update", R"({"id":"com.u"})"));
+    CHECK(h.saved.find(std::string(64, '1')) != std::string::npos);
+    CHECK(h.all_commands().find("'--sha' '" + std::string(64, '1') + "'") == std::string::npos);
+    finish(lib, call(lib, "POST", "/api/library/check", "{}"));
+    CHECK(h.all_commands().find("'--sha' '" + std::string(64, '1') + "'") != std::string::npos);
+    h.replies["'check' '--app' '/Applications/Ufo.app'"] = "CURRENT 1.0 -\nLATEST - -\nUPDATE no\nSHA256 " + std::string(64, '1') + "\nREASON the download has not changed\n";
+    finish(lib, call(lib, "POST", "/api/library/check", "{}"));
+    r = call(lib, "GET", "/api/library");
+    for (auto& x : r.v.get("apps")->a) if (x.str("id") == "com.u") CHECK(!x.boolean("update_available", true));
+    h.apps.pop_back();
+
     // The timer: nothing while checked recently; macOS is never started unless the settings say so.
     h.running = false;
     lib.tick(); lib.wait_idle();
