@@ -315,6 +315,10 @@ static void test_launch(void) {
     CHECK(wsm_launch_put(sup, "cmd", "calc.exe", now, err, sizeof err) != 0);
     CHECK_STR(err, "unknown kind");
     CHECK(wsm_launch_put(sup, "app", "bad\nid", now, err, sizeof err) != 0);
+    CHECK_INT(wsm_launch_put(sup, "window", "w4660", now, err, sizeof err), 0);
+    j = l_payload(sup);
+    CHECK_STR(j, "{\"v\":1,\"kind\":\"window\",\"target\":\"w4660\"}");
+    free(j);
     CHECK_INT(wsm_launch_put(sup, "app", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", now, err, sizeof err), 0);
     j = l_payload(sup);
     CHECK_STR(j, "{\"v\":1,\"kind\":\"app\",\"target\":\"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App\"}");

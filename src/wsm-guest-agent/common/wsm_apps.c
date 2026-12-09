@@ -431,8 +431,8 @@ int wsm_launch_put(const char *support, const char *kind, const char *target, in
         send = resolved;
     } else if (!strcmp(kind, "url")) {
         if (!url_ok(target) || tl > 2048) { seterr(err, errlen, "only http, https, mailto and tel links"); return -1; }
-    } else if (!strcmp(kind, "app")) {
-        if (tl > 512) { seterr(err, errlen, "app id too long"); return -1; }
+    } else if (!strcmp(kind, "app") || !strcmp(kind, "window")) {   // ids the host listed in W
+        if (tl > 512) { seterr(err, errlen, "id too long"); return -1; }
     } else { seterr(err, errlen, "unknown kind"); return -1; }
     wsm_buf b;
     wsm_buf_init(&b);

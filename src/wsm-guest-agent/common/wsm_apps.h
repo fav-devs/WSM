@@ -98,7 +98,7 @@ int64_t wsm_apps_agent_age_ms(const char *support, int64_t now_ms);   // -1: nev
 int wsm_hostwin_store(const char *support, const char *json, size_t len);
 
 // ---- guest -> host L
-// kind: "app" (target = an app id the host listed in W), "file", "folder" (target = absolute guest path,
+// kind: "app" / "window" (target = an app / window id the host listed in W), "file", "folder" (target = absolute guest path,
 // must be under the shared Windows folders root, see wsm_shared_root), "url" (http, https, mailto, tel).
 // Queues "L <base64({"v":1,"kind","target"})>". Returns 0, or -1 (refused; reason in err).
 int wsm_launch_put(const char *support, const char *kind, const char *target, int64_t now_ms,
