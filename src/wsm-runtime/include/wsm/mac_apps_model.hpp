@@ -354,7 +354,8 @@ inline std::optional<TrayCommand> decode_tray_id(const TraySection& s, int id) {
 struct TaskbarEntry {
     std::string bundle, title, icon;
     std::string category;      // "Running on the Mac" | "In the Mac menu bar" | "Open in windows"
-    std::string arguments;     // for the IShellLink: wsm.exe mac-app activate <bundle>
+    std::string arguments;     // for the IShellLink: wsmlaunch.exe --mac-app activate <bundle> (GUI: no console flash)
+    bool operator==(const TaskbarEntry&) const = default;
 };
 inline std::vector<TaskbarEntry> taskbar_entries(const Model& m, int64_t now_ms, size_t max_items = 20) {
     std::vector<TaskbarEntry> out;
@@ -367,11 +368,42 @@ inline std::vector<TaskbarEntry> taskbar_entries(const Model& m, int64_t now_ms,
         e.title = a.badge.empty() ? a.name : a.name + " (" + a.badge + ")";
         e.icon = a.icon;
         e.category = a.windows_on_host > 0 ? "Open in windows" : a.policy == Policy::Accessory ? "In the Mac menu bar" : "Running on the Mac";
-        e.arguments = "mac-app activate " + a.bundle;
+        e.arguments = "--mac-app activate " + a.bundle;
         out.push_back(std::move(e));
     }
     return out;
 }
+
+// The "WSM Mac" taskbar button is shown while some Mac app has no window on Windows (apps with windows
+// already have their own buttons). Its jump list still lists every entry.
+inline bool taskbar_button_wanted(const std::vector<TaskbarEntry>& entries) {
+    for (const auto& e : entries) if (e.category != "Open in windows") return true;
+    return false;
+}
+// Entries the user removed from the jump list ("Remove from this list") must not be added again:
+// ICustomDestinationList::AppendCategory fails for the whole category if one is. removed_arguments are
+// the IShellLink arguments of BeginList's removed destinations.
+inline std::vector<TaskbarEntry> without_removed(std::vector<TaskbarEntry> entries, const std::vector<std::string>& removed_arguments) {
+    entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const TaskbarEntry& e) {
+        return std::find(removed_arguments.begin(), removed_arguments.end(), e.arguments) != removed_arguments.end();
+    }), entries.end());
+    return entries;
+}
+// Committing a jump list is slow and Explorer rate-limits it: commit a changed list at most every 5 s.
+class JumpListThrottle {
+public:
+    static constexpr int64_t kMinGapMs = 5000;
+    bool due(const std::vector<TaskbarEntry>& entries, int64_t now_ms) const {
+        if (committed_ && entries == last_) return false;
+        return last_ms_ < 0 || now_ms - last_ms_ >= kMinGapMs;
+    }
+    void committed(const std::vector<TaskbarEntry>& entries, int64_t now_ms) { last_ = entries; last_ms_ = now_ms; committed_ = true; }
+    void reset() { committed_ = false; last_.clear(); }   // the list was deleted: the next update commits
+private:
+    std::vector<TaskbarEntry> last_;
+    int64_t last_ms_ = -1;
+    bool committed_ = false;
+};
 
 // ---------------------------------------------------------------- daemon endpoints
 // Wire into wsmd's HTTP handler: `if (auto r = macapps::handle_api(method, path, body, model, now, send)) resp = ...`.

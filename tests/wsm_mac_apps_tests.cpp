@@ -132,7 +132,7 @@ int main() {
         auto e = taskbar_entries(m, t + 3);
         CHECK(e.size() == 3);
         CHECK(e[0].bundle == "com.apple.mail" && e[0].category == "Open in windows");
-        CHECK(e[2].bundle == "com.menu.only" && e[2].category == "In the Mac menu bar" && e[2].arguments == "mac-app activate com.menu.only");
+        CHECK(e[2].bundle == "com.menu.only" && e[2].category == "In the Mac menu bar" && e[2].arguments == "--mac-app activate com.menu.only");
         CHECK(taskbar_entries(Model{}, t).empty());
     }
     // Endpoints.
@@ -164,6 +164,29 @@ int main() {
     {
         auto s = stub_model(t);
         CHECK(s.apps().size() == 4 && s.find("com.apple.Safari")->windows_on_host == 2 && s.menu().ax);
+    }
+    // The taskbar button and its jump list.
+    {
+        TaskbarEntry win{"a.b", "A", "", "Open in windows", "--mac-app activate a.b"};
+        TaskbarEntry bg{"c.d", "C", "", "Running on the Mac", "--mac-app activate c.d"};
+        TaskbarEntry menu{"e.f", "E", "", "In the Mac menu bar", "--mac-app activate e.f"};
+        CHECK(!taskbar_button_wanted({}) && !taskbar_button_wanted({win}));
+        CHECK(taskbar_button_wanted({win, bg}) && taskbar_button_wanted({menu}));
+        auto kept = without_removed({win, bg, menu}, {"--mac-app activate c.d", "something else"});
+        CHECK(kept.size() == 2 && kept[0].bundle == "a.b" && kept[1].bundle == "e.f");
+        JumpListThrottle th;
+        CHECK(th.due({}, 0));                     // the first commit (an empty list clears an old one)
+        th.committed({}, 0);
+        CHECK(!th.due({}, 10000));                // unchanged
+        CHECK(!th.due({bg}, 4999));               // changed, too soon
+        CHECK(th.due({bg}, 5000));
+        th.committed({bg}, 5000);
+        CHECK(!th.due({bg}, 20000));
+        bg.title = "C (2)";
+        CHECK(th.due({bg}, 20000));               // a badge change is a change
+        th.committed({bg}, 20000);
+        th.reset();                               // the list was deleted: the same entries are due again
+        CHECK(!th.due({bg}, 24999) && th.due({bg}, 25000));
     }
     // `wsm mac-app` against the real endpoints (a fake wsmd).
     {

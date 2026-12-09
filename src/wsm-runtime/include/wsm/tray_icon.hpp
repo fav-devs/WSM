@@ -52,6 +52,8 @@ private:
         Shell_NotifyIconW(NIM_ADD, &data);
         if (stopping_) PostMessageW(window, WM_CLOSE, 0, 0);
     }
+public:
+    // Also used by the "WSM Mac" taskbar button (mac_apps_taskbar.cpp), which pops up the same menu.
     static std::wstring wide(const std::string& s) {
         const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
         std::wstring w(n > 0 ? n - 1 : 0, L' ');
@@ -91,6 +93,7 @@ private:
         if (managed) AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(manage), L"Hide or quit a Mac app");
         else DestroyMenu(manage);
     }
+private:
     static LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
         auto self = reinterpret_cast<TrayIcon*>(GetWindowLongPtrW(window, GWLP_USERDATA));
         if (message == WM_NCCREATE) {

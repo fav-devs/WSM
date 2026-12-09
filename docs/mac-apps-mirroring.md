@@ -118,31 +118,33 @@ app activates it, "Background (N)" is a submenu of per-app submenus, and the rig
 Hide, Quit) of the visible apps are collected in a "Hide or quit a Mac app" submenu (a Win32 popup menu
 has no per-item right click).
 
-### Taskbar: one "WSM Mac" button with a jump list
+### Taskbar: one "Mac apps" button with a jump list
 
 Mac apps that have windows on Windows already get their own taskbar buttons (per-window AppUserModelID,
-`set_window_identity`). Windowless apps have no button. A single extra button covers them:
+`set_window_identity`). Windowless apps (menu-bar apps, apps with every window closed) have no button.
+`src/wsm-runtime/src/mac_apps_taskbar.{hpp,cpp}` (`MacAppsTaskbar`) adds one for them:
 
-1. A hidden 1x1 owner window with its own AUMID `WSM.MacApps` (`SetCurrentProcessExplicitAppUserModelID`
-   in a small `wsmlaunch.exe --mac-apps` process, or `SHGetPropertyStoreForWindow` + `PKEY_AppUserModel_ID`
-   on a window of wsmd's), shown in the taskbar with the WSM icon.
-2. Its jump list is built with `ICustomDestinationList`:
-   - `SetAppID(L"WSM.MacApps")`, then `BeginList`;
-   - one `AppendCategory` per `TaskbarEntry::category` ("Running on the Mac", "In the Mac menu bar",
-     "Open in windows"), each an `IObjectCollection` of `IShellLinkW`:
-     - path `wsm.exe`;
-     - arguments `TaskbarEntry::arguments` (`mac-app activate <bundle>`);
-     - icon: the cached PNG converted to .ico (`icon_builder`);
-     - title `PKEY_Title` = `TaskbarEntry::title`;
-   - then `CommitList`.
+1. A top-level window of wsmd's, parked off screen and kept minimized, with its own AppUserModelID
+   `WSM.MacApps` (`PKEY_AppUserModel_ID` on the window, `PKEY_AppUserModel_PreventPinning` set) and
+   `wsm.ico`. It is shown while `taskbar_button_wanted(entries)` (some entry is not "Open in windows").
+   "Close window" hides it until wsmd restarts; `<install>\runtime\config\mac-taskbar-off` turns it off.
+2. Clicking the button pops up the tray's "Running on the Mac" menu at the pointer (the same
+   `TrayIcon::append_mac_apps`, decoded with `decode_tray_id`). The window is never restored.
+3. Its jump list (`ICustomDestinationList`, `SetAppID(L"WSM.MacApps")`) has one category per
+   `TaskbarEntry::category` ("Running on the Mac", "In the Mac menu bar", "Open in windows"). Each entry
+   is an `IShellLinkW`:
+   - path `wsmlaunch.exe`, a GUI program, so no console flashes;
+   - arguments `--mac-app activate <bundle>`;
+   - icon `<install>\runtime\apps\icons\<bundle>.ico`, or `wsm.ico`;
+   - title `PKEY_Title`.
 
-   Rebuild the list when `taskbar_entries()` changes, at most once every 5 s: committing is slow and
-   Explorer rate-limits it.
-3. `wsm.exe mac-app activate|hide|quit <bundle>` is a new CLI verb. It calls
-   `POST /api/mac/apps/<verb>` on wsmd. That verb, the button and the list are Windows UI work and are
-   **not implemented on this branch**. The entries and arguments come from `taskbar_entries()`, which is
-   tested.
-4. Clicking the button itself opens the Manager's "Mac apps" page, or the tray menu.
+   Entries the user removed are left out (`without_removed`). When "Show recently opened items in Jump
+   Lists" is off, custom categories are refused, and the entries become tasks. `JumpListThrottle` commits
+   a changed list at most every 5 s (committing is slow and Explorer rate-limits it). The list is deleted
+   when wsmd stops.
+4. `wsmlaunch.exe --mac-app activate|hide|quit <bundle>` posts `/api/mac/apps/<verb>` and shows a dialog
+   on failure. The console equivalent is `wsm mac-app list [--json] | activate|hide|quit <bundle> | sync`
+   (`macapps::cli_command`, tested).
 
 ### Daemon endpoints
 
@@ -168,10 +170,8 @@ holds the model and the companion hub under one mutex and queues every line for 
   the queue keeps at most 64 lines, drops the oldest, and keeps only the newest `W`;
 - a 1 s loop calls `on_connection(streamer.watching())` (connect: `APPS_SYNC` and a fresh `W`;
   disconnect: the model and the queue are cleared), `set_host_windows(streamer.window_bundles())` and
-  `tray.set_mac_apps(tray_section())`;
-- the tray's Mac app clicks call `Integration::mac_command`.
-
-The taskbar button and jump list above are still not implemented.
+  `tray.set_mac_apps(tray_section())`, and `MacAppsTaskbar::update(taskbar_entries())`;
+- the tray's and the taskbar button's Mac app clicks call `Integration::mac_command`.
 
 ## Privacy
 

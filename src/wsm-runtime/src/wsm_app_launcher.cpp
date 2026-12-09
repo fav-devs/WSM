@@ -7,12 +7,15 @@
 //   wsmlaunch.exe <bundle-id>          open an installed Mac app
 //   wsmlaunch.exe --install <file>     install a .dmg/.pkg/.zip/.app (Explorer double-click)
 //   wsmlaunch.exe --background         start WSM's service at sign-in (warms the runtime)
+//   wsmlaunch.exe --mac-app activate|hide|quit <bundle-id>
+//                                      a running Mac app (the "Mac apps" taskbar button's jump list)
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <commctrl.h>
 
+#include <cwctype>
 #include <filesystem>
 #include <string>
 
@@ -189,6 +192,31 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
         AllowSetForegroundWindow(ASFW_ANY);
         return install(argv[2]);
+    }
+    if (std::wstring(argv[1]) == L"--mac-app") {
+        // POST /api/mac/apps/<verb> (docs/mac-apps-mirroring.md). wsmd validates the bundle id; this only
+        // refuses what could not be one, so the JSON needs no escaping.
+        if (argc < 4) return 2;
+        const std::wstring verb = argv[2], wb = argv[3];
+        if (verb != L"activate" && verb != L"hide" && verb != L"quit") return 2;
+        std::string bundle;
+        for (wchar_t c : wb) {
+            if (!(iswalnum(c) && c < 0x80) && c != L'.' && c != L'-') return 2;
+            bundle.push_back(static_cast<char>(c));
+        }
+        if (bundle.empty() || bundle.size() > 255) return 2;
+        WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
+        if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
+        AllowSetForegroundWindow(ASFW_ANY);   // the app's windows may come to the front
+        std::string r = post("/api/mac/apps/" + utf8(verb), "{\"bundle\":\"" + bundle + "\"}");
+        if (r.find("\"ok\":true") == std::string::npos) {
+            std::string e = json_field(r, "error");
+            if (e == "mac not connected" || r.empty()) error_box(L"macOS isn't running. Open WSM to start it.");
+            else if (e == "not running") error_box(widen(bundle) + L" isn't running on the Mac any more.");
+            else error_box(e.empty() ? L"The Mac app couldn't be reached." : widen(e));
+            return 1;
+        }
+        return 0;
     }
     if (std::wstring(argv[1]) == L"--full-session" || std::wstring(argv[1]) == L"--full-session-stop") {
         // "macOS (full session)" in the Start menu: the daemon boots macOS if needed, swaps the console to the

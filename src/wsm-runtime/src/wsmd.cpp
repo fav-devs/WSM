@@ -49,6 +49,7 @@
 #include "wsm/guest_integration.hpp"
 #include "guest_bundle.hpp"
 #include "companion_host.hpp"
+#include "mac_apps_taskbar.hpp"
 #include <shobjidl.h>
 
 #include <winsock2.h>
@@ -1176,6 +1177,12 @@ int main(int argc, char** argv) {
     wsm::runtime::TrayIcon tray;
     tray.set_mac_app_action([&](const std::string& bundle, wsm::runtime::macapps::Verb verb) { integ.mac_command(verb, bundle); });
     tray.start([&](wsm::runtime::TrayAction action) { tray_request.store(static_cast<int>(action)); });
+    // The "Mac apps" taskbar button for windowless Mac apps (docs/mac-apps-mirroring.md); off when
+    // runtime\config\mac-taskbar-off exists.
+    wsm::runtime::MacAppsTaskbar mac_taskbar(wsm_root, wsm_bin_dir,
+        [&] { return integ.tray_section(steady_now_ms()); },
+        [&](const std::string& bundle, wsm::runtime::macapps::Verb verb) { integ.mac_command(verb, bundle); });
+    if (!std::filesystem::exists(wsm_root + "\\runtime\\config\\mac-taskbar-off")) mac_taskbar.start();
 
     // ---- Mac Desktop mode (docs/desktop-mode.md): API, hotkey, tray entry
     const std::string desktop_options_file = wsm_root + "\\runtime\\config\\desktop-options.json";
@@ -1529,6 +1536,7 @@ int main(int argc, char** argv) {
             for (const auto& [bundle, wid] : streamer.window_bundles()) hw.push_back({bundle, wid});
             integ.set_host_windows(hw);
             tray.set_mac_apps(integ.tray_section(now));
+            mac_taskbar.update(integ.taskbar_entries(now));
 
             if (up && (last_snapshot < 0 || now - last_snapshot >= 5000)) {
                 last_snapshot = now;
@@ -2846,6 +2854,7 @@ int main(int argc, char** argv) {
 
     closesocket(listen_sock);
     integ.stop();
+    mac_taskbar.stop();
     guest_updater.wait();
     guest_bridge.stop();
     audio.shutdown();

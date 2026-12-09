@@ -16,6 +16,7 @@ add_library(wsm-appman STATIC
     src/updater.cpp
     src/guest_bundle.cpp
     src/companion_host.cpp
+    src/mac_apps_taskbar.cpp
     src/restore_manager.cpp
     src/session_secret.cpp
     src/guest_script.cpp
