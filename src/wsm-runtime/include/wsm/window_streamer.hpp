@@ -106,6 +106,9 @@ public:
     // set_guest_clipboard puts Windows' clipboard text on the Mac pasteboard.
     void set_on_guest_clipboard(std::function<void(const std::string&)> f) { on_guest_clipboard_ = std::move(f); }
     void set_guest_clipboard(const std::string& text);
+    // Images and rich text (docs/clipboard.md, ClipTransfer) set the text of a copy along with the other
+    // formats: recorded here so the same text coming back on the C line, or going out again, is not resent.
+    void note_clipboard_text(const std::string& text, bool to_mac);
     // When the clipboard last crossed, in ms since the Unix epoch (0 = not since WSM started). Windows -> Mac, Mac -> Windows.
     int64_t clipboard_to_mac_ms() const { return clip_to_mac_ms_.load(); }
     int64_t clipboard_from_mac_ms() const { return clip_from_mac_ms_.load(); }

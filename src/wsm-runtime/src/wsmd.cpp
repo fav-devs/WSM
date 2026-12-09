@@ -50,6 +50,7 @@
 #include "guest_bundle.hpp"
 #include "companion_host.hpp"
 #include "mac_apps_taskbar.hpp"
+#include "clip_transfer.hpp"
 #include <shobjidl.h>
 
 #include <winsock2.h>
@@ -815,7 +816,10 @@ int main(int argc, char** argv) {
     // GetDpiForSystem() always reports 96 (100 %).
     apply_ui_scale();
 
-    // Shared clipboard: Windows <-> the Mac apps (text).
+    // Shared clipboard: Windows <-> the Mac apps. Text goes as before; images, HTML and RTF go as files
+    // (ClipTransfer, docs/clipboard.md).
+    wsm::runtime::ClipTransfer clip_transfer(wsm_root, streamer, clipboard);
+    clipboard.set_rich_callback([&](const wsm::services::ClipboardBridge::RichClip& c) { clip_transfer.on_windows_change(c); });
     clipboard.start([&](const std::string& text) { streamer.set_guest_clipboard(text); });
     streamer.set_on_guest_clipboard([&](const std::string& text) { clipboard.set_host_text(text); });
     // Mac notifications -> Windows toasts, links between the two (docs/notifications.md, docs/link-handoff.md).
@@ -837,6 +841,7 @@ int main(int argc, char** argv) {
     streamer.set_on_guest_event([&](char kind, const std::string& payload) {
         if (kind == 'N') { notify_svc.on_line(payload); return; }
         if (kind == 'U') { link_svc.on_guest_url(payload); return; }
+        if (kind == 'B') { clip_transfer.on_mac_offer(payload); return; }
         auto d = integ.on_guest_event(kind, payload, steady_now_ms());
         if (!d) return;
         // Allowed L request: act off the watch thread (ShellExecute can block on a slow app or drive).
@@ -859,6 +864,7 @@ int main(int argc, char** argv) {
     // (The old in-guest agent bridge isn't started: windows, input and launching go through the
     // streamer, and nothing listens on the agent port, so it only spun reconnecting.)
     streamer.start();
+    clip_transfer.start();
 
     // The Windows drives in macOS (~/Windows/C, ~/Windows/D ...), like WSL's /mnt/c. A random
     // token, made once per PC, is the only way in; off when runtime\config\share-off exists.
@@ -2857,6 +2863,7 @@ int main(int argc, char** argv) {
     guest_updater.wait();
     guest_bridge.stop();
     audio.shutdown();
+    clip_transfer.stop();
     clipboard.stop();
     compositor.stop();
     WSACleanup();

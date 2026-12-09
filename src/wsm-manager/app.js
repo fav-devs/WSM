@@ -1803,7 +1803,7 @@ async function refreshClipboard() {
   const parts = [];
   if (r.to_mac_ms_ago >= 0) parts.push(`Windows to Mac ${agoText(r.to_mac_ms_ago)}`);
   if (r.from_mac_ms_ago >= 0) parts.push(`Mac to Windows ${agoText(r.from_mac_ms_ago)}`);
-  $("clip-note").textContent = parts.length ? "Last copied across: " + parts.join(", ") + "." : "Text you copy in Windows or in a Mac app is available in the other. Nothing has crossed yet this session.";
+  $("clip-note").textContent = parts.length ? "Last copied across: " + parts.join(", ") + "." : "Text, pictures and formatted text you copy in Windows or in a Mac app are available in the other. Nothing has crossed yet this session.";
   $("clip-state").textContent = r.mac === "running" ? "On" : "Mac is off";
   $("clip-state").className = "tag " + (r.mac === "running" ? "ok" : "soon");
 }

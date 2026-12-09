@@ -153,9 +153,9 @@ function guestPump() {
     var d = p.fileHandleForReading.readDataToEndOfFile;   // pump returns at once (OPENURL is detached)
     t.waitUntilExit;
     var s = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding)) || "";
-    // N/U: notifications, URLs; A/M: running Mac apps, menu bar; L: WSM Companion launches (A payloads
-    // are always longer than this reporter's own "A 0"/"A 1" setup flag).
-    s.split("\n").forEach(function (x) { if (/^[NUAML] [A-Za-z0-9+\/=]{4,}$/.test(x)) out(x); });
+    // N/U: notifications, URLs; A/M: running Mac apps, menu bar; L: WSM Companion launches; B: clipboard
+    // image / rich text offers (A payloads are always longer than this reporter's own "A 0"/"A 1" flag).
+    s.split("\n").forEach(function (x) { if (/^[NUAMLB] [A-Za-z0-9+\/=]{4,}$/.test(x)) out(x); });
   } catch (e) {}
 }
 while (true) {
@@ -448,6 +448,15 @@ void WindowStreamer::set_guest_clipboard(const std::string& text) {
     std::thread([this, text] {
         quick("printf %s '" + b64_encode(text) + "' | base64 -D | LANG=en_US.UTF-8 pbcopy", nullptr, 15000);
     }).detach();
+}
+
+void WindowStreamer::note_clipboard_text(const std::string& text, bool to_mac) {
+    {
+        std::lock_guard<std::mutex> lk(clip_mu_);
+        last_clip_ = text;
+    }
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    (to_mac ? clip_to_mac_ms_ : clip_from_mac_ms_).store(now);
 }
 
 bool WindowStreamer::send_guest_command(const std::string& line, size_t max_len) {
@@ -967,8 +976,9 @@ void WindowStreamer::watch_loop() {
                     clip_from_mac_ms_.store(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
                     if (on_guest_clipboard_) on_guest_clipboard_(text);
                 } else if ((line.rfind("N ", 0) == 0 || line.rfind("U ", 0) == 0 || line.rfind("M ", 0) == 0 ||
-                            line.rfind("L ", 0) == 0 || (line.rfind("A ", 0) == 0 && line.size() > 5)) && on_guest_event_) {
-                    // N/U: docs/guest-host-protocol.md; A/M: docs/mac-apps-mirroring.md; L: docs/companion.md.
+                            line.rfind("L ", 0) == 0 || line.rfind("B ", 0) == 0 || (line.rfind("A ", 0) == 0 && line.size() > 5)) && on_guest_event_) {
+                    // N/U: docs/guest-host-protocol.md; A/M: docs/mac-apps-mirroring.md; L: docs/companion.md;
+                    // B: docs/clipboard.md.
                     on_guest_event_(line[0], line.substr(2));
                 } else if (line == "A 1") {
                     setup_detection_known_.store(true);

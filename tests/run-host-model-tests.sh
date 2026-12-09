@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds and runs the portable host-side unit tests with g++ on Linux/macOS (no CMake, no Windows SDK):
-# mac_apps_model, companion_model, guest_integration, guest_tool, guest_bundle. CMake runs the same tests on Windows.
+# mac_apps_model, companion_model, guest_integration, guest_tool, guest_bundle, clip_model. CMake runs the same tests on Windows.
 #   sh tests/run-host-model-tests.sh [<out dir>]
 set -eu
 R=$(cd "$(dirname "$0")/.." && pwd)
@@ -10,7 +10,7 @@ FLAGS="-std=c++20 -Wall -Wextra -Werror -O1 -g -I$R/src/wsm-runtime/include"
 if [ "${WSM_NO_SANITIZE:-0}" != 1 ]; then FLAGS="$FLAGS -fsanitize=address,undefined"; fi
 mkdir -p "$OUT"
 fail=0
-for t in mac_apps companion guest_integration guest_tool guest_bundle; do
+for t in mac_apps companion guest_integration guest_tool guest_bundle clip; do
     extra=""
     [ "$t" = guest_bundle ] && extra="$R/src/wsm-runtime/src/guest_bundle.cpp"
     # shellcheck disable=SC2086  # FLAGS and extra are word lists
