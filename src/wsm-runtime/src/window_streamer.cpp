@@ -674,7 +674,8 @@ void WindowStreamer::start() {
     std::filesystem::create_directories(root_ + "\\cache\\tmp");
     {
         char v[4]{};
-        if (GetEnvironmentVariableA("WSM_WINSHOT", v, sizeof(v)) > 0 && v[0] == '1') {
+        // On by default (falls back per window to crop-and-mask when the guest helper is absent); WSM_WINSHOT=0 turns it off.
+        if (!(GetEnvironmentVariableA("WSM_WINSHOT", v, sizeof(v)) > 0 && v[0] == '0')) {
             winshot_ = std::make_unique<WinshotClient>(
                 [this](uint16_t port) { return ssh_tunnel_command(port); },
                 [this] { cap_kick_.store(true); cap_cv_.notify_one(); },
