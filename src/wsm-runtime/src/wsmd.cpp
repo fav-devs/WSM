@@ -701,7 +701,7 @@ int main() {
     wsm::runtime::SnapshotManager snaps(wsm_root);
     snaps.set_busy_probe([&] {
         return runtime.status().pid != 0 || provisioner.busy() ||
-               std::filesystem::exists(wsm_root + "\runtime\config\setup-running");
+               std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running");
     });
     snaps.set_shutdown_hook([&](std::string& e) {
         if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
@@ -710,8 +710,7 @@ int main() {
     {
         std::string note;
         snaps.recover(note);
-        if (!note.empty()) std::ofstream(wsm_root + "\logs\runtime.log", std::ios::app) << "restore points: " << note << "
-";
+        if (!note.empty()) std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app) << "restore points: " << note << "\n";
     }
     // Update checks: first a few minutes after start (never competing with a cold boot), then
     // the updater's own once-a-day rule; automatic installs only while macOS is stopped.
@@ -1881,8 +1880,7 @@ int main() {
             }
             if (upd_err.empty()) {   // a restore point first (the Mac is off now); never blocks the update
                 const std::string rpres = snaps.auto_point("update", "Before WSM update");
-                std::ofstream(wsm_root + "\logs\runtime.log", std::ios::app) << "restore point before update: " << rpres << "
-";
+                std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app) << "restore point before update: " << rpres << "\n";
             }
             if (upd_err.empty() && updater.install(upd_err)) resp = http_response(200, "OK", "{\"ok\":true}");
             else resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_escape_str(upd_err) + "\"}");

@@ -174,7 +174,7 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
         }
     }
     // A restore point / clone / Mac switch is changing the disk (docs/snapshots.md): never start over it.
-    if (fs::exists(root_ + "\runtime\config\restore-journal.json")) {
+    if (fs::exists(root_ + "\\runtime\\config\\restore-journal.json")) {
         err = "WSM is finishing a restore point operation; try again in a moment."; return false;
     }
     apply_profile();
