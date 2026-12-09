@@ -14,6 +14,7 @@ add_library(wsm-appman STATIC
     src/app_installer.cpp
     src/webdav_server.cpp
     src/updater.cpp
+    src/guest_bundle.cpp
     src/restore_manager.cpp
     src/session_secret.cpp
     src/guest_script.cpp

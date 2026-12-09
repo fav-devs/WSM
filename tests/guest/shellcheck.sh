@@ -15,6 +15,7 @@ files=$(cd "$R" && ls \
     src/wsm-guest/wsmg/wsmg \
     tests/guest/mock-wsmg/* \
     src/wsm-guest/firstboot/*.sh \
+    tests/run-host-model-tests.sh \
     tests/guest/*.sh 2>/dev/null || true)
 [ -n "$files" ] || { echo "no files"; exit 1; }
 cd "$R"

@@ -147,6 +147,11 @@ foreach(t mac_apps companion)
     add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)
 endforeach()
 
+# Guest payload updater (pure parts; the end-to-end leg needs /bin/sh, python3 and unzip, so not on Windows).
+add_executable(wsm_guest_bundle_tests wsm_guest_bundle_tests.cpp ../src/wsm-runtime/src/guest_bundle.cpp)
+target_include_directories(wsm_guest_bundle_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_guest_bundle_tests COMMAND wsm_guest_bundle_tests "${PROJECT_SOURCE_DIR}")
+
 add_executable(wsm_notify_tests wsm_notify_tests.cpp)
 target_include_directories(wsm_notify_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_notify_tests COMMAND wsm_notify_tests)
