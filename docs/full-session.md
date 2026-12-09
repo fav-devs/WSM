@@ -154,11 +154,34 @@ fake guest: login-window flow, auto sign-in typing, refused logout (nothing forc
 login failing -> clean restart, account name rules while running, and that the password never reaches the status or the log.
 Manager flows in `tools/ui-mock/flows.mjs`.
 
-## Live status
+## Live status (real VM, macOS 26.7.3, guest very loaded by other work: load average 30-300)
 
-See the report in the commit message / PR for what was exercised on the real VM. Verified: account creation with
-`sysadminctl`, `dscl . -authonly`, Setup Assistant keys written, graceful logout via `aevtrlgo`, login window with Name and
-Password fields (`SHOWFULLNAME`), `wsm_session list`. Not verified: see below.
+Exercised by hand with the same steps the controller runs (ssh + QMP key events), **not** through the new daemon (the
+installed binaries were not touched, so the new API/tray/shortcut/CLI and the desktop window were **not** run live):
+
+- Account `wsmfull` created with `sysadminctl` (UID 502, standard), password set and verified with `dscl . -authonly`, home with
+  `createhomedir`, Setup Assistant keys + language/keyboard written, owner `wsmfull:staff`. The rootless `wsm` account was not modified.
+- Graceful logout of `wsm` with `aevtrlgo`: console `wsm` -> `root` (login window) in 5-8 s on a calm guest (50 s once under load 100).
+- Login window with `SHOWFULLNAME`: Name and Password fields, Name focused. Typing `wsmfull`, Tab, the password, Enter through
+  `wsm-in.sock`: console became `wsmfull` 4 s after typing; `wsm_session list` showed `uid=502 console=1 logindone=1`.
+- **First login of the new account went straight to its desktop, no Setup Assistant**: Finder menu bar, Dock, SystemUIServer and
+  ControlCenter started for `wsmfull` (screenshot taken over QMP). The first paint took ~2 minutes because the guest was at
+  load 50-60.
+- Return trip: graceful logout of `wsmfull`, typing `wsm` and its saved password at the login window (result below).
+- No `wsm_winshot`, osascript reporter or any other process of the rootless account existed while `wsmfull` owned the console
+  (the rootless session is gone; nothing to stop).
+- **Found on the installed (old) daemon**: its "runtime at the login window for 120 s: restart it" rule rebooted the VM during my
+  first attempt (the login of a new account under load took longer), and its idle rule shut the VM down while it had no app windows.
+  Both are gated in this change (`set_full_session`).
+
+Not verified live: fast user switching (impossible, see above), `wsm session start` end to end, the full-screen desktop window
+showing the login window / session, the Start menu shortcut, the Manager card against the real daemon, auto sign-in as the
+controller does it (the typing was done by an equivalent script), a stop/force-logout of an app asking to save, resource-profile
+restarts with a full session, daemon restart in the middle of a session.
+
+Measured CPU cost: not meaningful here (the guest was at load 30-60 from unrelated work); the design avoids the question: no
+second session exists. A fast-user-switching design would keep every rootless process (`WeatherWidget`, `chronod`,
+`NotificationCenter`, `homed`, Safari...) alive in the background.
 
 ## Install / test (needs the owner)
 
