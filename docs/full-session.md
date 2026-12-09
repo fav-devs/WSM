@@ -167,7 +167,7 @@ installed binaries were not touched, so the new API/tray/shortcut/CLI and the de
 - **First login of the new account went straight to its desktop, no Setup Assistant**: Finder menu bar, Dock, SystemUIServer and
   ControlCenter started for `wsmfull` (screenshot taken over QMP). The first paint took ~2 minutes because the guest was at
   load 50-60.
-- Return trip: graceful logout of `wsmfull`, typing `wsm` and its saved password at the login window (result below).
+- **Return trip works**: graceful logout of `wsmfull` (3 s to the login window), typing `wsm` and its saved password: console `wsm` again 24 s after the logout was sent (`wsm_session list`: `uid=501 console=1`). The streamer of the installed daemon then re-detected the session by itself.
 - No `wsm_winshot`, osascript reporter or any other process of the rootless account existed while `wsmfull` owned the console
   (the rootless session is gone; nothing to stop).
 - **Found on the installed (old) daemon**: its "runtime at the login window for 120 s: restart it" rule rebooted the VM during my
