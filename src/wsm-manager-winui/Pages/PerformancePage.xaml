@@ -1,0 +1,11 @@
+<Page x:Class="WsmManager.Pages.PerformancePage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:tk="using:CommunityToolkit.WinUI.Controls">
+  <ScrollViewer><StackPanel Padding="36,8,36,24" Spacing="4" MaxWidth="900" HorizontalAlignment="Stretch">
+    <TextBlock Text="Performance" Style="{StaticResource TitleTextBlockStyle}" Margin="0,0,0,12"/>
+    <tk:SettingsCard Header="macOS memory" x:Name="Mem"><TextBlock x:Name="MemV" Text="–"/></tk:SettingsCard>
+    <tk:SettingsCard Header="Uptime" x:Name="Up"><TextBlock x:Name="UpV" Text="–"/></tk:SettingsCard>
+    <tk:SettingsCard Header="Open apps"><TextBlock x:Name="Open" Text="–"/></tk:SettingsCard>
+    <tk:SettingsCard Header="Sleep when idle" Description="Pause macOS after no Mac app has been open for a while.">
+      <ToggleSwitch x:Name="Idle" OnContent="" OffContent="" Toggled="Idle_Toggled"/>
+    </tk:SettingsCard>
+  </StackPanel></ScrollViewer>
+</Page>

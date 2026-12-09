@@ -1,0 +1,10 @@
+<Page x:Class="WsmManager.Pages.DesktopPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:tk="using:CommunityToolkit.WinUI.Controls">
+  <ScrollViewer><StackPanel Padding="36,8,36,24" Spacing="4" MaxWidth="900" HorizontalAlignment="Stretch">
+    <TextBlock Text="Desktop" Style="{StaticResource TitleTextBlockStyle}" Margin="0,0,0,12"/>
+    <InfoBar x:Name="Unavail" IsOpen="False" IsClosable="False" Severity="Warning" Title="Mac desktop isn't available" Message="This build of WSM doesn't include it." Margin="0,0,0,8"/>
+    <tk:SettingsCard x:Name="OpenCard" Header="Mac desktop" Description="Show the whole macOS desktop in one window.">
+      <ToggleSwitch x:Name="DeskSwitch" OnContent="" OffContent="" Toggled="Desk_Toggled"/>
+    </tk:SettingsCard>
+    <tk:SettingsCard Header="Fullscreen" x:Name="FsCard"><ToggleSwitch x:Name="FsSwitch" OnContent="" OffContent="" Toggled="Fs_Toggled"/></tk:SettingsCard>
+  </StackPanel></ScrollViewer>
+</Page>

@@ -1,0 +1,20 @@
+<Page x:Class="WsmManager.Pages.LibraryPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:tk="using:CommunityToolkit.WinUI.Controls" xmlns:local="using:WsmManager.Pages">
+  <Grid Padding="36,8,36,0" RowSpacing="16">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <Grid>
+      <TextBlock Text="Apps" Style="{StaticResource TitleTextBlockStyle}"/>
+      <Button x:Name="PowerBtn" HorizontalAlignment="Right" Content="Sleep" Click="Power_Click"/>
+    </Grid>
+    <InfoBar x:Name="Status" Grid.Row="1" IsOpen="True" IsClosable="False" Severity="Informational" Title="Connecting" Message=""/>
+    <GridView x:Name="Grid" Grid.Row="2" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Grid_ItemClick">
+      <GridView.ItemTemplate>
+        <DataTemplate x:DataType="local:AppItem">
+          <StackPanel Width="120" Padding="8" Spacing="8">
+            <Image Source="{x:Bind Icon}" Width="64" Height="64"/>
+            <TextBlock Text="{x:Bind Name}" TextAlignment="Center" TextTrimming="CharacterEllipsis"/>
+          </StackPanel>
+        </DataTemplate>
+      </GridView.ItemTemplate>
+    </GridView>
+  </Grid>
+</Page>

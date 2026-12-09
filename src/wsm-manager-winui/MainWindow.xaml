@@ -1,0 +1,31 @@
+<Window x:Class="WsmManager.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Grid>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <Grid x:Name="TitleBar" Height="48" Padding="16,0,0,0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <TextBlock Grid.Column="1" Text="WSM Manager" VerticalAlignment="Center" Margin="0,0,0,0" Style="{StaticResource CaptionTextBlockStyle}"/>
+      <AutoSuggestBox x:Name="Search" Grid.Column="2" PlaceholderText="Search for settings" Width="420" VerticalAlignment="Center" HorizontalAlignment="Center"
+                      QueryIcon="Find" TextChanged="Search_TextChanged" SuggestionChosen="Search_SuggestionChosen"/>
+    </Grid>
+    <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Left" IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
+                    OpenPaneLength="260" SelectionChanged="Nav_SelectionChanged">
+      <NavigationView.MenuItems>
+        <NavigationViewItem Content="Apps" Tag="Library" Icon="Home"/>
+        <NavigationViewItemSeparator/>
+        <NavigationViewItemHeader Content="Mac"/>
+        <NavigationViewItem Content="Desktop" Tag="Desktop" Icon="FullScreen"/>
+        <NavigationViewItem Content="Files" Tag="Files" Icon="Folder"/>
+        <NavigationViewItemHeader Content="Runtime"/>
+        <NavigationViewItem Content="Performance" Tag="Performance" Icon="Calculator"/>
+      </NavigationView.MenuItems>
+      <NavigationView.FooterMenuItems>
+        <NavigationViewItem Content="Settings" Tag="Settings" Icon="Setting"/>
+      </NavigationView.FooterMenuItems>
+      <Frame x:Name="PageFrame"/>
+    </NavigationView>
+  </Grid>
+</Window>
