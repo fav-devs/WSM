@@ -15,6 +15,10 @@ add_library(wsm-appman STATIC
     src/webdav_server.cpp
     src/updater.cpp
     src/restore_manager.cpp
+    src/session_secret.cpp
+    src/guest_script.cpp
+    src/windows_region.cpp
+    src/full_session_ctl.cpp
 )
 target_include_directories(wsm-appman PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -36,6 +40,7 @@ target_link_libraries(wsm-appman PUBLIC
     psapi
     winhttp
     bcrypt
+    crypt32
 )
 
 add_executable(wsm_icon_regen src/wsm_icon_regen.cpp)
@@ -54,7 +59,7 @@ target_link_libraries(wsm PRIVATE
     wsm-appman
 )
 
-add_executable(wsmd src/wsmd.cpp)
+add_executable(wsmd src/wsmd.cpp src/runtime_password.cpp)
 target_link_libraries(wsmd PRIVATE
     wsm-core
     wsm-compositor
@@ -63,7 +68,7 @@ target_link_libraries(wsmd PRIVATE
     ws2_32
 )
 
-add_executable(WsmManager WIN32 src/wsm_manager_launcher.cpp src/runtime_password.cpp)
+add_executable(WsmManager WIN32 src/wsm_manager_launcher.cpp src/runtime_password.cpp src/session_secret.cpp)
 target_include_directories(WsmManager PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 set(WSM_WEBVIEW2_DIR "${PROJECT_SOURCE_DIR}/third_party/webview2" CACHE PATH "Extracted Microsoft.Web.WebView2 SDK")
 target_include_directories(WsmManager PRIVATE
@@ -77,6 +82,8 @@ target_link_libraries(WsmManager PRIVATE
     ws2_32
     shell32
     advapi32
+    bcrypt
+    crypt32
 )
 
 # Target of every Mac app's Start menu / Desktop shortcut (GUI subsystem: no console flash).

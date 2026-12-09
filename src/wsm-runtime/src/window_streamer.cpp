@@ -761,6 +761,14 @@ void WindowStreamer::watch_loop() {
             Sleep(2000);
             continue;
         }
+        // Full session: the console is another account's. No reporter, no probes, no restart at the login window;
+        // "watching" stays true (the guest answers ssh), which keeps clean shutdown and the desktop picture working.
+        if (full_session_.load()) {
+            if (auto wp = watch_proc_) TerminateProcess(static_cast<HANDLE>(wp), 0);
+            watching_.store(true); setup_detection_known_.store(true); setup_active_.store(false);
+            Sleep(500);
+            continue;
+        }
         setup_detection_known_.store(false);
         std::string desktop;
         if (guest_exec(desktop_probe_command(), &desktop, 15000) != 0) { Sleep(2000); continue; }
@@ -1793,7 +1801,7 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
         return true;
     }
     if (!running_.load()) { err = "the window streamer is not running"; return false; }
-    if (!watching_.load()) { err = "macOS is not running yet (no desktop to show)"; return false; }
+    if (!watching_.load() && !o.full_session) { err = "macOS is not running yet (no desktop to show)"; return false; }
     mod_mode_ = mm;
     desktop_opts_ = o;
     DesktopWindow::Callbacks cb;
@@ -1857,7 +1865,7 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
     cap_cv_.notify_one();
     std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
         << "desktop mode: opened (monitor " << o.monitor << ", " << o.scale << (o.borderless ? ", fullscreen" : ", windowed") << ")\n";
-    std::thread([this, mr = o.match_resolution] { desktop_prepare_guest(true, mr); }).detach();
+    if (!o.full_session) std::thread([this, mr = o.match_resolution] { desktop_prepare_guest(true, mr); }).detach();
     return true;
 }
 
@@ -1876,7 +1884,7 @@ void WindowStreamer::desktop_close() {
     cap_kick_.store(true);
     cap_cv_.notify_one();
     std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: closed\n";
-    if (running_.load()) std::thread([this] { desktop_prepare_guest(false, false); }).detach();
+    if (running_.load() && !full_session_.load()) std::thread([this] { desktop_prepare_guest(false, false); }).detach();
 }
 
 std::string WindowStreamer::desktop_state_json() const {
@@ -2785,6 +2793,30 @@ void WindowStreamer::leave_native_fullscreen() {
             }
             compositor_.set_fullscreen(id, true);
         }).detach();
+    }
+}
+
+} // namespace wsm::runtime
+
+namespace wsm::runtime {
+// ===================================================================================================
+// Full session (docs/full-session.md)
+// ===================================================================================================
+
+void WindowStreamer::set_full_session(bool on) {
+    if (full_session_.exchange(on) == on) return;
+    std::ofstream(root_ + "\logs\window-stream.log", std::ios::app) << "full session: rootless machinery " << (on ? "stopped" : "restored") << "\n";
+    if (on) {
+        if (auto wp = watch_proc_) TerminateProcess(static_cast<HANDLE>(wp), 0);     // the JXA window reporter
+        if (winshot_) { winshot_->set_windows({}); winshot_->stop(); }              // no tunnel, no helper traffic
+        apply_window_list(std::string());                                          // the rootless windows close properly: the console is no longer theirs
+        compositor_.set_parked(true);                                              // nothing of them shows meanwhile
+    } else {
+        if (winshot_) winshot_->start();
+        if (!desktop_active_.load()) compositor_.set_parked(false);
+        watching_.store(false);                                                    // the watch loop re-detects the session, runs trim, prewarm, share
+        setup_detection_known_.store(false);
+        kick();
     }
 }
 

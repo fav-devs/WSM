@@ -29,6 +29,7 @@ export const SCENARIOS = {
   "snapshots":      "Mac shut down, three restore points (two manual, one automatic) and one clone: the Snapshots page.",
   "snapshots-running": "Ready (macOS running) with restore points: actions offer to shut the Mac down first.",
   "snapshots-lowspace": "Shut down, one restore point, only 7 GB free: creating and cloning are blocked with the reason.",
+  "session":        "Ready; the full macOS session card is on the Desktop page. Start walks the real states; &fail=1 ends in a failure; &signin=auto; &speed=N runs faster.",
   "no-desktop":     "Ready, daemon without /api/desktop (404).",
   "profiles":       "Ready, resource profiles on, macOS running lean: opening the Mac desktop asks to restart. &speed=N runs the restart faster.",
   "offline":        "Daemon unreachable: every API call fails.",
@@ -108,11 +109,11 @@ function snapJob(op, ms, fn, shutdown) {
   }, 200);
 }
 const snapRunning = () => READY_LIKE.includes(state());
-const READY_LIKE = ["ready", "desktop", "no-desktop", "profiles", "snapshots-running"];
+const READY_LIKE = ["ready", "desktop", "no-desktop", "profiles", "session", "snapshots-running"];
 const appList = () => state() === "ready-empty" || state() === "fresh" || state() === "installing" ? [] :
   [...APPS.map(([id, name, version]) => ({ id, name, version, min_macos: "13.0", bundle_path: "/Applications/" + name + ".app", executable_path: "", arch: name === "Nova" ? "arm64" : "x86_64", requires_arm64_translation: name === "Nova" })),
    ...SYSTEM.slice(0, 5).map((name) => ({ id: SYSTEM_IDS[name], name, version: "26.0", min_macos: "26.0", bundle_path: "/System/Applications/" + name + ".app", executable_path: "", arch: "x86_64", requires_arm64_translation: false }))];
-const openWindows = () => (["ready", "desktop", "no-desktop", "profiles", "app-installing", "snapshots-running"].includes(state()) ? [{ id: 1, pid: 410, title: "Xcode", width: 1280, height: 800, frames: 9000 }, { id: 2, pid: 512, title: "Safari", width: 1100, height: 760, frames: 4000 }] : []);
+const openWindows = () => (["ready", "desktop", "no-desktop", "profiles", "session", "app-installing", "snapshots-running"].includes(state()) ? [{ id: 1, pid: 410, title: "Xcode", width: 1280, height: 800, frames: 9000 }, { id: 2, pid: 512, title: "Safari", width: 1100, height: 760, frames: 4000 }] : []);
 
 function setupProgress() {
   const sc = state();
@@ -133,7 +134,7 @@ function setupProgress() {
 }
 const vmStatus = () => {
   const sc = state();
-  const map = { ready: "ready", "snapshots-running": "ready", snapshots: "stopped", "snapshots-lowspace": "stopped", profiles: "ready", desktop: "ready", "no-desktop": "ready", "ready-empty": "ready", "app-installing": "ready", paused: "paused", stopped: "stopped", waking: "booting", crashed: "crashed", attention: "setup_attention", installing: "stopped", fresh: "stopped" };
+  const map = { ready: "ready", session: "ready", "snapshots-running": "ready", snapshots: "stopped", "snapshots-lowspace": "stopped", profiles: "ready", desktop: "ready", "no-desktop": "ready", "ready-empty": "ready", "app-installing": "ready", paused: "paused", stopped: "stopped", waking: "booting", crashed: "crashed", attention: "setup_attention", installing: "stopped", fresh: "stopped" };
   const st = map[sc] || "stopped";
   const live = ["ready", "booting", "setup_attention"].includes(st);
   return { state: st, working_set_mb: st === "ready" ? 3180 : st === "paused" ? 2650 : 0, pid: live ? 4120 : 0, uptime_ms: live ? 1000 * 60 * 94 + 12000 : 0, guest_connected: live,
@@ -155,6 +156,24 @@ function installStatus() {
   if (state() === "app-installing" && j.pinned) return { job: j.id, running: true, done: false, ok: false, percent: 46, stage: "Copying into macOS", error: "", file: j.file, opens: true, apps: [] };
   if (percent >= 100) { S.appJob = null; return { job: j.id, running: false, done: true, ok: true, percent: 100, stage: "Done", error: "", file: j.file, opens: true, apps: [{ id: "com.example.New", name: j.file.replace(/\.\w+$/, "") }] }; }
   return { job: j.id, running: true, done: false, ok: false, percent, stage: percent < 40 ? "Mounting the disk image" : "Copying into macOS", error: "", file: j.file, opens: true, apps: [] };
+}
+// Full session mock: start walks through the real states over ~6 s (x speed); stop back to off over ~3 s.
+const SESS = { t0: 0, stopT0: 0, passwordSaved: false, desktopOpen: false, shortcut: true, fail: false,
+  settings: { account: "wsmfull", sign_in: "login_window", admin: false, force_logout: false, match_windows_region: true, set_time_zone: false, desktop_profile: true } };
+function sessState() {
+  if (SESS.stopT0) { const t = (now() - SESS.stopT0) / 1000 * S.speed; if (t > 3) { SESS.stopT0 = 0; SESS.t0 = 0; SESS.desktopOpen = false; return "off"; } return t < 1.5 ? "stopping" : "returning_rootless"; }
+  if (!SESS.t0) return "off";
+  const t = (now() - SESS.t0) / 1000 * S.speed;
+  if (SESS.fail && t > 3) return "failed";
+  const order = [[1, "starting_vm"], [2.5, "preparing_account"], [4, "leaving_rootless"], [5.5, "login_screen"], [7, "signing_in"]];
+  for (const [lim, name] of order) if (t < lim) { if (name === "signing_in" && SESS.settings.sign_in !== "auto") return "login_screen"; return name; }
+  return SESS.settings.sign_in === "auto" ? "active" : "login_screen";            // login window mode: the person signs in by hand
+}
+function sessStatus() {
+  const st = sessState();
+  return { state: st, active: st === "active", busy: !["off", "active", "failed", "login_screen"].includes(st), rootless_suspended: !["off", "starting_vm", "preparing_account", "failed"].includes(st),
+    password_saved: SESS.passwordSaved, note: "", error: st === "failed" ? "A Mac app in the app-window session did not quit (it may be asking to save). Save or close it, or turn on \"Force the app-window session to log out\" in the full-session settings." : "",
+    settings: SESS.settings, desktop_open: SESS.desktopOpen && st !== "off", vm_running: true, shortcut: SESS.shortcut };
 }
 const json = (res, obj, code = 200) => { res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(obj)); };
 
@@ -298,6 +317,30 @@ function api(req, res, url, body) {
     snapJob("activate", 2000, () => { SNAP.vms.forEach((v) => (v.active = v.dir === b.dir)); }, !!b.shutdown_first);
     return json(res, { ok: true, job: SNAP.job }, 202);
   }
+  if (p.startsWith("/api/session")) {                              // full macOS session (docs/full-session.md)
+    if (state() === "no-desktop") return json(res, { error: "not_found" }, 404);
+    let b = {}; try { b = JSON.parse(body || "{}"); } catch {}
+    const st = sessState();
+    if (p === "/api/session" && m === "GET") return json(res, sessStatus());
+    if (p === "/api/session/settings") {
+      if (m === "POST") {
+        if (b.account !== undefined && (!/^[a-z][a-z0-9_]{0,30}$/.test(b.account) || ["wsm", "root", "admin"].includes(b.account))) return json(res, { ok: false, error: "account must be 1-31 lowercase letters, digits or _, start with a letter, and not be wsm/root/admin" }, 400);
+        Object.assign(SESS.settings, b);
+      }
+      return json(res, { ok: true, settings: SESS.settings });
+    }
+    if (p === "/api/session/shortcut") { SESS.shortcut = String(body).indexOf("false") < 0; return json(res, { ok: true, shortcut: SESS.shortcut }); }
+    if (p === "/api/session/start") {
+      if (st !== "off" && st !== "failed") return json(res, { ok: true, status: sessStatus() }, 202);
+      if (PROF.enabled && !(PROF.active.cpus >= PROF.desktop.cpus && PROF.active.memory_mib >= PROF.desktop.memory_mib) && !b.restart_for_profile)
+        return json(res, { ok: false, error: "restart_required", profile: "desktop", from: { ...PROF.active, name: profName(PROF.active) }, to: { name: "desktop", ...PROF.desktop }, message: "Restart macOS with more resources?" }, 409);
+      if (b.restart_for_profile) PROF.active = { name: "desktop", ...PROF.desktop };
+      SESS.t0 = now(); SESS.stopT0 = 0; SESS.passwordSaved = true; SESS.desktopOpen = true;
+      return json(res, { ok: true, status: sessStatus() }, 202);
+    }
+    if (p === "/api/session/stop") { SESS.stopT0 = now(); return json(res, { ok: true, status: sessStatus() }, 202); }
+    if (p === "/api/session/show") { SESS.desktopOpen = true; return json(res, { ok: true }); }
+  }
   if (p.startsWith("/api/net/")) return netApi(p, m, body, res);
   if (p === "/api/vm/status") return json(res, vmStatus());
   if (p === "/api/provision/status") return json(res, { ...setupProgress(), vm_exists: !["fresh", "installing"].includes(state()) });
@@ -343,7 +386,8 @@ const WEBVIEW_STUB = `(() => { // window.chrome.webview stub
   window.chrome = window.chrome || {}; window.chrome.webview = {
     addEventListener: (t, h) => { if (t === "message") handlers.add(h); },
     postMessage: (m) => { console.log("[webview.postMessage]", String(m).replace(/^(runtime-password:set:).*/, "$1***"));
-      if (m === "runtime-password:capabilities") reply({ action: "capabilities", ok: true });
+      if (m === "full-session-password:get") setTimeout(() => handlers.forEach((h) => h({ data: { type: "fullSessionPassword", ok: true, password: "Kq7mWnR4xHs9TbVe2LcPdY3z" } })), 120);
+      else if (m === "runtime-password:capabilities") reply({ action: "capabilities", ok: true });
       else if (m === "runtime-password:get") reply({ action: "get", ok: true, password: pw });
       else if (String(m).startsWith("runtime-password:set:")) { pw = String(m).slice(21); reply({ action: "set", ok: true }); } },
     postMessageWithAdditionalObjects: (n) => console.log("[webview.install]", n),
@@ -362,6 +406,7 @@ http.createServer((req, res) => {
       NET.mode = q.get("net") === "bridged" ? "bridged" : "nat"; NET.npcap = q.get("npcap") === "1"; NET.testFail = q.get("netfail") === "1"; NET.forwards = q.get("fwd") ? [{ proto: "tcp", bind: "127.0.0.1", host: 8080, guest: 80, label: "Dev server" }, { proto: "tcp", bind: "0.0.0.0", host: 3000, guest: 3000, label: "Next.js" }, { proto: "udp", bind: "0.0.0.0", host: 5353, guest: 5353, label: "mDNS" }] : [];
       NET.adapter = NET.mode === "bridged" && q.get("adapter") !== "none" ? "{8A3F-WIFI}" : ""; NET.applied = q.get("applied") || (NET.mode === "bridged" && NET.npcap ? "bridged" : "nat");
     }
+    if (q.get("scenario")) { SESS.t0 = 0; SESS.stopT0 = 0; SESS.desktopOpen = false; SESS.passwordSaved = false; SESS.fail = q.get("fail") === "1"; Object.assign(SESS.settings, { account: "wsmfull", sign_in: q.get("signin") || "login_window", admin: false }); }
     if (url.pathname.startsWith("/api/")) return api(req, res, url, body);
     if (url.pathname === "/mock") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });

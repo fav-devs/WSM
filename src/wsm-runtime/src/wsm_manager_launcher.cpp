@@ -12,6 +12,7 @@
 
 #include "wsm/paths.hpp"
 #include "wsm/runtime_password.hpp"
+#include "wsm/session_secret.hpp"
 
 #include <atomic>
 #include <filesystem>
@@ -60,6 +61,14 @@ void send_password_result(const wchar_t* action, bool ok, const std::string& val
     std::wstring json = L"{\"type\":\"runtimePassword\",\"action\":" + json_string(action) +
         L",\"ok\":" + (ok ? L"true" : L"false") + (ok && wcscmp(action, L"get") == 0 ? L",\"password\":" : L",\"message\":") +
         json_string(utf8_to_wide(value)) + L"}";
+    g_webview->PostWebMessageAsJson(json.c_str());
+}
+
+// Full session password (docs/full-session.md): read natively from the DPAPI file, handed to the page only on "Reveal".
+void send_full_session_password(bool ok, const std::string& value) {
+    if (!g_webview) return;
+    std::wstring json = std::wstring(L"{\"type\":\"fullSessionPassword\",\"ok\":") + (ok ? L"true" : L"false") +
+        (ok ? L",\"password\":" : L",\"message\":") + json_string(utf8_to_wide(value)) + L"}";
     g_webview->PostWebMessageAsJson(json.c_str());
 }
 
@@ -249,6 +258,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                         LPWSTR raw_message = nullptr;
                                         if (trusted && SUCCEEDED(args->TryGetWebMessageAsString(&raw_message)) && raw_message) {
                                             std::wstring message(raw_message); CoTaskMemFree(raw_message);
+                                            if (message == L"full-session-password:get") {
+                                                std::string pw, error;
+                                                const bool ok = wsm::runtime::fullsession::load_password(wsm::core::resolve_wsm_root(), pw, error);
+                                                send_full_session_password(ok, ok ? pw : error);
+                                                pw.assign(pw.size(), '\0');
+                                                return S_OK;
+                                            }
                                             if (message == L"runtime-password:capabilities") {
                                                 send_password_result(L"capabilities", true, "");
                                                 return S_OK;

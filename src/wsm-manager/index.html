@@ -77,7 +77,7 @@
       <div class="view" id="view-desktop" hidden aria-labelledby="desktop-title">
         <header class="toolbar">
           <div class="tb-title"><h1 id="desktop-title" tabindex="-1">Desktop</h1></div>
-          <div class="tb-actions"><button class="btn primary" id="desk-toggle" type="button">Open Mac desktop</button></div>
+          <div class="tb-actions"><button class="btn" id="open-session" type="button" hidden><span id="open-session-label">macOS full session</span></button><button class="btn primary" id="desk-toggle" type="button">Open Mac desktop</button></div>
         </header>
         <div class="content">
           <div class="group" id="desktop-unavailable" hidden><div class="row"><div><div class="t">Not available</div><div class="d">This version of WSM can't show it. Update WSM.</div></div></div></div>
@@ -86,6 +86,47 @@
             <dl class="hc-stats"><div><dt>Mac screen</dt><dd class="num" id="desk-guest">&ndash;</dd></div><div><dt>Window</dt><dd class="num" id="desk-client">&ndash;</dd></div><div><dt>Keys</dt><dd id="desk-keys">&ndash;</dd></div></dl>
           </section>
           <p class="note" id="desk-pending" hidden>Applied the next time you open the desktop.</p>
+          <h2 class="gh" id="g-session" hidden>macOS full session</h2>
+          <div class="group" id="session-group" hidden>
+            <div class="row">
+              <div><div class="t" id="session-state-title">Full session is off</div><div class="d" id="session-state-note">The whole Mac with its own account: login window, Dock, menu bar and every app on one screen. App windows are not used while it runs.</div></div>
+              <div class="ctl"><button class="btn primary" id="session-start" type="button">Start full session</button><button class="btn" id="session-stop" type="button" hidden>Stop</button></div>
+            </div>
+            <div class="row" id="session-error-row" hidden><div class="d" id="session-error" role="alert"></div></div>
+            <div class="row">
+              <div><div class="t"><label for="session-signin">Sign in</label></div><div class="d" id="session-signin-note">Login window: you type the account's password yourself. Automatically: WSM types it for you.</div></div>
+              <div class="ctl"><select id="session-signin"><option value="login_window">Login window</option><option value="auto">Sign in automatically</option></select></div>
+            </div>
+            <div class="row">
+              <div><div class="t"><label for="session-account">Account name</label></div><div class="d">A separate macOS account that is created for you. Your app-window account is never touched.</div></div>
+              <div class="ctl"><input id="session-account" type="text" maxlength="31" autocomplete="off" spellcheck="false" aria-describedby="session-account-msg"></div>
+            </div>
+            <div class="row" id="session-account-msg-row" hidden><div class="d" id="session-account-msg" role="status"></div></div>
+            <div class="row">
+              <div><div class="t" id="l-session-admin">Administrator</div><div class="d">Standard accounts can't change system settings or install for everyone. Takes effect when the session starts.</div></div>
+              <div class="sw"><span class="state" id="session-admin-state" aria-hidden="true">Off</span><button class="switch" id="session-admin" type="button" role="switch" aria-checked="false" aria-labelledby="l-session-admin"></button></div>
+            </div>
+            <div class="row">
+              <div><div class="t">Account password</div><div class="d" id="session-pw-note">WSM creates a strong random password the first time you start the session. You never have to pick one.</div></div>
+              <div class="ctl"><output class="num" id="session-pw" aria-live="polite"></output><button class="btn" id="session-pw-show" type="button">Reveal</button><button class="btn" id="session-pw-copy" type="button" hidden>Copy</button></div>
+            </div>
+            <div class="row">
+              <div><div class="t" id="l-session-region">Use my Windows language and keyboard</div><div class="d">Language, region and keyboard layout of the new account follow Windows.</div></div>
+              <div class="sw"><span class="state" id="session-region-state" aria-hidden="true">On</span><button class="switch" id="session-region" type="button" role="switch" aria-checked="true" aria-labelledby="l-session-region"></button></div>
+            </div>
+            <div class="row">
+              <div><div class="t" id="l-session-tz">Also set the Mac time zone</div><div class="d">The time zone is shared by every account, so this changes the clock in app-window mode too.</div></div>
+              <div class="sw"><span class="state" id="session-tz-state" aria-hidden="true">Off</span><button class="switch" id="session-tz" type="button" role="switch" aria-checked="false" aria-labelledby="l-session-tz"></button></div>
+            </div>
+            <div class="row">
+              <div><div class="t" id="l-session-force">Force the app-window session to log out</div><div class="d">Starting the full session logs the app-window account out. If a Mac app asks to save first, WSM waits and stops. Turn this on to close it anyway (unsaved work is lost).</div></div>
+              <div class="sw"><span class="state" id="session-force-state" aria-hidden="true">Off</span><button class="switch" id="session-force" type="button" role="switch" aria-checked="false" aria-labelledby="l-session-force"></button></div>
+            </div>
+            <div class="row">
+              <div><div class="t" id="l-session-lnk">Start menu shortcut</div><div class="d">"macOS (full session)" in the Start menu.</div></div>
+              <div class="sw"><span class="state" id="session-lnk-state" aria-hidden="true">On</span><button class="switch" id="session-lnk" type="button" role="switch" aria-checked="true" aria-labelledby="l-session-lnk"></button></div>
+            </div>
+          </div>
           <h2 class="gh">Display</h2>
           <div class="group">
             <div class="row"><div><div class="t"><label for="desk-monitor">Monitor</label></div></div><div class="ctl"><select id="desk-monitor"></select></div></div>

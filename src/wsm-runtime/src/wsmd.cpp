@@ -30,6 +30,11 @@
 #include "wsm/runtime_idle.hpp"
 #include "wsm/updater.hpp"
 #include "wsm/restore_manager.hpp"
+#include "wsm/full_session_ctl.hpp"
+#include "wsm/session_secret.hpp"
+#include "wsm/guest_script.hpp"
+#include "wsm/runtime_password.hpp"
+#include "wsm/shell_integration.hpp"
 #include "wsm/version.hpp"
 #include "wsm/vm_guest_detect.hpp"
 #include <shobjidl.h>
@@ -882,7 +887,7 @@ int main() {
             // with little RAM the user can have WSM shut macOS down instead, 10 minutes after it
             // went idle (an app then opens with a cold start).
             if (st != wsm::runtime::RtState::Paused) idle_paused_at = 0;
-            else if (idle_paused_at && std::filesystem::exists(wsm_root + "\\runtime\\config\\idle-shutdown")) {
+            else if (idle_paused_at && !streamer.full_session() && std::filesystem::exists(wsm_root + "\\runtime\\config\\idle-shutdown")) {
                 const int64_t tnow = static_cast<int64_t>(GetTickCount64());
                 if (tnow - idle_paused_at > 7 * 60 * 1000 && !installer.busy() && !provisioner.busy() &&
                     !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running")) {
@@ -916,6 +921,7 @@ int main() {
                         std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\no-autopause") &&
+                        !streamer.full_session() &&          // a full session has no app windows by design: never pause it as idle
                         ![&] { std::lock_guard<std::mutex> l(provision.mutex); return provision.running; }();
             if (!idle) { idle_since = 0; continue; }
             if (idle_since == 0) idle_since = now;
@@ -971,7 +977,7 @@ int main() {
         const std::string hidden_file = wsm_root + "\\runtime\\config\\hidden-apps.txt";
         for (;;) {
             Sleep(20000);
-            if (!streamer.watching() || streamer.setup_active() || installer.busy() ||
+            if (!streamer.watching() || streamer.full_session() || streamer.setup_active() || installer.busy() ||
                 !std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json"))
                 continue;
             struct ScanActivity {
@@ -1254,10 +1260,99 @@ int main() {
     desktop_hotkey.start(desktop_toggle_saved);
     { std::string herr; if (!desktop_hotkey.set(desktop_hotkey_text, herr)) { desktop_hotkey_text = "Ctrl+Alt+M"; desktop_hotkey.set(desktop_hotkey_text, herr); } }
 
+    // ---- Full macOS session (docs/full-session.md): a dedicated macOS account and the whole Mac login
+    namespace fs = wsm::runtime::fullsession;
+    wsm::runtime::fullsession::Hooks fs_hooks;
+    fs_hooks.ensure_vm = [&](bool desktop_profile, bool restart_ok, std::string& err) -> fs::Hooks::Vm {
+        bool enabled = false;
+        rp::Config eff;
+        { std::lock_guard<std::mutex> lk(rp_mu); enabled = rp_cfg.enabled; eff = rp_effective(); }
+        const bool use_desktop = desktop_profile && enabled;
+        std::string e;
+        if (runtime.status().pid && use_desktop) {
+            rp::Size act{}; std::string act_name; bool running;
+            { std::lock_guard<std::mutex> lk(rp_mu); running = rp_active(act, act_name); }
+            if (running && !rp::at_least(act, eff.desktop)) {
+                if (!restart_ok) return fs::Hooks::Vm::RestartRequired;
+                // A real OS shutdown first, then the same clean path as the Manager's "Shut down". Never a kill.
+                if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
+                if (!runtime.shutdown(e)) { err = e.empty() ? "macOS did not shut down cleanly" : e; return fs::Hooks::Vm::Failed; }
+                for (int i = 0; i < 180 && runtime.status().pid; ++i) Sleep(1000);
+                if (runtime.status().pid) { err = "macOS is still shutting down; nothing was forced"; return fs::Hooks::Vm::Failed; }
+            }
+        }
+        rp_want_desktop.store(use_desktop && !runtime.status().pid);
+        const bool started = runtime.ensure_running(e);
+        rp_want_desktop.store(false);
+        if (!started) { err = e.empty() ? "macOS did not start" : e; return fs::Hooks::Vm::Failed; }
+        // Wait until the rootless account is on the console (boot finished, auto login done): only then is it safe to swap.
+        for (int i = 0; i < 300; ++i) {
+            std::string out;
+            if (streamer.guest_exec("stat -f %Su /dev/console", &out, 15000) == 0 && fs::classify_console(out, "") == fs::Console::Rootless) return fs::Hooks::Vm::Ready;
+            Sleep(2000);
+        }
+        err = "macOS did not finish starting in time";
+        return fs::Hooks::Vm::Failed;
+    };
+    fs_hooks.guest_script = [&](const std::string& s, std::string* out, uint32_t ms) { return wsm::runtime::run_guest_script_stdin(wsm_root, s, out, ms); };
+    fs_hooks.guest_exec = [&](const std::string& c, std::string* out, uint32_t ms) { return streamer.guest_exec(c, out, ms); };
+    fs_hooks.type_text = [&](const std::string& t) { return wsm::core::QmpUnixClient(runtime.qmp_socket()).type_ascii_text(t, 30, 25); };
+    fs_hooks.press = [&](const std::string& k) { return wsm::core::QmpUnixClient(runtime.qmp_socket()).send_key_qcode(k); };
+    fs_hooks.rootless_suspend = [&](bool on) { streamer.set_full_session(on); };
+    fs_hooks.open_desktop = [&](std::string& err) {
+        wsm::runtime::WindowStreamer::DesktopOptions o;
+        { std::lock_guard<std::mutex> lk(desktop_cfg_mu);
+          const auto& r = desktop_last;
+          o.monitor = r.monitor ? *r.monitor : -1; o.scale = r.scale; o.modifiers = r.modifiers; o.capture_keys = r.capture_keys;
+          o.guest_cursor = r.guest_cursor; o.filter = r.filter; o.sharpen = r.sharpen; o.span = r.span; o.toolbar = r.toolbar; }
+        o.borderless = true;                 // a full session is a whole screen
+        o.full_session = true;
+        return streamer.desktop_open(o, err);
+    };
+    fs_hooks.close_desktop = [&] { streamer.desktop_close(); };
+    fs_hooks.vm_running = [&] { return runtime.status().pid != 0; };
+    fs_hooks.rootless_password = [&](std::string& pw) { std::string e; return wsm::runtime::read_runtime_password(wsm_root, pw, e); };
+    fs_hooks.log = [&](const std::string& l) { std::ofstream(wsm_root + "\logs\window-stream.log", std::ios::app) << l << "\n"; };
+    fs::FullSessionController full_session(wsm_root, fs_hooks);
+    if (full_session.suspended()) streamer.set_full_session(true);   // the session was up when the daemon last ran: keep the rootless side quiet
+    full_session.recover();
+    auto fs_restart_info = [&]() -> std::string {
+        rp::Size act{}; std::string nm; bool running = false; rp::Config eff;
+        { std::lock_guard<std::mutex> lk(rp_mu); running = rp_active(act, nm); eff = rp_effective(); }
+        return "\"from\":" + rp_named(act, nm) + ",\"to\":" + rp_named(eff.desktop, "desktop") + ",\"message\":\"" + json_text("Restart macOS with more resources? Open Mac apps will close. (" +
+               rp::describe(act) + " -> " + rp::describe(eff.desktop) + ")") + "\"" + (running ? "" : "");
+    };
+    // One entry for the API, the tray, the Start menu shortcut and the CLI. Returns the HTTP answer.
+    auto fs_start = [&](bool restart_ok) -> std::string {
+        std::string err, code;
+        if (full_session.start(restart_ok, err, code)) return http_response(202, "Accepted", "{\"ok\":true,\"status\":" + full_session.status_json() + "}");
+        return http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_text(err) + "\",\"code\":\"" + code + "\"}");
+    };
+    auto fs_toggle_tray = [&] {
+        std::thread([&] {
+            const auto st = full_session.state();
+            std::string err, code;
+            if (st == fs::State::Off || st == fs::State::Failed) full_session.start(false, err, code);
+            else if (st == fs::State::Active || st == fs::State::LoginScreen || st == fs::State::SigningIn) {
+                if (!streamer.desktop_active()) full_session.show(err); else full_session.stop(err);
+            }
+        }).detach();
+    };
+    {   // The Start menu entry, created once; removing it by hand sticks.
+        const std::string marker = wsm_root + "\runtime\config\full-session-shortcut";
+        if (!std::filesystem::exists(marker)) {
+            wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
+            std::string lnk, ico = std::filesystem::path(exe).parent_path().string() + "\wsm.ico";
+            wsm::runtime::create_full_session_shortcut(ico, lnk);
+            std::ofstream(marker) << "created\n";
+        }
+    }
+
     std::mutex api_mutex;
     while (g_running.load()) {
         const auto tray_action = tray_request.exchange(-1);
         if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Desktop)) desktop_toggle_saved();
+        if (tray_action == static_cast<int>(wsm::runtime::TrayAction::FullSession)) fs_toggle_tray();
         if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Open)) {
             wchar_t executable[32768]{}; GetModuleFileNameW(nullptr, executable, 32768);
             const auto manager = std::filesystem::path(executable).parent_path() / "WsmManager.exe";
@@ -1704,6 +1799,47 @@ int main() {
             } else {
                 resp = fail(404, "Not Found", "Unknown endpoint.");
             }
+        } else if (method == "GET" && path == "/api/session") {
+            std::string st = full_session.status_json();
+            st.pop_back();
+            st += ",\"desktop_open\":" + std::string(streamer.desktop_active() ? "true" : "false") +
+                  ",\"vm_running\":" + (runtime.status().pid ? "true" : "false") +
+                  ",\"shortcut\":" + (wsm::runtime::full_session_shortcut_exists() ? "true" : "false") + "}";
+            resp = http_response(200, "OK", st);
+        } else if (method == "POST" && path == "/api/session/start") {
+            const std::string body = extract_http_body(req);
+            const bool restart_ok = body.find("\"restart_for_profile\":true") != std::string::npos || body.find("\"restart_for_profile\": true") != std::string::npos;
+            bool needs_restart = false;
+            if (!restart_ok && full_session.settings().desktop_profile && runtime.status().pid && !full_session.suspended()) {
+                // Resource profiles on and the running macOS smaller than the desktop size: never a silent restart.
+                bool enabled = false; rp::Config eff; rp::Size act{}; std::string nm; bool running = false;
+                { std::lock_guard<std::mutex> lk(rp_mu); enabled = rp_cfg.enabled; eff = rp_effective(); running = rp_active(act, nm); }
+                needs_restart = enabled && running && !rp::at_least(act, eff.desktop);
+            }
+            resp = needs_restart ? http_response(409, "Conflict", "{\"ok\":false,\"error\":\"restart_required\",\"profile\":\"desktop\"," + fs_restart_info() + "}")
+                                 : fs_start(restart_ok);
+        } else if (method == "POST" && path == "/api/session/stop") {
+            std::string err;
+            resp = full_session.stop(err) ? http_response(202, "Accepted", "{\"ok\":true,\"status\":" + full_session.status_json() + "}")
+                                          : http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_text(err) + "\"}");
+        } else if (method == "POST" && path == "/api/session/show") {
+            std::string err;
+            resp = full_session.show(err) ? http_response(200, "OK", "{\"ok\":true}") : http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_text(err) + "\"}");
+        } else if (method == "GET" && path == "/api/session/settings") {
+            resp = http_response(200, "OK", wsm::runtime::fullsession::settings_json(full_session.settings()));
+        } else if (method == "POST" && path == "/api/session/settings") {
+            std::string err;
+            resp = full_session.set_settings(extract_http_body(req), err)
+                       ? http_response(200, "OK", "{\"ok\":true,\"settings\":" + wsm::runtime::fullsession::settings_json(full_session.settings()) + "}")
+                       : http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_text(err) + "\"}");
+        } else if (method == "POST" && path == "/api/session/shortcut") {
+            const bool want = extract_http_body(req).find("false") == std::string::npos;
+            std::string lnk;
+            if (want) {
+                wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
+                wsm::runtime::create_full_session_shortcut(std::filesystem::path(exe).parent_path().string() + "\wsm.ico", lnk);
+            } else wsm::runtime::remove_full_session_shortcut();
+            resp = http_response(200, "OK", std::string("{\"ok\":true,\"shortcut\":") + (wsm::runtime::full_session_shortcut_exists() ? "true" : "false") + "}");
         } else if (method == "GET" && path == "/api/net/status") {
             resp = http_response(200, "OK", netsvc.status_json());
         } else if (method == "POST" && path == "/api/net/mode") {

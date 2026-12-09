@@ -521,7 +521,7 @@ function showView(v, focus = true) {
   if (focus) viewEl(v).querySelector("h1").focus({ preventScroll: true });
   try { history.replaceState(null, "", v === "library" ? location.pathname + location.search : "#" + v); } catch {}
   if (v === "settings") { refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
-  if (v === "desktop") refreshDesktop();
+  if (v === "desktop") { refreshDesktop(); refreshSession(); } else if (was === "desktop") sessHidePassword();
   if (v === "performance") { refreshProfiles(); refreshResources(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
   if (v === "files") refreshShare();
   if (v === "snapshots") refreshSnapshots();
@@ -1379,6 +1379,7 @@ function paletteSource() {
   const pages = [["library", "Apps"], ["desktop", "Mac desktop"], ["files", "Files"], ["developer", "Developer"], ["snapshots", "Snapshots"], ["performance", "Performance"], ["network", "Network"], ["settings", "Settings"]];
   pages.forEach(([v, l]) => items.push({ label: `Go to ${l}`, hint: "Page", run: () => showView(v) }));
   items.push({ label: desk && desk.active ? "Back to app windows" : "Open Mac desktop", hint: "Action", run: toggleDesktop });
+  if (sess && sessAvail !== false) items.push({ label: ["active", "login_screen", "signing_in"].includes(sess.state) ? "Show macOS full session" : "Start macOS full session", hint: "Action", run: () => { showView("desktop"); sessPrimary(); } });
   items.push({ label: "Install app", hint: "Action", run: addApp });
   items.push({ label: AWAKE.includes(state.runtime) ? "Sleep macOS" : "Wake macOS", hint: "Action", run: () => $("rt-toggle").click() });
   items.push({ label: "Shut down macOS", hint: "Action", run: () => $("rt-stop").click() });
@@ -1429,6 +1430,146 @@ function toast(msg, tone = "") {
   toastTimer = setTimeout(() => (t.hidden = true), tone === "bad" ? 7000 : 4200);
 }
 
+// ---------- macOS full session (docs/full-session.md) ----------
+// GET /api/session, POST /api/session/{start,stop,show,settings,shortcut}. A daemon without them keeps the section hidden.
+// The password never travels through the HTTP API: "Reveal" asks WSM's own window (WebView2 message) to read it.
+let sess = null, sessAvail = null, sessSettingsBusy = false, sessPwTimer = null;
+const SESS_BUSY_TEXT = {
+  starting_vm: "Starting macOS", preparing_account: "Preparing the account", leaving_rootless: "Closing the app-window session",
+  signing_in: "Signing in", stopping: "Signing out", returning_rootless: "Going back to app windows",
+};
+const SESS_RESERVED = ["wsm", "root", "admin", "daemon", "nobody", "guest", "shared", "sudo", "staff", "wheel", "system", "operator", "ftp", "mail", "www", "sshd", "wsmd"];
+function sessAccountProblem(v) {
+  if (!/^[a-z][a-z0-9_]{0,30}$/.test(v)) return "Use 1 to 31 lowercase letters, digits or _, starting with a letter.";
+  if (SESS_RESERVED.includes(v)) return v === "wsm" ? "wsm is the app-window account. Pick another name." : "That name is reserved by macOS.";
+  return "";
+}
+async function sessCall(path, body) {
+  try {
+    const r = await fetch(API + path, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
+    if (r.status === 404 || r.status === 405 || r.status === 501) { sessAvail = false; return null; }
+    const j = await r.json().catch(() => ({}));
+    sessAvail = true;
+    if (j.error === "restart_required") return { restart_required: true, from: j.from, to: j.to, message: j.message };
+    if (!r.ok || j.ok === false) return { error: j.error || "That didn't work." };
+    return j;
+  } catch { return null; }
+}
+async function refreshSession() {
+  const j = await sessCall("/api/session");
+  if (j && typeof j.state === "string") sess = j;        // (a failed session carries its own "error" text)
+  renderSession();
+}
+function renderSession() {
+  const off = sessAvail === false;
+  $("session-group").hidden = off || !sess; $("g-session").hidden = off || !sess;
+  $("open-session").hidden = off || !sess;
+  if (off || !sess) return;
+  const st = sess.state, S = sess.settings || {};
+  const busy = !!sess.busy, active = st === "active", login = st === "login_screen", running = active || login || st === "signing_in";
+  const unreachable = state.runtime === "unreachable" || state.runtime === "not_installed";
+  const title = busy ? `${SESS_BUSY_TEXT[st] || "Working"}…` : active ? "Full session is running" : login ? "Waiting at the macOS login window" : st === "failed" ? "Full session didn't start" : "Full session is off";
+  $("session-state-title").textContent = title;
+  $("session-state-note").textContent = busy ? "This takes a short while. Keep this window open or close it; WSM carries on."
+    : active ? (sess.desktop_open ? "The whole Mac is open on your screen. Press Ctrl+Alt+M to hide the picture; the session keeps running." : "Signed in, but its screen is closed. Choose Show screen.")
+    : login ? (S.sign_in === "auto" ? (sess.note || "Automatic sign-in is taking longer than usual.") : `Sign in as ${S.account} with the password below.`)
+    : "The whole Mac with its own account: login window, Dock, menu bar and every app on one screen. App windows are not used while it runs.";
+  const start = $("session-start"), stop = $("session-stop");
+  start.hidden = running && !!sess.desktop_open;
+  start.textContent = running ? "Show screen" : "Start full session";
+  start.disabled = busy || unreachable;
+  stop.hidden = !running; stop.disabled = busy;
+  const label = $("open-session-label");
+  label.textContent = running ? (sess.desktop_open ? "Full session" : "Show full session") : "macOS full session";
+  $("open-session").disabled = busy || unreachable;
+  const er = $("session-error-row");
+  er.hidden = st !== "failed" || !sess.error;
+  if (!er.hidden) $("session-error").textContent = sess.error;
+  const locked = busy || running;                                     // the account can't change while it is in use
+  if (!sessSettingsBusy) {
+    if (document.activeElement !== $("session-account")) $("session-account").value = S.account || "";
+    $("session-signin").value = S.sign_in || "login_window";
+    setSwitch($("session-admin"), !!S.admin); setSwitch($("session-region"), !!S.match_windows_region);
+    setSwitch($("session-tz"), !!S.set_time_zone); setSwitch($("session-force"), !!S.force_logout);
+    setSwitch($("session-lnk"), !!sess.shortcut);
+  }
+  $("session-account").disabled = locked; $("session-admin").disabled = locked; $("session-signin").disabled = busy;
+  $("session-pw-show").disabled = !sess.password_saved;
+  $("session-pw-note").textContent = sess.password_saved
+    ? "WSM made a strong random password and keeps it on this PC, protected by Windows. It is only shown when you choose Reveal."
+    : "WSM creates a strong random password the first time you start the session. You never have to pick one.";
+}
+async function sessSave(patch, okMsg) {
+  sessSettingsBusy = true;
+  const j = await sessCall("/api/session/settings", patch);
+  sessSettingsBusy = false;
+  if (!j || j.error) toast((j && j.error) || "Couldn't save that.", "bad"); else if (okMsg) toast(okMsg);
+  await refreshSession();
+}
+async function sessStart(restart) {
+  const j = await sessCall("/api/session/start", restart ? { restart_for_profile: true } : {});
+  if (j && j.restart_required) {
+    const ok = await confirmDialog("Restart macOS with more resources?", `Open Mac apps will close. (${profileText(j.from)} → ${profileText(j.to)})`, "Restart and start");
+    if (ok) return sessStart(true);
+    return;
+  }
+  if (!j || j.error) toast((j && j.error) || "The full session couldn't start.", "bad");
+  await refreshSession();
+}
+async function sessPrimary() {
+  if (!sess) return;
+  if (["active", "login_screen", "signing_in"].includes(sess.state)) {
+    const j = await sessCall("/api/session/show", {});
+    if (!j || j.error) toast((j && j.error) || "The screen couldn't be opened.", "bad");
+    return refreshSession();
+  }
+  await sessStart(false);
+}
+$("session-start").onclick = sessPrimary;
+$("open-session").onclick = sessPrimary;
+$("session-stop").onclick = async () => {
+  if (!(await confirmDialog("Sign out of the full session?", "Apps in the full session close. App windows come back.", "Sign out"))) return;
+  const j = await sessCall("/api/session/stop", {});
+  if (!j || j.error) toast((j && j.error) || "It couldn't be stopped.", "bad");
+  await refreshSession();
+};
+$("session-signin").onchange = () => sessSave({ sign_in: $("session-signin").value });
+const sessAccountCommit = async () => {
+  const v = $("session-account").value.trim().toLowerCase();
+  const msg = $("session-account-msg"), row = $("session-account-msg-row");
+  const problem = sessAccountProblem(v);
+  row.hidden = !problem; msg.textContent = problem;
+  if (problem || !sess || v === (sess.settings || {}).account) return;
+  await sessSave({ account: v }, "Account name saved.");
+};
+$("session-account").onchange = sessAccountCommit;
+$("session-account").onkeydown = (e) => { if (e.key === "Enter") sessAccountCommit(); };
+[["session-admin", "admin"], ["session-region", "match_windows_region"], ["session-tz", "set_time_zone"], ["session-force", "force_logout"]].forEach(([id, key]) => {
+  $(id).onclick = () => { const b = $(id); const on = !isOn(b); setSwitch(b, on); sessSave({ [key]: on }); };
+});
+$("session-lnk").onclick = async () => {
+  const b = $("session-lnk"); const on = !isOn(b); setSwitch(b, on);
+  await sessCall("/api/session/shortcut", on); await refreshSession();
+};
+function sessHidePassword() {
+  clearTimeout(sessPwTimer);
+  $("session-pw").textContent = ""; $("session-pw-copy").hidden = true; $("session-pw-show").textContent = "Reveal";
+}
+$("session-pw-show").onclick = () => {
+  if ($("session-pw").textContent) { sessHidePassword(); return; }
+  if (!window.chrome?.webview) { toast("Open WSM Manager to reveal the password.", "bad"); return; }
+  window.chrome.webview.postMessage("full-session-password:get");
+};
+$("session-pw-copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("session-pw").textContent); toast("Password copied."); } catch { toast("Couldn't copy. Select the password and copy it.", "bad"); }
+};
+window.chrome?.webview?.addEventListener("message", (e) => {
+  if (e.data?.type !== "fullSessionPassword") return;
+  if (!e.data.ok) { toast(e.data.message || "The password isn't available.", "bad"); return; }
+  $("session-pw").textContent = e.data.password; $("session-pw-copy").hidden = false; $("session-pw-show").textContent = "Hide";
+  clearTimeout(sessPwTimer); sessPwTimer = setTimeout(sessHidePassword, 30000);       // never left on screen
+});
+
 // ---------- polling ----------
 async function refreshApps() {
   try { const a = await api("/api/apps"); state.apps = Array.isArray(a) ? a : []; } catch { /* keep the last list while the service is unreachable */ }
@@ -1445,7 +1586,7 @@ async function refreshRuntime() {
   renderStatus(); renderPerf();
   renderApps();
   if (deskAvailable !== false) refreshDesktop(); else renderDesktop();
-  refreshProfiles();
+  refreshProfiles(); refreshSession();
 }
 
 // The runtime's disk speed matters more than anything else. Say so once if it's a hard disk.
