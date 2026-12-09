@@ -59,6 +59,7 @@ struct WsmFsState {
     uint64_t irq_status;        /* BQL only */
     uint64_t stats_reqs, stats_busy_ns, stats_max_ns, stats_last_reqs;     /* qatomic */
     int64_t stats_last_print_ns;
+    uint64_t op_n[64], op_ns[64], op_max[64];     /* per FUSE opcode (qatomic) */
 
     /* threads / queue */
     QemuMutex lock;
@@ -121,6 +122,9 @@ static void wsm_fs_serve(WsmFsState *s, uint32_t i)
     h->rsp_len = (uint32_t)got;
     {
         int64_t dt = qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - t0;
+        uint32_t op = 0;
+        if (req_len >= 8) { memcpy(&op, req + 4, 4); }
+        if (op < 64) { qatomic_add(&s->op_n[op], 1); qatomic_add(&s->op_ns[op], dt); if (dt > (int64_t)qatomic_read(&s->op_max[op])) { qatomic_set(&s->op_max[op], dt); } }
         qatomic_add(&s->stats_reqs, 1);
         qatomic_add(&s->stats_busy_ns, dt);
         if (dt > qatomic_read(&s->stats_max_ns)) {
@@ -210,6 +214,12 @@ static void *wsm_fs_scanner(void *opaque)
                 if (n != s->stats_last_reqs) {
                     fprintf(stderr, "wsm-fs: %" PRIu64 " requests total, backend avg %" PRIu64 " us, max %" PRIu64 " us\n", n,
                             qatomic_read(&s->stats_busy_ns) / n / 1000, qatomic_read(&s->stats_max_ns) / 1000);
+                    for (int o = 0; o < 64; o++) {
+                        uint64_t c = qatomic_read(&s->op_n[o]);
+                        if (c) {
+                            fprintf(stderr, "  op %2d: %7" PRIu64 " reqs  avg %6" PRIu64 " us  max %7" PRIu64 " us\n", o, c, qatomic_read(&s->op_ns[o]) / c / 1000, qatomic_read(&s->op_max[o]) / 1000);
+                        }
+                    }
                     s->stats_last_reqs = n;
                 }
                 s->stats_last_print_ns = now;

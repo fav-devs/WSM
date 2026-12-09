@@ -24,9 +24,9 @@
 /* ---------------------------------------------------------------------------------------------------------------- */
 /* tunables + stats                                                                                                   */
 
-int wsmfs_spin_us = 50;
+int wsmfs_spin_us = 300;
 int wsmfs_timeout_s = 30;
-int wsmfs_host_poll = 0;
+int wsmfs_host_poll = 1;
 int wsmfs_debug = 0;
 struct wsmfs_chan_stats wsmfs_stats;
 

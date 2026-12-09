@@ -263,3 +263,31 @@ Host side measured: the Windows backend takes **121 us on average per request** 
 cache fed by ReadDirectoryChangesW, cheaper opens), together with leases so the guest can keep long attribute TTLs. Known open items: mmap/pagein is only "lite" (git no longer
 crashes but the first `git status` after boot took 27 s to 3 min once: cold first touch of a fresh repo through Defender and macOS indexing, to be investigated), writes are
 write-through, no symlinks/xattrs, no unmount/EBUSY stress tests yet. Wake-up handshake `IRQ_IF_WANTED` (interrupt only when the guest is about to sleep) is implemented on both sides.
+
+### Design A after the host metadata cache (same day, dev VM, kext defaults host_poll=1, spin 300 us, ttl 5 s)
+
+Host side (`src/wsm-virtiofs/src/fuse_server.cpp`) now answers LOOKUP/GETATTR/READDIR(PLUS) from a per-directory cache filled by one `FindFirstFileEx` enumeration and kept
+coherent by a `ReadDirectoryChangesW` watcher (own changes are applied in place and their echo ignored), reuses open handles (`hcache`), and closes handles on a helper thread
+(closing a written file makes the antivirus scan it: milliseconds). Host-only micro benchmark (`tests/wsm_virtiofs_bench.cpp`, no VM): file lookup 504 -> 5.6 us, getattr 78 -> 0.5 us,
+open 9.2 ms -> 58 us, 60-entry readdirplus 23 ms -> 0.18 ms, 1 MiB read 9 ms -> 0.83 ms.
+
+| in the Mac (dev VM) | Apple virtio-fs | NFS (old server) | **own kext** | local APFS |
+|---|---|---|---|---|
+| seq read (gbench, 64 MB, no cache) | 9-18 MB/s | 80 | **670 MB/s** | 410-470 |
+| seq write | 8-16 | 63 | **221 MB/s** | 180-300 |
+| cold read 128 MB `dd bs=1m` | 12 | 80 | **240-640 MB/s** (varies with Windows file cache) | |
+| warm stat | 3k/s | 152k | **76,000/s** | 83-120k |
+| directory walk | | 1.2k | **33,000 files/s** | 258k |
+| create files | 175-230/s | 173 | 363/s | 2.1-3.6k |
+| delete files | ~800/s | 148 | **2,510/s** | 6-8k |
+| read small files (just created) | 600/s | 12k warm | 660/s | 15-20k |
+| `find` 500 files | | | 49 ms | 18 ms |
+| `git status`, 473 files, warm | | | 0.64 s | 0.27 s |
+| `git status`, first time on freshly created files | | | 28-41 s | 0.7 s |
+
+Round trip as the VFS sees it (`ttl=0`, one GETATTR per `stat`): **66 us** with host polling + 300 us guest spin, 500-600 us when the guest sleeps and waits for the
+interrupt (the sleep/wake path, IOWorkLoop + msleep, is slow: next fix), 143 us doorbell + spin.
+
+What limits it now, measured with the per-opcode log in the QEMU device (`wsm-fs:` lines in qemu stderr): the first open/read of a file Windows has not scanned yet (Defender real-time
+protection, 10-100 ms per file; native Python shows the same on fresh files) and file creation (~0.8 ms). An antivirus exclusion for the shared folder removes the first-touch cost
+(needs admin: not done). Still to build: change notifications to the guest (so TTLs can be long), faster sleep/wake path, symlinks, full cluster-I/O mmap, real-VM integration/installer.

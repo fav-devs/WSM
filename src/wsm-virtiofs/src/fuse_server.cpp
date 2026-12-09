@@ -2,6 +2,10 @@
 #include "wsm/fuse_abi.hpp"
 #include <windows.h>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <thread>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -66,11 +70,190 @@ struct FuseServer::Impl {
     std::unordered_map<uint64_t, std::vector<DirEnt>> dirs;
     uint32_t uid = 0, gid = 0;
 
+    // ---- host-side metadata cache: one bulk enumeration per directory answers LOOKUP/GETATTR/READDIR(PLUS) -----------------
+    // Kept coherent by a ReadDirectoryChangesW watcher on the root (changes made on Windows) and by explicit invalidation on
+    // every mutation made through this server. Without a working watcher entries live only 1 s.
+    using Clock = std::chrono::steady_clock;
+    struct FInfo { std::wstring name; DWORD attrs = 0; uint64_t size = 0; FILETIME ct{}, at{}, wt{}; bool stale = false; };
+    struct DirCache { std::unordered_map<std::wstring, FInfo> ents; Clock::time_point at; };
+    std::unordered_map<std::wstring, DirCache> dcache;     // key: lowercase relative directory path
+    std::atomic<bool> watcher_ok{false}, stop{false};
+    HANDLE watch_dir = INVALID_HANDLE_VALUE;
+    std::thread watcher;
+    // ---- open-handle cache: a file opened again soon after release reuses its handle (a first open costs ~9 ms through the AV filter)
+    struct HEnt { HANDLE h; int refs; Clock::time_point last; };
+    std::unordered_map<std::wstring, HEnt> hcache;         // key: lowercase rel + (write ? L"|w" : L"|r")
+    std::unordered_map<uint64_t, std::wstring> fhkey;      // open file handle id -> hcache key
+    Clock::time_point last_trim = Clock::now();
+    // Closing a handle that wrote data makes the antivirus scan the file (milliseconds): do it on a helper thread, never in a request.
+    std::mutex cmu; std::condition_variable ccv; std::vector<HANDLE> closeq; std::thread closer; bool closer_stop = false;
+    void defer_close(HANDLE h) { { std::lock_guard<std::mutex> g(cmu); closeq.push_back(h); } ccv.notify_one(); }
+    void closer_loop() {
+        std::unique_lock<std::mutex> l(cmu);
+        for (;;) {
+            ccv.wait(l, [&] { return closer_stop || !closeq.empty(); });
+            std::vector<HANDLE> batch; batch.swap(closeq);
+            l.unlock(); for (HANDLE h : batch) CloseHandle(h); l.lock();
+            if (closer_stop && closeq.empty()) break;
+        }
+    }
+
+    static std::wstring lower(std::wstring s) { if (!s.empty()) CharLowerBuffW(s.data(), static_cast<DWORD>(s.size())); return s; }
+    static std::wstring parent_of(const std::wstring& rel) { auto p = rel.find_last_of(L'\\'); return p == std::wstring::npos ? L"" : rel.substr(0, p); }
+    static std::wstring base_of(const std::wstring& rel) { auto p = rel.find_last_of(L'\\'); return p == std::wstring::npos ? rel : rel.substr(p + 1); }
+    static void fill(FInfo& f, const WIN32_FIND_DATAW& d) {
+        f.name = d.cFileName; f.attrs = d.dwFileAttributes; f.size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
+        f.ct = d.ftCreationTime; f.at = d.ftLastAccessTime; f.wt = d.ftLastWriteTime; f.stale = false;
+    }
+    int64_t max_age_ms() const { return watcher_ok ? 30000 : 1000; }
+
+    DirCache* get_dir(const std::wstring& rel) {
+        const std::wstring key = lower(rel);
+        auto now = Clock::now();
+        auto it = dcache.find(key);
+        if (it != dcache.end()) {
+            if (std::chrono::duration_cast<std::chrono::milliseconds>(now - it->second.at).count() < max_age_ms()) return &it->second;
+            dcache.erase(it);
+        }
+        WIN32_FIND_DATAW fd;
+        HANDLE f = FindFirstFileExW((full(rel) + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+        if (f == INVALID_HANDLE_VALUE) return nullptr;
+        if (dcache.size() > 8192) dcache.clear();
+        DirCache& dc = dcache[key]; dc.at = now; dc.ents.clear();
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            FInfo fi; fill(fi, fd); dc.ents[lower(fi.name)] = std::move(fi);
+        } while (FindNextFileW(f, &fd));
+        FindClose(f);
+        return &dc;
+    }
+    void inval_dir(const std::wstring& rel) { dcache.erase(lower(rel)); }
+    void inval_tree(const std::wstring& rel) {
+        const std::wstring k = lower(rel), pre = k + L"\\";
+        for (auto it = dcache.begin(); it != dcache.end();) { if (it->first == k || it->first.compare(0, pre.size(), pre) == 0) it = dcache.erase(it); else ++it; }
+    }
+    void stale_entry(const std::wstring& rel) {
+        auto it = dcache.find(lower(parent_of(rel)));
+        if (it == dcache.end()) return;
+        auto e = it->second.ents.find(lower(base_of(rel)));
+        if (e != it->second.ents.end()) e->second.stale = true;
+    }
+    std::unordered_map<std::wstring, Clock::time_point> self_ev;   // lowercase rel -> until: our own changes, whose watcher echo is ignored
+    void note_self(const std::wstring& rel) { self_ev[lower(rel)] = Clock::now() + std::chrono::milliseconds(700); if (self_ev.size() > 4096) self_ev.clear(); }
+    bool is_self(const std::wstring& rel) {
+        auto it = self_ev.find(lower(rel));
+        if (it == self_ev.end()) return false;
+        if (Clock::now() > it->second) { self_ev.erase(it); return false; }
+        return true;
+    }
+    void bump_entry(const std::wstring& rel, uint64_t end) {   // after a write we made: grow size, new mtime, no file API call
+        auto it = dcache.find(lower(parent_of(rel)));
+        if (it == dcache.end()) return;
+        auto e = it->second.ents.find(lower(base_of(rel)));
+        if (e == it->second.ents.end()) return;
+        if (end > e->second.size) e->second.size = end;
+        GetSystemTimeAsFileTime(&e->second.wt);
+    }
+    void del_entry(const std::wstring& rel) { auto di = dcache.find(lower(parent_of(rel))); if (di != dcache.end()) di->second.ents.erase(lower(base_of(rel))); }
+    void put_entry(const std::wstring& rel) {          // refresh or add one entry in its parent's cached listing (one file API call)
+        auto di = dcache.find(lower(parent_of(rel)));
+        if (di == dcache.end()) return;
+        WIN32_FILE_ATTRIBUTE_DATA d;
+        if (!GetFileAttributesExW(full(rel).c_str(), GetFileExInfoStandard, &d)) { di->second.ents.erase(lower(base_of(rel))); return; }
+        FInfo f; f.name = base_of(rel); f.attrs = d.dwFileAttributes; f.size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
+        f.ct = d.ftCreationTime; f.at = d.ftLastAccessTime; f.wt = d.ftLastWriteTime; f.stale = false;
+        di->second.ents[lower(f.name)] = f;
+    }
+    // Attributes of one path: from the directory cache when possible (no file API call at all), else from the file system.
+    bool info_of(const std::wstring& rel, FInfo& out, int& err) {
+        if (!rel.empty()) {
+            if (DirCache* dc = get_dir(parent_of(rel))) {
+                auto it = dc->ents.find(lower(base_of(rel)));
+                if (it == dc->ents.end()) { err = E_NOENT; return false; }         // the enumeration is complete: a miss is a real ENOENT
+                if (!it->second.stale) { out = it->second; return true; }
+            }
+        }
+        WIN32_FILE_ATTRIBUTE_DATA d;
+        if (!GetFileAttributesExW(full(rel).c_str(), GetFileExInfoStandard, &d)) { err = errno_from_win(GetLastError()); inval_dir(parent_of(rel)); return false; }
+        out.name = base_of(rel); out.attrs = d.dwFileAttributes; out.size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
+        out.ct = d.ftCreationTime; out.at = d.ftLastAccessTime; out.wt = d.ftLastWriteTime; out.stale = false;
+        if (!rel.empty()) {
+            auto di = dcache.find(lower(parent_of(rel)));
+            if (di != dcache.end()) di->second.ents[lower(out.name)] = out;
+        }
+        return true;
+    }
+
+    // ---- handle cache ----
+    HANDLE hopen(const std::wstring& rel, bool write, uint64_t fh, DWORD disposition, DWORD& werr) {
+        const std::wstring key = lower(rel) + (write ? L"|w" : L"|r");
+        auto it = hcache.find(key);
+        if (it != hcache.end() && disposition == OPEN_EXISTING) { it->second.refs++; fhkey[fh] = key; return it->second.h; }
+        HANDLE h = CreateFileW(full(rel).c_str(), write ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                               disposition, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
+        if (h == INVALID_HANDLE_VALUE) { werr = GetLastError(); return h; }
+        hcache[key] = HEnt{h, 1, Clock::now()}; fhkey[fh] = key;
+        return h;
+    }
+    void hrelease(uint64_t fh) {
+        auto k = fhkey.find(fh); if (k == fhkey.end()) return;
+        auto e = hcache.find(k->second);
+        if (e != hcache.end() && --e->second.refs <= 0) { e->second.refs = 0; e->second.last = Clock::now(); }
+        fhkey.erase(k);
+    }
+    // Close idle handles of one path (before delete/rename/truncate: a lingering handle would leave a delete pending) or all idle ones older than max_idle_ms.
+    void hdrop(const std::wstring& rel) {
+        const std::wstring k = lower(rel), pre = k + L"\\";
+        for (auto it = hcache.begin(); it != hcache.end();) {
+            const std::wstring base = it->first.substr(0, it->first.size() - 2);
+            if (it->second.refs == 0 && (base == k || base.compare(0, pre.size(), pre) == 0)) { defer_close(it->second.h); it = hcache.erase(it); } else ++it;
+        }
+    }
+    void htrim(int64_t max_idle_ms) {
+        auto now = Clock::now();
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_trim).count() < 250) return;
+        last_trim = now;
+        for (auto it = hcache.begin(); it != hcache.end();) {
+            if (it->second.refs == 0 && (hcache.size() > 256 || std::chrono::duration_cast<std::chrono::milliseconds>(now - it->second.last).count() > max_idle_ms)) { defer_close(it->second.h); it = hcache.erase(it); } else ++it;
+        }
+    }
+
+    void watch_loop() {
+        std::vector<BYTE> buf(256 * 1024);
+        while (!stop) {
+            DWORD n = 0;
+            BOOL ok = ReadDirectoryChangesW(watch_dir, buf.data(), static_cast<DWORD>(buf.size()), TRUE,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_CREATION,
+                &n, nullptr, nullptr);
+            if (stop) break;
+            std::lock_guard<std::mutex> g(mu);
+            if (!ok || n == 0) { dcache.clear(); continue; }        // buffer overflow: anything may have changed
+            for (BYTE* p = buf.data();;) {
+                auto* fi = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(p);
+                std::wstring rel(fi->FileName, fi->FileNameLength / sizeof(WCHAR));
+                if (is_self(rel)) { if (!fi->NextEntryOffset) break; p += fi->NextEntryOffset; continue; }
+                if (fi->Action == FILE_ACTION_MODIFIED) stale_entry(rel);
+                else { inval_dir(parent_of(rel)); inval_tree(rel); hdrop(rel); }
+                if (!fi->NextEntryOffset) break;
+                p += fi->NextEntryOffset;
+            }
+        }
+    }
+
     explicit Impl(ServerOptions o) : opt(std::move(o)) {
         while (!opt.root.empty() && (opt.root.back() == L'\\' || opt.root.back() == L'/')) opt.root.pop_back();
         nodes[1] = {L"", 1}; by_path[L""] = 1;
+        closer = std::thread([this] { closer_loop(); });
+        watch_dir = CreateFileW(opt.root.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (watch_dir != INVALID_HANDLE_VALUE) { watcher_ok = true; watcher = std::thread([this] { watch_loop(); }); }
     }
-    ~Impl() { for (auto& f : files) CloseHandle(f.second); }
+    ~Impl() {
+        stop = true;
+        if (watch_dir != INVALID_HANDLE_VALUE) { CancelIoEx(watch_dir, nullptr); if (watcher.joinable()) watcher.join(); CloseHandle(watch_dir); }
+        for (auto& h : hcache) defer_close(h.second.h);
+        { std::lock_guard<std::mutex> g(cmu); closer_stop = true; } ccv.notify_one(); if (closer.joinable()) closer.join();
+        for (auto& f : files) (void)f;   // handles are owned by hcache
+    }
 
     std::wstring full(const std::wstring& rel) const { return rel.empty() ? opt.root : opt.root + L"\\" + rel; }
     static std::wstring join(const std::wstring& dir, const std::wstring& name) { return dir.empty() ? name : dir + L"\\" + name; }
@@ -91,16 +274,16 @@ struct FuseServer::Impl {
     template <class T, class = std::enable_if_t<std::is_class_v<T>>> static std::vector<uint8_t> reply(uint64_t u, const T& v) { return reply(u, 0, &v, sizeof v); }
 
     bool attr_of(const std::wstring& rel, uint64_t nodeid, Attr& a, int& err) {
-        WIN32_FILE_ATTRIBUTE_DATA d;
-        if (!GetFileAttributesExW(full(rel).c_str(), GetFileExInfoStandard, &d)) { err = errno_from_win(GetLastError()); return false; }
-        const bool dir = (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        const bool ro = (d.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0 || opt.read_only;
+        FInfo d;
+        if (!info_of(rel, d, err)) return false;
+        const bool dir = (d.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        const bool ro = (d.attrs & FILE_ATTRIBUTE_READONLY) != 0 || opt.read_only;
         a = {};
         a.ino = nodeid;
-        a.size = dir ? 4096 : ((static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow);
+        a.size = dir ? 4096 : d.size;
         a.blocks = (a.size + 511) / 512;
-        a.atime = ft_to_unix_ns(d.ftLastAccessTime, &a.atimensec);
-        a.mtime = ft_to_unix_ns(d.ftLastWriteTime, &a.mtimensec);
+        a.atime = ft_to_unix_ns(d.at, &a.atimensec);
+        a.mtime = ft_to_unix_ns(d.wt, &a.mtimensec);
         a.ctime = a.mtime; a.ctimensec = a.mtimensec;   // 'change time': follows the last write so the guest notices edits made on Windows
         a.mode = dir ? (S_IFDIR_ | (ro ? 0555 : 0755)) : (S_IFREG_ | (ro ? 0444 : 0644));
         a.nlink = dir ? 2 : 1; a.uid = uid; a.gid = gid; a.blksize = 4096;
@@ -140,6 +323,7 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
     const uint8_t* arg = req + sizeof h;
     const size_t alen = std::min<size_t>(len, h.len ? h.len : len) - sizeof h;
     uid = h.uid; gid = h.gid;
+    htrim(2000);
     auto need = [&](size_t n) { return alen >= n; };
     auto node_rel = [&](uint64_t id, std::wstring& rel) { auto it = nodes.find(id); if (it == nodes.end()) return false; rel = it->second.rel; return true; };
     auto readonly = [&] { return opt.read_only; };
@@ -191,7 +375,9 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         if (readonly()) return reply(h.unique, E_ROFS);
         SetattrIn s; std::memcpy(&s, arg, sizeof s);
         const std::wstring path = full(rel);
+        stale_entry(rel);
         if (s.valid & FATTR_SIZE) {
+            hdrop(rel);
             HANDLE hf = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
             if (hf == INVALID_HANDLE_VALUE) return reply(h.unique, errno_from_win(GetLastError()));
             LARGE_INTEGER li; li.QuadPart = static_cast<LONGLONG>(s.size);
@@ -221,9 +407,10 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
             OpenIn in; std::memcpy(&in, arg, sizeof in);
             const bool write = (in.flags & 3) != 0;
             if (write && readonly()) return reply(h.unique, E_ROFS);
-            HANDLE hf = CreateFileW(full(rel).c_str(), write ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
-            if (hf == INVALID_HANDLE_VALUE) return reply(h.unique, errno_from_win(GetLastError()));
-            uint64_t fh = next_fh++; files[fh] = hf;
+            uint64_t fh = next_fh++; DWORD werr = 0;
+            HANDLE hf = hopen(rel, write, fh, OPEN_EXISTING, werr);
+            if (hf == INVALID_HANDLE_VALUE) return reply(h.unique, errno_from_win(werr));
+            files[fh] = hf;
             OpenOut o{}; o.fh = fh; return reply(h.unique, o);
         }
         if (readonly()) return reply(h.unique, E_ROFS);
@@ -233,20 +420,27 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         if (bad_name(name)) return reply(h.unique, E_INVAL);
         const std::wstring child = join(rel, name), path = full(child);
         if (h.opcode == UNLINK || h.opcode == RMDIR) {
+            hdrop(child); note_self(child);
             const bool ok = h.opcode == UNLINK ? DeleteFileW(path.c_str()) : RemoveDirectoryW(path.c_str());
+            if (ok) { del_entry(child); if (h.opcode == RMDIR) inval_tree(child); } else inval_dir(rel);
             if (!ok) return reply(h.unique, errno_from_win(GetLastError()));
             return reply(h.unique, 0);
         }
         EntryOut e; int err;
         if (h.opcode == MKDIR) {
-            if (!CreateDirectoryW(path.c_str(), nullptr)) return reply(h.unique, errno_from_win(GetLastError()));
+            note_self(child);
+            const bool mk = CreateDirectoryW(path.c_str(), nullptr); if (mk) put_entry(child); else inval_dir(rel);
+            if (!mk) return reply(h.unique, errno_from_win(GetLastError()));
             if (!entry_for(child, e, err)) return reply(h.unique, err);
             return reply(h.unique, e);
         }
         CreateIn ci; std::memcpy(&ci, arg, sizeof ci);
-        HANDLE hf = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
-        if (hf == INVALID_HANDLE_VALUE) return reply(h.unique, errno_from_win(GetLastError()));
-        uint64_t fh = next_fh++; files[fh] = hf;
+        uint64_t fh = next_fh++; DWORD werr = 0;
+        hdrop(child); note_self(child);
+        HANDLE hf = hopen(child, true, fh, CREATE_NEW, werr);
+        if (hf != INVALID_HANDLE_VALUE) put_entry(child); else inval_dir(rel);
+        if (hf == INVALID_HANDLE_VALUE) return reply(h.unique, errno_from_win(werr));
+        files[fh] = hf;
         if (!entry_for(child, e, err)) return reply(h.unique, err);
         std::vector<uint8_t> out(sizeof e + sizeof(OpenOut)); OpenOut oo{}; oo.fh = fh;
         std::memcpy(out.data(), &e, sizeof e); std::memcpy(out.data() + sizeof e, &oo, sizeof oo);
@@ -273,6 +467,7 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         OVERLAPPED ov{}; ov.Offset = static_cast<DWORD>(in.offset); ov.OffsetHigh = static_cast<DWORD>(in.offset >> 32);
         DWORD put = 0;
         if (!WriteFile(it->second, arg + sizeof in, in.size, &put, &ov)) return reply(h.unique, errno_from_win(GetLastError()));
+        { auto k = fhkey.find(in.fh); if (k != fhkey.end()) { auto sep = k->second.size() - 2; bump_entry(k->second.substr(0, sep), in.offset + put); } }
         WriteOut o{put, 0}; return reply(h.unique, o);
     }
     case RELEASE: case FLUSH: case FSYNC: {
@@ -281,17 +476,17 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         auto it = files.find(fh);
         if (it != files.end()) {
             if (h.opcode == FSYNC) FlushFileBuffers(it->second);
-            if (h.opcode == RELEASE) { CloseHandle(it->second); files.erase(it); }
+            if (h.opcode == RELEASE) { hrelease(fh); files.erase(it); }
         }
         return reply(h.unique, 0);
     }
     case OPENDIR: {
         if (!node_rel(h.nodeid, rel)) return reply(h.unique, E_NOENT);
-        WIN32_FIND_DATAW fd; HANDLE f = FindFirstFileW((full(rel) + L"\\*").c_str(), &fd);
-        if (f == INVALID_HANDLE_VALUE) return reply(h.unique, errno_from_win(GetLastError()));
-        std::vector<DirEnt> v;
-        do { std::wstring n = fd.cFileName; if (n == L"." || n == L"..") continue; v.push_back({n, (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0}); } while (FindNextFileW(f, &fd));
-        FindClose(f);
+        inval_dir(rel);                                   // a fresh listing for every opendir (keeps `ls` exact); entries then serve the lookups
+        DirCache* dc = get_dir(rel);
+        if (!dc) return reply(h.unique, errno_from_win(GetLastError()));
+        std::vector<DirEnt> v; v.reserve(dc->ents.size());
+        for (auto& kv : dc->ents) v.push_back({kv.second.name, (kv.second.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0});
         uint64_t fh = next_fh++; dirs[fh] = std::move(v);
         OpenOut o{}; o.fh = fh; return reply(h.unique, o);
     }
@@ -338,7 +533,9 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         std::wstring from = utf8_to_w(a, n1), to = utf8_to_w(b, n2);
         if (bad_name(from) || bad_name(to)) return reply(h.unique, E_INVAL);
         const std::wstring src = join(rel, from), dst = join(newrel, to);
-        if (!MoveFileExW(full(src).c_str(), full(dst).c_str(), MOVEFILE_REPLACE_EXISTING)) return reply(h.unique, errno_from_win(GetLastError()));
+        hdrop(src); hdrop(dst); note_self(src); note_self(dst);
+        if (!MoveFileExW(full(src).c_str(), full(dst).c_str(), MOVEFILE_REPLACE_EXISTING)) { inval_dir(rel); inval_dir(newrel); return reply(h.unique, errno_from_win(GetLastError())); }
+        del_entry(src); inval_tree(src); inval_tree(dst); put_entry(dst);
         move_paths(src, dst);
         return reply(h.unique, 0);
     }
