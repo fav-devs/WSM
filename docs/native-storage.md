@@ -161,3 +161,34 @@ using the share for the hot path, which is design E.
 
 So the ranking stands, with F now proven rather than theoretical: **E for building, F as the single-copy folder for browsing and editing.**
 The in-process mode is optional and not faster; it also runs file I/O on the vCPU thread, so the daemon mode is the safer default.
+
+### How to rebuild the test QEMU (C:\wsmq was deleted to free ~7.5 GB)
+
+All scripts are in `packaging/qemu/virtio-fs-wsm/`. About 7.5 GB and 30-40 minutes. Use a path without spaces.
+
+1. Make `C:\wsmq`; download `https://github.com/msys2/msys2-installer/releases/download/nightly-x86_64/msys2-base-x86_64-latest.sfx.exe`
+   and run it with `-yo"C:\wsmq"` (creates `C:\wsmq\msys64`). Do not extract into another tool's folder.
+2. `MSYSTEM=CLANG64 C:\wsmq\msys64\usr\bin\bash.exe -lc 'bash 1-install-msys2-packages.sh'` (pacman: clang, lld, meson, ninja, glib2, pixman,
+   libslirp, gtk3, libusb, usbredir, gnutls, dtc, spice-protocol, zstd, libva, mesa).
+3. `git clone https://github.com/steelbrain/reims-vgpu C:\wsmq\reims-vgpu`, `git checkout 3731afd9b13416a24f74ec27a90b3913aef2dcc0`,
+   `git submodule update --init --depth 1 vendor/qemu` (gives QEMU `4571bc5`).
+4. In `vendor/qemu` apply, in order, from `packaging/patches/` (`git apply`): `qemu-whpx-win10-compat`, `qemu-whpx-win10-startup-ipis`,
+   `qemu-whpx-nested-virt-nonfatal`, `qemu-whpx-keep-vcpu0`, `qemu-vnc-60hz-refresh`, `qemu-display-latency`, `qemu-usb-kbd-1ms`.
+   Clone `steelbrain/metal2vulkan` at `0b0ac58e` to `C:\wsmq\metal2vulkan-wsm`, apply `metal2vulkan-vk-incomplete.patch` there, and apply
+   `reims-vgpu-use-patched-metal2vulkan.patch` in the reims-vgpu checkout.
+5. Copy `virtio-fs-wsm-pci.c` to `vendor/qemu/hw/virtio/` and add after the `virtio-pci.c` line of `hw/virtio/meson.build`:
+   `system_virtio_ss.add(when: 'CONFIG_VIRTIO_PCI', if_true: files('virtio-fs-wsm-pci.c'))`.
+6. Without Developer Mode or admin, QEMU's `scripts/symlink-install-tree.py` fails (WinError 1314): make it `continue` before `os.symlink` when `os.name == 'nt'`.
+7. `MSYSTEM=CLANG64 ... bash 2-build-qemu.sh` (runs reims' `install-ctl.sh --yes` with Cargo/Rustup/data dirs under `C:\wsmq`). The QEMU exe is
+   `C:\wsmq\cache\reims-ctl\qemu-build-windows-x86_64\qemu-system-x86_64.exe` (put `C:\wsmq\msys64\clang64\bin` on PATH). Later device edits:
+   `bash rebuild-qemu-incremental.sh` (about 1 minute).
+8. Build the host side with CMake (`wsm-virtiofsd`, `wsmfuse` targets). Test VM: stop the Mac with `POST http://127.0.0.1:17421/api/vm/stop`, start
+   `wsm-virtiofsd.exe <folder> --port 17423`, run `launch-test-vm.ps1` (the installed VM's command line plus the virtio-fs device; the in-process variant
+   uses `dll=`/`root=`). When done: `ssh wsm 'sudo shutdown -h now'`, then `POST /api/vm/start` so the normal daemon and installed QEMU run the Mac again.
+
+### Note: the AppleVirtIOFS client limit
+
+macOS's virtio-fs client sends reads and writes of exactly 4 KiB, one request at a time, and offers no async-read or large-I/O flags (FUSE `INIT` minor 36,
+max_readahead 16 KiB, flags 0x60000000). With about 0.25-0.3 ms per request on this stack that is a ceiling of ~12-18 MB/s and ~3,000 metadata operations/s,
+independent of how fast the host side is (measured with a loopback daemon and with an in-process DLL: same result). Native speed therefore needs a local copy
+(design E), not a shared mount.
