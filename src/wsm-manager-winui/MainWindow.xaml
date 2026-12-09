@@ -84,7 +84,7 @@
       <Grid>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
         <!-- Restart for the Mac desktop profile, or the Mac desktop is open: shown on every page. -->
-        <Grid MaxWidth="960" Padding="30,8,30,0" HorizontalAlignment="Stretch"><InfoBar x:Name="Banner" IsOpen="False" IsClosable="False"/></Grid>
+        <Grid x:Name="BannerHost" Visibility="Collapsed" MaxWidth="960" Padding="30,8,30,0" HorizontalAlignment="Stretch"><InfoBar x:Name="Banner" IsOpen="False" IsClosable="False"/></Grid>
         <Frame x:Name="PageFrame" Grid.Row="1"/>
       </Grid>
     </NavigationView>

@@ -233,6 +233,7 @@ public sealed partial class MainWindow : Window
             Banner.IsOpen = true;
         }
         else { Banner.IsOpen = false; Banner.ActionButton = null; }
+        BannerHost.Visibility = Banner.IsOpen ? Visibility.Visible : Visibility.Collapsed;
     }
 
     async void RtToggle_Click(object s, RoutedEventArgs e) { RtToggle.IsEnabled = false; await Wsm.ToggleSleepAsync(); }

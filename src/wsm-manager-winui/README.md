@@ -38,6 +38,14 @@ WebView2 window opens as before.
   resource profile restart tracking.
 - `Actions.cs`: app open/install/remove and the install job poller, system apps, diagnostics, updates, Ctrl+K palette.
 - `Bridge.cs`: P/Invoke to `wsm_manager_bridge.dll`.
-- `Pages/`: Setup wizard, Apps, Desktop (with the full session), Files, Developer, Snapshots, Performance, Settings.
+- `PageShell.cs`: the frame every page uses, after PowerToys Settings: a fixed page title (with optional buttons beside
+  it), an optional intro (130 x 86 tile, one or two lines), and a 900 px column of cards centered in the window.
+- `MainWindow.xaml`: title bar with the search box centered on the window (a passthrough region, so it takes clicks
+  inside the drag area), and the navigation pane: Apps and General; a Mac group (Desktop, Files, Network, Snapshots,
+  Performance); Developer; an Integration group (Notifications, Links, Devices); and footer items pinned at the bottom
+  (Set up and repair, Command palette, Copy bug report details) above the runtime panel.
+- `Pages/`: Setup wizard, Apps, General (`SettingsPage`), Desktop (with the full session), Files, Network, Snapshots,
+  Performance, Developer, Notifications, Links, Devices.
 
-Developer and Snapshots are coming-soon rows in this app; the web Manager has the working Snapshots page.
+Developer is coming-soon rows, as in the web Manager. Every POST body is written as plain UTF-8 JSON (`Api.Text`):
+wsmd's JSON readers don't decode `\uXXXX`, which .NET's default encoder uses for `'`, `&`, `+` and non-ASCII text.
