@@ -100,6 +100,39 @@ int main() {
         CHECK(ok == kLaunchBurst);
         CHECK(g.allow(1000 + 60001));
     }
+    // Hub + endpoints.
+    {
+        Hub h;
+        h.shared_drives = {"C"};
+        std::string l1 = h.update(stub_snapshot());
+        CHECK(!l1.empty() && h.update(stub_snapshot()).empty());          // unchanged: nothing to send
+        CHECK(h.update(stub_snapshot(), true) == l1);
+        h.reconnected();
+        CHECK(h.update(stub_snapshot()) == l1);
+        Snapshot s2 = stub_snapshot(); s2.apps[1].running = true;
+        CHECK(!h.update(s2).empty());
+        CHECK(h.on_launch(L("app", s2.apps[1].id), 1000).allowed);
+        CHECK(!h.on_launch(L("folder", "/Users/wsm/Windows/D/x"), 1001).allowed);   // D not shared here
+        for (int i = 0; i < 12; ++i) h.on_launch(L("url", "https://example.com"), 2000 + i);
+        Decision rl = h.on_launch(L("url", "https://example.com"), 3000);
+        CHECK(!rl.allowed && rl.reason == "rate limited");
+        std::string lj = h.log_json();
+        mj::Value lv;
+        CHECK(mj::parse(lj, lv) && lv.get("log")->a.size() == 15);
+        CHECK(lj.find("example.com") == std::string::npos && lj.find("/Users/") == std::string::npos);   // no targets in the log
+        std::vector<std::string> sent;
+        auto send = [&](const std::string& x) { sent.push_back(x); return true; };
+        auto r = handle_api("GET", "/api/companion/snapshot", h, send);
+        CHECK(r && r->status == 200 && mj::parse(r->json, lv) && lv.num("v", 0) == 1);
+        r = handle_api("POST", "/api/companion/push", h, send);
+        CHECK(r && r->status == 200 && sent.size() == 1 && sent[0].rfind("W ", 0) == 0);
+        r = handle_api("POST", "/api/companion/push", h, nullptr);
+        CHECK(r && r->status == 503);
+        r = handle_api("POST", "/api/companion/snapshot", h, send);
+        CHECK(r && r->status == 405);
+        CHECK(handle_api("GET", "/api/companion/log", h, send)->status == 200);
+        CHECK(!handle_api("GET", "/api/mac/apps", h, send));
+    }
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }
     std::cout << "wsm_companion_tests: ok\n";
     return 0;

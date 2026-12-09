@@ -17,6 +17,7 @@
 #include <cctype>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -251,6 +252,75 @@ inline Folders folders_for(const std::string& documents_win, const std::string& 
     f.desktop = windows_to_guest_path(desktop_win, share_root);
     if (!f.downloads.empty()) f.mac_outbox = f.downloads + "/From Mac";
     return f;
+}
+
+// ---------------------------------------------------------------- wsmd glue
+// One per wsmd (guard with the daemon's mutex). The Windows side fills the Snapshot (Start-menu apps,
+// EnumWindows, known folders, VM status) and calls update(); whatever line it returns goes to the guest
+// with send_guest_command(line, kMaxWLine). Every L line from on_guest_event goes through on_launch();
+// only an allowed Decision is acted on (ShellExecuteW for app/file/folder/url, SetForegroundWindow for
+// window), and the Windows side re-checks the file type on the final path (GetFinalPathNameByHandleW)
+// because a link on the share can point elsewhere.
+struct LogEntry { int64_t at_ms = 0; std::string kind, outcome; };
+class Hub {
+public:
+    std::string share_root = "/Users/wsm/Windows";
+    std::vector<std::string> shared_drives;
+
+    // Returns the W line to send when the document changed (or force), else "".
+    std::string update(Snapshot s, bool force = false) {
+        cur_ = std::move(s);
+        std::string line = w_line(cur_);
+        if (!force && line == last_sent_) return {};
+        last_sent_ = line;
+        return line;
+    }
+    void reconnected() { last_sent_.clear(); }   // the guest lost its copy: next update() resends
+    const Snapshot& current() const { return cur_; }
+
+    Decision on_launch(const std::string& b64, int64_t now_ms) {
+        Decision d = check_launch(b64, cur_, share_root, shared_drives);
+        if (d.allowed && !gate_.allow(now_ms)) { d.allowed = false; d.reason = "rate limited"; }
+        log_.push_back({now_ms, kind_name(d.kind), d.allowed ? "allowed" : d.reason});
+        while (log_.size() > 50) log_.pop_front();
+        return d;
+    }
+    std::string log_json() const {
+        std::string o = "{\"log\":[";
+        for (size_t i = 0; i < log_.size(); ++i)
+            o += (i ? "," : "") + std::string("{\"at\":") + std::to_string(log_[i].at_ms) + ",\"kind\":" + mj::quote(log_[i].kind) +
+                 ",\"outcome\":" + mj::quote(log_[i].outcome) + "}";
+        return o + "]}";
+    }
+private:
+    Snapshot cur_;
+    std::string last_sent_;
+    LaunchGate gate_;
+    std::deque<LogEntry> log_;
+};
+
+// Daemon endpoints (docs/companion.md):
+//   GET  /api/companion/snapshot   the W document as the Mac sees it (launch targets stay out)
+//   POST /api/companion/push       resend W now                         -> {"ok":bool}
+//   GET  /api/companion/log        the last 50 L decisions (kind + outcome, no targets)
+struct ApiResponse { int status = 200; std::string json; };
+inline std::optional<ApiResponse> handle_api(const std::string& method, const std::string& path, Hub& hub,
+                                             const std::function<bool(const std::string&)>& send) {
+    if (path == "/api/companion/snapshot") {
+        if (method != "GET") return ApiResponse{405, "{\"ok\":false,\"error\":\"method\"}"};
+        return ApiResponse{200, w_json(hub.current())};
+    }
+    if (path == "/api/companion/log") {
+        if (method != "GET") return ApiResponse{405, "{\"ok\":false,\"error\":\"method\"}"};
+        return ApiResponse{200, hub.log_json()};
+    }
+    if (path == "/api/companion/push") {
+        if (method != "POST") return ApiResponse{405, "{\"ok\":false,\"error\":\"method\"}"};
+        std::string line = hub.update(hub.current(), true);
+        bool ok = send && send(line);
+        return ApiResponse{ok ? 200 : 503, std::string("{\"ok\":") + (ok ? "true" : "false") + "}"};
+    }
+    return std::nullopt;
 }
 
 // Sample data for UI work without Windows APIs (Manager page) and for tests.
