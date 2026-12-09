@@ -58,15 +58,77 @@
       </tk:SettingsCard>
 
       <TextBlock Text="Notifications" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard Description="Needs a notification bridge in macOS." IsEnabled="False">
+      <tk:SettingsExpander x:Name="NotifyCard" Header="Show Mac notifications as Windows toasts"
+                           Description="Off by default. Notifications from Mac apps appear as Windows notifications with the app's icon; clicking one brings that app forward.">
+        <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xEA8F;"/></tk:SettingsExpander.HeaderIcon>
+        <ToggleSwitch x:Name="NotifySwitch" Toggled="Notify_Toggled" Tag="enabled"/>
+        <tk:SettingsExpander.Items>
+          <tk:SettingsCard Header="Respect Do Not Disturb" Description="No toast while Windows Focus Assist is on or a full-screen app is running.">
+            <ToggleSwitch x:Name="NotifyDndSwitch" Toggled="Notify_Toggled" Tag="respect_focus_assist"/>
+          </tk:SettingsCard>
+          <tk:SettingsCard Header="Show the message text" Description="Off shows only &quot;New notification&quot;, so private messages stay off shared screens.">
+            <ToggleSwitch x:Name="NotifyBodySwitch" Toggled="Notify_Toggled" Tag="show_body"/>
+          </tk:SettingsCard>
+          <tk:SettingsCard x:Name="NotifyTestCard" Header="Try it" Description="Sends a sample notification without needing the Mac.">
+            <Button x:Name="NotifyTest" Content="Send test notification" Click="NotifyTest_Click"/>
+          </tk:SettingsCard>
+        </tk:SettingsExpander.Items>
+      </tk:SettingsExpander>
+      <tk:SettingsExpander x:Name="NotifyAppsCard" Header="Per-app rules" Description="Mute an app, or let it show without sound.">
+        <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE71D;"/></tk:SettingsExpander.HeaderIcon>
+        <tk:SettingsExpander.ItemsHeader>
+          <TextBlock x:Name="NotifyAppsEmpty" Margin="58,12,16,12" Style="{StaticResource Note}" Text="Apps you install appear here." Visibility="Collapsed"/>
+        </tk:SettingsExpander.ItemsHeader>
+      </tk:SettingsExpander>
+
+      <TextBlock Text="Links" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsCard Header="Open links from Mac apps in your Windows browser"
+                       Description="A link clicked in a Mac app opens in your default Windows browser. Only web, mail and phone links cross, never files or scripts.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE71B;"/></tk:SettingsCard.HeaderIcon>
+        <ToggleSwitch x:Name="LinksSwitch" Toggled="Links_Toggled"/>
+      </tk:SettingsCard>
+      <tk:SettingsCard Header="Links with no rule open in" Description="Used by &quot;Open in macOS&quot; and when a rule below doesn't match.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8A7;"/></tk:SettingsCard.HeaderIcon>
+        <ComboBox x:Name="LinksDefault" MinWidth="140" SelectionChanged="LinksDefault_Changed" AutomationProperties.Name="Links with no rule open in">
+          <ComboBoxItem Content="Windows" Tag="windows"/>
+          <ComboBoxItem Content="macOS" Tag="mac"/>
+        </ComboBox>
+      </tk:SettingsCard>
+      <tk:SettingsExpander x:Name="LinkRulesCard" Header="Sites that always open in one place"
+                           Description="A site matches its subdomains too (github.com covers gist.github.com). Windows links open in macOS with the &quot;Open in macOS&quot; entry on a .url shortcut, or wsm open-url.">
+        <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE774;"/></tk:SettingsExpander.HeaderIcon>
+        <tk:SettingsExpander.ItemsHeader>
+          <StackPanel Margin="58,12,16,12" Spacing="8">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBox x:Name="LinkHost" Header="Site" PlaceholderText="github.com" MaxLength="80" MinWidth="200" IsSpellCheckEnabled="False" KeyDown="LinkHost_KeyDown"/>
+              <ComboBox x:Name="LinkTarget" Header="Opens in" SelectedIndex="0" MinWidth="120">
+                <ComboBoxItem Content="macOS" Tag="mac"/>
+                <ComboBoxItem Content="Windows" Tag="windows"/>
+              </ComboBox>
+              <Button Content="Add rule" VerticalAlignment="Bottom" Click="LinkAdd_Click"/>
+            </StackPanel>
+            <TextBlock x:Name="LinkMsg" Style="{StaticResource Note}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+          </StackPanel>
+        </tk:SettingsExpander.ItemsHeader>
+      </tk:SettingsExpander>
+
+      <TextBlock Text="Second Mac display" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsCard x:Name="SecondCard" Description="Shows a second Mac screen in its own window on another monitor. Takes effect the next time macOS starts. Off by default.">
         <tk:SettingsCard.Header>
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <TextBlock Text="Show Mac notifications as Windows toasts"/>
-            <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon" FontSize="12"/></Border>
+            <TextBlock Text="Give macOS a second display"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
           </StackPanel>
         </tk:SettingsCard.Header>
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEA8F;"/></tk:SettingsCard.HeaderIcon>
-        <ToggleSwitch IsOn="False" AutomationProperties.Name="Show Mac notifications as Windows toasts"/>
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7F4;"/></tk:SettingsCard.HeaderIcon>
+        <ToggleSwitch x:Name="SecondSwitch" Toggled="Second_Toggled" AutomationProperties.Name="Give macOS a second display"/>
+      </tk:SettingsCard>
+
+      <TextBlock Text="Camera and microphone" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsCard Header="Webcam and microphone in macOS" IsEnabled="False"
+                       Description="Not available yet. macOS has no camera or microphone input from Windows today. A USB webcam can be handed to the Mac with wsm usb list, which takes it away from Windows meanwhile (experimental).">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE714;"/></tk:SettingsCard.HeaderIcon>
+        <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
       </tk:SettingsCard>
 
       <TextBlock Text="Updates" Style="{StaticResource SectionHeader}"/>

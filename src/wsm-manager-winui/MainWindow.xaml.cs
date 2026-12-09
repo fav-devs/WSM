@@ -24,7 +24,8 @@ public sealed partial class MainWindow : Window
         ("Show in Finder", "Files"), ("SSH into macOS", "Developer"), ("Xcode", "Developer"), ("iOS Simulator", "Developer"),
         ("Restore points", "Snapshots"), ("Clones", "Snapshots"), ("Memory and CPU cores", "Performance"), ("Sleep when idle", "Performance"),
         ("Resource profiles", "Performance"), ("Start with Windows", "Settings"), ("Mac app size", "Settings"), ("Free up space", "Settings"),
-        ("Graphics card for macOS", "Settings"), ("Check for updates", "Settings"), ("Install updates automatically", "Settings"),
+        ("Graphics card for macOS", "Settings"), ("Mac notifications", "Settings"), ("Open links in Windows", "Settings"),
+        ("Second Mac display", "Settings"), ("USB devices", "Settings"), ("Full session", "Desktop"), ("Check for updates", "Settings"), ("Install updates automatically", "Settings"),
         ("Runtime password", "Settings"), ("Save logs", "Settings"), ("Bug report details", "Settings"), ("Repair the runtime", "Settings"),
     };
 
