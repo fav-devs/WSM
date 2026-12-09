@@ -208,6 +208,61 @@
           </div>
         </section>
 
+        <section class="set-group" id="net-group" aria-labelledby="g-net" hidden>
+          <h2 id="g-net">Network</h2>
+          <div class="set-card">
+            <div class="set-row stack">
+              <div><div class="t" id="l-netmode">How macOS connects</div><div class="d" id="net-mode-note">NAT keeps the Mac private behind this PC. It always works and needs no setup.</div></div>
+              <div class="chips" role="radiogroup" aria-labelledby="l-netmode" id="net-mode">
+                <button class="chip" type="button" role="radio" data-v="nat"><b>NAT</b><small>Default. Private, no setup</small></button>
+                <button class="chip" type="button" role="radio" data-v="bridged"><b>LAN address</b><small>Phones and other PCs can reach the Mac</small></button>
+              </div>
+            </div>
+            <div class="set-row stack" id="net-bridge-row" hidden>
+              <div><div class="t"><label for="net-adapter">PC network adapter</label></div><div class="d" id="net-adapter-note"></div></div>
+              <div><select id="net-adapter"></select></div>
+              <div class="notice" id="net-bridge-notice" data-tone="warn" hidden>
+                <svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-warn"/></svg>
+                <div><b id="net-bridge-notice-title"></b><span id="net-bridge-notice-text"></span></div>
+              </div>
+            </div>
+            <div class="set-row" id="net-restart-row" hidden>
+              <div><div class="t">Restart macOS to apply</div><div class="d">The network mode changes the next time macOS starts. Open Mac apps will close if you restart now.</div></div>
+              <div class="ctl"><button class="btn primary" id="net-restart" type="button">Restart macOS</button></div>
+            </div>
+            <div class="set-row stack">
+              <div><div class="t">Connection</div><div class="d" id="net-conn-note" role="status"></div></div>
+              <dl class="net-facts" id="net-facts"></dl>
+            </div>
+            <div class="set-row stack" id="net-fwd-row">
+              <div><div class="t" id="l-fwd">Port forwards</div><div class="d">Let this PC (or your whole network) reach a server running in macOS. Changes apply at once while macOS runs. They work in both modes.</div></div>
+              <ul class="net-fwd" id="net-fwd-list" aria-labelledby="l-fwd"></ul>
+              <form class="net-add" id="net-fwd-form" autocomplete="off">
+                <label>PC port <input type="text" id="fwd-host" inputmode="numeric" maxlength="5" placeholder="8080" aria-describedby="fwd-msg"></label>
+                <label>Mac port <input type="text" id="fwd-guest" inputmode="numeric" maxlength="5" placeholder="80"></label>
+                <label>Protocol <select id="fwd-proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+                <label>Reachable from <select id="fwd-bind"><option value="127.0.0.1">This PC only</option><option value="0.0.0.0">Your whole network</option></select></label>
+                <label>Name (optional) <input type="text" id="fwd-label" maxlength="40" placeholder="Dev server"></label>
+                <button class="btn" id="fwd-add" type="submit">Add forward</button>
+              </form>
+              <div class="d" id="fwd-msg" role="status" aria-live="polite"></div>
+            </div>
+            <div class="set-row stack">
+              <div><div class="t">Test connection</div><div class="d">Checks the router, the internet, name lookup and a web page from inside macOS.</div></div>
+              <div class="net-test"><button class="btn" id="net-test" type="button">Test connection</button><ul class="net-checks" id="net-checks" aria-live="polite"></ul></div>
+              <details class="net-help" id="net-help"><summary>Troubleshooting</summary>
+                <ul>
+                  <li><b>Other devices can't reach the Mac in NAT mode.</b> That's expected: only forwarded ports are reachable. Add a forward with &ldquo;Your whole network&rdquo;, then allow QEMU through Windows Firewall when Windows asks.</li>
+                  <li><b>LAN address mode over Wi-Fi.</b> Wi-Fi can't carry a second hardware address, so WSM shares this PC's address (IPv4 only). Routers with client isolation or guest-network mode block it. If the Mac gets no address, use NAT with forwards.</li>
+                  <li><b>No address after choosing a LAN address.</b> Check that Npcap is installed, then restart macOS. On the Mac, run <kbd>wsm-network-setup</kbd> once to set DHCP and Bonjour sharing.</li>
+                  <li><b>This PC can't reach the Mac's LAN address.</b> That is a limit of bridging on one adapter. Use <kbd>ssh wsm</kbd> or a forward from this PC.</li>
+                  <li><b>Windows Firewall.</b> Inbound connections to forwarded ports need an allow rule for <kbd>qemu-system-x86_64.exe</kbd>. Windows offers it the first time.</li>
+                </ul>
+              </details>
+            </div>
+          </div>
+        </section>
+
         <section class="set-group" id="macos-account-settings" hidden aria-labelledby="g-account">
           <h2 id="g-account">macOS account</h2>
           <div class="set-card">

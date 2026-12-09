@@ -510,7 +510,7 @@ function setSettings(open) {
   $("main").scrollTop = 0;
   if (open) {
     const h = $("settings-title"); h.focus({ preventScroll: true });
-    refreshDesktop(); refreshAutoStart(); refreshUsbDevices(); refreshResources(); refreshProfiles(); refreshUpdate(); refreshIdleShutdown(); refreshUiScale();
+    refreshDesktop(); refreshAutoStart(); refreshUsbDevices(); refreshResources(); refreshProfiles(); refreshUpdate(); refreshIdleShutdown(); refreshUiScale(); refreshNetwork();
   } else {
     $("lib-title").focus({ preventScroll: true });
     $("runtime-password").value = ""; $("runtime-password").type = "password";
@@ -601,6 +601,118 @@ $("res-apply").onclick = async () => {
   } else if (r.restart_needed) {
     toast("Saved. The new resources apply the next time macOS starts.");
   } else toast("Saved.");
+};
+
+// ---------- network (NAT / LAN address, port forwards, connection test) ----------
+// GET /api/net/status, POST /api/net/mode, /api/net/forward, /api/net/forward/remove, /api/net/test. A daemon without them keeps the section hidden.
+let net = null;
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+async function refreshNetwork() {
+  let n;
+  try { n = await api("/api/net/status"); } catch { return; }
+  if (!n || n.ok !== true) { net = null; $("net-group").hidden = true; return; }
+  net = n; renderNetwork();
+}
+function renderNetwork() {
+  const n = net; if (!n) return;
+  $("net-group").hidden = false;
+  $("net-mode").querySelectorAll(".chip").forEach((c) => { const v = c.dataset.v === n.mode; c.setAttribute("aria-checked", String(v)); c.tabIndex = v ? 0 : -1; });
+  const bridged = n.mode === "bridged";
+  $("net-mode-note").textContent = bridged
+    ? "The Mac gets its own address on your network, so phones, other PCs, AirPlay and Bonjour can find it. The private NAT connection stays for WSM itself."
+    : "NAT keeps the Mac private behind this PC. It always works and needs no setup. Forward ports below to reach servers in macOS.";
+  $("net-bridge-row").hidden = !bridged;
+  if (bridged) {
+    const sel = $("net-adapter");
+    sel.innerHTML = `<option value="">Choose an adapter…</option>` + n.adapters.map((a) => `<option value="${esc(a.id)}"${a.bridge === "no" ? " disabled" : ""}>${esc(a.name)}${(() => { const k = a.kind === "wifi" ? "Wi-Fi" : a.kind === "ethernet" ? "Ethernet" : a.kind; return a.name.toLowerCase().includes(k.toLowerCase()) ? "" : " · " + k; })()}${a.up ? "" : " (not connected)"}${a.ipv4 ? " · " + esc(a.ipv4) : ""}${a.bridge === "no" ? " · can't be used" : ""}</option>`).join("");
+    sel.value = n.adapter || "";
+    const a = n.adapters.find((x) => x.id === n.adapter);
+    $("net-adapter-note").textContent = a ? (a.kind === "wifi" ? "Wi-Fi shares this PC's address for the Mac." : "The Mac appears on the network as its own device.") : "Pick the adapter that is connected to your router.";
+    const box = $("net-bridge-notice");
+    let title = "", text = "", tone = "warn";
+    if (!n.npcap) { title = "Npcap is needed once. "; text = "Bridging uses Npcap, a free packet driver. Run the one-time setup script (docs/networking.md, “Install-NetworkBridge.ps1”) as administrator, then restart macOS. Until then the Mac keeps using NAT."; }
+    else if (a && a.note) { title = a.kind === "wifi" ? "Wi-Fi limits. " : "Note. "; text = a.note; }
+    else if (n.problem) { title = ""; text = n.problem; }
+    box.hidden = !text; box.dataset.tone = tone;
+    $("net-bridge-notice-title").textContent = title; $("net-bridge-notice-text").textContent = text;
+  }
+  $("net-restart-row").hidden = !n.restart_pending;
+  // connection facts
+  const g = n.guest, lan = g && g.lan && g.lan.ip, nat = g && g.nat && g.nat.ip;
+  const fact = (k, v, mono) => `<div><dt>${k}</dt><dd${mono ? ' class="mono"' : ""}>${v ? esc(v) : "–"}</dd></div>`;
+  let facts = fact("Mode in use", n.applied ? (n.applied === "bridged" ? "LAN address" : "NAT") : (n.running ? "–" : "macOS is off"));
+  facts += fact("Mac address (NAT)", nat || (n.running ? "" : ""), true);
+  if (n.applied === "bridged") {
+    facts += fact("Mac address (LAN)", lan || (n.bridge && n.bridge.guest_ip), true);
+    facts += fact("Hardware address (LAN)", (g && g.lan && g.lan.mac) || n.lan_mac, true);
+  }
+  facts += fact("Gateway", g && g.gateway, true) + fact("DNS", g && g.dns, true) + fact("Mac name", g && g.hostname && g.hostname + ".local");
+  $("net-facts").innerHTML = facts;
+  let note = "";
+  if (!n.running) note = "macOS isn't running. Addresses show once it starts.";
+  else if (n.applied === "bridged" && !lan) note = n.bridge && n.bridge.running ? "Waiting for the router to give the Mac an address…" : "The LAN connection isn't up yet. Check the notes above, or run the connection test.";
+  else if (n.applied === "bridged" && n.bridge && n.bridge.running) note = `Bridge running: ${n.bridge.to_wire} frames out, ${n.bridge.to_guest} in.`;
+  $("net-conn-note").textContent = note;
+  // forwards
+  $("net-fwd-list").innerHTML = n.forwards.length ? n.forwards.map((f) =>
+    `<li><span class="rule">${f.proto.toUpperCase()} ${f.bind === "0.0.0.0" ? "network" : "this PC"} :${f.host} → Mac :${f.guest}${f.label ? `<small>${esc(f.label)}</small>` : ""}</span><button class="btn sm danger" type="button" data-proto="${f.proto}" data-host="${f.host}" aria-label="Remove forward ${f.proto} ${f.host}">Remove</button></li>`).join("")
+    : `<li class="empty">No forwards yet. The built-in SSH forward for WSM (port ${n.ssh_port}) isn't listed.</li>`;
+  $("net-fwd-list").querySelectorAll("button[data-host]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    const r = await api("/api/net/forward/remove", { method: "POST", body: JSON.stringify({ proto: b.dataset.proto, host: Number(b.dataset.host) }) }).catch(() => ({ ok: false }));
+    if (r.ok === false) toast(r.error || "Couldn't remove the forward.", "bad");
+    refreshNetwork();
+  }));
+}
+$("net-mode").querySelectorAll(".chip").forEach((c) => (c.onclick = async () => {
+  if (!net || c.dataset.v === net.mode) return;
+  const body = { mode: c.dataset.v, adapter: net.adapter || "" };
+  if (c.dataset.v === "bridged" && !body.adapter) {          // pick the connected adapter that can carry it, if it's obvious
+    const ok = net.adapters.filter((a) => a.up && a.bridge !== "no" && a.gateway);
+    if (ok.length === 1) body.adapter = ok[0].id;
+  }
+  if (c.dataset.v === "bridged" && !body.adapter) { net.mode = "bridged"; renderNetwork(); return; }       // show the picker first
+  const r = await api("/api/net/mode", { method: "POST", body: JSON.stringify(body) }).catch(() => ({ ok: false }));
+  if (r.ok === false) toast(r.error || "Couldn't change the network mode.", "bad");
+  else toast(r.restart_pending ? "Saved. Restart macOS to apply." : "Saved. It applies the next time macOS starts.");
+  refreshNetwork();
+}));
+$("net-adapter").onchange = async () => {
+  const id = $("net-adapter").value; if (!id) return;
+  const r = await api("/api/net/mode", { method: "POST", body: JSON.stringify({ mode: "bridged", adapter: id }) }).catch(() => ({ ok: false }));
+  if (r.ok === false) toast(r.error || "Couldn't use that adapter.", "bad");
+  else toast(r.restart_pending ? "Saved. Restart macOS to apply." : "Saved. It applies the next time macOS starts.");
+  refreshNetwork();
+};
+$("net-restart").onclick = async () => {
+  if (!(await confirmDialog("Restart macOS now?", "Open Mac apps will close. macOS starts again with the new network mode.", "Restart"))) return;
+  const s = await api("/api/vm/stop", { method: "POST" }).catch(() => ({ ok: false }));
+  if (s.ok) await api("/api/vm/start", { method: "POST" }).catch(() => {});
+  else toast(s.error || "Couldn't restart macOS.", "bad");
+  refreshRuntime(); refreshNetwork();
+};
+$("net-fwd-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const host = Number($("fwd-host").value.trim()), guest = Number($("fwd-guest").value.trim() || $("fwd-host").value.trim());
+  const msg = $("fwd-msg");
+  if (!(host >= 1 && host <= 65535 && guest >= 1 && guest <= 65535)) { msg.textContent = "Enter ports between 1 and 65535."; $("fwd-host").focus(); return; }
+  const b = $("fwd-add"); b.disabled = true; msg.textContent = "";
+  const r = await api("/api/net/forward", { method: "POST", body: JSON.stringify({ host, guest, proto: $("fwd-proto").value, bind: $("fwd-bind").value, label: $("fwd-label").value.trim() }) }).catch(() => ({ ok: false, error: NO_SERVICE }));
+  b.disabled = false;
+  if (r.ok === false) { msg.textContent = r.error || "Couldn't add the forward."; return; }
+  msg.textContent = $("fwd-bind").value === "0.0.0.0" ? "Added. Windows may ask to allow QEMU through the firewall; allow it on private networks." : "Added.";
+  $("fwd-host").value = $("fwd-guest").value = $("fwd-label").value = "";
+  refreshNetwork();
+};
+$("net-test").onclick = async () => {
+  const b = $("net-test"), list = $("net-checks");
+  b.disabled = true; b.textContent = "Testing…"; list.innerHTML = "";
+  const r = await api("/api/net/test", { method: "POST" }).catch(() => ({ ok: false, error: NO_SERVICE }));
+  b.disabled = false; b.textContent = "Test connection";
+  if (r.ok !== true) { list.innerHTML = `<li data-ok="false">${ICON("error")}<span>${esc(r.error || "The test couldn't run.")}</span></li>`; return; }
+  list.innerHTML = r.checks.map((c) => `<li data-ok="${c.ok}">${ICON(c.ok ? "check" : "error")}<span>${esc(c.label)}${c.ok ? "" : " – failed"}</span></li>`).join("") +
+    (r.lan_ip ? `<li data-ok="true">${ICON("info")}<span>LAN address: ${esc(r.lan_ip)}</span></li>` : "");
+  if (r.checks.some((c) => !c.ok)) $("net-help").open = true;
 };
 
 // ---------- resource profiles (lean / Mac desktop sizes) ----------
