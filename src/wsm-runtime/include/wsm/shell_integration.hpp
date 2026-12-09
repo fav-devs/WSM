@@ -21,4 +21,9 @@ void remove_app_shortcuts(const std::string& app_name, const std::string& bundle
 
 bool register_windows_shell_associations(const std::string& wsm_exe_path, std::string& err);
 
+// Start menu entry "macOS (full session)" (docs/full-session.md): wsmlaunch.exe --full-session.
+bool create_full_session_shortcut(const std::string& ico_path, std::string& out_lnk_path);
+bool full_session_shortcut_exists();
+void remove_full_session_shortcut();
+
 } // namespace wsm::runtime

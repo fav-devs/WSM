@@ -63,6 +63,11 @@ public:
     // Called after a cold start succeeded with the CPU/memory vm.toml held at that moment.
     using StartedCallback = std::function<void(int cpus, uint64_t memory_mib)>;
     void set_started_callback(StartedCallback f) { started_cb_ = std::move(f); }
+    // Settings > Network: extra QEMU arguments for the LAN card (empty in NAT mode), asked at every cold start.
+    using NetArgsProvider = std::function<std::string()>;
+    void set_net_args_provider(NetArgsProvider f) { net_args_ = std::move(f); }
+    // Called once QEMU is up (after a cold start), e.g. to start wsm-netbridge and replay port forwards.
+    void set_after_start_callback(std::function<void()> f) { after_start_ = std::move(f); }
 
 private:
     int reims(const std::string& args, std::string* out = nullptr) const;
@@ -76,6 +81,8 @@ private:
     mutable std::mutex mu_;
     StartSizeProvider start_size_provider_;
     StartedCallback started_cb_;
+    NetArgsProvider net_args_;
+    std::function<void()> after_start_;
 };
 
 const char* rt_state_name(RtState s);

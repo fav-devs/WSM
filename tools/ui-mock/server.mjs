@@ -26,6 +26,7 @@ export const SCENARIOS = {
   "attention":      "macOS setup needs attention.",
   "app-installing": "Ready, with an app install in progress.",
   "desktop":        "Ready with the Mac desktop open on monitor 2.",
+  "session":        "Ready; the full macOS session card is on the Desktop page. Start walks the real states; &fail=1 ends in a failure; &signin=auto; &speed=N runs faster.",
   "no-desktop":     "Ready, daemon without /api/desktop (404).",
   "profiles":       "Ready, resource profiles on, macOS running lean: opening the Mac desktop asks to restart. &speed=N runs the restart faster.",
   "offline":        "Daemon unreachable: every API call fails.",
@@ -76,11 +77,11 @@ const SYSTEM = ["Finder", "System Settings", "Console", "Disk Utility", "Message
 const SYSTEM_IDS = { Finder: "com.apple.finder", "System Settings": "com.apple.systempreferences", Console: "com.apple.Console", "Disk Utility": "com.apple.DiskUtility", Messages: "com.apple.MobileSMS", FaceTime: "com.apple.FaceTime", Terminal: "com.apple.Terminal", "Activity Monitor": "com.apple.ActivityMonitor" };
 
 const state = () => S.scenario;
-const READY_LIKE = ["ready", "desktop", "no-desktop", "profiles"];
+const READY_LIKE = ["ready", "desktop", "no-desktop", "profiles", "session"];
 const appList = () => state() === "ready-empty" || state() === "fresh" || state() === "installing" ? [] :
   [...APPS.map(([id, name, version]) => ({ id, name, version, min_macos: "13.0", bundle_path: "/Applications/" + name + ".app", executable_path: "", arch: name === "Nova" ? "arm64" : "x86_64", requires_arm64_translation: name === "Nova" })),
    ...SYSTEM.slice(0, 5).map((name) => ({ id: SYSTEM_IDS[name], name, version: "26.0", min_macos: "26.0", bundle_path: "/System/Applications/" + name + ".app", executable_path: "", arch: "x86_64", requires_arm64_translation: false }))];
-const openWindows = () => (["ready", "desktop", "no-desktop", "profiles", "app-installing"].includes(state()) ? [{ id: 1, pid: 410, title: "Xcode", width: 1280, height: 800, frames: 9000 }, { id: 2, pid: 512, title: "Safari", width: 1100, height: 760, frames: 4000 }] : []);
+const openWindows = () => (["ready", "desktop", "no-desktop", "profiles", "session", "app-installing"].includes(state()) ? [{ id: 1, pid: 410, title: "Xcode", width: 1280, height: 800, frames: 9000 }, { id: 2, pid: 512, title: "Safari", width: 1100, height: 760, frames: 4000 }] : []);
 
 function setupProgress() {
   const sc = state();
@@ -101,7 +102,7 @@ function setupProgress() {
 }
 const vmStatus = () => {
   const sc = state();
-  const map = { ready: "ready", profiles: "ready", desktop: "ready", "no-desktop": "ready", "ready-empty": "ready", "app-installing": "ready", paused: "paused", stopped: "stopped", waking: "booting", crashed: "crashed", attention: "setup_attention", installing: "stopped", fresh: "stopped" };
+  const map = { ready: "ready", session: "ready", profiles: "ready", desktop: "ready", "no-desktop": "ready", "ready-empty": "ready", "app-installing": "ready", paused: "paused", stopped: "stopped", waking: "booting", crashed: "crashed", attention: "setup_attention", installing: "stopped", fresh: "stopped" };
   const st = map[sc] || "stopped";
   const live = ["ready", "booting", "setup_attention"].includes(st);
   return { state: st, working_set_mb: st === "ready" ? 3180 : st === "paused" ? 2650 : 0, pid: live ? 4120 : 0, uptime_ms: live ? 1000 * 60 * 94 + 12000 : 0, guest_connected: live,
@@ -124,9 +125,84 @@ function installStatus() {
   if (percent >= 100) { S.appJob = null; return { job: j.id, running: false, done: true, ok: true, percent: 100, stage: "Done", error: "", file: j.file, opens: true, apps: [{ id: "com.example.New", name: j.file.replace(/\.\w+$/, "") }] }; }
   return { job: j.id, running: true, done: false, ok: false, percent, stage: percent < 40 ? "Mounting the disk image" : "Copying into macOS", error: "", file: j.file, opens: true, apps: [] };
 }
+// Full session mock: start walks through the real states over ~6 s (x speed); stop back to off over ~3 s.
+const SESS = { t0: 0, stopT0: 0, passwordSaved: false, desktopOpen: false, shortcut: true, fail: false,
+  settings: { account: "wsmfull", sign_in: "login_window", admin: false, force_logout: false, match_windows_region: true, set_time_zone: false, desktop_profile: true } };
+function sessState() {
+  if (SESS.stopT0) { const t = (now() - SESS.stopT0) / 1000 * S.speed; if (t > 3) { SESS.stopT0 = 0; SESS.t0 = 0; SESS.desktopOpen = false; return "off"; } return t < 1.5 ? "stopping" : "returning_rootless"; }
+  if (!SESS.t0) return "off";
+  const t = (now() - SESS.t0) / 1000 * S.speed;
+  if (SESS.fail && t > 3) return "failed";
+  const order = [[1, "starting_vm"], [2.5, "preparing_account"], [4, "leaving_rootless"], [5.5, "login_screen"], [7, "signing_in"]];
+  for (const [lim, name] of order) if (t < lim) { if (name === "signing_in" && SESS.settings.sign_in !== "auto") return "login_screen"; return name; }
+  return SESS.settings.sign_in === "auto" ? "active" : "login_screen";            // login window mode: the person signs in by hand
+}
+function sessStatus() {
+  const st = sessState();
+  return { state: st, active: st === "active", busy: !["off", "active", "failed", "login_screen"].includes(st), rootless_suspended: !["off", "starting_vm", "preparing_account", "failed"].includes(st),
+    password_saved: SESS.passwordSaved, note: "", error: st === "failed" ? "A Mac app in the app-window session did not quit (it may be asking to save). Save or close it, or turn on \"Force the app-window session to log out\" in the full-session settings." : "",
+    settings: SESS.settings, desktop_open: SESS.desktopOpen && st !== "off", vm_running: true, shortcut: SESS.shortcut };
+}
 const json = (res, obj, code = 200) => { res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(obj)); };
 
 const ICON_SVG = (c, l) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="13" fill="${c}"/><text x="32" y="42" text-anchor="middle" font-family="Segoe UI,Arial" font-size="28" font-weight="700" fill="#fff">${l}</text></svg>`;
+
+// ---- Settings > Network (shapes follow src/wsm-runtime/src/network_service.cpp; rules mirror net_config.hpp)
+// This PC's adapters as on the owner's machine: Wi-Fi up, Ethernet unplugged, the rest virtual.
+const NET_ADAPTERS = [
+  { id: "{8A3F-WIFI}", name: "Wi-Fi", description: "Intel(R) Dual Band Wireless-AC 8260", kind: "wifi", bridge: "macnat", up: true, ipv4: "10.0.0.205", gateway: "10.0.0.1", mac: "a4:34:d9:00:11:22",
+    note: "Wi-Fi can't carry a second MAC address. WSM shares this PC's address for the Mac (IPv4 only); it usually works, but some routers and access points with client isolation won't pass it." },
+  { id: "{5C21-ETH2}", name: "Ethernet 2", description: "Intel(R) Ethernet Connection (7) I219-V", kind: "ethernet", bridge: "transparent", up: false, ipv4: "", gateway: "", mac: "d8:cb:8a:00:33:44", note: "Not connected right now. Plug in the cable first." },
+  { id: "{77D0-HV}", name: "vEthernet (Default Switch)", description: "Hyper-V Virtual Ethernet Adapter", kind: "virtual", bridge: "no", up: true, ipv4: "172.18.160.1", gateway: "", mac: "00:15:5d:00:00:01", note: "A virtual adapter (Hyper-V, VPN, Bluetooth, VM host-only...). It isn't connected to your real network." },
+  { id: "{12AB-VBOX}", name: "Ethernet 3", description: "VirtualBox Host-Only Ethernet Adapter", kind: "virtual", bridge: "no", up: true, ipv4: "192.168.56.1", gateway: "", mac: "0a:00:27:00:00:0a", note: "A virtual adapter (Hyper-V, VPN, Bluetooth, VM host-only...). It isn't connected to your real network." },
+  { id: "{9E00-TS}", name: "Tailscale", description: "Tailscale Tunnel", kind: "tunnel", bridge: "no", up: true, ipv4: "100.106.47.41", gateway: "", mac: "00:00:00:00:00:00", note: "A VPN or tunnel carries IP packets only, not Ethernet frames." },
+];
+const NET = { mode: "nat", adapter: "", applied: "nat", npcap: false, forwards: [], testFail: false };
+const netRunning = () => ["ready", "desktop", "no-desktop", "profiles", "app-installing", "paused"].includes(state());
+const netEffective = () => NET.mode === "bridged" && NET.npcap && NET_ADAPTERS.find((a) => a.id === NET.adapter && a.bridge !== "no") ? "bridged" : "nat";
+const netProblem = () => NET.mode !== "bridged" ? "" : !NET.adapter ? "Pick the PC network adapter the Mac should share." : !NET.npcap ? "Bridging needs Npcap (a free, signed packet-capture driver). Run the one-time setup script from Settings > Network, then restart the Mac." : "";
+const netStatus = () => {
+  const run = netRunning(), br = NET.applied === "bridged" && run;
+  const guest = run ? { nat: { ip: "10.0.2.15", mac: "52:54:00:30:70:2c", up: true }, lan: br ? { ip: "10.0.0.231", mac: "52:54:00:30:70:2d", up: true } : { ip: "", mac: "", up: false },
+    gateway: br ? "10.0.0.1" : "10.0.2.2", gateway_if: br ? "en1" : "en0", dns: br ? "10.0.0.1" : "10.0.2.3", hostname: "wsm-mac" } : null;
+  return { ok: true, mode: NET.mode, effective: netEffective(), applied: run ? NET.applied : "", restart_pending: run && NET.applied !== netEffective(), running: run, npcap: NET.npcap, problem: netProblem(),
+    adapter: NET.adapter, ssh_port: 2222, nat_mac: "52:54:00:30:70:2c", lan_mac: "52:54:00:30:70:2d", adapters: NET_ADAPTERS, forwards: NET.forwards,
+    bridge: br ? { running: true, guest_ip: "10.0.0.231", mode: "macnat", to_wire: 1842, to_guest: 2310, dropped_wire: 12, dropped_guest: 905 } : { running: false }, guest };
+};
+function netApi(p, m, body, res) {
+  let b = {}; try { b = JSON.parse(body); } catch {}
+  const bad = (error) => json(res, { ok: false, error }, 400);
+  if (p === "/api/net/status") return json(res, netStatus());
+  if (p === "/api/net/mode") {
+    if (!["nat", "bridged"].includes(b.mode)) return bad("Unknown mode.");
+    if (b.mode === "bridged") {
+      const a = NET_ADAPTERS.find((x) => x.id === (b.adapter || NET.adapter));
+      if (!(b.adapter || NET.adapter)) return bad("Pick the PC network adapter the Mac should share.");
+      if (!a) return bad("That adapter isn't on this PC any more. Pick another one.");
+      if (a.bridge === "no") return bad("That adapter can't carry the Mac's traffic. Pick your Ethernet or Wi-Fi adapter.");
+      NET.adapter = a.id;
+    }
+    NET.mode = b.mode; return json(res, netStatus());
+  }
+  if (p === "/api/net/forward") {
+    const f = { proto: b.proto || "tcp", bind: b.bind || "127.0.0.1", host: Number(b.host), guest: Number(b.guest), label: b.label || "" };
+    if (!(f.host >= 1 && f.host <= 65535 && f.guest >= 1 && f.guest <= 65535)) return bad("The PC port must be between 1 and 65535.");
+    if ([2222, 17421, 17422, 15915, 4445].includes(f.host)) return bad("That PC port is used by WSM itself. Pick another one.");
+    if (NET.forwards.some((e) => e.proto === f.proto && e.host === f.host && (e.bind === f.bind || e.bind === "0.0.0.0" || f.bind === "0.0.0.0"))) return bad("A forward from that PC port already exists.");
+    NET.forwards.push(f); return json(res, netStatus());
+  }
+  if (p === "/api/net/forward/remove") {
+    const i = NET.forwards.findIndex((e) => e.proto === (b.proto || "tcp") && e.host === Number(b.host));
+    if (i < 0) return bad("No such forward."); NET.forwards.splice(i, 1); return json(res, netStatus());
+  }
+  if (p === "/api/net/test") {
+    if (!netRunning()) return json(res, { ok: false, error: "The Mac isn't running. Start it first." });
+    const f = NET.testFail;
+    return json(res, { ok: true, gateway: "10.0.2.2", mode: NET.applied, lan_ip: NET.applied === "bridged" ? "10.0.0.231" : "", checks: [
+      { id: "gateway", label: "Reach the router", ok: true }, { id: "internet", label: "Reach the internet (1.1.1.1)", ok: !f }, { id: "dns", label: "Look up a name (example.com)", ok: !f }, { id: "http", label: "Open a web page (HTTPS)", ok: !f, detail: f ? "000" : "200" } ] });
+  }
+  return json(res, { error: "not_found" }, 404);
+}
 
 function api(req, res, url, body) {
   const p = url.pathname, m = req.method;
@@ -175,6 +251,31 @@ function api(req, res, url, body) {
     }
     return json(res, profStatus());
   }
+  if (p.startsWith("/api/session")) {                              // full macOS session (docs/full-session.md)
+    if (state() === "no-desktop") return json(res, { error: "not_found" }, 404);
+    let b = {}; try { b = JSON.parse(body || "{}"); } catch {}
+    const st = sessState();
+    if (p === "/api/session" && m === "GET") return json(res, sessStatus());
+    if (p === "/api/session/settings") {
+      if (m === "POST") {
+        if (b.account !== undefined && (!/^[a-z][a-z0-9_]{0,30}$/.test(b.account) || ["wsm", "root", "admin"].includes(b.account))) return json(res, { ok: false, error: "account must be 1-31 lowercase letters, digits or _, start with a letter, and not be wsm/root/admin" }, 400);
+        Object.assign(SESS.settings, b);
+      }
+      return json(res, { ok: true, settings: SESS.settings });
+    }
+    if (p === "/api/session/shortcut") { SESS.shortcut = String(body).indexOf("false") < 0; return json(res, { ok: true, shortcut: SESS.shortcut }); }
+    if (p === "/api/session/start") {
+      if (st !== "off" && st !== "failed") return json(res, { ok: true, status: sessStatus() }, 202);
+      if (PROF.enabled && !(PROF.active.cpus >= PROF.desktop.cpus && PROF.active.memory_mib >= PROF.desktop.memory_mib) && !b.restart_for_profile)
+        return json(res, { ok: false, error: "restart_required", profile: "desktop", from: { ...PROF.active, name: profName(PROF.active) }, to: { name: "desktop", ...PROF.desktop }, message: "Restart macOS with more resources?" }, 409);
+      if (b.restart_for_profile) PROF.active = { name: "desktop", ...PROF.desktop };
+      SESS.t0 = now(); SESS.stopT0 = 0; SESS.passwordSaved = true; SESS.desktopOpen = true;
+      return json(res, { ok: true, status: sessStatus() }, 202);
+    }
+    if (p === "/api/session/stop") { SESS.stopT0 = now(); return json(res, { ok: true, status: sessStatus() }, 202); }
+    if (p === "/api/session/show") { SESS.desktopOpen = true; return json(res, { ok: true }); }
+  }
+  if (p.startsWith("/api/net/")) return netApi(p, m, body, res);
   if (p === "/api/vm/status") return json(res, vmStatus());
   if (p === "/api/provision/status") return json(res, { ...setupProgress(), vm_exists: !["fresh", "installing"].includes(state()) });
   if (p === "/api/windows") return json(res, openWindows());
@@ -219,7 +320,8 @@ const WEBVIEW_STUB = `(() => { // window.chrome.webview stub
   window.chrome = window.chrome || {}; window.chrome.webview = {
     addEventListener: (t, h) => { if (t === "message") handlers.add(h); },
     postMessage: (m) => { console.log("[webview.postMessage]", String(m).replace(/^(runtime-password:set:).*/, "$1***"));
-      if (m === "runtime-password:capabilities") reply({ action: "capabilities", ok: true });
+      if (m === "full-session-password:get") setTimeout(() => handlers.forEach((h) => h({ data: { type: "fullSessionPassword", ok: true, password: "Kq7mWnR4xHs9TbVe2LcPdY3z" } })), 120);
+      else if (m === "runtime-password:capabilities") reply({ action: "capabilities", ok: true });
       else if (m === "runtime-password:get") reply({ action: "get", ok: true, password: pw });
       else if (String(m).startsWith("runtime-password:set:")) { pw = String(m).slice(21); reply({ action: "set", ok: true }); } },
     postMessageWithAdditionalObjects: (n) => console.log("[webview.install]", n),
@@ -234,6 +336,11 @@ http.createServer((req, res) => {
     const body = Buffer.concat(chunks).toString();
     const q = url.searchParams;
     if (q.get("scenario")) { PROF.enabled = q.get("scenario") === "profiles"; PROF.active = { name: "lean", ...PROF.lean }; PROF.job = null; PROF.error = ""; DESK.active = q.get("scenario") === "desktop"; HK.text = "Ctrl+Alt+M"; S.scenario = q.get("scenario"); S.started = now(); S.pin = q.get("p") != null ? Number(q.get("p")) : null; S.speed = Number(q.get("speed") || 1); S.plan = q.get("plan") || ""; S.appJob = null; }
+    if (q.get("scenario")) {
+      NET.mode = q.get("net") === "bridged" ? "bridged" : "nat"; NET.npcap = q.get("npcap") === "1"; NET.testFail = q.get("netfail") === "1"; NET.forwards = q.get("fwd") ? [{ proto: "tcp", bind: "127.0.0.1", host: 8080, guest: 80, label: "Dev server" }, { proto: "tcp", bind: "0.0.0.0", host: 3000, guest: 3000, label: "Next.js" }, { proto: "udp", bind: "0.0.0.0", host: 5353, guest: 5353, label: "mDNS" }] : [];
+      NET.adapter = NET.mode === "bridged" && q.get("adapter") !== "none" ? "{8A3F-WIFI}" : ""; NET.applied = q.get("applied") || (NET.mode === "bridged" && NET.npcap ? "bridged" : "nat");
+    }
+    if (q.get("scenario")) { SESS.t0 = 0; SESS.stopT0 = 0; SESS.desktopOpen = false; SESS.passwordSaved = false; SESS.fail = q.get("fail") === "1"; Object.assign(SESS.settings, { account: "wsmfull", sign_in: q.get("signin") || "login_window", admin: false }); }
     if (url.pathname.startsWith("/api/")) return api(req, res, url, body);
     if (url.pathname === "/mock") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });

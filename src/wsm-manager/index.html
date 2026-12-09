@@ -28,6 +28,7 @@
         <button type="button" data-view="developer"><span class="chipicon" style="--c:#6b7280"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-terminal"/></svg></span><span class="label">Developer</span></button>
         <button type="button" data-view="snapshots"><span class="chipicon" style="--c:#d9822b"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-camera"/></svg></span><span class="label">Snapshots</span></button>
         <h2 class="nav-h">Runtime</h2>
+        <button type="button" data-view="network"><span class="chipicon" style="--c:#0a84ff"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-network"/></svg></span><span class="label">Network</span></button>
         <button type="button" data-view="performance"><span class="chipicon" style="--c:#2fa66a"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-gauge"/></svg></span><span class="label">Performance</span></button>
         <button type="button" id="open-settings" data-view="settings"><span class="chipicon" style="--c:#8e8e93"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-settings"/></svg></span><span class="label">Settings</span></button>
       </nav>
@@ -76,7 +77,7 @@
       <div class="view" id="view-desktop" hidden aria-labelledby="desktop-title">
         <header class="toolbar">
           <div class="tb-title"><h1 id="desktop-title" tabindex="-1">Desktop</h1></div>
-          <div class="tb-actions"><button class="btn primary" id="desk-toggle" type="button">Open Mac desktop</button></div>
+          <div class="tb-actions"><button class="btn" id="open-session" type="button" hidden><span id="open-session-label">macOS full session</span></button><button class="btn primary" id="desk-toggle" type="button">Open Mac desktop</button></div>
         </header>
         <div class="content">
           <div class="group" id="desktop-unavailable" hidden><div class="row"><div><div class="t">Not available</div><div class="d">This version of WSM can't show it. Update WSM.</div></div></div></div>
@@ -85,6 +86,47 @@
             <dl class="hc-stats"><div><dt>Mac screen</dt><dd class="num" id="desk-guest">&ndash;</dd></div><div><dt>Window</dt><dd class="num" id="desk-client">&ndash;</dd></div><div><dt>Keys</dt><dd id="desk-keys">&ndash;</dd></div></dl>
           </section>
           <p class="note" id="desk-pending" hidden>Applied the next time you open the desktop.</p>
+          <h2 class="gh" id="g-session" hidden>macOS full session</h2>
+          <div class="group" id="session-group" hidden>
+            <div class="row">
+              <div><div class="t" id="session-state-title">Full session is off</div><div class="d" id="session-state-note">The whole Mac with its own account: login window, Dock, menu bar and every app on one screen. App windows are not used while it runs.</div></div>
+              <div class="ctl"><button class="btn primary" id="session-start" type="button">Start full session</button><button class="btn" id="session-stop" type="button" hidden>Stop</button></div>
+            </div>
+            <div class="row" id="session-error-row" hidden><div class="d" id="session-error" role="alert"></div></div>
+            <div class="row">
+              <div><div class="t"><label for="session-signin">Sign in</label></div><div class="d" id="session-signin-note">Login window: you type the account's password yourself. Automatically: WSM types it for you.</div></div>
+              <div class="ctl"><select id="session-signin"><option value="login_window">Login window</option><option value="auto">Sign in automatically</option></select></div>
+            </div>
+            <div class="row">
+              <div><div class="t"><label for="session-account">Account name</label></div><div class="d">A separate macOS account that is created for you. Your app-window account is never touched.</div></div>
+              <div class="ctl"><input id="session-account" type="text" maxlength="31" autocomplete="off" spellcheck="false" aria-describedby="session-account-msg"></div>
+            </div>
+            <div class="row" id="session-account-msg-row" hidden><div class="d" id="session-account-msg" role="status"></div></div>
+            <div class="row">
+              <div><div class="t" id="l-session-admin">Administrator</div><div class="d">Standard accounts can't change system settings or install for everyone. Takes effect when the session starts.</div></div>
+              <div class="sw"><span class="state" id="session-admin-state" aria-hidden="true">Off</span><button class="switch" id="session-admin" type="button" role="switch" aria-checked="false" aria-labelledby="l-session-admin"></button></div>
+            </div>
+            <div class="row">
+              <div><div class="t">Account password</div><div class="d" id="session-pw-note">WSM creates a strong random password the first time you start the session. You never have to pick one.</div></div>
+              <div class="ctl"><output class="num" id="session-pw" aria-live="polite"></output><button class="btn" id="session-pw-show" type="button">Reveal</button><button class="btn" id="session-pw-copy" type="button" hidden>Copy</button></div>
+            </div>
+            <div class="row">
+              <div><div class="t" id="l-session-region">Use my Windows language and keyboard</div><div class="d">Language, region and keyboard layout of the new account follow Windows.</div></div>
+              <div class="sw"><span class="state" id="session-region-state" aria-hidden="true">On</span><button class="switch" id="session-region" type="button" role="switch" aria-checked="true" aria-labelledby="l-session-region"></button></div>
+            </div>
+            <div class="row">
+              <div><div class="t" id="l-session-tz">Also set the Mac time zone</div><div class="d">The time zone is shared by every account, so this changes the clock in app-window mode too.</div></div>
+              <div class="sw"><span class="state" id="session-tz-state" aria-hidden="true">Off</span><button class="switch" id="session-tz" type="button" role="switch" aria-checked="false" aria-labelledby="l-session-tz"></button></div>
+            </div>
+            <div class="row">
+              <div><div class="t" id="l-session-force">Force the app-window session to log out</div><div class="d">Starting the full session logs the app-window account out. If a Mac app asks to save first, WSM waits and stops. Turn this on to close it anyway (unsaved work is lost).</div></div>
+              <div class="sw"><span class="state" id="session-force-state" aria-hidden="true">Off</span><button class="switch" id="session-force" type="button" role="switch" aria-checked="false" aria-labelledby="l-session-force"></button></div>
+            </div>
+            <div class="row">
+              <div><div class="t" id="l-session-lnk">Start menu shortcut</div><div class="d">"macOS (full session)" in the Start menu.</div></div>
+              <div class="sw"><span class="state" id="session-lnk-state" aria-hidden="true">On</span><button class="switch" id="session-lnk" type="button" role="switch" aria-checked="true" aria-labelledby="l-session-lnk"></button></div>
+            </div>
+          </div>
           <h2 class="gh">Display</h2>
           <div class="group">
             <div class="row"><div><div class="t"><label for="desk-monitor">Monitor</label></div></div><div class="ctl"><select id="desk-monitor"></select></div></div>
@@ -217,6 +259,74 @@
       </div>
 
       <!-- Settings -->
+      <!-- Network -->
+      <div class="view" id="view-network" hidden aria-labelledby="network-title">
+        <header class="toolbar"><div class="tb-title"><h1 id="network-title" tabindex="-1">Network</h1><p>How macOS connects, and which ports reach it.</p></div></header>
+        <div class="content" id="net-group">
+          <h2 class="gh" id="g-net-mode">Connection mode</h2>
+          <div class="group">
+            <div class="row stack">
+              <div><div class="t" id="l-netmode">How macOS connects</div><div class="d" id="net-mode-note">NAT keeps the Mac private behind this PC. It always works and needs no setup.</div></div>
+              <div class="chips" role="radiogroup" aria-labelledby="l-netmode" id="net-mode">
+                <button class="chip" type="button" role="radio" data-v="nat"><b>NAT</b><small>Default. Private, no setup</small></button>
+                <button class="chip" type="button" role="radio" data-v="bridged"><b>LAN address</b><small>Phones and other PCs can reach the Mac</small></button>
+              </div>
+            </div>
+            <div class="row stack" id="net-bridge-row" hidden>
+              <div><div class="t"><label for="net-adapter">PC network adapter</label></div><div class="d" id="net-adapter-note"></div></div>
+              <div><select id="net-adapter"></select></div>
+              <div class="notice" id="net-bridge-notice" data-tone="warn" hidden>
+                <svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-warn"/></svg>
+                <div><b id="net-bridge-notice-title"></b><span id="net-bridge-notice-text"></span></div>
+              </div>
+            </div>
+            <div class="row" id="net-restart-row" hidden>
+              <div><div class="t">Restart macOS to apply</div><div class="d">The network mode changes the next time macOS starts. Open Mac apps will close if you restart now.</div></div>
+              <div class="ctl"><button class="btn primary" id="net-restart" type="button">Restart macOS</button></div>
+            </div>
+          </div>
+          <h2 class="gh">Status</h2>
+          <div class="group">
+            <div class="row stack">
+              <div><div class="t">Connection</div><div class="d" id="net-conn-note" role="status"></div></div>
+              <dl class="net-facts" id="net-facts"></dl>
+            </div>
+          </div>
+          <h2 class="gh">Port forwards</h2>
+          <div class="group">
+            <div class="row stack" id="net-fwd-row">
+              <div><div class="t" id="l-fwd">Active forwards</div><div class="d">Let this PC (or your whole network) reach a server running in macOS. Changes apply at once while macOS runs. They work in both modes.</div></div>
+              <ul class="net-fwd" id="net-fwd-list" aria-labelledby="l-fwd"></ul>
+              <form class="net-add" id="net-fwd-form" autocomplete="off">
+                <label>PC port <input type="text" id="fwd-host" inputmode="numeric" maxlength="5" placeholder="8080" aria-describedby="fwd-msg"></label>
+                <label>Mac port <input type="text" id="fwd-guest" inputmode="numeric" maxlength="5" placeholder="80"></label>
+                <label>Protocol <select id="fwd-proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+                <label>Reachable from <select id="fwd-bind"><option value="127.0.0.1">This PC only</option><option value="0.0.0.0">Your whole network</option></select></label>
+                <label>Name (optional) <input type="text" id="fwd-label" maxlength="40" placeholder="Dev server"></label>
+                <button class="btn" id="fwd-add" type="submit">Add forward</button>
+              </form>
+              <div class="d" id="fwd-msg" role="status" aria-live="polite"></div>
+            </div>
+          </div>
+          <h2 class="gh">Troubleshooting</h2>
+          <div class="group">
+            <div class="row stack">
+              <div><div class="t">Test connection</div><div class="d">Checks the router, the internet, name lookup and a web page from inside macOS.</div></div>
+              <div class="net-test"><button class="btn" id="net-test" type="button">Test connection</button><ul class="net-checks" id="net-checks" aria-live="polite"></ul></div>
+              <details class="net-help" id="net-help"><summary>Troubleshooting</summary>
+                <ul>
+                  <li><b>Other devices can't reach the Mac in NAT mode.</b> That's expected: only forwarded ports are reachable. Add a forward with &ldquo;Your whole network&rdquo;, then allow QEMU through Windows Firewall when Windows asks.</li>
+                  <li><b>LAN address mode over Wi-Fi.</b> Wi-Fi can't carry a second hardware address, so WSM shares this PC's address (IPv4 only). Routers with client isolation or guest-network mode block it. If the Mac gets no address, use NAT with forwards.</li>
+                  <li><b>No address after choosing a LAN address.</b> Check that Npcap is installed, then restart macOS. On the Mac, run <kbd>wsm-network-setup</kbd> once to set DHCP and Bonjour sharing.</li>
+                  <li><b>This PC can't reach the Mac's LAN address.</b> That is a limit of bridging on one adapter. Use <kbd>ssh wsm</kbd> or a forward from this PC.</li>
+                  <li><b>Windows Firewall.</b> Inbound connections to forwarded ports need an allow rule for <kbd>qemu-system-x86_64.exe</kbd>. Windows offers it the first time.</li>
+                </ul>
+              </details>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="view" id="settings" hidden aria-labelledby="settings-title">
         <header class="toolbar"><div class="tb-title"><h1 id="settings-title" tabindex="-1">Settings</h1></div></header>
         <div class="content">

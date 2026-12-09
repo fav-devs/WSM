@@ -224,6 +224,40 @@ bool create_app_start_menu_shortcut(const std::string& app_name,
     return ok;
 }
 
+
+// "macOS (full session)": one Start menu entry (no Desktop icon) that runs wsmlaunch.exe --full-session.
+static const wchar_t* kFullSessionLink = L"macOS (full session).lnk";
+bool create_full_session_shortcut(const std::string& ico_path, std::string& out_lnk_path) {
+    bool ok = false;
+    on_sta([&] {
+        const auto programs = known_folder(FOLDERID_Programs);
+        if (programs.empty()) return;
+        const auto lnk = programs / kFullSessionLink;
+        if (!link_available(lnk, "--full-session")) return;     // never overwrite someone else's shortcut
+        ok = write_link(lnk, "macOS (full session)", "--full-session", ico_path);
+        if (ok) out_lnk_path = wide_to_utf8(lnk.wstring());
+    });
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    return ok;
+}
+bool full_session_shortcut_exists() {
+    bool exists = false;
+    on_sta([&] {
+        const auto programs = known_folder(FOLDERID_Programs);
+        std::error_code ec;
+        exists = !programs.empty() && std::filesystem::exists(programs / kFullSessionLink, ec) && is_our_link(programs / kFullSessionLink, "--full-session");
+    });
+    return exists;
+}
+void remove_full_session_shortcut() {
+    on_sta([&] {
+        const auto programs = known_folder(FOLDERID_Programs);
+        std::error_code ec;
+        if (!programs.empty() && is_our_link(programs / kFullSessionLink, "--full-session")) std::filesystem::remove(programs / kFullSessionLink, ec);
+    });
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+}
+
 void remove_app_shortcuts(const std::string& app_name, const std::string& bundle_id) {
     on_sta([&] {
         const auto programs = known_folder(FOLDERID_Programs), desktop = known_folder(FOLDERID_Desktop);
