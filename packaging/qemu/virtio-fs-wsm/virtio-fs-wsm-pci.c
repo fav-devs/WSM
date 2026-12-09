@@ -238,12 +238,16 @@ static void wsm_fs_class_init(ObjectClass *klass, const void *data)
 
 /* ---- PCI proxy ---- */
 typedef struct VirtIOFsWsmPCI VirtIOFsWsmPCI;
-#define TYPE_VIRTIO_FS_WSM_PCI "virtio-fs-wsm-pci"
+#define TYPE_VIRTIO_FS_WSM_PCI "virtio-fs-wsm-pci-base"
 DECLARE_INSTANCE_CHECKER(VirtIOFsWsmPCI, VIRTIO_FS_WSM_PCI, TYPE_VIRTIO_FS_WSM_PCI)
 
 struct VirtIOFsWsmPCI {
     VirtIOPCIProxy parent_obj;
     VirtIOFsWsm vdev;
+};
+
+static const Property wsm_fs_pci_properties[] = {
+    DEFINE_PROP_UINT32("vectors", VirtIOPCIProxy, nvectors, DEV_NVECTORS_UNSPECIFIED),
 };
 
 static void wsm_fs_pci_realize(VirtIOPCIProxy *vpci_dev, Error **errp)
@@ -265,8 +269,10 @@ static void wsm_fs_pci_class_init(ObjectClass *klass, const void *data)
 
     set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
     k->realize = wsm_fs_pci_realize;
+    device_class_set_props(dc, wsm_fs_pci_properties);
     pcidev_k->vendor_id = PCI_VENDOR_ID_REDHAT_QUMRANET;
-    pcidev_k->revision = VIRTIO_PCI_ABI_VERSION;
+    pcidev_k->device_id = 0; /* set by virtio-pci from the virtio id (26 -> 0x105a) */
+    pcidev_k->revision = 0x00;
     pcidev_k->class_id = PCI_CLASS_STORAGE_OTHER;
 }
 
@@ -279,7 +285,7 @@ static void wsm_fs_pci_instance_init(Object *obj)
 
 static const VirtioPCIDeviceTypeInfo wsm_fs_pci_info = {
     .base_name = TYPE_VIRTIO_FS_WSM_PCI,
-    .non_transitional_name = "virtio-fs-wsm-pci-non-transitional",
+    .non_transitional_name = "virtio-fs-wsm-pci",
     .instance_size = sizeof(VirtIOFsWsmPCI),
     .instance_init = wsm_fs_pci_instance_init,
     .class_init = wsm_fs_pci_class_init,
