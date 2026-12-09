@@ -221,7 +221,7 @@ bool RuntimeHost::set_resources_locked(int cpus, uint64_t memory_mib, std::strin
 }
 
 std::string RuntimeHost::gpu_select() const {
-    std::ifstream toml(vm_dir_ + "\vm.toml");
+    std::ifstream toml(vm_dir_ + "\\vm.toml");
     std::string line;
     while (std::getline(toml, line)) {
         if (line.rfind("MESA_VK_DEVICE_SELECT", 0) != 0) continue;
@@ -233,7 +233,7 @@ std::string RuntimeHost::gpu_select() const {
 
 bool RuntimeHost::set_gpu_select(const std::string& setting, std::string& err) {
     std::lock_guard<std::mutex> l(mu_);
-    if (!fs::exists(vm_dir_ + "\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
+    if (!fs::exists(vm_dir_ + "\\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
     bool ok = false;
     const auto v = wsm::runtime::gpu::env_value_for(setting, ok);
     if (!ok) { err = "Use Auto or a vendor:device id such as 10de:2503."; return false; }

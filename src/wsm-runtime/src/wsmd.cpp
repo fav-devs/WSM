@@ -1327,7 +1327,7 @@ int main(int argc, char** argv) {
 
     // ---- Global hotkeys (docs/hotkeys.md): show/hide all Mac windows, quick launcher, pause/resume.
     namespace hk = wsm::runtime::hotkeys;
-    const std::string hotkeys_file = wsm_root + "\runtime\config\hotkeys.json";
+    const std::string hotkeys_file = wsm_root + "\\runtime\\config\\hotkeys.json";
     std::mutex hotkeys_mu;
     hk::Config hotkeys_cfg = hk::from_json(read_file_text(hotkeys_file), hk::default_config(desktop_hotkey_text));
     hotkeys_cfg.find(hk::Action::DesktopToggle)->text = desktop_hotkey_text;     // owned by desktop-hotkey
@@ -1435,7 +1435,7 @@ int main(int argc, char** argv) {
     fs_hooks.close_desktop = [&] { streamer.desktop_close(); };
     fs_hooks.vm_running = [&] { return runtime.status().pid != 0; };
     fs_hooks.rootless_password = [&](std::string& pw) { std::string e; return wsm::runtime::read_runtime_password(wsm_root, pw, e); };
-    fs_hooks.log = [&](const std::string& l) { std::ofstream(wsm_root + "\logs\window-stream.log", std::ios::app) << l << "\n"; };
+    fs_hooks.log = [&](const std::string& l) { std::ofstream(wsm_root + "\\logs\\window-stream.log", std::ios::app) << l << "\n"; };
     fs::FullSessionController full_session(wsm_root, fs_hooks);
     if (full_session.suspended()) streamer.set_full_session(true);   // the session was up when the daemon last ran: keep the rootless side quiet
     full_session.recover();
@@ -1462,10 +1462,10 @@ int main(int argc, char** argv) {
         }).detach();
     };
     {   // The Start menu entry, created once; removing it by hand sticks.
-        const std::string marker = wsm_root + "\runtime\config\full-session-shortcut";
+        const std::string marker = wsm_root + "\\runtime\\config\\full-session-shortcut";
         if (!std::filesystem::exists(marker)) {
             wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
-            std::string lnk, ico = std::filesystem::path(exe).parent_path().string() + "\wsm.ico";
+            std::string lnk, ico = std::filesystem::path(exe).parent_path().string() + "\\wsm.ico";
             wsm::runtime::create_full_session_shortcut(ico, lnk);
             std::ofstream(marker) << "created\n";
         }
@@ -2300,7 +2300,7 @@ int main(int argc, char** argv) {
             std::string lnk;
             if (want) {
                 wchar_t exe[MAX_PATH]{}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
-                wsm::runtime::create_full_session_shortcut(std::filesystem::path(exe).parent_path().string() + "\wsm.ico", lnk);
+                wsm::runtime::create_full_session_shortcut(std::filesystem::path(exe).parent_path().string() + "\\wsm.ico", lnk);
             } else wsm::runtime::remove_full_session_shortcut();
             resp = http_response(200, "OK", std::string("{\"ok\":true,\"shortcut\":") + (wsm::runtime::full_session_shortcut_exists() ? "true" : "false") + "}");
         } else if (method == "GET" && path == "/api/net/status") {
