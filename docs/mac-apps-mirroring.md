@@ -113,6 +113,11 @@ The ids are `kTrayBase (0x4000) + index*4 + action`. Keep `TraySection::bundles`
 then map the clicked id with `decode_tray_id()` and send `command_line(verb, bundle)`. With no fresh
 `A`, the section is a single disabled "Running on the Mac: not connected" item.
 
+`TrayIcon` (`tray_icon.hpp`) renders it after "Open WSM": the group headers as grayed items, a click on an
+app activates it, "Background (N)" is a submenu of per-app submenus, and the right-click actions (Show,
+Hide, Quit) of the visible apps are collected in a "Hide or quit a Mac app" submenu (a Win32 popup menu
+has no per-item right click).
+
 ### Taskbar: one "WSM Mac" button with a jump list
 
 Mac apps that have windows on Windows already get their own taskbar buttons (per-window AppUserModelID,
@@ -141,8 +146,8 @@ Mac apps that have windows on Windows already get their own taskbar buttons (per
 
 ### Daemon endpoints
 
-The routes are `macapps::handle_api(method, path, body, model, now, send)`, with
-`send = [&](auto& l){ return streamer.send_guest_command(l); }`:
+The routes are `macapps::handle_api(method, path, body, model, now, send)`. In wsmd, `send` queues the
+line in `guestint::Integration` (below); unknown `/api/mac/*` paths get 404:
 
 | Method + path | Body | Response |
 |---|---|---|
@@ -153,12 +158,20 @@ The routes are `macapps::handle_api(method, path, body, model, now, send)`, with
 
 `stub_model(now)` provides sample data for the Manager page and for tray work without a Mac.
 
-**wsmd wiring (to do, Windows):**
-- keep one `macapps::Model` under the daemon mutex;
-- in `on_guest_event`, pass `A`/`M` lines (`kind`, payload after the space) to `model.on_line`;
-- on disconnect, call `model.clear()`;
-- after reconnecting, call `send_guest_command(macapps::sync_command())`;
-- after each window list update, call `set_host_windows` with the bundle ids of the streamed windows.
+### wsmd wiring
+
+`wsm/guest_integration.hpp` (`guestint::Integration`, tested in `tests/wsm_guest_integration_tests.cpp`)
+holds the model and the companion hub under one mutex and queues every line for the guest. In wsmd:
+
+- `A`/`M`/`L` guest lines go to `Integration::on_guest_event` (from the streamer's watch thread);
+- one sender thread drains the queue with `send_guest_command` (ssh can take seconds; nothing else waits);
+  the queue keeps at most 64 lines, drops the oldest, and keeps only the newest `W`;
+- a 1 s loop calls `on_connection(streamer.watching())` (connect: `APPS_SYNC` and a fresh `W`;
+  disconnect: the model and the queue are cleared), `set_host_windows(streamer.window_bundles())` and
+  `tray.set_mac_apps(tray_section())`;
+- the tray's Mac app clicks call `Integration::mac_command`.
+
+The taskbar button and jump list above are still not implemented.
 
 ## Privacy
 

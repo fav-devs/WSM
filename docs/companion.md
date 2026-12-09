@@ -111,8 +111,8 @@ The host also enforces these rules:
 
 ## Daemon endpoints
 
-The routes are `companion::handle_api(method, path, hub, send)`. `send` is
-`[&](auto& l){ return streamer.send_guest_command(l, companion::kMaxWLine); }`.
+The routes are `companion::handle_api(method, path, hub, send)`. In wsmd, `send` queues the line in
+`guestint::Integration`, whose sender thread delivers it with `send_guest_command(l, companion::kMaxWLine)`.
 
 | Method + path | Response |
 |---|---|
@@ -122,36 +122,48 @@ The routes are `companion::handle_api(method, path, hub, send)`. `send` is
 
 Wrong methods get 405. `stub_snapshot()` feeds the Manager page without Windows APIs.
 
-**Snapshot sources (Windows side, not implemented here):**
-- apps: the Start-menu `.lnk` files under `%ProgramData%` and `%AppData%\Microsoft\Windows\Start Menu\Programs`, plus
-  `shell:AppsFolder` AUMIDs;
-- running state: each process's image path matched to the shortcut target;
-- windows: `EnumWindows` filtered like the taskbar (visible, unowned, not a tool window, not cloaked);
-- folders: `SHGetKnownFolderPath(FOLDERID_Documents/Downloads/Desktop)`;
-- host info: `GlobalMemoryStatusEx`, the CPU count, and the VM's configured CPUs and RAM.
+### Windows side (`src/wsm-runtime/src/companion_host.{hpp,cpp}`)
 
-Recompute the snapshot on window create/destroy (`SetWinEventHook`) and at most once every 2 s. Call
-`Hub::reconnected()` when the guest reconnects.
+`SnapshotBuilder::build()` gathers:
+- apps: the Start-menu `.lnk` files under `FOLDERID_Programs` and `FOLDERID_CommonPrograms` (deduplicated by
+  name; Uninstall, Readme, Help and similar shortcuts skipped; at most 400), with their targets read
+  through `IShellLinkW`. This scan is cached for 60 s. Store apps (`shell:AppsFolder`) are not listed yet;
+- running state: each process's image path (`QueryFullProcessImageNameW`) matched to a shortcut target;
+- windows: `EnumWindows` filtered like the taskbar (visible, unowned, not a tool window, not cloaked, has a
+  title), without wsmd's own windows (the Mac apps), front to back, at most 200;
+- folders: `FOLDERID_Documents`, `Downloads` and `Desktop`, mapped under `~/Windows`;
+- host info: computer name, WSM version, VM state, CPU count, RAM, and the VM's configured CPUs and RAM.
 
-## Wiring sketch for wsmd
+`perform()` runs an allowed decision on its own thread:
 
-```cpp
-companion::Hub hub;                          // under wsmd's mutex
-hub.share_root = "/Users/" + guest_user + "/Windows";
-hub.shared_drives = webdav.shared_letters(); // WebDavServer::set_share
-// on snapshot change:
-if (auto l = hub.update(build_snapshot()); !l.empty()) streamer.send_guest_command(l, companion::kMaxWLine);
-// on_guest_event("L <b64>"):
-auto d = hub.on_launch(b64, now_ms());
-if (d.allowed) act(d);                       // the host action table above + the final-path recheck
-```
+| Kind | Action |
+|---|---|
+| app | `ShellExecuteExW(open)` on the `.lnk` this host listed |
+| window | restore if minimized, then `SetForegroundWindow` (falls back to `SwitchToThisWindow`) |
+| file / folder | open the path with `FILE_FLAG_BACKUP_SEMANTICS`, take `GetFinalPathNameByHandleW` (links and junctions followed), refuse UNC, a drive that is not shared, the wrong kind, or a program extension; then `open` (file) or `explore` (folder) |
+| url | re-check the URL, then `open` |
+
+### wsmd wiring
+
+`guestint::Integration` (see docs/mac-apps-mirroring.md) holds the hub. In wsmd:
+- `L` lines go to `Integration::on_guest_event`; an allowed decision goes to `companion_host::perform` on a
+  detached thread, with the drives shared at that moment;
+- every 5 s while connected, a snapshot is built and `set_snapshot()` queues `W` when it changed (and once
+  after each reconnect);
+- the shared drives (`set_share`) follow `POST /api/share`, removable drives, and whether the WebDAV server
+  started;
+- `/api/companion/*` is routed to `Integration::handle_api`.
+
+The companion is off when `<install>\runtime\config\companion-off` exists (checked at wsmd start): no `W`
+is sent, every `L` is refused, and `/api/companion/*` returns 503.
 
 ## Not verified (needs a Mac or Windows)
 
 The following have not been compiled or run:
 
 - the ObjC app (menu, Service registration through `pbs -update`, status panel);
-- the Windows-side snapshot builder and the actions.
+- the Windows-side snapshot builder, the actions and the wsmd wiring (MinGW syntax-only compile only; not
+  built with MSVC or run).
 
 The pure parts are covered by tests: path mapping, the allowlist, W sizing, the rate limit, the endpoints,
 `wsm_launch_put`, `wsm_open_on_windows` and `wsm_hostwin_store`.

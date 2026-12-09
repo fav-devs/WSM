@@ -150,27 +150,32 @@ Steps when the guest becomes reachable:
 
    Its exit code is wsmg's: 0, 3 (rejected), 4 (host too old), 6 (build failed), 7 (rolled back).
 
+### When wsmd updates the guest
+
+`AsyncUpdater` runs every job on its own worker thread, one at a time, so neither the HTTP loop nor the
+tray waits for ssh or a build (an install can compile for minutes). wsmd starts an update about 30 s
+after each connect, once per connection, unless provisioning is running or
+`<install>\runtime\config\guest-auto-update-off` exists. The script timeout is 20 minutes.
+
 ### Endpoints
 
 | Method + path | Response |
 |---|---|
-| `GET /api/guest/status` | `{"host_version","bundle":{version,content_id,min_host_version}\|null,"guest":{reachable,installed,version?,content_id?,previous?,built?,agents?},"action":"none\|install\|host_too_old\|no_bundle\|guest_unreachable","reason","last":{ran,exit_code,message}\|null}` |
-| `POST /api/guest/update` | body `{"force":bool}` (optional). Runs the decision and installs when needed. Returns the same document, describing the guest after the install. 200 ok or nothing to do; 404 no bundle; 409 host too old; 500 install failed (`last.exit_code`, `last.message` from wsmg) or bundle failed its check; 503 guest unreachable; 400 bad body; 405 wrong method |
+| `GET /api/guest/status` | the last document a check or update produced, plus `"busy":bool` and `"checked_ms"` (Unix ms; 0 = never). Before the first job: `"action":"unknown","reason":"not checked yet"`. The document: `{"host_version","bundle":{version,content_id,min_host_version}\|null,"guest":{reachable,installed,version?,content_id?,previous?,built?,agents?},"action":"none\|install\|host_too_old\|no_bundle\|guest_unreachable","reason","last":{ran,exit_code,message}\|null}` |
+| `POST /api/guest/check` | starts a check (no install). 202 `{"ok":true}`; 409 when a job is running |
+| `POST /api/guest/update` | body `{"force":bool}` (optional). Starts the decision and, when needed, an install. 202; 409 busy; 400 bad body. Poll `GET /api/guest/status` until `busy` is false, then read `action`, `reason` and `last` |
 
-**wsmd wiring (to do, Windows; needs a build):**
+Wrong methods get 405. `Updater::handle_api` is the synchronous form of the same endpoints (tests, tools).
 
-```cpp
-guestbundle::Updater gup(wsm_root + "\\guest", wsm::kWsmVersion);
-guestbundle::Io io;
-io.exec = [&](const std::string& s, std::string* out) { return run_guest_script_stdin(wsm_root, s, out, 15 * 60 * 1000); };
-io.copy = [&](const std::string& l, const std::string& r) { return streamer.copy_to_guest(l, r); };
-// once per connection, on a worker thread (an install can compile for minutes):
-auto r = gup.update(io, false);
-// HTTP: if (auto a = gup.handle_api(method, path, body, io)) respond(a->status, a->json);
-```
+### Where it is wired
 
-The installer (`installer/`) must also put `dist/guest/*` in `<install>\guest\`. That packaging step is
-not done on this branch.
+- `src/wsm-runtime/src/wsmd.cpp`: `gb::AsyncUpdater guest_updater(<install>\guest, kWsmVersion)`,
+  `Io.exec` = `run_guest_script_stdin`, `Io.copy` = `WindowStreamer::copy_to_guest`; the routes run before
+  the main chain; shutdown waits for a running job.
+- `packaging/build-release.ps1` runs `scripts/build-guest-bundle.py --out <stage>\guest` (with
+  `-GuestPrebuilt <dir>` for helpers built on a Mac). Without python it warns and ships no payload; the
+  status then reports `"bundle": null` and `no_bundle`. `wsm-setup.iss` installs the whole stage, so
+  `guest\` lands in `<install>\guest\`.
 
 ## Migration: old file -> wsmg subcommand
 
@@ -213,7 +218,8 @@ keep working.
 
 ## Not verified (needs a Mac)
 
-The following have not been run on a Mac:
+The following have not been run on a Mac or built on Windows:
+- the wsmd wiring above (checked with a MinGW syntax-only compile, not built with MSVC or run);
 - `mv -fh` link swaps on APFS;
 - `launchctl bootstrap` of the generated plists;
 - `ditto -x -k`;
