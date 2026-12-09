@@ -1,0 +1,65 @@
+#!/bin/sh
+# Platform-independent tests for the guest side (Linux CI or the macOS guest itself):
+#   sh tests/guest/run-all.sh            build + run everything, exit non-zero on any failure
+# Needs: a C compiler (cc/gcc/clang), SQLite headers + library, python3 (fixtures, plist checks).
+# ShellCheck runs when installed. No macOS, no network, nothing outside a temp directory.
+set -eu
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+SRC=$ROOT/src/wsm-guest-agent
+CC=${CC:-cc}
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/wsm-guest-tests.XXXXXX")
+# shellcheck disable=SC2329  # used by the trap below
+cleanup() { case "$TMP" in */wsm-guest-tests.*) rm -rf -- "$TMP" ;; esac; }
+trap cleanup EXIT INT TERM
+fail=0
+step() { printf '== %s\n' "$*"; }
+run() { if "$@"; then :; else echo "FAILED: $*"; fail=1; fi; }
+
+CFLAGS="-std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -fsanitize=address,undefined -fno-omit-frame-pointer"
+# Sanitizers are optional (not every toolchain ships them).
+# shellcheck disable=SC2086  # CFLAGS is a word list on purpose
+if ! echo 'int main(void){return 0;}' | $CC $CFLAGS -x c - -o "$TMP/probe" 2>/dev/null; then
+    CFLAGS="-std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function"
+fi
+COMMON="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c"
+NOTIFY="$SRC/notify/wsm_bplist.c $SRC/notify/wsm_notify_core.c $SRC/notify/wsm_notify_tap.c"
+
+step "fixtures are up to date"
+cp -R "$ROOT/tests/fixtures/notifications" "$TMP/fix"
+python3 -I "$TMP/fix/make_fixtures.py"
+for f in "$ROOT"/tests/fixtures/notifications/*.bplist "$ROOT"/tests/fixtures/notifications/*.json; do
+    run cmp "$f" "$TMP/fix/$(basename "$f")"
+done
+
+step "C unit tests"
+# shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/test_common" "$HERE/test_common.c" $COMMON
+run "$TMP/test_common" "$TMP"
+# shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/test_notify" "$HERE/test_notify.c" $COMMON $NOTIFY -lsqlite3
+run "$TMP/test_notify" "$ROOT/tests/fixtures/notifications" "$TMP"
+
+step "bridge (line channel)"
+# shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/bridge" "$HERE/bridge_main.c" "$SRC/wsm_bridge.c" $COMMON
+run sh "$HERE/test-bridge.sh" "$TMP/bridge" "$TMP"
+
+for t in "$HERE"/test-*.sh; do
+    case "$t" in */test-bridge.sh) continue ;; esac
+    step "$(basename "$t")"
+    run sh "$t" "$ROOT" "$TMP"
+done
+
+step "property lists and JSON parse"
+run python3 -I "$HERE/check_plists.py" "$ROOT"
+
+if command -v shellcheck >/dev/null 2>&1; then
+    step "shellcheck"
+    run sh "$HERE/shellcheck.sh" "$ROOT"
+else
+    echo "== shellcheck not installed: skipped"
+fi
+
+[ "$fail" = 0 ] && echo "ALL GUEST TESTS PASSED" || echo "SOME GUEST TESTS FAILED"
+exit "$fail"
