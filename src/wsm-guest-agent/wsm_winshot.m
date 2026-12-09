@@ -84,6 +84,7 @@ typedef struct {
 
 static BOOL g_use_sck = NO;
 static BOOL g_use_stream = NO;          // --sckstream (persistent SCStream per window)
+static unsigned long g_pump_sent = 0;     // frames sent so far (serve loop backs off while this stays flat)
 static int g_stream_interval_ms = 33;   // minimum frame interval for streams (from SUB / --interval)
 static const char *backend_name(void) { return g_use_stream ? "sckstream" : g_use_sck ? "sck" : "cg"; }
 
@@ -506,6 +507,7 @@ static BOOL pump_once(int fd, NSArray<NSNumber *> *wids, PumpState *st) {
             if (img) CGImageRelease(img);
             if (!changed) continue;                           // unchanged: send nothing
             ws->seq++;
+            g_pump_sent++;
             const size_t rb = (size_t)w * 4;
             const uint8_t *base = ws->prev.bytes;
             BOOL ok;
@@ -702,11 +704,17 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
         NSMutableArray<NSNumber *> *wids = [NSMutableArray array];
         NSMutableData *in = [NSMutableData data];
         int interval = default_interval;
+        int idle_passes = 0;
         BOOL perm = CGPreflightScreenCaptureAccess();
         time_t perm_check = time(NULL);
         BOOL alive = send_control(fd, hello_text(st->proto));
         while (alive) {
-            struct timeval tv = {interval / 1000, (interval % 1000) * 1000};
+            // Adaptive polling: nothing changed for a while -> poll less often (idle windows cost
+            // WindowServer/replayd/tccd CPU on every capture). Any change snaps back to the base interval.
+            int wait_ms = interval;
+            if (idle_passes > 15) wait_ms = MAX(interval, 60);
+            if (idle_passes > 60) wait_ms = MAX(interval, 150);
+            struct timeval tv = {wait_ms / 1000, (wait_ms % 1000) * 1000};
             if (wids.count == 0) { tv.tv_sec = 1; tv.tv_usec = 0; }
             fd_set rf; FD_ZERO(&rf); FD_SET(fd, &rf);
             int sr = select(fd + 1, &rf, NULL, NULL, &tv);
@@ -730,7 +738,11 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
                 BOOL now = CGPreflightScreenCaptureAccess();
                 if (now != perm) { perm = now; if (!send_control(fd, hello_text(st->proto))) break; }
             }
-            if (wids.count && !pump_once(fd, wids, st)) break;
+            if (wids.count) {
+                unsigned long before = g_pump_sent;
+                if (!pump_once(fd, wids, st)) break;
+                idle_passes = (g_pump_sent != before) ? 0 : idle_passes + 1;
+            }
         }
         close(fd);
         stream_prune(nil);                      // no client: no streams (the helper then costs nothing)
