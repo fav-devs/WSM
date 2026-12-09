@@ -139,7 +139,10 @@ function renderStatus() {
 
 // ---------- shelf ----------
 function initials(name) { return (name || "?").trim().charAt(0).toUpperCase(); }
-const iconUrl = (id, extra = "") => `${API}/api/apps/icon?id=${encodeURIComponent(id)}${extra}`;
+// Ask for the variant closest to what is drawn: the icon box is 56 CSS px, so 56 * devicePixelRatio
+// device pixels (the service serves its 64/96/128/256 px entry that fits). No browser rescaling blur.
+const iconPx = () => Math.min(256, Math.ceil(56 * (window.devicePixelRatio || 1)));
+const iconUrl = (id, extra = "") => `${API}/api/apps/icon?id=${encodeURIComponent(id)}&size=${iconPx()}${extra}`;
 
 function makeTile(app, firstPaint) {
   const node = $("tile-tpl").content.firstElementChild.cloneNode(true);
