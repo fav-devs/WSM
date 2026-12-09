@@ -48,7 +48,7 @@ const ICON = (name) => `<svg class="i" aria-hidden="true"><use href="/ui/icons.s
 
 const state = {
   apps: [], runtime: "unknown", setup: null, vm: null, busy: new Set(), running: new Set(),
-  menuFor: null, menuTrigger: null, install: null, lastJobSeen: 0, justInstalled: new Set(), unreachable: 0,
+  menuFor: null, menuTrigger: null, install: null, lastJobSeen: 0, justInstalled: new Set(), unreachable: 0, host: null,
 };
 
 async function api(path, opts = {}) {
@@ -139,9 +139,9 @@ function renderStatus() {
 
 // ---------- shelf ----------
 function initials(name) { return (name || "?").trim().charAt(0).toUpperCase(); }
-// Ask for the variant closest to what is drawn: the icon box is 56 CSS px, so 56 * devicePixelRatio
+// Ask for the variant closest to what is drawn: the icon box is 64 CSS px, so 64 * devicePixelRatio
 // device pixels (the service serves its 64/96/128/256 px entry that fits). No browser rescaling blur.
-const iconPx = () => Math.min(256, Math.ceil(56 * (window.devicePixelRatio || 1)));
+const iconPx = () => Math.min(256, Math.ceil(64 * (window.devicePixelRatio || 1)));
 const iconUrl = (id, extra = "") => `${API}/api/apps/icon?id=${encodeURIComponent(id)}&size=${iconPx()}${extra}`;
 
 function makeTile(app, firstPaint) {
@@ -499,34 +499,38 @@ function confirmDialog(title, text, okLabel = "OK") {
 }
 
 // ---------- views ----------
-function isSettingsOpen() { return $("settings").classList.contains("open"); }
-function setSettings(open) {
-  $("settings").classList.toggle("open", open);
-  $("settings").hidden = !open;
-  $("view-library").hidden = open;
-  $("nav-apps").toggleAttribute("aria-current", !open);
-  if (!open) $("nav-apps").setAttribute("aria-current", "page");
-  if (open) $("open-settings").setAttribute("aria-current", "page"); else $("open-settings").removeAttribute("aria-current");
-  $("main").scrollTop = 0;
-  if (open) {
-    const h = $("settings-title"); h.focus({ preventScroll: true });
-    refreshDesktop(); refreshAutoStart(); refreshUsbDevices(); refreshResources(); refreshProfiles(); refreshSession(); refreshUpdate(); refreshIdleShutdown(); refreshUiScale();
-  } else {
-    $("lib-title").focus({ preventScroll: true });
-    $("runtime-password").value = ""; $("runtime-password").type = "password";
-    $("show-runtime-password").textContent = "Show";
-    $("new-runtime-password").value = ""; $("confirm-runtime-password").value = "";
-    $("password-change-form").hidden = true; $("change-runtime-password").setAttribute("aria-expanded", "false"); $("password-message").textContent = "";
-  }
+// One shell, several pages. #settings, #desktop, #files ... deep-link to a page (WsmManager.exe --settings uses #settings).
+const VIEWS = ["library", "desktop", "files", "developer", "snapshots", "performance", "network", "settings"];
+let currentView = "library";
+const viewEl = (v) => (v === "settings" ? $("settings") : $("view-" + v));
+function isSettingsOpen() { return currentView === "settings"; }
+function resetPasswordUi() {
+  $("runtime-password").value = ""; $("runtime-password").type = "password";
+  $("show-runtime-password").textContent = "Show";
+  $("new-runtime-password").value = ""; $("confirm-runtime-password").value = "";
+  $("password-change-form").hidden = true; $("change-runtime-password").setAttribute("aria-expanded", "false"); $("password-message").textContent = "";
 }
-$("open-settings").onclick = () => setSettings(true);
-$("nav-apps").onclick = (e) => { e.preventDefault(); if (isSettingsOpen()) setSettings(false); };
-$("close-settings").onclick = () => setSettings(false);
+function showView(v, focus = true) {
+  if (!VIEWS.includes(v)) v = "library";
+  const was = currentView; currentView = v;
+  VIEWS.forEach((n) => { viewEl(n).hidden = n !== v; });
+  $("settings").classList.toggle("open", v === "settings");
+  document.querySelectorAll(".nav button").forEach((b) => (b.dataset.view === v ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
+  $("main").scrollTop = 0;
+  if (was === "settings" && v !== "settings") resetPasswordUi();
+  if (focus) viewEl(v).querySelector("h1").focus({ preventScroll: true });
+  try { history.replaceState(null, "", v === "library" ? location.pathname + location.search : "#" + v); } catch {}
+  if (v === "settings") { refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
+  if (v === "desktop") { refreshDesktop(); refreshSession(); } else if (was === "desktop") sessHidePassword();
+  if (v === "performance") { refreshProfiles(); refreshResources(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
+  if (v === "files") refreshShare();
+  if (v === "network") refreshNetwork();
+}
+document.querySelectorAll(".nav button").forEach((b) => (b.onclick = () => showView(b.dataset.view)));
+window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (VIEWS.includes(h) && h !== currentView) showView(h, false); });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || hkCapture) return;
-  if (!$("menu").hidden) { hideMenu(true); return; }
-  if ($("system-apps").open || $("confirm").open) return;     // dialogs close themselves
-  if (isSettingsOpen()) setSettings(false);
+  if (!$("menu").hidden) hideMenu(true);
 });
 
 function setSwitch(btn, on) {
@@ -576,8 +580,7 @@ async function refreshResources() {
   });
   mem.value = String(r.memory_mib); cpu.value = String(r.cpus);
   $("res-apply").disabled = true;
-  $("resources-note").textContent = `This PC has ${(r.host_mib / 1024).toFixed(0)} GB of memory and ${r.host_cpus} logical cores. ` +
-    "More memory and cores help large apps such as Xcode. macOS uses them only while it runs.";
+  $("resources-note").textContent = `This PC has ${(r.host_mib / 1024).toFixed(0)} GB and ${r.host_cpus} cores.`;
   $("resources-row").hidden = false;
 }
 const resourcesChanged = () => {
@@ -712,8 +715,8 @@ async function refreshUpdate() {
   else if (u.checking) { note.textContent = "Checking for updates."; b.textContent = "Checking"; }
   else if (u.available) { note.textContent = `WSM ${u.latest} is available.` + (u.winget ? " It installs through winget." : ""); b.textContent = `Update to ${u.latest}`; }
   else if (u.error) { note.textContent = u.error; b.textContent = "Check now"; }
-  else if (u.checked_at) { note.textContent = `Up to date. Last checked ${new Date(u.checked_at * 1000).toLocaleString()}.`; b.textContent = "Check now"; }
-  else { note.textContent = "Checks for updates once a day."; b.textContent = "Check now"; }
+  else if (u.checked_at) { note.textContent = `Up to date. Checked ${new Date(u.checked_at * 1000).toLocaleString()}.`; b.textContent = "Check now"; }
+  else { note.textContent = "Checks once a day."; b.textContent = "Check now"; }
   $("about").textContent = u.current ? `WSM ${u.current}` : "WSM";
   clearTimeout(updatePoll);
   if (u.checking && isSettingsOpen()) updatePoll = setTimeout(refreshUpdate, 1500);
@@ -741,8 +744,7 @@ async function refreshUiScale() {
   let r;
   try { r = await api("/api/settings/ui-scale"); } catch { return; }
   $("ui-scale-select").value = r.setting;
-  $("ui-scale-note").textContent = "How big Mac apps and their text appear. Auto matches Windows display scaling" +
-    (r.setting === "auto" ? ` (${r.scale}% on this PC).` : ".");
+  $("ui-scale-note").textContent = r.setting === "auto" ? `Auto uses Windows scaling (${r.scale}%).` : "How big Mac apps appear.";
 }
 $("ui-scale-select").onchange = async () => {
   const sel = $("ui-scale-select");
@@ -760,7 +762,7 @@ async function refreshIdleShutdown() {
   try { r = await api("/api/settings/idle-shutdown"); } catch { return; }
   setSwitch($("idle-shutdown-toggle"), !!r.enabled);
   if (r.host_mib && r.host_mib <= 8 * 1024 && !r.enabled)
-    $("idle-shutdown-note").textContent = "Recommended on this PC: shut macOS down 10 minutes after the last Mac app closes, instead of pausing it. Its memory goes back to Windows; the next app takes longer to open.";
+    $("idle-shutdown-note").textContent = "Recommended on this PC. Shut macOS down after the last app closes.";
 }
 $("idle-shutdown-toggle").onclick = async () => {
   const b = $("idle-shutdown-toggle"); const on = !isOn(b);
@@ -857,118 +859,418 @@ $("empty-add").onclick = addApp;
 
 
 // ---------- Mac desktop mode ----------
-// GET/POST /api/desktop. A missing endpoint (older daemon) leaves every desktop control disabled.
+// GET/POST /api/desktop (docs/desktop-mode.md). POST fields that are left out reset to their defaults, so every POST
+// carries the whole configuration. While the desktop is closed the choices are kept here and sent on the next open.
+// A missing endpoint (older daemon) leaves every desktop control disabled.
 const SCALE_NOTES = {
   fit: "Fit: scales the whole desktop to fit the window and keeps its shape. Bars appear if the shapes differ.",
   fill: "Fill: covers the whole window and crops the edges if the shapes differ.",
   integer: "Integer: scales by whole numbers only, so pixels stay sharp. Leaves a border around the desktop.",
   native: "1:1: shows each Mac pixel as one screen pixel. A desktop larger than the window is cropped.",
 };
+const DESK_KEY = "wsm-desktop-config";
+const deskCfg = { monitor: null, scale: "fit", borderless: true, modifiers: "windows", capture_keys: true, guest_cursor: false, match_resolution: false, filter: "auto" };
+try { Object.assign(deskCfg, JSON.parse(localStorage.getItem(DESK_KEY) || "{}")); } catch {}
+const saveDeskCfg = () => { try { localStorage.setItem(DESK_KEY, JSON.stringify(deskCfg)); } catch {} };
 let desk = null, deskAvailable = null, hkCapture = null;
+const normDesk = (g) => ({ active: !!g.active, monitors: Math.max(1, Number(g.monitors) || 1), monitor: g.monitor, scale: g.scale, fullscreen: !!g.fullscreen,
+  keysCaptured: !!g.keys_captured, modifiers: g.modifiers, source: g.source || "", client: g.client || "", gpu: g.gpu || "",
+  hotkey: g.hotkey ?? "", hotkeyStatus: g.hotkey_status || "ok", filter: g.filter || "" });
 async function deskCall(body) {
   try {
     const r = await fetch(API + "/api/desktop", body ? { method: "POST", body: JSON.stringify(body) } : {});
     if (r.status === 404 || r.status === 405 || r.status === 501) { deskAvailable = false; return null; }
-    const j = await r.json();
-    if (j.error === "restart_required") { deskAvailable = true; return { restart_required: true, from: j.from, to: j.to, message: j.message }; }
-    if (!r.ok || j.ok === false) { deskAvailable = true; return { error: j.error === "profile_restart_in_progress" ? "macOS is already restarting." : (j.error || "The Mac desktop couldn't be changed.") }; }
-    deskAvailable = true; return j;
-  } catch { return null; }        // unreachable: leave the last known state
+    const j = await r.json().catch(() => ({}));
+    deskAvailable = true;
+    if (j.error === "restart_required") return { restart_required: true, from: j.from, to: j.to, message: j.message };
+    if (j.restarting) return { restarting: true };
+    if (!r.ok || j.ok === false) return { error: j.error === "profile_restart_in_progress" ? "macOS is already restarting." : (j.error || "The Mac desktop couldn't be changed.") };
+    return normDesk(j.state || j);
+  } catch { return null; }        // unreachable: keep the last known state
+}
+function takeDesk(j) {
+  desk = j;
+  if (j.active) { deskCfg.scale = j.scale; deskCfg.borderless = j.fullscreen; deskCfg.modifiers = j.modifiers; }
 }
 async function refreshDesktop() {
   const j = await deskCall();
-  if (j && !j.error) desk = j;
+  if (j && !j.error) takeDesk(j);
   renderDesktop();
 }
-async function setDesktop(body, okMsg) {
+async function sendDesktop(body, okMsg) {
   let j = await deskCall(body);
   if (j && j.restart_required) {                       // resource profiles: macOS has less than the desktop wants
     const ok = await confirmDialog("Restart macOS with more resources?",
-      `Open Mac apps will close. (${profileText(j.from)} \u2192 ${profileText(j.to)})`, "Restart and open");
+      `Open Mac apps will close. (${profileText(j.from)} → ${profileText(j.to)})`, "Restart and open");
     if (!ok) { await refreshDesktop(); return; }
     j = await deskCall({ ...body, restart_for_profile: true });
   }
   if (j && j.restarting) { trackProfileRestart(); return; }
   if (!j || j.error) { toast((j && j.error) || "The Mac desktop couldn't be changed.", "bad"); await refreshDesktop(); return; }
-  desk = j; renderDesktop(); if (okMsg) toast(okMsg);
+  takeDesk(j); renderDesktop(); if (okMsg) toast(okMsg);
+}
+const toggleDesktop = () => sendDesktop(desk && desk.active ? { action: "close" } : { action: "open", ...deskCfg });
+// A choice: remember it, and apply it now if the desktop is open.
+function chooseDesk(patch) {
+  Object.assign(deskCfg, patch); saveDeskCfg();
+  if (desk && desk.active) sendDesktop({ action: "open", ...deskCfg }); else renderDesktop();
+}
+const fmtRes = (s) => (s ? s.replace("x", "×") : "–");
+function setSeg(group, value) {
+  group.querySelectorAll("button").forEach((b) => { const on = b.dataset.v === value; b.setAttribute("aria-checked", String(on)); b.tabIndex = on ? 0 : -1; });
 }
 function renderDesktop() {
   const off = deskAvailable === false, on = !!(desk && desk.active);
-  const unreachable = state.runtime === "unreachable";
-  const btn = $("open-desktop");
+  const blocked = off || state.runtime === "unreachable" || state.runtime === "not_installed";
   $("open-desktop-label").textContent = on ? "Back to app windows" : "Open Mac desktop";
-  btn.disabled = off || unreachable || state.runtime === "not_installed";
-  btn.title = off ? "This version of WSM can't show the Mac desktop." : "";
+  $("desk-toggle").textContent = on ? "Back to app windows" : "Open Mac desktop";
+  $("open-desktop").disabled = blocked; $("desk-toggle").disabled = blocked;
+  $("open-desktop").title = off ? "This version of WSM can't show the Mac desktop." : "";
   $("rt-mode").textContent = on ? "Mac desktop" : "App windows";
+  $("desktop-unavailable").hidden = !off;
   const bar = $("desktop-bar");
   if (on) {
-    const m = (desk.monitors || []).find((x) => x.id === desk.monitor);
-    const sig = `${desk.monitor}|${desk.hotkeys?.toggle}`;
+    const sig = `${desk.monitor}|${desk.hotkey}`;
     bar.hidden = false;
-    if (bar.dataset.sig === sig) { /* unchanged: keep the DOM so focus isn't lost on each poll */ } else {
-    bar.dataset.sig = sig;
-    bar.innerHTML = `<div class="notice" data-tone="ok">${ICON("desktop")}<div><b>Mac desktop is open${m ? ` on ${m.name}` : ""}</b>
-      Mac apps are shown inside the desktop, not in their own windows. Press <kbd>${desk.hotkeys?.toggle || "Ctrl+Alt+M"}</kbd> to switch back.
-      <div class="actions"><button class="btn sm" id="desk-close" type="button">Back to app windows</button></div></div></div>`;
-    $("desk-close").onclick = () => setDesktop({ action: "close" });
+    if (bar.dataset.sig !== sig) {
+      bar.dataset.sig = sig;
+      const how = desk.hotkey ? `Press <kbd>${desk.hotkey}</kbd> or choose` : "Choose";
+      bar.innerHTML = `<div class="notice" data-tone="ok">${ICON("desktop")}<div><b>Mac desktop is open on monitor ${Number(desk.monitor) + 1}</b>
+        Mac apps are shown inside the desktop, not in their own windows. ${how} Back to app windows to leave.
+        <div class="actions"><button class="btn sm" id="desk-close" type="button">Back to app windows</button></div></div></div>`;
+      $("desk-close").onclick = () => sendDesktop({ action: "close" });
     }
   } else if (!profileJob) { bar.hidden = true; delete bar.dataset.sig; }
-  $("desktop-unavailable").hidden = !off;
-  const ctls = ["desk-monitor", "desk-filter", "desk-style", "desk-cmd", "hk-toggle", "hk-release"];
-  ctls.forEach((id) => ($(id).disabled = off || !desk));
-  $("desk-scale").querySelectorAll(".chip").forEach((c) => (c.disabled = off || !desk));
-  if (!desk) { $("desk-scale-note").textContent = off ? "" : "Checking."; return; }
+  const ctls = ["desk-monitor", "desk-filter", "desk-cursor", "desk-match", "desk-cmd", "desk-capture", "hk-toggle", "hk-off"];
+  ctls.forEach((id) => ($(id).disabled = blocked));
+  [$("desk-scale"), $("desk-style")].forEach((g) => g.querySelectorAll("button").forEach((b) => (b.disabled = blocked)));
+  $("desk-pending").hidden = on || blocked;
+  if (!desk) { $("desk-state").textContent = off ? "Not available" : "Checking"; $("desk-detail").textContent = ""; return; }
+  $("desk-state").textContent = on ? "Mac desktop is open" : "Mac desktop is closed";
+  $("desk-detail").textContent = on ? `${desk.fullscreen ? "Full screen" : "In a window"} on monitor ${Number(desk.monitor) + 1}.` : "Apps open in their own windows.";
+  $("desk-guest").textContent = on ? fmtRes(desk.source) : "–";
+  $("desk-client").textContent = on ? fmtRes(desk.client) : "–";
+  $("desk-keys").textContent = on ? (desk.keysCaptured ? "Sent to the Mac" : "Released to Windows") : "–";
   const sel = $("desk-monitor");
   if (!sel.matches(":focus")) {
-    sel.replaceChildren(...(desk.monitors || []).map((m) => {
-      const o = document.createElement("option"); o.value = m.id;
-      o.textContent = `${m.name} \u00b7 ${m.width}\u00d7${m.height}${m.primary ? " \u00b7 primary" : ""}`; return o;
-    }));
-    sel.value = String(desk.monitor);
+    const opts = [["", "Monitor under the pointer"]];
+    for (let i = 0; i < desk.monitors; i++) opts.push([String(i), `Monitor ${i + 1}`]);
+    sel.replaceChildren(...opts.map(([v, t]) => { const o = document.createElement("option"); o.value = v; o.textContent = t; return o; }));
+    sel.value = deskCfg.monitor == null || deskCfg.monitor >= desk.monitors ? "" : String(deskCfg.monitor);
   }
-  $("desk-scale").querySelectorAll(".chip").forEach((c) => { const v = c.dataset.v === desk.scale; c.setAttribute("aria-checked", String(v)); c.tabIndex = v ? 0 : -1; });
-  $("desk-scale-note").textContent = SCALE_NOTES[desk.scale] || "";
-  $("desk-style").value = desk.borderless ? "borderless" : "window";
-  if (desk.filter && !$("desk-filter").matches(":focus")) $("desk-filter").value = desk.filter;
-  setSwitch($("desk-cmd"), !!desk.ctrl_as_cmd);
-  if (!hkCapture) { $("hk-toggle-text").textContent = desk.hotkeys?.toggle || "\u2013"; $("hk-release-text").textContent = desk.hotkeys?.release || "\u2013"; }
-  $("desk-guest").textContent = desk.guest && desk.guest.width ? `${desk.guest.width} \u00d7 ${desk.guest.height} pixels. Fit, Fill and Integer scale this to the monitor.` : "Not running yet.";
+  setSeg($("desk-scale"), deskCfg.scale); $("desk-scale-note").textContent = SCALE_NOTES[deskCfg.scale] || "";
+  setSeg($("desk-style"), deskCfg.borderless ? "borderless" : "window");
+  setSwitch($("desk-cursor"), deskCfg.guest_cursor); setSwitch($("desk-match"), deskCfg.match_resolution);
+  setSwitch($("desk-cmd"), deskCfg.modifiers === "windows"); setSwitch($("desk-capture"), deskCfg.capture_keys);
+  if (desk.filter && !$("desk-filter").matches(":focus")) $("desk-filter").value = deskCfg.filter = desk.filter;
+  if (!hkCapture) $("hk-toggle-text").textContent = desk.hotkey || "Off";
+  $("hk-off").hidden = !desk.hotkey;
+  $("hk-status").textContent = desk.hotkeyStatus === "ok" ? "Works from any window." : desk.hotkeyStatus === "off" ? "Turned off." : `The shortcut isn't active: ${desk.hotkeyStatus}`;
 }
-$("open-desktop").onclick = () => setDesktop({ action: desk && desk.active ? "close" : "open" });
-$("desk-monitor").onchange = () => setDesktop({ monitor: Number($("desk-monitor").value) });
-$("desk-filter").onchange = () => setDesktop({ filter: $("desk-filter").value });
-$("desk-style").onchange = () => setDesktop({ borderless: $("desk-style").value === "borderless" });
-$("desk-cmd").onclick = () => setDesktop({ ctrl_as_cmd: !isOn($("desk-cmd")) });
-$("desk-scale").querySelectorAll(".chip").forEach((c) => (c.onclick = () => setDesktop({ scale: c.dataset.v })));
-$("desk-scale").addEventListener("keydown", (e) => {
-  const all = [...$("desk-scale").querySelectorAll(".chip")], i = all.indexOf(document.activeElement);
+$("open-desktop").onclick = toggleDesktop;
+$("desk-toggle").onclick = toggleDesktop;
+$("desk-monitor").onchange = () => chooseDesk({ monitor: $("desk-monitor").value === "" ? null : Number($("desk-monitor").value) });
+$("desk-scale").querySelectorAll("button").forEach((b) => (b.onclick = () => chooseDesk({ scale: b.dataset.v })));
+$("desk-style").querySelectorAll("button").forEach((b) => (b.onclick = () => chooseDesk({ borderless: b.dataset.v === "borderless" })));
+$("desk-filter").onchange = () => chooseDesk({ filter: $("desk-filter").value });
+$("desk-cursor").onclick = () => chooseDesk({ guest_cursor: !isOn($("desk-cursor")) });
+$("desk-match").onclick = () => chooseDesk({ match_resolution: !isOn($("desk-match")) });
+$("desk-cmd").onclick = () => chooseDesk({ modifiers: isOn($("desk-cmd")) ? "mac" : "windows" });
+$("desk-capture").onclick = () => chooseDesk({ capture_keys: !isOn($("desk-capture")) });
+for (const g of [$("desk-scale"), $("desk-style")]) g.addEventListener("keydown", (e) => {
+  const all = [...g.querySelectorAll("button")], i = all.indexOf(document.activeElement);
   const d = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
   if (!d || i < 0) return; e.preventDefault(); const n = all[(i + d + all.length) % all.length]; n.click(); n.focus();
 });
+async function postHotkey(value, okMsg) {
+  try {
+    const r = await fetch(API + "/api/settings/desktop-hotkey", { method: "POST", body: value });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) { $("hk-msg-row").hidden = false; $("hk-msg").textContent = j.error || "That shortcut can't be used."; return false; }
+    toast(okMsg); return true;
+  } catch { toast(NO_SERVICE, "bad"); return false; }
+}
 // Hotkey capture: press Change, then the new combination. At least one modifier is required.
-function captureHotkey(which) {
-  const btn = $("hk-" + which), text = $("hk-" + which + "-text"), msg = $("hk-msg"), row = $("hk-msg-row");
+function captureHotkey() {
+  const btn = $("hk-toggle"), text = $("hk-toggle-text"), msg = $("hk-msg"), row = $("hk-msg-row");
   if (hkCapture) return;
-  hkCapture = which; btn.textContent = "Cancel"; text.textContent = "Press keys"; row.hidden = false; msg.textContent = "Press the new shortcut, including Ctrl, Alt or Shift. Esc cancels.";
-  const done = () => { document.removeEventListener("keydown", onKey, true); hkCapture = null; btn.textContent = "Change"; row.hidden = true; btn.onclick = () => captureHotkey(which); renderDesktop(); };
+  hkCapture = true; btn.textContent = "Cancel"; text.textContent = "Press keys"; row.hidden = false; msg.textContent = "Press the new shortcut, including Ctrl, Alt, Shift or Win. Esc cancels.";
+  const done = () => { document.removeEventListener("keydown", onKey, true); hkCapture = null; btn.textContent = "Change"; row.hidden = true; btn.onclick = captureHotkey; renderDesktop(); };
   const onKey = async (e) => {
     e.preventDefault(); e.stopPropagation();
     if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
     if (e.key === "Escape") { done(); return; }
-    if (!(e.ctrlKey || e.altKey || e.shiftKey || e.metaKey)) { msg.textContent = "Include Ctrl, Alt or Shift."; return; }
+    if (!(e.ctrlKey || e.altKey || e.shiftKey || e.metaKey)) { msg.textContent = "Include Ctrl, Alt, Shift or Win."; return; }
     const key = e.key.length === 1 ? e.key.toUpperCase() : e.key;
     const combo = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Win", key].filter(Boolean).join("+");
-    const other = which === "toggle" ? "release" : "toggle";
-    if (desk?.hotkeys?.[other] === combo) { msg.textContent = `${combo} is already used for the other shortcut.`; return; }
-    document.removeEventListener("keydown", onKey, true); hkCapture = null;
-    await setDesktop({ hotkeys: { [which]: combo } }, `Shortcut set to ${combo}.`);
-    done();
+    document.removeEventListener("keydown", onKey, true);
+    const ok = await postHotkey(combo, `Shortcut set to ${combo}.`);
+    if (ok) { hkCapture = null; done(); await refreshDesktop(); } else { document.addEventListener("keydown", onKey, true); text.textContent = "Press keys"; row.hidden = false; }
   };
   document.addEventListener("keydown", onKey, true);
   btn.onclick = done;
 }
-$("hk-toggle").onclick = () => captureHotkey("toggle");
-$("hk-release").onclick = () => captureHotkey("release");
+$("hk-toggle").onclick = captureHotkey;
+$("hk-off").onclick = async () => { if (await postHotkey("", "Shortcut turned off.")) await refreshDesktop(); };
+
+// ---------- clipboard helper ----------
+async function copyText(text, msg) {
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const ta = document.createElement("textarea"); ta.value = text; ta.setAttribute("readonly", ""); ta.style.cssText = "position:fixed;opacity:0";
+    document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand("copy"); } catch {}
+    ta.remove();
+    if (!ok) { toast("Couldn't copy. Select the text and press Ctrl+C.", "bad"); return; }
+  }
+  toast(msg || "Copied.", "ok");
+}
+
+// ---------- network (NAT / LAN address, port forwards, connection test) ----------
+// GET /api/net/status, POST /api/net/mode, /api/net/forward, /api/net/forward/remove, /api/net/test. A daemon without them keeps the section hidden.
+let net = null;
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+async function refreshNetwork() {
+  let n;
+  try { n = await api("/api/net/status"); } catch { return; }
+  if (!n || n.ok !== true) { net = null; return; }
+  net = n; renderNetwork();
+}
+function renderNetwork() {
+  const n = net; if (!n) return;
+  $("net-mode").querySelectorAll(".chip").forEach((c) => { const v = c.dataset.v === n.mode; c.setAttribute("aria-checked", String(v)); c.tabIndex = v ? 0 : -1; });
+  const bridged = n.mode === "bridged";
+  $("net-mode-note").textContent = bridged
+    ? "The Mac gets its own address on your network, so phones, other PCs, AirPlay and Bonjour can find it. The private NAT connection stays for WSM itself."
+    : "NAT keeps the Mac private behind this PC. It always works and needs no setup. Forward ports below to reach servers in macOS.";
+  $("net-bridge-row").hidden = !bridged;
+  if (bridged) {
+    const sel = $("net-adapter");
+    sel.innerHTML = `<option value="">Choose an adapter…</option>` + n.adapters.map((a) => `<option value="${esc(a.id)}"${a.bridge === "no" ? " disabled" : ""}>${esc(a.name)}${(() => { const k = a.kind === "wifi" ? "Wi-Fi" : a.kind === "ethernet" ? "Ethernet" : a.kind; return a.name.toLowerCase().includes(k.toLowerCase()) ? "" : " · " + k; })()}${a.up ? "" : " (not connected)"}${a.ipv4 ? " · " + esc(a.ipv4) : ""}${a.bridge === "no" ? " · can't be used" : ""}</option>`).join("");
+    sel.value = n.adapter || "";
+    const a = n.adapters.find((x) => x.id === n.adapter);
+    $("net-adapter-note").textContent = a ? (a.kind === "wifi" ? "Wi-Fi shares this PC's address for the Mac." : "The Mac appears on the network as its own device.") : "Pick the adapter that is connected to your router.";
+    const box = $("net-bridge-notice");
+    let title = "", text = "", tone = "warn";
+    if (!n.npcap) { title = "Npcap is needed once. "; text = "Bridging uses Npcap, a free packet driver. Run the one-time setup script (docs/networking.md, “Install-NetworkBridge.ps1”) as administrator, then restart macOS. Until then the Mac keeps using NAT."; }
+    else if (a && a.note) { title = a.kind === "wifi" ? "Wi-Fi limits. " : "Note. "; text = a.note; }
+    else if (n.problem) { title = ""; text = n.problem; }
+    box.hidden = !text; box.dataset.tone = tone;
+    $("net-bridge-notice-title").textContent = title; $("net-bridge-notice-text").textContent = text;
+  }
+  $("net-restart-row").hidden = !n.restart_pending;
+  // connection facts
+  const g = n.guest, lan = g && g.lan && g.lan.ip, nat = g && g.nat && g.nat.ip;
+  const fact = (k, v, mono) => `<div><dt>${k}</dt><dd${mono ? ' class="mono"' : ""}>${v ? esc(v) : "–"}</dd></div>`;
+  let facts = fact("Mode in use", n.applied ? (n.applied === "bridged" ? "LAN address" : "NAT") : (n.running ? "–" : "macOS is off"));
+  facts += fact("Mac address (NAT)", nat || (n.running ? "" : ""), true);
+  if (n.applied === "bridged") {
+    facts += fact("Mac address (LAN)", lan || (n.bridge && n.bridge.guest_ip), true);
+    facts += fact("Hardware address (LAN)", (g && g.lan && g.lan.mac) || n.lan_mac, true);
+  }
+  facts += fact("Gateway", g && g.gateway, true) + fact("DNS", g && g.dns, true) + fact("Mac name", g && g.hostname && g.hostname + ".local");
+  $("net-facts").innerHTML = facts;
+  let note = "";
+  if (!n.running) note = "macOS isn't running. Addresses show once it starts.";
+  else if (n.applied === "bridged" && !lan) note = n.bridge && n.bridge.running ? "Waiting for the router to give the Mac an address…" : "The LAN connection isn't up yet. Check the notes above, or run the connection test.";
+  else if (n.applied === "bridged" && n.bridge && n.bridge.running) note = `Bridge running: ${n.bridge.to_wire} frames out, ${n.bridge.to_guest} in.`;
+  $("net-conn-note").textContent = note;
+  // forwards
+  $("net-fwd-list").innerHTML = n.forwards.length ? n.forwards.map((f) =>
+    `<li><span class="rule">${f.proto.toUpperCase()} ${f.bind === "0.0.0.0" ? "network" : "this PC"} :${f.host} → Mac :${f.guest}${f.label ? `<small>${esc(f.label)}</small>` : ""}</span><button class="btn sm danger" type="button" data-proto="${f.proto}" data-host="${f.host}" aria-label="Remove forward ${f.proto} ${f.host}">Remove</button></li>`).join("")
+    : `<li class="empty">No forwards yet. The built-in SSH forward for WSM (port ${n.ssh_port}) isn't listed.</li>`;
+  $("net-fwd-list").querySelectorAll("button[data-host]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    const r = await api("/api/net/forward/remove", { method: "POST", body: JSON.stringify({ proto: b.dataset.proto, host: Number(b.dataset.host) }) }).catch(() => ({ ok: false }));
+    if (r.ok === false) toast(r.error || "Couldn't remove the forward.", "bad");
+    refreshNetwork();
+  }));
+}
+$("net-mode").querySelectorAll(".chip").forEach((c) => (c.onclick = async () => {
+  if (!net || c.dataset.v === net.mode) return;
+  const body = { mode: c.dataset.v, adapter: net.adapter || "" };
+  if (c.dataset.v === "bridged" && !body.adapter) {          // pick the connected adapter that can carry it, if it's obvious
+    const ok = net.adapters.filter((a) => a.up && a.bridge !== "no" && a.gateway);
+    if (ok.length === 1) body.adapter = ok[0].id;
+  }
+  if (c.dataset.v === "bridged" && !body.adapter) { net.mode = "bridged"; renderNetwork(); return; }       // show the picker first
+  const r = await api("/api/net/mode", { method: "POST", body: JSON.stringify(body) }).catch(() => ({ ok: false }));
+  if (r.ok === false) toast(r.error || "Couldn't change the network mode.", "bad");
+  else toast(r.restart_pending ? "Saved. Restart macOS to apply." : "Saved. It applies the next time macOS starts.");
+  refreshNetwork();
+}));
+$("net-adapter").onchange = async () => {
+  const id = $("net-adapter").value; if (!id) return;
+  const r = await api("/api/net/mode", { method: "POST", body: JSON.stringify({ mode: "bridged", adapter: id }) }).catch(() => ({ ok: false }));
+  if (r.ok === false) toast(r.error || "Couldn't use that adapter.", "bad");
+  else toast(r.restart_pending ? "Saved. Restart macOS to apply." : "Saved. It applies the next time macOS starts.");
+  refreshNetwork();
+};
+$("net-restart").onclick = async () => {
+  if (!(await confirmDialog("Restart macOS now?", "Open Mac apps will close. macOS starts again with the new network mode.", "Restart"))) return;
+  const s = await api("/api/vm/stop", { method: "POST" }).catch(() => ({ ok: false }));
+  if (s.ok) await api("/api/vm/start", { method: "POST" }).catch(() => {});
+  else toast(s.error || "Couldn't restart macOS.", "bad");
+  refreshRuntime(); refreshNetwork();
+};
+$("net-fwd-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const host = Number($("fwd-host").value.trim()), guest = Number($("fwd-guest").value.trim() || $("fwd-host").value.trim());
+  const msg = $("fwd-msg");
+  if (!(host >= 1 && host <= 65535 && guest >= 1 && guest <= 65535)) { msg.textContent = "Enter ports between 1 and 65535."; $("fwd-host").focus(); return; }
+  const b = $("fwd-add"); b.disabled = true; msg.textContent = "";
+  const r = await api("/api/net/forward", { method: "POST", body: JSON.stringify({ host, guest, proto: $("fwd-proto").value, bind: $("fwd-bind").value, label: $("fwd-label").value.trim() }) }).catch(() => ({ ok: false, error: NO_SERVICE }));
+  b.disabled = false;
+  if (r.ok === false) { msg.textContent = r.error || "Couldn't add the forward."; return; }
+  msg.textContent = $("fwd-bind").value === "0.0.0.0" ? "Added. Windows may ask to allow QEMU through the firewall; allow it on private networks." : "Added.";
+  $("fwd-host").value = $("fwd-guest").value = $("fwd-label").value = "";
+  refreshNetwork();
+};
+$("net-test").onclick = async () => {
+  const b = $("net-test"), list = $("net-checks");
+  b.disabled = true; b.textContent = "Testing…"; list.innerHTML = "";
+  const r = await api("/api/net/test", { method: "POST" }).catch(() => ({ ok: false, error: NO_SERVICE }));
+  b.disabled = false; b.textContent = "Test connection";
+  if (r.ok !== true) { list.innerHTML = `<li data-ok="false">${ICON("error")}<span>${esc(r.error || "The test couldn't run.")}</span></li>`; return; }
+  list.innerHTML = r.checks.map((c) => `<li data-ok="${c.ok}">${ICON(c.ok ? "check" : "error")}<span>${esc(c.label)}${c.ok ? "" : " – failed"}</span></li>`).join("") +
+    (r.lan_ip ? `<li data-ok="true">${ICON("info")}<span>LAN address: ${esc(r.lan_ip)}</span></li>` : "");
+  if (r.checks.some((c) => !c.ok)) $("net-help").open = true;
+};
+
+// ---------- performance ----------
+const memHist = [];
+const MAX_SAMPLES = 90;                       // about four minutes at one sample per 2.5 s
+function spark(values, max) {
+  if (values.length < 2) return "";
+  const W = 200, H = 36, n = values.length;
+  const pts = values.map((v, i) => `${((i / (MAX_SAMPLES - 1)) * W + (W - ((n - 1) / (MAX_SAMPLES - 1)) * W)).toFixed(1)},${(H - 2 - (Math.min(v, max) / max) * (H - 4)).toFixed(1)}`);
+  const first = pts[0].split(",")[0], last = pts[n - 1].split(",")[0];
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><path class="area" d="M${first},${H} L${pts.join(" L")} L${last},${H}Z"/><path d="M${pts.join(" L")}"/></svg>`;
+}
+function renderPerf() {
+  const vm = state.vm, host = state.host;
+  const ram = vm && vm.ram_mb ? vm.ram_mb : 0, used = vm && vm.working_set_mb ? vm.working_set_mb : 0;
+  $("perf-mem").textContent = used ? gbText(used) : "–";
+  $("perf-mem-sub").textContent = ram ? (used ? `of ${gbText(ram)} allocated (${Math.round((used / ram) * 100)}%)` : `Up to ${gbText(ram)} while apps are open`) : "";
+  $("perf-spark").innerHTML = spark(memHist, Math.max(ram, 1));
+  $("perf-uptime").textContent = vm && vm.uptime_ms && state.runtime !== "stopped" ? fmtUptime(vm.uptime_ms) : "–";
+  $("perf-state").textContent = (RUNTIME_COPY[state.runtime] || {}).label || "";
+  $("perf-gpu").textContent = vm && vm.compositor_gpu ? `GPU: ${vm.compositor_gpu}` : "";
+  if (host && host.total_ram_mb) {
+    const usedH = host.total_ram_mb - (host.avail_ram_mb || 0), pct = Math.round((usedH / host.total_ram_mb) * 100);
+    $("perf-host").textContent = gbText(usedH);
+    $("perf-host-sub").textContent = `of ${gbText(host.total_ram_mb)} in use (${pct}%)${host.cpu_name ? `. ${host.cpu_name}` : ""}`;
+    $("perf-host-meter").style.width = pct + "%"; $("perf-host-track").setAttribute("aria-valuenow", String(pct));
+  } else { $("perf-host").textContent = "–"; $("perf-host-sub").textContent = ""; }
+}
+async function refreshHost() {
+  try { const h = await api("/api/system"); if (h && !h.raw && h.ok !== false) state.host = h; } catch {}
+  renderPerf();
+}
+
+// ---------- files ----------
+async function refreshShare() {
+  try { const r = await api("/api/share"); if (r && typeof r.enabled === "boolean") setSwitch($("share-toggle"), r.enabled); } catch {}
+  refreshFiles();
+}
+$("share-toggle").onclick = async () => {
+  const b = $("share-toggle"), on = !isOn(b); b.disabled = true;
+  try { const r = await api("/api/share", { method: "POST", body: on ? "on" : "off" }); if (!r.ok) toast("Couldn't change the setting.", "bad"); }
+  catch { toast("Couldn't change the setting.", "bad"); }
+  b.disabled = false; refreshShare();
+};
+// Mac Files (wsmfs). The daemon has no endpoint for it yet; when GET /api/files/status exists the buttons light up.
+// Contract: docs/feature-roadmap-ui.md.
+async function refreshFiles() {
+  let s = null;
+  try { const r = await fetch(API + "/api/files/status"); if (r.ok) s = await r.json(); } catch {}
+  const live = !!(s && typeof s.running === "boolean");
+  $("files-soon").hidden = live;
+  ["files-open", "files-start", "files-stop"].forEach((id) => ($(id).disabled = !live));
+  if (live) {
+    $("files-state").textContent = s.running ? "Running. The WSM Mac folder is available in File Explorer." : "Stopped. The WSM Mac folder is empty until it starts.";
+    $("files-start").disabled = s.running; $("files-stop").disabled = !s.running;
+    if (s.path) $("files-path").textContent = s.path;
+  }
+}
+const filesCall = (action, msg) => async () => {
+  const r = await api("/api/files/" + action, { method: "POST" }).catch(() => ({ ok: false }));
+  toast(r.ok ? msg : r.error || "That didn't work.", r.ok ? "ok" : "bad"); refreshFiles();
+};
+$("files-open").onclick = filesCall("open", "Opening the WSM Mac folder.");
+$("files-start").onclick = filesCall("start", "Starting the file provider.");
+$("files-stop").onclick = filesCall("stop", "Stopped the file provider.");
+$("files-copy").onclick = () => copyText($("files-path").textContent, "Path copied.");
+
+// ---------- developer ----------
+$("ssh-copy").onclick = () => copyText($("ssh-cmd").textContent, "Command copied.");
+
+// ---------- diagnostics ----------
+async function bugReportText() {
+  const [upd, res, idle] = await Promise.all([api("/api/update/status").catch(() => ({})), api("/api/settings/resources").catch(() => ({})), api("/api/settings/idle-shutdown").catch(() => ({}))]);
+  await refreshHost(); await refreshDesktop();
+  const vm = state.vm || {}, h = state.host || {}, d = desk || {};
+  const os = (navigator.userAgent.match(/Windows NT [\d.]+/) || ["Windows"])[0];
+  const lines = [
+    `WSM ${upd.current || "unknown"}${upd.available ? ` (update ${upd.latest} available)` : ""}`,
+    `${os}; ${h.cpu_name || "CPU unknown"}; ${h.logical_cpus || "?"} logical cores; ${h.total_ram_mb ? gbText(h.total_ram_mb) : "?"} RAM`,
+    `Runtime: ${state.runtime}; ${vm.vcpus || "?"} cores, ${vm.ram_mb ? gbText(vm.ram_mb) : "?"} allocated, ${vm.working_set_mb ? gbText(vm.working_set_mb) : "?"} in use; up ${vm.uptime_ms ? fmtUptime(vm.uptime_ms) : "n/a"}`,
+    `GPU: ${vm.compositor_gpu || h.gpu || "unknown"}`,
+    `Open apps: ${state.running.size}; idle shutdown: ${idle.enabled ? "on" : "off"}`,
+    `Desktop mode: ${deskAvailable === false ? "not in this build" : d.active ? `open (${d.scale}, ${fmtRes(d.source)})` : "closed"}${d.hotkey ? `; hotkey ${d.hotkey}` : ""}`,
+    `Setup: ${state.setup && state.setup.state ? state.setup.state : "n/a"}${vm.last_error ? `; last error: ${vm.last_error}` : ""}`,
+  ];
+  return lines.join("\n");
+}
+$("copy-report").onclick = async () => { const b = $("copy-report"); b.disabled = true; try { await copyText(await bugReportText(), "Bug report details copied."); } finally { b.disabled = false; } };
+
+// ---------- command palette (Ctrl+K) ----------
+let palItems = [], palSel = 0;
+function paletteSource() {
+  const items = [];
+  const pages = [["library", "Apps"], ["desktop", "Mac desktop"], ["files", "Files"], ["developer", "Developer"], ["snapshots", "Snapshots"], ["performance", "Performance"], ["network", "Network"], ["settings", "Settings"]];
+  pages.forEach(([v, l]) => items.push({ label: `Go to ${l}`, hint: "Page", run: () => showView(v) }));
+  items.push({ label: desk && desk.active ? "Back to app windows" : "Open Mac desktop", hint: "Action", run: toggleDesktop });
+  if (sess && sessAvail !== false) items.push({ label: ["active", "login_screen", "signing_in"].includes(sess.state) ? "Show macOS full session" : "Start macOS full session", hint: "Action", run: () => { showView("desktop"); sessPrimary(); } });
+  items.push({ label: "Install app", hint: "Action", run: addApp });
+  items.push({ label: AWAKE.includes(state.runtime) ? "Sleep macOS" : "Wake macOS", hint: "Action", run: () => $("rt-toggle").click() });
+  items.push({ label: "Shut down macOS", hint: "Action", run: () => $("rt-stop").click() });
+  items.push({ label: "Check for updates", hint: "Action", run: async () => { await api("/api/update/check", { method: "POST" }).catch(() => {}); showView("settings"); } });
+  items.push({ label: "Test network connection", hint: "Action", run: () => { showView("network"); setTimeout(() => $("net-test").click(), 50); } });
+  items.push({ label: "Add a port forward", hint: "Action", run: () => { showView("network"); setTimeout(() => $("fwd-host").focus(), 50); } });
+  items.push({ label: "Copy SSH command", hint: "Action", run: () => copyText($("ssh-cmd").textContent, "Command copied.") });
+  items.push({ label: "Copy bug report details", hint: "Action", run: () => $("copy-report").click() });
+  items.push({ label: "Save logs", hint: "Action", run: () => $("export-report").click() });
+  items.push({ label: "Copy Mac Files path", hint: "Action", run: () => copyText($("files-path").textContent, "Path copied.") });
+  state.apps.forEach((a) => items.push({ label: `Open ${a.name}`, hint: "App", run: () => openApp(a) }));
+  return items;
+}
+function renderPalette() {
+  const q = $("pal-input").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  palItems = paletteSource().filter((it) => q.every((t) => it.label.toLowerCase().includes(t))).slice(0, 40);
+  palSel = Math.min(palSel, Math.max(0, palItems.length - 1));
+  const list = $("pal-list");
+  list.replaceChildren(...(palItems.length ? palItems.map((it, i) => {
+    const li = document.createElement("li"); li.id = "pal-" + i; li.setAttribute("role", "option"); li.setAttribute("aria-selected", String(i === palSel));
+    li.innerHTML = `<span></span><span class="hint"></span>`; li.firstChild.textContent = it.label; li.lastChild.textContent = it.hint;
+    li.onclick = () => runPalette(i); li.onmousemove = () => { if (palSel !== i) { palSel = i; renderPalette(); } };
+    return li;
+  }) : [Object.assign(document.createElement("li"), { className: "none", textContent: "Nothing matches." })]));
+  $("pal-input").setAttribute("aria-activedescendant", palItems.length ? "pal-" + palSel : "");
+  list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+}
+function openPalette() { if ($("palette").open) return; hideMenu(); $("pal-input").value = ""; palSel = 0; $("palette").showModal(); renderPalette(); $("pal-input").focus(); }
+function runPalette(i) { const it = palItems[i]; if (!it) return; $("palette").close(); setTimeout(() => it.run(), 0); }
+$("open-palette").onclick = openPalette;
+$("pal-input").oninput = () => { palSel = 0; renderPalette(); };
+$("pal-input").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown") { palSel = Math.min(palSel + 1, palItems.length - 1); renderPalette(); e.preventDefault(); }
+  else if (e.key === "ArrowUp") { palSel = Math.max(palSel - 1, 0); renderPalette(); e.preventDefault(); }
+  else if (e.key === "Enter") { runPalette(palSel); e.preventDefault(); }
+});
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") { e.preventDefault(); if ($("palette").open) $("palette").close(); else openPalette(); }
+});
 
 // ---------- toast ----------
 let toastTimer;
@@ -1012,7 +1314,7 @@ async function refreshSession() {
 }
 function renderSession() {
   const off = sessAvail === false;
-  $("session-group").hidden = off || !sess;
+  $("session-group").hidden = off || !sess; $("g-session").hidden = off || !sess;
   $("open-session").hidden = off || !sess;
   if (off || !sess) return;
   const st = sess.state, S = sess.settings || {};
@@ -1132,7 +1434,8 @@ async function refreshRuntime() {
     state.setup = setup; state.vm = vm;
     state.running = new Set(Array.isArray(wins) ? wins.map((w) => w.title) : []);
   } catch { state.runtime = "unreachable"; state.vm = null; }
-  renderStatus();
+  if (state.vm && state.vm.working_set_mb) { memHist.push(state.vm.working_set_mb); if (memHist.length > MAX_SAMPLES) memHist.shift(); }
+  renderStatus(); renderPerf();
   renderApps();
   if (deskAvailable !== false) refreshDesktop(); else renderDesktop();
   refreshProfiles(); refreshSession();
@@ -1163,8 +1466,9 @@ refreshRuntime();
 pollInstall();
 checkStorage();
 setInterval(refreshRuntime, 2500);
+refreshHost(); setInterval(refreshHost, 5000);
 // Pick up App Store registrations even if an automatic job starts and finishes between polls.
 setInterval(refreshApps, 10000);
 
 // Deep link: WsmManager.exe --settings opens straight to Settings.
-if (location.hash === "#settings") setSettings(true);
+{ const h = location.hash.slice(1); if (VIEWS.includes(h)) showView(h, false); }
