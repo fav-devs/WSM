@@ -1,14 +1,12 @@
 // Snapshots & backups behaviour checks against the mock: node tools/ui-mock/flows-snapshots.mjs   (mock must be running)
-import { spawn } from "node:child_process";
+import { launchBrowser } from "./browser.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 const BASE = process.env.MOCK || "http://127.0.0.1:17500";
-const BROWSER = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe"].find((p) => fs.existsSync(p));
 const port = 9800 + Math.floor(Math.random() * 100);
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wsm-flows-"));
-const proc = spawn(BROWSER, ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-first-run", "about:blank"], { stdio: "ignore" });
+const { proc, cleanup } = launchBrowser("flows", port);
 let targets; for (let i = 0; i < 50; i++) { try { targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); if (targets.length) break; } catch {} await new Promise((r) => setTimeout(r, 200)); }
 const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl); await new Promise((r) => (ws.onopen = r));
 let id = 0; const pending = new Map();
@@ -62,6 +60,6 @@ await clickBtn("Create restore point"); await until(`document.getElementById("co
 check("running Mac: the confirm says it is shut down first", /shuts it down cleanly/.test(await txt("#confirm-text")));
 await ev(`document.getElementById("confirm-cancel").click()`);
 
-ws.close(); proc.kill(); try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
+ws.close(); cleanup();
 console.log(results.every(Boolean) ? "ALL PASS" : "FAILURES: " + results.filter((r) => !r).length);
 process.exit(results.every(Boolean) ? 0 : 1);
