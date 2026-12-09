@@ -409,6 +409,7 @@ void WindowStreamer::set_guest_clipboard(const std::string& text) {
         if (text == last_clip_) return;                            // came from the guest
         last_clip_ = text;
     }
+    clip_to_mac_ms_.store(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
     std::thread([this, text] {
         quick("printf %s '" + b64_encode(text) + "' | base64 -D | LANG=en_US.UTF-8 pbcopy", nullptr, 15000);
     }).detach();
@@ -889,6 +890,7 @@ void WindowStreamer::watch_loop() {
                         if (text == last_clip_) continue;          // our own paste coming back
                         last_clip_ = text;
                     }
+                    clip_from_mac_ms_.store(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
                     if (on_guest_clipboard_) on_guest_clipboard_(text);
                 } else if (line == "A 1") {
                     setup_detection_known_.store(true);

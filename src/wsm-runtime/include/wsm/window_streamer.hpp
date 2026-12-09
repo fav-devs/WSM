@@ -96,6 +96,9 @@ public:
     // set_guest_clipboard puts Windows' clipboard text on the Mac pasteboard.
     void set_on_guest_clipboard(std::function<void(const std::string&)> f) { on_guest_clipboard_ = std::move(f); }
     void set_guest_clipboard(const std::string& text);
+    // When the clipboard last crossed, in ms since the Unix epoch (0 = not since WSM started). Windows -> Mac, Mac -> Windows.
+    int64_t clipboard_to_mac_ms() const { return clip_to_mac_ms_.load(); }
+    int64_t clipboard_from_mac_ms() const { return clip_from_mac_ms_.load(); }
     // The Windows drives in macOS at ~/Windows (WebDavServer's URL); mounted each time the runtime
     // comes up, unmounted when switched off. Safe to call any time.
     void set_share(const std::string& url, bool on);
@@ -319,6 +322,7 @@ private:
     std::string hidden_bundle_;        // started hidden by prewarm_apps; its windows stay
     int64_t hidden_until_ms_ = 0;      // off Windows until the user opens it (guarded by mu_)
     std::function<void(const std::string&)> on_guest_clipboard_;
+    std::atomic<int64_t> clip_to_mac_ms_{0}, clip_from_mac_ms_{0};
     std::mutex share_mu_;
     std::string share_url_;
     bool share_on_ = false;

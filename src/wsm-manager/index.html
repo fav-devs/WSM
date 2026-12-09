@@ -177,14 +177,15 @@
           <h2 class="gh">Terminal</h2>
           <div class="group">
             <div class="row"><div><div class="t">SSH into macOS</div><div class="path" id="ssh-cmd">ssh wsm</div></div>
-              <div class="ctl"><button class="btn sm" id="ssh-copy" type="button"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-copy"/></svg>Copy command</button><button class="btn sm" id="ssh-open" type="button" disabled>Open Windows Terminal <span class="tag soon">Soon</span></button></div></div>
+              <div class="ctl"><button class="btn sm" id="ssh-copy" type="button"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-copy"/></svg>Copy command</button><button class="btn sm" id="ssh-open" type="button">Open Windows Terminal</button></div></div>
           </div>
-          <h2 class="gh">Developer tools <span class="tag soon">Coming soon</span></h2>
-          <div class="group">
-            <div class="row"><div><div class="t">Xcode</div><div class="d" id="dev-xcode">Not checked</div></div><div class="ctl"><button class="btn sm" type="button" disabled>Check</button></div></div>
-            <div class="row"><div><div class="t">Command Line Tools</div><div class="d" id="dev-clt">Not checked</div></div><div class="ctl"><button class="btn sm" type="button" disabled>Install</button></div></div>
-            <div class="row"><div><div class="t">iOS Simulator</div></div><div class="ctl"><button class="btn sm" type="button" disabled>Launch</button></div></div>
-            <div class="row"><div><div class="t">Code signing identities</div></div><div class="ctl"><button class="btn sm" type="button" disabled>List</button></div></div>
+          <h2 class="gh">Developer tools</h2>
+          <div class="group" id="dev-group">
+            <div class="row"><div><div class="t">Read-only status from inside macOS</div><div class="d" id="dev-note" role="status">Not checked.</div></div><div class="ctl"><button class="btn sm" id="dev-refresh" type="button">Check now</button></div></div>
+            <div class="row"><div><div class="t">Xcode</div><div class="d" id="dev-xcode">&ndash;</div></div></div>
+            <div class="row"><div><div class="t">Command Line Tools</div><div class="d" id="dev-clt">&ndash;</div></div></div>
+            <div class="row"><div><div class="t">iOS Simulators</div><div class="d" id="dev-sims">&ndash;</div></div></div>
+            <div class="row"><div><div class="t">Code signing identities</div><div class="d" id="dev-ids">&ndash;</div></div></div>
           </div>
         </div>
       </div>
@@ -421,7 +422,7 @@
           <h2 class="gh">Clipboard and drag and drop</h2>
           <div class="group">
             <div class="row"><div><div class="t">Drop files to install</div><div class="d">Drop a .dmg, .pkg, .zip or .app on the window.</div></div><div class="ctl"><span class="tag ok" id="dnd-state">Available</span></div></div>
-            <div class="row"><div><div class="t">Shared clipboard</div><div class="d">State isn't reported yet.</div></div><div class="ctl"><span class="tag soon">Status soon</span></div></div>
+            <div class="row"><div><div class="t">Shared clipboard</div><div class="d" id="clip-note">Text you copy in Windows or in a Mac app is available in the other.</div></div><div class="ctl"><span class="tag ok" id="clip-state">On</span></div></div>
           </div>
 
           <h2 class="gh">Notifications</h2>

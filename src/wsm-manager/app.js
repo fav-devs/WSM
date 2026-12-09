@@ -520,10 +520,11 @@ function showView(v, focus = true) {
   if (was === "settings" && v !== "settings") resetPasswordUi();
   if (focus) viewEl(v).querySelector("h1").focus({ preventScroll: true });
   try { history.replaceState(null, "", v === "library" ? location.pathname + location.search : "#" + v); } catch {}
-  if (v === "settings") { refreshHotkeys(); refreshShell(); refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
+  if (v === "settings") { refreshClipboard(); refreshHotkeys(); refreshShell(); refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
   if (v === "desktop") { refreshDesktop(); refreshSession(); } else if (was === "desktop") sessHidePassword();
   if (v === "performance") { refreshProfiles(); refreshResources(); refreshHostUse(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
-  if (v === "files") refreshShare();
+  if (v === "files") refreshShare();
+  if (v === "developer") refreshDev();
   if (v === "snapshots") refreshSnapshots();
   if (v === "network") refreshNetwork();
 }
@@ -1482,8 +1483,11 @@ async function refreshFiles() {
   $("files-soon").hidden = live;
   ["files-open", "files-start", "files-stop"].forEach((id) => ($(id).disabled = !live));
   if (live) {
-    $("files-state").textContent = s.running ? "Running. The WSM Mac folder is available in File Explorer." : "Stopped. The WSM Mac folder is empty until it starts.";
-    $("files-start").disabled = s.running; $("files-stop").disabled = !s.running;
+    const c = s.counters && typeof s.counters === "object" ? s.counters : null;
+    $("files-state").textContent = s.installed === false ? "wsmfs.exe isn't installed next to WSM."
+      : s.running ? "Running. The WSM Mac folder is available in File Explorer." + (c && c.reads != null ? ` ${c.reads} reads so far.` : "")
+      : s.mac_running ? "Stopped. The WSM Mac folder is empty until it starts." : "Stopped. Start macOS first, then start the file provider.";
+    $("files-start").disabled = s.running || s.installed === false || s.mac_running === false; $("files-stop").disabled = !s.running;
     if (s.path) $("files-path").textContent = s.path;
   }
 }
@@ -1497,6 +1501,61 @@ $("files-stop").onclick = filesCall("stop", "Stopped the file provider.");
 $("files-copy").onclick = () => copyText($("files-path").textContent, "Path copied.");
 
 // ---------- developer ----------
+// GET /api/dev/status {mac:"running"|"off", refreshing, checked_ms_ago, report:{xcode,clt,simulators,identities}}; POST /api/dev/refresh. Read-only; the daemon never
+// starts macOS for it, so with the Mac off the page shows the last report (if any) and says so. POST /api/terminal/open opens Windows Terminal.
+function agoText(ms) {
+  if (ms == null || ms < 0) return "never";
+  const s = Math.round(ms / 1000);
+  if (s < 5) return "just now";
+  if (s < 60) return `${s} s ago`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  return `${Math.round(m / 60)} h ago`;
+}
+let devData = null, devTimer = 0;
+async function refreshDev() {
+  let r; try { r = await api("/api/dev/status"); } catch { r = null; }
+  if (!r || !r.mac) { devData = null; $("dev-note").textContent = "Not available in this version of WSM."; $("dev-refresh").disabled = true; return; }
+  devData = r; renderDev();
+  clearTimeout(devTimer);
+  if (currentView === "developer" && (r.refreshing || (r.mac === "running" && !r.report))) devTimer = setTimeout(refreshDev, 2000);
+}
+function renderDev() {
+  const r = devData; if (!r) return;
+  const off = r.mac !== "running", rep = r.report;
+  $("dev-refresh").disabled = off || !!r.refreshing;
+  $("dev-refresh").textContent = r.refreshing ? "Checking..." : "Check now";
+  $("dev-note").textContent = off ? (rep ? `Mac is off. Showing the last check (${agoText(r.checked_ms_ago)}).` : "Mac is off. Start macOS to check; WSM does not start it for this.")
+    : r.refreshing ? "Checking inside macOS..." : rep ? `Checked ${agoText(r.checked_ms_ago)}. Nothing here changes macOS.` : "Waiting for the first check...";
+  const dash = off && !rep ? "Mac is off" : "–";
+  if (!rep) { for (const id of ["dev-xcode", "dev-clt", "dev-sims", "dev-ids"]) $(id).textContent = dash; return; }
+  $("dev-xcode").textContent = rep.xcode.installed ? `Xcode ${rep.xcode.version}${rep.xcode.build ? " (" + rep.xcode.build + ")" : ""} at ${rep.xcode.path}` : "Not installed";
+  $("dev-clt").textContent = rep.clt.installed ? `Installed, version ${rep.clt.version}` : "Not installed";
+  const booted = rep.simulators.filter((x) => x.state === "Booted").length;
+  $("dev-sims").textContent = rep.simulators.length ? `${rep.simulators.length} available${booted ? `, ${booted} running` : ""}: ` + rep.simulators.slice(0, 6).map((x) => `${x.name} (${x.runtime})`).join(", ") + (rep.simulators.length > 6 ? ", ..." : "")
+    : rep.xcode.installed ? "None available" : "Needs Xcode";
+  $("dev-ids").textContent = rep.identities.length ? rep.identities.map((x) => x.name).join("; ") : "None";
+}
+$("dev-refresh").onclick = async () => {
+  const r = await api("/api/dev/refresh", { method: "POST" }).catch(() => ({ ok: false }));
+  if (r.ok === false) toast(r.error || "That didn't work.", "bad");
+  refreshDev();
+};
+async function openTerminal() {
+  const r = await api("/api/terminal/open", { method: "POST" }).catch(() => ({ ok: false }));
+  toast(r.ok ? "Opening a terminal in macOS." : r.error || "Couldn't open a terminal.", r.ok ? "ok" : "bad");
+}
+$("ssh-open").onclick = openTerminal;
+async function refreshClipboard() {
+  let r; try { r = await api("/api/clipboard"); } catch { r = null; }
+  if (!r || r.shared === undefined) return;
+  const parts = [];
+  if (r.to_mac_ms_ago >= 0) parts.push(`Windows to Mac ${agoText(r.to_mac_ms_ago)}`);
+  if (r.from_mac_ms_ago >= 0) parts.push(`Mac to Windows ${agoText(r.from_mac_ms_ago)}`);
+  $("clip-note").textContent = parts.length ? "Last copied across: " + parts.join(", ") + "." : "Text you copy in Windows or in a Mac app is available in the other. Nothing has crossed yet this session.";
+  $("clip-state").textContent = r.mac === "running" ? "On" : "Mac is off";
+  $("clip-state").className = "tag " + (r.mac === "running" ? "ok" : "soon");
+}
 $("ssh-copy").onclick = () => copyText($("ssh-cmd").textContent, "Command copied.");
 
 // ---------- diagnostics ----------
@@ -1535,6 +1594,11 @@ function paletteSource() {
   items.push({ label: "Copy SSH command", hint: "Action", run: () => copyText($("ssh-cmd").textContent, "Command copied.") });
   items.push({ label: "Copy bug report details", hint: "Action", run: () => $("copy-report").click() });
   items.push({ label: "Save logs", hint: "Action", run: () => $("export-report").click() });
+  items.push({ label: "Open Mac files folder", hint: "Action", run: () => { showView("files"); $("files-open").click(); } });
+  items.push({ label: "Open Windows Terminal (ssh wsm)", hint: "Action", run: openTerminal });
+  items.push({ label: "Check developer tools", hint: "Action", run: () => { showView("developer"); setTimeout(() => $("dev-refresh").click(), 50); } });
+  items.push({ label: "Start Mac file provider", hint: "Action", run: () => { showView("files"); setTimeout(() => $("files-start").click(), 50); } });
+  items.push({ label: "Stop Mac file provider", hint: "Action", run: () => { showView("files"); setTimeout(() => $("files-stop").click(), 50); } });
   items.push({ label: "Copy Mac Files path", hint: "Action", run: () => copyText($("files-path").textContent, "Path copied.") });
   state.apps.forEach((a) => items.push({ label: `Open ${a.name}`, hint: "App", run: () => openApp(a) }));
   return items;
