@@ -641,9 +641,8 @@ void WindowStreamer::fetch_system_icons() {
     std::error_code ec;
     const std::string dir = root_ + "\\runtime\\apps\\icons\\system";
     if (fs::exists(dir + "\\complete", ec)) return;
-    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-system-icons.sh", "Library/Caches/WSM/wsm-system-icons.sh")) return;
     std::string out;
-    if (guest_exec("zsh ~/Library/Caches/WSM/wsm-system-icons.sh ~/Library/Caches/WSM/system-icons.tar", &out, 11 * 60 * 1000) != 0) return;
+    if (run_guest_tool(guesttool::kSystemIcons, "~/Library/Caches/WSM/system-icons.tar", &out, 11 * 60 * 1000) != 0) return;
     int done = 0, total = 0;
     const auto at = out.find("ICONS ");
     if (at == std::string::npos || std::sscanf(out.c_str() + at + 6, "%d %d", &done, &total) < 1 || done <= 0) return;
@@ -665,9 +664,8 @@ void WindowStreamer::fetch_system_icons() {
 std::string WindowStreamer::check_app(const std::string& bundle_path) {
     // Opened, but no window came (#155): ask macOS why. "CHECK <reason> <detail>", or empty.
     if (bundle_path.empty() || bundle_path.find('\'') != std::string::npos) return {};
-    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-app-check.sh", "Library/Caches/WSM/wsm-app-check.sh")) return {};
     std::string out;
-    guest_exec("zsh ~/Library/Caches/WSM/wsm-app-check.sh '" + bundle_path + "'", &out, 30000);
+    if (run_guest_tool(guesttool::kAppCheck, "'" + bundle_path + "'", &out, 30000) == kToolCopyFailed) return {};
     const auto at = out.find("CHECK ");
     if (at == std::string::npos) return {};
     auto end = out.find('\n', at);
@@ -682,12 +680,11 @@ void WindowStreamer::tune_simulators() {
     if (now - sim_tune_ms_.load() < 20000) return;
     sim_tune_ms_.store(now);
     std::thread([this] {
-        if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-sim-tune.sh", "Library/Caches/WSM/wsm-sim-tune.sh")) return;
         for (int round = 0; round < 30; ++round) {
             for (int i = 0; i < (round ? 30 : 5) && running_.load(); ++i) Sleep(1000);
             if (!running_.load()) return;
             std::string out;
-            guest_exec("zsh ~/Library/Caches/WSM/wsm-sim-tune.sh", &out, 120000);
+            if (run_guest_tool(guesttool::kSimTune, "", &out, 120000) == kToolCopyFailed) return;
             if (out.find("BOOTING") == std::string::npos) return;
         }
     }).detach();
@@ -792,6 +789,32 @@ bool WindowStreamer::debug_dump_frame(uint32_t wid, const std::string& path) {
     return static_cast<bool>(o);
 }
 
+int WindowStreamer::run_guest_tool(const guesttool::Tool& tool, const std::string& args, std::string* out, uint32_t timeout_ms,
+                                   const std::function<void(const std::string&)>& on_line, const std::string& prefix,
+                                   const std::function<std::string(const std::string&)>& wrap) {
+    int state = wsmg_state_.load();
+    if (state < 0) {
+        std::string probe;
+        if (guest_exec(guesttool::probe_command(), &probe, 15000) == 0) {
+            state = guesttool::probe_says_yes(probe) ? 1 : 0;
+            wsmg_state_.store(state);
+        } else {
+            state = 0;   // not cached: the next call asks again
+        }
+    }
+    for (int attempt = 0;; ++attempt) {
+        const bool use_wsmg = state == 1 && attempt == 0;
+        const guesttool::Call c = guesttool::make_call(use_wsmg, tool, root_, args, prefix);
+        if (c.copy && !copy_to_guest(c.local_path, c.remote_rel)) return kToolCopyFailed;
+        if (out) out->clear();
+        const int rc = guest_exec(wrap ? wrap(c.command) : c.command, out, timeout_ms, on_line);
+        if (!use_wsmg || !guesttool::fallback_code(rc)) return rc;
+        wsmg_state_.store(0);    // the copied scripts for the rest of this connection
+        std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+            << "guest tool " << tool.sub << ": wsmg exited " << rc << ", running the copied script\n";
+    }
+}
+
 std::vector<std::pair<std::string, uint32_t>> WindowStreamer::window_bundles() const {
     std::lock_guard<std::mutex> lk(mu_);
     std::vector<std::pair<std::string, uint32_t>> out;
@@ -821,6 +844,7 @@ void WindowStreamer::watch_loop() {
         // "watching" stays true (the guest answers ssh), which keeps clean shutdown and the desktop picture working.
         if (full_session_.load()) {
             if (auto wp = watch_proc_) TerminateProcess(static_cast<HANDLE>(wp), 0);
+            wsmg_state_.store(-1);   // a new connection: the payload may have changed
             watching_.store(true); setup_detection_known_.store(true); setup_active_.store(false);
             Sleep(500);
             continue;
@@ -911,9 +935,9 @@ void WindowStreamer::watch_loop() {
                             // scp doesn't create folders, and cache cleanup inside macOS can remove it.
                             quick("mkdir -p ~/Library/Caches/WSM/icons ~/Library/Caches/WSM/inbox", nullptr, 15000);
                             desktop_sync_guest();   // Dock visible only while Desktop mode is on (before trim, which honours the marker)
-                            if (copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-trim.sh", "Library/Caches/WSM/wsm-trim.sh")) {
-                                std::string out;
-                                int trc = guest_exec("zsh ~/Library/Caches/WSM/wsm-trim.sh", &out, 120000);
+                            std::string out;
+                            const int trc = run_guest_tool(guesttool::kTrim, "", &out, 120000);
+                            if (trc != kToolCopyFailed) {
                                 trim_report_ = out;
                                 prewarm_apps();
                                 mount_share();
@@ -1039,8 +1063,7 @@ void WindowStreamer::post_setup_cleanup() {
     // Confirmed working: we got here because macOS booted, logged in, answers over SSH and its
     // window watcher runs. Inside macOS: the installer's own 17 GB copy ("Previous Content").
     std::string out;
-    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-shrink.sh", "Library/Caches/WSM/wsm-shrink.sh") ||
-        guest_exec("taskpolicy -b zsh ~/Library/Caches/WSM/wsm-shrink.sh --leftovers-only", &out, 15 * 60 * 1000) != 0)
+    if (run_guest_tool(guesttool::kShrink, "--leftovers-only", &out, 15 * 60 * 1000, {}, "taskpolicy -b ") != 0)
         return;  // try again next start
     // On Windows: the downloaded installer / recovery images. Only finished ones: a .part is a
     // download in progress (deleting it killed one), and nothing while a download holds the lock.
@@ -2000,15 +2023,14 @@ void WindowStreamer::present_desktop(const uint8_t* src, int fw, int fh, int bpp
 
 // Guest side of the mode: Dock visible (wsm-desktop.sh), optional resolution match through the helper.
 void WindowStreamer::desktop_prepare_guest(bool on, bool match_resolution) {
-    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-desktop.sh", "Library/Caches/WSM/wsm-desktop.sh")) {
+    std::string out;
+    if (run_guest_tool(guesttool::kDesktop, on ? "on" : "off", &out, 60000) == kToolCopyFailed) {
         quick("mkdir -p ~/Library/Caches/WSM", nullptr, 15000);
-        if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-desktop.sh", "Library/Caches/WSM/wsm-desktop.sh")) {
+        if (run_guest_tool(guesttool::kDesktop, on ? "on" : "off", &out, 60000) == kToolCopyFailed) {
             std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: could not copy wsm-desktop.sh into macOS\n";
             return;
         }
     }
-    std::string out;
-    guest_exec(std::string("zsh ~/Library/Caches/WSM/wsm-desktop.sh ") + (on ? "on" : "off"), &out, 60000);
     if (on && match_resolution && winshot_ && winshot_->usable()) {
         int w = 0, h = 0;
         for (int i = 0; i < 20 && running_.load(); ++i) {                   // the window needs a moment to get its final size
@@ -2025,9 +2047,8 @@ void WindowStreamer::desktop_prepare_guest(bool on, bool match_resolution) {
 // On every (re)connect: the Dock settings follow the daemon's state, so a crash in Desktop mode
 // (or a stale marker) never leaves the Dock showing in rootless mode, or hidden in Desktop mode.
 void WindowStreamer::desktop_sync_guest() {
-    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-desktop.sh", "Library/Caches/WSM/wsm-desktop.sh")) return;
     std::string out;
-    guest_exec(std::string("zsh ~/Library/Caches/WSM/wsm-desktop.sh sync ") + (desktop_active_.load() ? "on" : "off"), &out, 60000);
+    run_guest_tool(guesttool::kDesktop, desktop_active_.load() ? "sync on" : "sync off", &out, 60000);
 }
 
 void WindowStreamer::desk_button(int button, bool down, int ax, int ay) {

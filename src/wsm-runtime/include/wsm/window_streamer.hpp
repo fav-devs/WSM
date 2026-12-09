@@ -12,6 +12,7 @@
 // Limits (honest): frame rate is bounded by screendump (~5-10 fps); windows that overlap
 // inside the runtime show whatever is on top there; the macOS menu bar is not mirrored yet.
 #include "wsm/compositor.hpp"
+#include "wsm/guest_tool.hpp"
 #include "wsm/desktop_input.hpp"
 #include "wsm/desktop_window.hpp"
 #include "wsm/protocol.hpp"
@@ -86,6 +87,15 @@ public:
     // Runs a shell command inside the runtime as the runtime user. Returns exit code.
     int guest_exec(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 60000,
                    const std::function<void(const std::string&)>& on_line = {}) const;
+    // Runs a guest script tool (wsm/guest_tool.hpp): `~/bin/wsmg <sub> ARGS` when the guest payload is
+    // installed (checked once per connection), else the copied src\wsm-guest\agent script, as before; a
+    // wsmg run that finds no wsmg falls back to the script. args are shell-quoted by the caller; wrap, if
+    // set, turns the final command into the one sent (a base64 pipe, a cleanup tail). Returns the exit
+    // code, or kToolCopyFailed when the fallback script could not be copied.
+    static constexpr int kToolCopyFailed = -2;
+    int run_guest_tool(const guesttool::Tool& tool, const std::string& args, std::string* out = nullptr,
+                       uint32_t timeout_ms = 60000, const std::function<void(const std::string&)>& on_line = {},
+                       const std::string& prefix = {}, const std::function<std::string(const std::string&)>& wrap = {});
     // Runs a short command over the persistent shell session (fast path). Returns exit code.
     int quick(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 15000,
               bool counts_as_activity = true);
@@ -251,6 +261,7 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> watching_{false};
+    std::atomic<int> wsmg_state_{-1};   // ~/bin/wsmg in the guest: -1 not checked this connection, 0 no, 1 yes
     std::atomic<bool> setup_active_{false};
     std::atomic<bool> setup_detection_known_{false};
     std::atomic<bool> setup_needs_attention_{false};

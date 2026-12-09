@@ -152,6 +152,11 @@ add_executable(wsm_guest_bundle_tests wsm_guest_bundle_tests.cpp ../src/wsm-runt
 target_include_directories(wsm_guest_bundle_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_guest_bundle_tests COMMAND wsm_guest_bundle_tests "${PROJECT_SOURCE_DIR}")
 
+# Host calls to guest scripts: wsmg first, the copied script as fallback (the shell leg is POSIX only).
+add_executable(wsm_guest_tool_tests wsm_guest_tool_tests.cpp)
+target_include_directories(wsm_guest_tool_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_guest_tool_tests COMMAND wsm_guest_tool_tests "${PROJECT_SOURCE_DIR}")
+
 add_executable(wsm_notify_tests wsm_notify_tests.cpp)
 target_include_directories(wsm_notify_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_notify_tests COMMAND wsm_notify_tests)
