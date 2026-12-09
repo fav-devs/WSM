@@ -2,7 +2,7 @@
 # Platform-independent tests for the guest side (Linux CI or the macOS guest itself):
 #   sh tests/guest/run-all.sh            build + run everything, exit non-zero on any failure
 # Needs: a C compiler (cc/gcc/clang), SQLite headers + library, python3 (fixtures, plist checks).
-# ShellCheck runs when installed. No macOS, no network, nothing outside a temp directory.
+# ShellCheck runs when installed; the Objective-C syntax check when clang and GNUstep's headers are. No macOS, no network, nothing outside a temp directory.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -85,6 +85,11 @@ if command -v shellcheck >/dev/null 2>&1; then
 else
     echo "== shellcheck not installed: skipped"
 fi
+
+step "Objective-C syntax (GNUstep headers + shim)"
+rc=0
+sh "$HERE/check_objc.sh" || rc=$?
+case "$rc" in 0|77) ;; *) echo "FAILED: check_objc.sh"; fail=1 ;; esac
 
 [ "$fail" = 0 ] && echo "ALL GUEST TESTS PASSED" || echo "SOME GUEST TESTS FAILED"
 exit "$fail"

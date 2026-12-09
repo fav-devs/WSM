@@ -279,6 +279,7 @@ static int runCommand(const char *verb, const char *bundle) {
 
 // ---------------------------------------------------------------- clipboard (docs/clipboard.md)
 
+static char gSupport[1024];   // <support> (wsm_support_dir), set in main
 static NSString *gClipDir, *gClipInDir;
 static NSInteger gPbSeen = -1, gPbOwn = -1;   // changeCount last looked at / last written by us
 static unsigned gClipSeq;
@@ -450,7 +451,6 @@ static void dragStep(BOOL hostAway, int64_t now) {
 @property (nonatomic) int tick;
 @end
 
-static char gSupport[1024];
 static wsm_emitter gApps, gMenu;
 
 static void onCommand(const char *verb, const char *bundle, void *ctx) {
