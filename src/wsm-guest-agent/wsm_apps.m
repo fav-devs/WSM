@@ -12,6 +12,11 @@
 //   wsm_apps activate|hide|unhide|quit <bundle>   one command, now
 //   wsm_apps check                 Accessibility status (menu bar items need it; app names do not)
 //
+// `watch` also carries clipboard images and rich text (docs/clipboard.md): when the pasteboard holds
+// more than plain text it writes the formats to ~/Library/Caches/WSM/clip/ and queues "B <b64>"; a
+// document the host sent with CLIP (stored by pump as <support>/clip-in.json) is put on the pasteboard.
+// Plain text keeps its own path (the host's window reporter). The pure part is common/wsm_clip.c.
+//
 // Build (in the guest): sh build-all.sh --only wsm_apps   (or `make wsm_apps`)
 // Which processes are listed: every NSRunningApplication with a bundle id, except XPC services and the
 // background-only (prohibited) agents that ship with macOS under /System. Menu-bar-only apps (accessory)
@@ -21,6 +26,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #include "common/wsm_apps.h"
+#include "common/wsm_clip.h"
 #include "common/wsm_outbox.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -268,6 +274,138 @@ static int runCommand(const char *verb, const char *bundle) {
 
 // ---------------------------------------------------------------- watch (LaunchAgent)
 
+// ---------------------------------------------------------------- clipboard (docs/clipboard.md)
+
+static NSString *gClipDir, *gClipInDir;
+static NSInteger gPbSeen = -1, gPbOwn = -1;   // changeCount last looked at / last written by us
+static unsigned gClipSeq;
+
+static BOOL clipWrite(wsm_clip_doc *d, int type, NSData *data) {
+    if (!data.length || data.length > wsm_clip_type_max(type) || d->n >= WSM_CLIP_NTYPES) return NO;
+    char p[1200];
+    if (wsm_clip_path(p, sizeof p, gClipDir.fileSystemRepresentation, d->id, type)) return NO;
+    if (![data writeToFile:@(p) atomically:YES]) return NO;
+    d->items[d->n].type = type;
+    d->items[d->n].bytes = data.length;
+    d->n++;
+    return YES;
+}
+
+// A packed DIB of the image, drawn into a known layout (8-bit RGBA, premultiplied, sRGB). nil when the
+// image is larger than WSM_CLIP_MAX_PIXELS (the PNG still goes).
+static NSData *clipDIB(CGImageRef cg) {
+    size_t w = CGImageGetWidth(cg), h = CGImageGetHeight(cg);
+    if (!w || !h || (uint64_t)w * h > WSM_CLIP_MAX_PIXELS) return nil;
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, w * 4, cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return nil;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cg);
+    uint8_t *dib = NULL;
+    size_t n = 0;
+    int rc = wsm_dib_from_rgba((const uint8_t *)CGBitmapContextGetData(ctx), (uint32_t)w, (uint32_t)h,
+                               CGBitmapContextGetBytesPerRow(ctx), 1, &dib, &n);
+    CGContextRelease(ctx);
+    if (rc) return nil;
+    return [NSData dataWithBytesNoCopy:dib length:n freeWhenDone:YES];
+}
+
+// The pasteboard changed (not by us): offer it to Windows when it holds an image, HTML or RTF.
+static void clipOffer(NSPasteboard *pb, int64_t now) {
+    NSArray<NSPasteboardType> *types = pb.types;
+    // Finder puts a file's icon on the pasteboard with the file URL: the file is the content, not the icon.
+    BOOL files = [types containsObject:NSPasteboardTypeFileURL];
+    NSData *html = [pb dataForType:NSPasteboardTypeHTML], *rtf = [pb dataForType:NSPasteboardTypeRTF], *png = nil;
+    CGImageRef cg = NULL;
+    NSImage *img = nil;
+    if (!files && ([types containsObject:NSPasteboardTypePNG] || [types containsObject:NSPasteboardTypeTIFF])) {
+        png = [pb dataForType:NSPasteboardTypePNG];
+        img = [[NSImage alloc] initWithPasteboard:pb];
+        cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+    }
+    if (!html.length && !rtf.length && !cg) return;    // plain text only: the reporter's C line carries it
+    if (!html.length && rtf.length) {                  // Windows apps paste HTML more often than RTF
+        NSAttributedString *as = [[NSAttributedString alloc] initWithRTF:rtf documentAttributes:nil];
+        if (as.length)
+            html = [as dataFromRange:NSMakeRange(0, as.length)
+                  documentAttributes:@{ NSDocumentTypeDocumentAttribute: NSHTMLTextDocumentType,
+                                        NSCharacterEncodingDocumentAttribute: @(NSUTF8StringEncoding) } error:nil];
+    }
+    if (cg && !png.length) png = [[[NSBitmapImageRep alloc] initWithCGImage:cg] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    wsm_clip_doc d;
+    memset(&d, 0, sizeof d);
+    snprintf(d.id, sizeof d.id, "m%lld-%u", (long long)now, ++gClipSeq);
+    [[NSFileManager defaultManager] createDirectoryAtPath:gClipDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *text = [pb stringForType:NSPasteboardTypeString];
+    clipWrite(&d, WSM_CLIP_TXT, [text dataUsingEncoding:NSUTF8StringEncoding]);
+    clipWrite(&d, WSM_CLIP_HTML, html);
+    clipWrite(&d, WSM_CLIP_RTF, rtf);
+    if (cg) {
+        clipWrite(&d, WSM_CLIP_PNG, png);
+        clipWrite(&d, WSM_CLIP_DIB, clipDIB(cg));
+    }
+    if (d.n == 0 || (d.n == 1 && d.items[0].type == WSM_CLIP_TXT)) { wsm_clip_prune(gClipDir.fileSystemRepresentation, NULL); return; }
+    if (wsm_clip_offer(gSupport, gClipDir.fileSystemRepresentation, &d, now))
+        fprintf(stderr, "wsm_apps: clipboard offer not queued\n");
+}
+
+// A document from Windows (CLIP, stored by pump): onto the pasteboard, every format in one item.
+static void clipTake(NSPasteboard *pb, int64_t now) {
+    wsm_clip_doc d;
+    const char *dir = gClipInDir.fileSystemRepresentation;
+    if (wsm_clipin_take(gSupport, dir, now, &d) != 1) return;
+    NSPasteboardItem *item = [[NSPasteboardItem alloc] init];
+    BOOL any = NO, image = NO;
+    for (int i = 0; i < d.n; i++) {
+        char p[1200];
+        if (wsm_clip_path(p, sizeof p, dir, d.id, d.items[i].type)) continue;
+        NSData *data = [NSData dataWithContentsOfFile:@(p)];
+        if (data.length != d.items[i].bytes) continue;
+        NSBitmapImageRep *rep = nil;
+        switch (d.items[i].type) {
+            case WSM_CLIP_TXT: {
+                NSString *s = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+                if (s && [item setString:s forType:NSPasteboardTypeString]) any = YES;
+                break;
+            }
+            case WSM_CLIP_HTML: if ([item setData:data forType:NSPasteboardTypeHTML]) any = YES; break;
+            case WSM_CLIP_RTF: if ([item setData:data forType:NSPasteboardTypeRTF]) any = YES; break;
+            case WSM_CLIP_PNG:
+                if (image) break;
+                rep = [NSBitmapImageRep imageRepWithData:data];
+                if (rep && [item setData:data forType:NSPasteboardTypePNG]) any = image = YES;
+                break;
+            case WSM_CLIP_DIB: {
+                uint8_t *bmp = NULL;
+                size_t bn = 0;
+                if (image || wsm_bmp_from_dib(data.bytes, data.length, &bmp, &bn)) break;
+                rep = [NSBitmapImageRep imageRepWithData:[NSData dataWithBytesNoCopy:bmp length:bn freeWhenDone:YES]];
+                NSData *pngData = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+                if (pngData && [item setData:pngData forType:NSPasteboardTypePNG]) any = image = YES;
+                break;
+            }
+        }
+        // Many Mac apps read TIFF only.
+        if (rep && image && ![item dataForType:NSPasteboardTypeTIFF]) {
+            NSData *tiff = rep.TIFFRepresentation;
+            if (tiff) [item setData:tiff forType:NSPasteboardTypeTIFF];
+        }
+    }
+    wsm_clip_prune(dir, NULL);
+    if (!any) return;
+    [pb clearContents];
+    if ([pb writeObjects:@[ item ]]) gPbOwn = gPbSeen = pb.changeCount;
+}
+
+static void clipStep(BOOL hostAway, int64_t now) {
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    clipTake(pb, now);
+    NSInteger cc = pb.changeCount;
+    if (cc == gPbSeen) return;
+    gPbSeen = cc;
+    if (cc != gPbOwn && !hostAway) clipOffer(pb, now);
+}
+
 @interface Watcher : NSObject
 @property (nonatomic) BOOL dirty, forceNext, hostWasAway;
 @property (nonatomic) int tick;
@@ -297,6 +435,7 @@ static void onCommand(const char *verb, const char *bundle, void *ctx) {
     BOOL away = seen < 0 || seen > WSM_HOST_SEEN_FRESH_MS;
     if (self.hostWasAway && !away) self.forceNext = YES;
     self.hostWasAway = away;
+    @autoreleasepool { clipStep(away, now); }   // every 0.5 s: changeCount is a cheap read
     if (away && !self.forceNext && self.tick % 15) return;   // nobody listening: look every 15 s only
     BOOL force = self.forceNext;
     if (self.dirty || force || self.tick % 4 == 0) {   // every 2 s, at once after a workspace event
@@ -329,6 +468,8 @@ int main(int argc, const char **argv) {
     @autoreleasepool {
         if (wsm_support_dir(gSupport, sizeof gSupport) != 0) { fprintf(stderr, "wsm_apps: HOME is not set\n"); return 2; }
         gIconDir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/WSM/app-icons"];
+        gClipDir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/WSM/clip"];
+        gClipInDir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/WSM/clip-in"];
         const char *sub = argc > 1 ? argv[1] : "";
         if (!strcmp(sub, "list")) {
             char *j = appsJSON(YES);
@@ -344,6 +485,7 @@ int main(int argc, const char **argv) {
         if (!strcmp(sub, "watch")) {
             [NSApplication sharedApplication];   // a connection to the window server for activate/hide
             wsm_outbox_prepare(gSupport);
+            gPbSeen = [NSPasteboard generalPasteboard].changeCount;   // what was copied before WSM started stays put
             return watch();
         }
         if (!strcmp(sub, "check")) {

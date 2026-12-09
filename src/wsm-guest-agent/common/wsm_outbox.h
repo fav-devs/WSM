@@ -9,7 +9,7 @@
 // two bridges race, exactly one wins), writes the line to the host, and then
 //   kind N (notification, has an id): moves it to sent/<id>.line until the host sends NOTIFY_ACK
 //                                      <id>; unacknowledged lines are re-sent by the next bridge,
-//   kind U (URL) and every other kind (A, M, L): deletes it.
+//   kind U (URL) and every other kind (A, M, L, B): deletes it.
 // Lines older than their time to live are dropped instead of sent (a URL clicked ten minutes ago
 // must not suddenly open on Windows). <support> is ~/Library/Application Support/WSM unless the
 // environment variable WSM_SUPPORT_DIR names another directory (tests).
@@ -29,6 +29,7 @@ extern "C" {
 #define WSM_TTL_URL_MS        (2LL * 60 * 1000)      // U and L lines: 2 minutes
 #define WSM_TTL_APPS_MS       (10LL * 60 * 1000)     // A lines (running apps snapshot): 10 minutes
 #define WSM_TTL_MENU_MS       (60LL * 1000)          // M lines (menu bar snapshot): 1 minute
+#define WSM_TTL_CLIP_MS       (30LL * 1000)          // B lines (clipboard offer): 30 s, an old copy must not land later
 #define WSM_RESEND_MS         (30LL * 1000)          // unacknowledged N lines: sent again after 30 s
 
 // Fills out with the support directory (no trailing slash). Returns 0, or -1 if HOME is unset and
@@ -39,14 +40,15 @@ int wsm_outbox_prepare(const char *support);
 // True for an id usable in NOTIFY_ACK and as a file name: 1..64 of [A-Za-z0-9._-], not "." or "..".
 int wsm_id_valid(const char *id);
 // Kinds the spool carries: N (notification), U (URL for Windows), A (running Mac apps), M (menu bar
-// of the frontmost app), L (launch something on Windows, from WSM Companion). See
-// docs/guest-host-protocol.md, docs/mac-apps-mirroring.md and docs/companion.md.
+// of the frontmost app), L (launch something on Windows, from WSM Companion), B (clipboard image or
+// rich text offer). See docs/guest-host-protocol.md, docs/mac-apps-mirroring.md, docs/companion.md and
+// docs/clipboard.md.
 int wsm_outbox_kind_valid(char kind);
 // True for a complete protocol line this spool accepts: "<kind> <base64>". An A line's payload is
 // at least 4 characters ("A 0"/"A 1" belong to the host's window reporter).
 int wsm_line_valid(const char *line, size_t len);
 // Queues one line. id is required for 'N' (see wsm_id_valid), ignored otherwise. Queuing an A or M
-// line drops the older A/M lines that are still waiting (snapshots: only the newest counts).
+// line drops the older A/M lines that are still waiting (B likewise) (snapshots: only the newest counts).
 // now_ms is the current time (ms since the epoch), passed in for testability.
 int wsm_outbox_put(const char *support, char kind, const char *id, const char *line, int64_t now_ms);
 // Recovery: inflight files whose owner process is gone go back to the queue; sent/ lines younger

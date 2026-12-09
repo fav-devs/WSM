@@ -2,6 +2,7 @@
 #include "wsm_bridge.h"
 #include "common/wsm_apps.h"
 #include "common/wsm_b64.h"
+#include "common/wsm_clip.h"
 #include "common/wsm_hostcmd.h"
 #include "common/wsm_outbox.h"
 #include <fcntl.h>
@@ -61,6 +62,16 @@ int wsm_bridge_command(const char *support, const char *line, FILE *reply) {
         int rc = wsm_hostwin_store(support, (const char *)js, jl);
         free(js);
         if (rc) fprintf(stderr, "bridge: W: not a valid host windows document\n");
+        return rc ? 1 : 0;
+    }
+    // Clipboard image / rich text from Windows (docs/clipboard.md): stored for `wsm_apps watch`, which
+    // runs in the GUI session where NSPasteboard is dependable.
+    if (n > 5 && !strncmp(line, "CLIP ", 5)) {
+        uint8_t *js; size_t jl;
+        if (wsm_b64_decode(line + 5, n - 5, &js, &jl) != 0) { fprintf(stderr, "bridge: CLIP: bad base64\n"); return 1; }
+        int rc = wsm_clipin_store(support, (const char *)js, jl);
+        free(js);
+        if (rc) fprintf(stderr, "bridge: CLIP: not a valid clipboard document\n");
         return rc ? 1 : 0;
     }
     fprintf(stderr, "bridge: ignored command (%zu bytes)\n", n);
