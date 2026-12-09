@@ -238,3 +238,28 @@ Question: can a custom VFS kext load and mount on this Mac (macOS 26.7.3, SIP on
 * Still open: the round-trip floor and shared-memory bulk path (`src/wsm-probe-kext/` + `packaging/qemu/virtio-fs-wsm/wsm-probe-pci.c`, written, device compiled in the QEMU tree,
   never run), then the real client. Disk budget: the QEMU rebuild needs ~7.5 GB, the overlay ~2.5 GB; C: must stay above 12 GB (it was at 6 GB during this session, so the build
   tree and overlay were deleted).
+
+## Design A, first end-to-end results (own kext + shared-memory device), 2026-12-09
+
+Pieces, all in this branch: `src/wsm-fs-client/` (WsmFsClient.kext: IOKit PCI driver + VFS "wsmfs" speaking FUSE over shared memory; ~5,000 lines, written
+by a subagent, built and loaded in the dev VM), `packaging/qemu/virtio-fs-wsm/wsm-fs-pci.c` (QEMU device: 32 slots in a 128 MiB host-RAM BAR, scanner +
+workers calling `wsmfuse.dll`), `src/wsm-fs-kext/wsm_fs_proto.h` (wire contract), `src/wsm-probe-kext/` + `wsm-probe-pci.c` (the measurement probe).
+
+**Probe (experiment 2/3), real numbers from the Mac:** one VM exit (MMIO read) 15 us; doorbell + MSI interrupt + thread wake round trip 34 us median
+(p99 0.3 ms); doorbell + spin on shared memory 15 us; **pure shared-memory polling round trip 0.2 us**; guest copy out of the host-RAM BAR 5 GB/s (16 MiB),
+write 6-9 GB/s. So the ~0.3 ms per request of Apple's virtio-fs client is Apple's driver, not an unavoidable VM cost.
+
+**First run of the real client against a Windows folder** (dev VM, volume is `local`, ssh works):
+
+| | Apple virtio-fs | NFS (old server) | **wsmfs kext** (first version) | local APFS |
+|---|---|---|---|---|
+| cold read, 128 MB `dd bs=1m` | 12 MB/s | 80 MB/s | **243 MB/s** | 410-470 |
+| `gbench` seq read / write (64 MB) | 9-18 / 8-16 | 80 / 63 | **510 / 209** | 410-470 / 180-300 |
+| cold `stat` of 3000 files | 2.5-3.6k/s | 892/s | 2.3k/s (5.8k/s with host polling) | 83-120k/s |
+| `git status`, 473-file repo, cold / warm | | | 1.1 s / 0.6-0.8 s | 0.66 s / 0.07 s |
+| `find` 500 files, `ls -lR` | | | 127 ms, 104 ms | 15 ms |
+
+Host side measured: the Windows backend takes **121 us on average per request** (QEMU device log), more than the whole transport; that is the next thing to fix (metadata
+cache fed by ReadDirectoryChangesW, cheaper opens), together with leases so the guest can keep long attribute TTLs. Known open items: mmap/pagein is only "lite" (git no longer
+crashes but the first `git status` after boot took 27 s to 3 min once: cold first touch of a fresh repo through Defender and macOS indexing, to be investigated), writes are
+write-through, no symlinks/xattrs, no unmount/EBUSY stress tests yet. Wake-up handshake `IRQ_IF_WANTED` (interrupt only when the guest is about to sleep) is implemented on both sides.

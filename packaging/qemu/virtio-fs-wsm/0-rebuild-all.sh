@@ -29,8 +29,10 @@ s=s.replace("    try:\n        os.symlink(source, bundle_dest)","    if os.name 
 open(p,"w").write(s)
 PY
 fi
-cp "$D"/*.c $W/reims-vgpu/vendor/qemu/hw/virtio/
+cp "$D"/*.c "$REPO/src/wsm-fs-kext/wsm_fs_proto.h" $W/reims-vgpu/vendor/qemu/hw/virtio/
 grep -q virtio-fs-wsm-pci $W/reims-vgpu/vendor/qemu/hw/virtio/meson.build || sed -i "5a system_virtio_ss.add(when: 'CONFIG_VIRTIO_PCI', if_true: files('virtio-fs-wsm-pci.c'))" $W/reims-vgpu/vendor/qemu/hw/virtio/meson.build
+grep -q wsm-fs-pci $W/reims-vgpu/vendor/qemu/hw/virtio/meson.build || sed -i "5a system_virtio_ss.add(when: 'CONFIG_VIRTIO_PCI', if_true: files('wsm-fs-pci.c'))" $W/reims-vgpu/vendor/qemu/hw/virtio/meson.build
+grep -q wsm-probe-pci $W/reims-vgpu/vendor/qemu/hw/virtio/meson.build || sed -i "5a system_virtio_ss.add(when: 'CONFIG_VIRTIO_PCI', if_true: files('wsm-probe-pci.c'))" $W/reims-vgpu/vendor/qemu/hw/virtio/meson.build
 grep -q wsm-probe-pci $W/reims-vgpu/vendor/qemu/hw/virtio/meson.build || sed -i "5a system_virtio_ss.add(when: 'CONFIG_VIRTIO_PCI', if_true: files('wsm-probe-pci.c'))" $W/reims-vgpu/vendor/qemu/hw/virtio/meson.build
 MSYSTEM=CLANG64 msys64/usr/bin/bash.exe -lc 'bash /c/wsmq/2-build-qemu.sh'
 echo REBUILD-ALL-DONE

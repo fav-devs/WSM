@@ -843,7 +843,7 @@ WsmFs_start(kmod_info_t *ki, void *d)
 	vfe.vfe_fstypenum = 0; /* ignored with VFS_TBLNOTYPENUM */
 	(void)strlcpy(vfe.vfe_fsname, WSMFS_NAME, sizeof(vfe.vfe_fsname));
 	vfe.vfe_flags = VFS_TBLTHREADSAFE | VFS_TBLFSNODELOCK | VFS_TBLNOTYPENUM |
-	    VFS_TBL64BITREADY | VFS_TBLLOCALVOL;
+	    VFS_TBL64BITREADY;
 	vfe.vfe_reserv[0] = NULL;
 	vfe.vfe_reserv[1] = NULL;
 

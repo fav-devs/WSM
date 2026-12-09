@@ -5,6 +5,8 @@
 # The real disk.qcow2 is only ever READ (backing file). Never run this and the real VM at the same time.
 param([switch]$Setup, [switch]$Discard, [string]$Qemu = "C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe", [string[]]$Extra = @(), [string]$Dev = "C:\wsmq\dev")
 $V = "C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\vms\wsm-default"
+if ($env:DEVVM_EXTRA) { $Extra = $env:DEVVM_EXTRA -split ";" }   # from Git Bash: DEVVM_EXTRA="-device;wsm-fs-pci,..." (pwsh -File mangles leading-dash array items)
+if ($env:DEVVM_QEMU) { $Qemu = $env:DEVVM_QEMU }
 $Img = "C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-img.exe"
 $Share = "C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\share"
 if ($Discard) { Remove-Item "$Dev\dev.qcow2","$Dev\oc-dev.qcow2","$Dev\OVMF_VARS-dev.fd" -Force -ErrorAction SilentlyContinue; "discarded"; return }
