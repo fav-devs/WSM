@@ -12,10 +12,12 @@
  */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
+#include "qom/object.h"
 #include "qemu/error-report.h"
 #include "qemu/iov.h"
-#include "hw/qdev-properties.h"
-#include "hw/qdev-properties-system.h"
+#include "qemu/cutils.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-properties-system.h"
 #include "hw/virtio/virtio.h"
 #include "hw/virtio/virtio-bus.h"
 #include "hw/virtio/virtio-pci.h"
@@ -38,7 +40,7 @@ struct VirtIOFsWsm {
     char *tag;
     uint16_t num_request_queues;
     uint16_t queue_size;
-    CharBackend chr;
+    CharFrontend chr;
     VirtQueue *hiprio;
     VirtQueue **req;
     GHashTable *pending;        /* tag -> PendingReq* */
