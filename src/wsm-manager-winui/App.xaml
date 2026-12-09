@@ -39,6 +39,74 @@
         <Setter Property="Padding" Value="6,1,6,2"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
       </Style>
+      <!-- Status badges (local:Badge): a tinted pill with a colored glyph, one style per tone. -->
+      <Style x:Key="BadgeGood" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource SystemFillColorSuccessBackgroundBrush}"/>
+        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="11"/>
+        <Setter Property="Padding" Value="8,2,10,3"/>
+      </Style>
+      <Style x:Key="BadgeGlyphGood" TargetType="FontIcon">
+        <Setter Property="Foreground" Value="{ThemeResource SystemFillColorSuccessBrush}"/>
+        <Setter Property="FontSize" Value="12"/>
+      </Style>
+      <Style x:Key="BadgeBusy" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource SystemFillColorCautionBackgroundBrush}"/>
+        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="11"/>
+        <Setter Property="Padding" Value="8,2,10,3"/>
+      </Style>
+      <Style x:Key="BadgeGlyphBusy" TargetType="FontIcon">
+        <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}"/>
+        <Setter Property="FontSize" Value="12"/>
+      </Style>
+      <Style x:Key="BadgeBad" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource SystemFillColorCriticalBackgroundBrush}"/>
+        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="11"/>
+        <Setter Property="Padding" Value="8,2,10,3"/>
+      </Style>
+      <Style x:Key="BadgeGlyphBad" TargetType="FontIcon">
+        <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}"/>
+        <Setter Property="FontSize" Value="12"/>
+      </Style>
+      <Style x:Key="BadgeNeutral" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource SystemFillColorNeutralBackgroundBrush}"/>
+        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="11"/>
+        <Setter Property="Padding" Value="8,2,10,3"/>
+      </Style>
+      <Style x:Key="BadgeGlyphNeutral" TargetType="FontIcon">
+        <Setter Property="Foreground" Value="{ThemeResource SystemFillColorNeutralBrush}"/>
+        <Setter Property="FontSize" Value="12"/>
+      </Style>
+      <Style x:Key="BadgeAccent" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource SystemFillColorAttentionBackgroundBrush}"/>
+        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="11"/>
+        <Setter Property="Padding" Value="8,2,10,3"/>
+      </Style>
+      <Style x:Key="BadgeGlyphAccent" TargetType="FontIcon">
+        <Setter Property="Foreground" Value="{ThemeResource AccentFillColorDefaultBrush}"/>
+        <Setter Property="FontSize" Value="12"/>
+      </Style>
+      <!-- Large stat tiles and picture tiles on Performance, Files and Desktop. -->
+      <Style x:Key="Tile" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="8"/>
+        <Setter Property="Padding" Value="20,16"/>
+      </Style>
+      <Style x:Key="TileLabel" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+        <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+      </Style>
+      <Style x:Key="TileValue" TargetType="TextBlock" BasedOn="{StaticResource TitleTextBlockStyle}"/>
     </ResourceDictionary>
   </Application.Resources>
 </Application>

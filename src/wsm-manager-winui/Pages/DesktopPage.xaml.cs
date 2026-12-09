@@ -15,10 +15,10 @@ public sealed partial class DesktopPage : Page
 {
     static readonly Dictionary<string, string> ScaleNotes = new()
     {
-        ["fit"] = "Fit: scales the whole desktop to fit the window and keeps its shape. Bars appear if the shapes differ.",
-        ["fill"] = "Fill: covers the whole window and crops the edges if the shapes differ.",
-        ["integer"] = "Integer: scales by whole numbers only, so pixels stay sharp. Leaves a border around the desktop.",
-        ["native"] = "1:1: shows each Mac pixel as one screen pixel. A desktop larger than the window is cropped.",
+        ["fit"] = "Bars where the shapes differ.",
+        ["fill"] = "Crops the edges.",
+        ["integer"] = "Sharp pixels, with a border.",
+        ["native"] = "Crops a desktop larger than the window.",
     };
     bool rendering, capturing, sessionBusy, sessionRefreshing;
     int monitorCount = -1;
@@ -70,14 +70,17 @@ public sealed partial class DesktopPage : Page
 
             if (d == null)
             {
-                StateText.Text = off ? "Not available" : Profiles.JobText ?? "Checking";
-                DetailText.Text = "";
+                StateBadge.Set(off ? "Not available" : Profiles.JobText != null ? "Restarting" : "Checking", off ? "bad" : Profiles.JobText != null ? "busy" : "neutral");
+                WhereBadge.Visibility = Visibility.Collapsed;
                 GuestText.Text = ClientText.Text = KeysText.Text = "–";
             }
             else
             {
-                StateText.Text = Profiles.JobText ?? (on ? "Mac desktop is open" : "Mac desktop is closed");
-                DetailText.Text = on ? $"{(d.B("fullscreen") ? "Full screen" : "In a window")} on monitor {d.I("monitor") + 1}." : "Apps open in their own windows.";
+                if (Profiles.JobText != null) StateBadge.Set("Restarting", "busy");
+                else StateBadge.Set(on ? "Open" : "Closed", on ? "good" : "neutral", on ? "\uE7F4" : "\uE737");
+                ToolTipService.SetToolTip(StateBadge, Profiles.JobText);
+                WhereBadge.Text = $"Monitor {d.I("monitor") + 1}";
+                WhereBadge.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
                 GuestText.Text = on ? Fmt.Res(d.S("source")) : "–";
                 ClientText.Text = on ? Fmt.Res(d.S("client")) : "–";
                 KeysText.Text = on ? (d.B("keys_captured") ? "Sent to the Mac" : "Released to Windows") : "–";
@@ -93,12 +96,13 @@ public sealed partial class DesktopPage : Page
                 if (!capturing) HotkeyText.Text = d.S("hotkey") is { Length: > 0 } hk ? hk : "Off";
                 HotkeyOff.Visibility = string.IsNullOrEmpty(d.S("hotkey")) ? Visibility.Collapsed : Visibility.Visible;
                 var hs = d.S("hotkey_status") ?? "ok";
-                HotkeyCard.Description = hs == "ok" ? "Works from any window." : hs == "off" ? "Turned off." : $"The shortcut isn't active: {hs}";
+                HotkeyCard.Note(hs is "ok" or "off" ? null : $"Not active: {hs}");
             }
             if (MonitorBox.Items.Count == 0) MonitorBox.Items.Add(new ComboBoxItem { Content = "Monitor under the pointer", Tag = "" });
             Select(MonitorBox, c.Monitor is { } m && m < Math.Max(1, monitorCount) ? m.ToString() : "");
             Select(ScaleBox, c.Scale);
-            ScaleCard.Description = ScaleNotes.GetValueOrDefault(c.Scale, "");
+            ScaleCard.Note(ScaleNotes.GetValueOrDefault(c.Scale));
+            Preview.Set(c.Scale, c.Borderless, on);
             Select(StyleBox, c.Borderless ? "borderless" : "window");
             Select(FilterBox, c.Filter);
             CursorSwitch.IsOn = c.GuestCursor;
@@ -232,10 +236,10 @@ public sealed partial class DesktopPage : Page
         bool open = session.B("desktop_open");
         SessionCard.Header = busy ? $"{SessionBusyText.GetValueOrDefault(st, "Working")}…" : active ? "Full session is running" : login ? "Waiting at the macOS login window"
             : st == "failed" ? "Full session didn't start" : "Full session is off";
-        SessionCard.Description = busy ? "This takes a short while. Keep this window open or close it; WSM carries on."
-            : active ? (open ? "The whole Mac is open on your screen. Press Ctrl+Alt+M to hide the picture; the session keeps running." : "Signed in, but its screen is closed. Choose Show screen.")
-            : login ? (S.S("sign_in") == "auto" ? session.S("note") ?? "Automatic sign-in is taking longer than usual." : $"Sign in as {S.S("account")} with the password below.")
-            : "The whole Mac with its own account: login window, Dock, menu bar and every app on one screen. App windows are not used while it runs.";
+        SessionCard.Note(busy ? null
+            : active ? (open ? "Ctrl+Alt+M hides it; the session keeps running." : null)
+            : login ? (S.S("sign_in") == "auto" ? session.S("note") : $"Sign in as {S.S("account")} with the password below.")
+            : null);
         SessionStart.Visibility = running && open ? Visibility.Collapsed : Visibility.Visible;
         SessionStart.Content = running ? "Show screen" : "Start full session";
         SessionStart.IsEnabled = !busy && !Wsm.Blocked;
@@ -257,9 +261,8 @@ public sealed partial class DesktopPage : Page
         SessionAccount.IsEnabled = !locked; SessionAdmin.IsEnabled = !locked; SessionSignIn.IsEnabled = !busy;
         bool saved = session.B("password_saved");
         SessionPwShow.IsEnabled = saved && Bridge.Available;
-        SessionPwCard.Description = !Bridge.Available && saved ? "The password can't be shown: wsm_manager_bridge.dll is missing next to WSM."
-            : saved ? "WSM made a strong random password and keeps it on this PC, protected by Windows. It is only shown when you choose Reveal."
-            : "WSM creates a strong random password the first time you start the session. You never have to pick one.";
+        SessionPwCard.Note(!Bridge.Available && saved ? "Can't be shown: wsm_manager_bridge.dll is missing."
+            : saved ? null : "Made for you the first time the session starts.");
     }
     async Task SessionSave(JsonObject patch, string? okMessage = null)
     {

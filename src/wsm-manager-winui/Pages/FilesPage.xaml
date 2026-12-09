@@ -3,7 +3,7 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:tk="using:CommunityToolkit.WinUI.Controls"
       xmlns:local="using:WsmManager">
-  <local:PageShell Title="Files" Description="Mac files in Explorer, and Windows drives in macOS." Glyph="&#xE8B7;">
+  <local:PageShell Title="Files">
     <StackPanel Style="{StaticResource CardStack}">
 
       <TextBlock Text="Mac files in Explorer" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>

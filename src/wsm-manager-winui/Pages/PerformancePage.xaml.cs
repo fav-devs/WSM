@@ -36,34 +36,68 @@ public sealed partial class PerformancePage : Page
         var vm = Wsm.Vm; var host = Wsm.Host;
         double ram = vm.D("ram_mb"), used = vm.D("working_set_mb");
         MemText.Text = used > 0 ? Fmt.Gb(used) : "–";
-        MemSub.Text = ram > 0 ? (used > 0 ? $"of {Fmt.Gb(ram)} allocated ({Math.Round(used / ram * 100)}%)" : $"Up to {Fmt.Gb(ram)} while apps are open") : "";
+        MemSub.Text = ram > 0 ? (used > 0 ? $"of {Fmt.Gb(ram)}" : $"up to {Fmt.Gb(ram)}") : "";
+        StateBadge.Set(Wsm.StateLabel, Badge.ToneOf(Wsm.Status.Tone));
+        var open = Wsm.Runtime == "ready" ? Wsm.Running.Count : 0;
+        AppsBadge.Text = Desk.Active ? "Mac desktop" : $"{open} {(open == 1 ? "app" : "apps")}";
+        AppsBadge.Glyph = Desk.Active ? "\uE7F4" : "\uE71D";
+        AppsBadge.Visibility = Desk.Active || open > 0 ? Visibility.Visible : Visibility.Collapsed;
         DrawSpark();
         UptimeText.Text = vm.D("uptime_ms") > 0 && Wsm.Runtime != "stopped" ? Fmt.Uptime(vm.D("uptime_ms")) : "–";
-        StateText.Text = Wsm.StateLabel;
-        CpusText.Text = vm.I("vcpus") > 0 ? vm.I("vcpus").ToString() : "–";
-        GpuText.Text = vm.S("compositor_gpu") is { Length: > 0 } g ? $"GPU: {g}" : "";
-        OpenText.Text = Wsm.Runtime == "ready" ? Wsm.Running.Count.ToString() : "–";
-        ModeText.Text = Desk.Active ? "Mac desktop" : "App windows";
+        GpuText.Text = vm.S("compositor_gpu") is { Length: > 0 } g ? g : "–";
+        DrawCores();
         if (host.D("total_ram_mb") is var total && total > 0)
         {
             var usedH = total - host.D("avail_ram_mb");
-            var pct = Math.Round(usedH / total * 100);
+            var mac = Math.Min(usedH, used);
             HostText.Text = Fmt.Gb(usedH);
-            HostSub.Text = $"of {Fmt.Gb(total)} in use ({pct}%)" + (host.S("cpu_name") is { Length: > 0 } cpu ? $". {cpu}" : "");
-            HostMeter.Value = pct;
+            HostSub.Text = $"of {Fmt.Gb(total)}";
+            BarMac.Width = new GridLength(mac, GridUnitType.Star);
+            BarOther.Width = new GridLength(Math.Max(0, usedH - mac), GridUnitType.Star);
+            BarFree.Width = new GridLength(Math.Max(0, total - usedH), GridUnitType.Star);
+            ToolTipService.SetToolTip(HostBar, $"macOS {Fmt.Gb(mac)}, other programs {Fmt.Gb(usedH - mac)}, free {Fmt.Gb(total - usedH)}");
         }
-        else { HostText.Text = "–"; HostSub.Text = ""; HostMeter.Value = 0; }
+        else
+        {
+            HostText.Text = "–"; HostSub.Text = "";
+            BarMac.Width = BarOther.Width = new GridLength(0, GridUnitType.Star); BarFree.Width = new GridLength(1, GridUnitType.Star);
+        }
+    }
+    // One square per logical core of this PC; the ones macOS gets are filled.
+    int coresDrawn = -1, hostDrawn = -1;
+    void DrawCores()
+    {
+        int given = Wsm.Vm.I("vcpus") is > 0 and var v ? v : resources.I("cpus"), hostCpus = resources.I("host_cpus");
+        CpusText.Text = given > 0 ? given.ToString() : "–";
+        CpusSub.Text = hostCpus > 0 ? $"of {hostCpus}" : "";
+        if (given == coresDrawn && hostCpus == hostDrawn) return;
+        coresDrawn = given; hostDrawn = hostCpus;
+        CoreGrid.Children.Clear();
+        for (int i = 0; i < Math.Max(hostCpus, given); ++i)
+            CoreGrid.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle
+            {
+                Width = 14, Height = 14, RadiusX = 3, RadiusY = 3, StrokeThickness = 1,
+                Fill = Vis.Res(i < given ? "AccentFillColorDefaultBrush" : "ControlFillColorSecondaryBrush"),
+                Stroke = Vis.Res(i < given ? "AccentFillColorDefaultBrush" : "ControlStrongStrokeColorDefaultBrush"),
+            });
     }
     void Spark_SizeChanged(object s, SizeChangedEventArgs e) => DrawSpark();
     void DrawSpark()
     {
         var pts = new Microsoft.UI.Xaml.Media.PointCollection();
+        var area = new Microsoft.UI.Xaml.Media.PointCollection();
         double w = SparkHost.ActualWidth, h = SparkHost.ActualHeight, max = Math.Max(Wsm.Vm.D("ram_mb"), 1);
         var hist = Wsm.MemHistory;
         if (w > 0 && hist.Count > 1)
+        {
             for (int i = 0; i < hist.Count; ++i)
                 pts.Add(new Point(w * i / (Wsm.MaxSamples - 1) + w * (Wsm.MaxSamples - hist.Count) / (Wsm.MaxSamples - 1), h - 1 - (h - 2) * Math.Min(1, hist[i] / max)));
+            area.Add(new Point(pts[0].X, h));
+            foreach (var pt in pts) area.Add(pt);
+            area.Add(new Point(pts[^1].X, h));
+        }
         Spark.Points = pts;
+        SparkArea.Points = area;
     }
 
     // ---------- memory and CPU cores (without profiles) ----------
@@ -84,10 +118,10 @@ public sealed partial class PerformancePage : Page
             MemBox.SelectedItem = MemBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (int)i.Tag == mib);
             CpuBox.SelectedItem = CpuBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (int)i.Tag == cpus);
             ApplyButton.IsEnabled = false;
-            ResourcesCard.Description = $"This PC has {Math.Round(r.D("host_mib") / 1024)} GB and {r.I("host_cpus")} cores.";
         }
         finally { rendering = false; }
         RenderProfiles();
+        DrawCores();
     }
     int Chosen(ComboBox b) => b.SelectedItem is ComboBoxItem { Tag: int v } ? v : 0;
     void Res_Changed(object s, SelectionChangedEventArgs e)
@@ -117,7 +151,7 @@ public sealed partial class PerformancePage : Page
         if (r.Offline) return;
         rendering = true; IdleSwitch.IsOn = r.Json.B("enabled"); rendering = false;
         if (r.Json.D("host_mib") is var h && h > 0 && h <= 8192 && !r.Json.B("enabled"))
-            IdleCard.Description = "Recommended on this PC. Shut macOS down after the last app closes.";
+            IdleCard.Description = "Recommended on this PC: it has little memory.";
     }
     async void Idle_Toggled(object s, RoutedEventArgs e)
     {
@@ -151,8 +185,7 @@ public sealed partial class PerformancePage : Page
             var lean = p.N("profiles").N("lean"); var desk = p.N("profiles").N("desktop");
             LeanCpus.Value = lean.I("cpus"); LeanMem.Value = Math.Round(lean.D("memory_mib") / 1024, 1);
             DeskCpus.Value = desk.I("cpus"); DeskMem.Value = Math.Round(desk.D("memory_mib") / 1024, 1);
-            LimitsText.Text = $"This PC has {Fmt.GbMib(h.I("memory_mib"))} of memory and {h.I("cpus")} logical cores. Choose {h.I("min_cpus")} to {h.I("max_cpus")} cores and "
-                + $"{Fmt.GbMib(h.I("min_memory_mib"))} to {Fmt.GbMib(h.I("max_memory_mib"))} (half of this PC's memory at most)."
+            LimitsText.Text = $"{h.I("min_cpus")} to {h.I("max_cpus")} cores, {Fmt.GbMib(h.I("min_memory_mib"))} to {Fmt.GbMib(h.I("max_memory_mib"))}."
                 + (p.B("restart_pending") ? " The running macOS keeps its size until it restarts." : "");
         }
         finally { rendering = false; }

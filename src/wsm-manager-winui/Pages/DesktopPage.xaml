@@ -3,8 +3,7 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:tk="using:CommunityToolkit.WinUI.Controls"
       xmlns:local="using:WsmManager">
-  <local:PageShell Title="Desktop" Glyph="&#xE7F4;"
-                   Description="Shows the whole macOS desktop in one window on the monitor you choose. Mac apps then run inside it instead of in their own windows.">
+  <local:PageShell Title="Desktop">
     <local:PageShell.HeaderContent>
       <StackPanel Orientation="Horizontal" Spacing="8">
         <Button x:Name="SessionHeaderButton" Visibility="Collapsed" Click="SessionPrimary_Click">
@@ -16,25 +15,38 @@
     <StackPanel Style="{StaticResource CardStack}">
       <InfoBar x:Name="Unavailable" IsOpen="False" IsClosable="False" Severity="Warning" Title="Not available" Message="This version of WSM can't show it. Update WSM."/>
 
-      <!-- Status -->
-      <Grid Padding="20,16" CornerRadius="8" BorderThickness="1" ColumnSpacing="24" RowSpacing="12"
-            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <StackPanel VerticalAlignment="Center" Spacing="2">
-          <TextBlock x:Name="StateText" Text="Checking" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.LiveSetting="Polite"/>
-          <TextBlock x:Name="DetailText" Style="{StaticResource Note}"/>
-        </StackPanel>
-        <StackPanel Grid.Column="1" Spacing="2"><TextBlock Text="Mac screen" Style="{StaticResource Note}"/><TextBlock x:Name="GuestText" Text="–"/></StackPanel>
-        <StackPanel Grid.Column="2" Spacing="2"><TextBlock Text="Window" Style="{StaticResource Note}"/><TextBlock x:Name="ClientText" Text="–"/></StackPanel>
-        <StackPanel Grid.Column="3" Spacing="2"><TextBlock Text="Keys" Style="{StaticResource Note}"/><TextBlock x:Name="KeysText" Text="–"/></StackPanel>
-      </Grid>
+      <!-- Status: a monitor showing the chosen scaling and window style, a badge, and three facts with icons. -->
+      <Border Style="{StaticResource Tile}" Padding="24,20">
+        <Grid ColumnSpacing="32">
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <local:MonitorPreview x:Name="Preview" VerticalAlignment="Center"/>
+          <StackPanel Grid.Column="1" Spacing="12" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <local:Badge x:Name="StateBadge" Text="Checking"/>
+              <local:Badge x:Name="WhereBadge" Tone="neutral" Glyph="&#xE7F4;" Visibility="Collapsed"/>
+            </StackPanel>
+            <Grid ColumnSpacing="10" RowSpacing="8">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+              <FontIcon Glyph="&#xE7F8;" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+              <TextBlock Grid.Column="1" Text="Mac screen" Style="{StaticResource TileLabel}" VerticalAlignment="Center"/>
+              <TextBlock x:Name="GuestText" Grid.Column="2" Text="–" VerticalAlignment="Center"/>
+              <FontIcon Grid.Row="1" Glyph="&#xE737;" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+              <TextBlock Grid.Row="1" Grid.Column="1" Text="Window" Style="{StaticResource TileLabel}" VerticalAlignment="Center"/>
+              <TextBlock x:Name="ClientText" Grid.Row="1" Grid.Column="2" Text="–" VerticalAlignment="Center"/>
+              <FontIcon Grid.Row="2" Glyph="&#xE765;" FontSize="16" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+              <TextBlock Grid.Row="2" Grid.Column="1" Text="Keys" Style="{StaticResource TileLabel}" VerticalAlignment="Center"/>
+              <TextBlock x:Name="KeysText" Grid.Row="2" Grid.Column="2" Text="–" VerticalAlignment="Center"/>
+            </Grid>
+          </StackPanel>
+        </Grid>
+      </Border>
       <TextBlock x:Name="PendingNote" Style="{StaticResource Note}" Margin="2,6,0,0" Text="Applied the next time you open the desktop." Visibility="Collapsed"/>
 
       <!-- macOS full session (shown only when wsmd has /api/session) -->
       <StackPanel x:Name="SessionSection" Visibility="Collapsed" Spacing="4">
         <TextBlock Text="macOS full session" Style="{StaticResource SectionHeader}"/>
-        <tk:SettingsExpander x:Name="SessionCard" Header="Full session is off" IsExpanded="False"
-                             Description="The whole Mac with its own account: login window, Dock, menu bar and every app on one screen. App windows are not used while it runs.">
+        <tk:SettingsExpander x:Name="SessionCard" Header="Full session is off" IsExpanded="False">
           <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE7F4;"/></tk:SettingsExpander.HeaderIcon>
           <StackPanel Orientation="Horizontal" Spacing="8">
             <Button x:Name="SessionStop" Content="Stop" Visibility="Collapsed" Click="SessionStop_Click"/>
@@ -44,39 +56,39 @@
             <tk:SettingsCard x:Name="SessionErrorCard" Visibility="Collapsed">
               <tk:SettingsCard.Header><TextBlock x:Name="SessionError" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}"/></tk:SettingsCard.Header>
             </tk:SettingsCard>
-            <tk:SettingsCard Header="Sign in" Description="Login window: you type the account's password yourself. Automatically: WSM types it for you.">
+            <tk:SettingsCard Header="Sign in">
               <ComboBox x:Name="SessionSignIn" MinWidth="200" SelectionChanged="SessionSignIn_Changed">
                 <ComboBoxItem Content="Login window" Tag="login_window"/>
                 <ComboBoxItem Content="Sign in automatically" Tag="auto"/>
               </ComboBox>
             </tk:SettingsCard>
-            <tk:SettingsCard Header="Account name" Description="A separate macOS account that is created for you. Your app-window account is never touched.">
+            <tk:SettingsCard Header="Account name">
               <StackPanel Spacing="4">
                 <TextBox x:Name="SessionAccount" MinWidth="200" MaxLength="31" IsSpellCheckEnabled="False" LostFocus="SessionAccount_Commit" KeyDown="SessionAccount_KeyDown"
                          AutomationProperties.Name="Account name"/>
                 <TextBlock x:Name="SessionAccountMsg" Style="{StaticResource Note}" MaxWidth="240" Visibility="Collapsed"/>
               </StackPanel>
             </tk:SettingsCard>
-            <tk:SettingsCard Header="Administrator" Description="Standard accounts can't change system settings or install for everyone. Takes effect when the session starts.">
+            <tk:SettingsCard Header="Administrator" Description="Takes effect when the session starts.">
               <ToggleSwitch x:Name="SessionAdmin" Toggled="SessionSwitch_Toggled" Tag="admin"/>
             </tk:SettingsCard>
-            <tk:SettingsCard x:Name="SessionPwCard" Header="Account password" Description="WSM creates a strong random password the first time you start the session. You never have to pick one.">
+            <tk:SettingsCard x:Name="SessionPwCard" Header="Account password">
               <StackPanel Orientation="Horizontal" Spacing="8">
                 <TextBlock x:Name="SessionPw" VerticalAlignment="Center" IsTextSelectionEnabled="True" FontFamily="Cascadia Mono, Consolas"/>
                 <Button x:Name="SessionPwCopy" Content="Copy" Visibility="Collapsed" Click="SessionPwCopy_Click"/>
                 <Button x:Name="SessionPwShow" Content="Reveal" Click="SessionPwShow_Click"/>
               </StackPanel>
             </tk:SettingsCard>
-            <tk:SettingsCard Header="Use my Windows language and keyboard" Description="Language, region and keyboard layout of the new account follow Windows.">
+            <tk:SettingsCard Header="Use my Windows language and keyboard">
               <ToggleSwitch x:Name="SessionRegion" Toggled="SessionSwitch_Toggled" Tag="match_windows_region"/>
             </tk:SettingsCard>
-            <tk:SettingsCard Header="Also set the Mac time zone" Description="The time zone is shared by every account, so this changes the clock in app-window mode too.">
+            <tk:SettingsCard Header="Also set the Mac time zone" Description="Changes the clock for every Mac account.">
               <ToggleSwitch x:Name="SessionTz" Toggled="SessionSwitch_Toggled" Tag="set_time_zone"/>
             </tk:SettingsCard>
-            <tk:SettingsCard Header="Force the app-window session to log out" Description="If a Mac app asks to save first, WSM waits and stops. Turn this on to close it anyway (unsaved work is lost).">
+            <tk:SettingsCard Header="Force the app-window session to log out" Description="Unsaved work in Mac apps is lost.">
               <ToggleSwitch x:Name="SessionForce" Toggled="SessionSwitch_Toggled" Tag="force_logout"/>
             </tk:SettingsCard>
-            <tk:SettingsCard Header="Start menu shortcut" Description="&quot;macOS (full session)&quot; in the Start menu.">
+            <tk:SettingsCard Header="Start menu shortcut">
               <ToggleSwitch x:Name="SessionLnk" Toggled="SessionLnk_Toggled"/>
             </tk:SettingsCard>
           </tk:SettingsExpander.Items>
@@ -130,11 +142,11 @@
       </tk:SettingsCard>
 
       <TextBlock Text="Keyboard" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard Header="Use Ctrl as Command" Description="Ctrl+C and Ctrl+V act as Command shortcuts.">
+      <tk:SettingsCard Header="Use Ctrl as Command">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE765;"/></tk:SettingsCard.HeaderIcon>
         <ToggleSwitch x:Name="CmdSwitch" Toggled="Cmd_Toggled"/>
       </tk:SettingsCard>
-      <tk:SettingsCard Header="Send system keys to the Mac" Description="Windows key, Alt+Tab and Alt+Esc go to the Mac.">
+      <tk:SettingsCard Header="Send system keys to the Mac" Description="The Windows key, Alt+Tab and Alt+Esc stop working in Windows.">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE92E;"/></tk:SettingsCard.HeaderIcon>
         <ToggleSwitch x:Name="CaptureSwitch" Toggled="Capture_Toggled"/>
       </tk:SettingsCard>
@@ -147,7 +159,7 @@
         </StackPanel>
       </tk:SettingsCard>
       <TextBlock x:Name="HotkeyMsg" Style="{StaticResource Note}" Margin="2,2,0,4" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
-      <tk:SettingsCard Header="Release keyboard and mouse" Description="Fixed shortcut.">
+      <tk:SettingsCard Header="Release keyboard and mouse">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7C9;"/></tk:SettingsCard.HeaderIcon>
         <Border Style="{StaticResource Tag}" Padding="8,3"><TextBlock Text="Ctrl+Alt+Win" FontFamily="Cascadia Mono, Consolas"/></Border>
       </tk:SettingsCard>

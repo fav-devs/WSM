@@ -8,24 +8,30 @@
     </Grid.KeyboardAccelerators>
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
 
-    <!-- Title bar, PowerToys style: small icon and name on the left, search centered on the window (Ctrl+E), caption
-         buttons drawn by Windows over the right column. The search box is a passthrough region (MainWindow.xaml.cs),
-         everything else drags the window. Ctrl+K opens the command palette. -->
+    <!-- Title bar, PowerToys style: small icon and name on the left, search centered on the window (Ctrl+E) with the
+         command palette button beside it (Ctrl+K), caption buttons drawn by Windows over the right column. The search box
+         and the button are passthrough regions (MainWindow.xaml.cs); everything else drags the window. -->
     <Grid x:Name="TitleBar" Height="48">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <StackPanel Orientation="Horizontal" Spacing="12" Padding="16,0,0,0" VerticalAlignment="Center">
         <Image Source="ms-appx:///Assets/wsm.png" Width="16" Height="16" VerticalAlignment="Center"/>
         <TextBlock x:Name="TitleText" Text="WSM" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}"/>
       </StackPanel>
-      <AutoSuggestBox x:Name="Search" Grid.Column="1" Width="420" PlaceholderText="Search for settings" VerticalAlignment="Center"
-                      QueryIcon="Find" AutomationProperties.Name="Search for settings" SizeChanged="Search_SizeChanged"
-                      TextChanged="Search_TextChanged" SuggestionChosen="Search_SuggestionChosen" QuerySubmitted="Search_QuerySubmitted"/>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+        <AutoSuggestBox x:Name="Search" Width="420" PlaceholderText="Search for settings" VerticalAlignment="Center"
+                        QueryIcon="Find" AutomationProperties.Name="Search for settings" SizeChanged="Search_SizeChanged"
+                        TextChanged="Search_TextChanged" SuggestionChosen="Search_SuggestionChosen" QuerySubmitted="Search_QuerySubmitted"/>
+        <Button x:Name="PaletteButton" Width="34" Height="32" Padding="0" Background="Transparent" BorderThickness="0" Click="PaletteButton_Click"
+                ToolTipService.ToolTip="Command palette (Ctrl+K)" AutomationProperties.Name="Command palette" SizeChanged="Search_SizeChanged">
+          <FontIcon Glyph="&#xE945;" FontSize="16"/>
+        </Button>
+      </StackPanel>
     </Grid>
 
-    <!-- Left pane: top-level pages, groups that expand (they only expand, they aren't pages), footer items pinned at the bottom. -->
+    <!-- Left pane: top-level pages and groups that expand (they only expand, they aren't pages); the runtime panel at the bottom. -->
     <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Auto" IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
                     OpenPaneLength="260" ExpandedModeThresholdWidth="1000" CompactModeThresholdWidth="0" IsTitleBarAutoPaddingEnabled="False"
-                    SelectionChanged="Nav_SelectionChanged" ItemInvoked="Nav_ItemInvoked" PaneOpening="Nav_PaneOpening" PaneClosing="Nav_PaneClosing">
+                    SelectionChanged="Nav_SelectionChanged" PaneOpening="Nav_PaneOpening" PaneClosing="Nav_PaneClosing" DisplayModeChanged="Nav_DisplayModeChanged" Loaded="Nav_Loaded">
       <NavigationView.MenuItems>
         <NavigationViewItem Content="Apps" Tag="Library">
           <NavigationViewItem.Icon><FontIcon Glyph="&#xE71D;"/></NavigationViewItem.Icon>
@@ -53,32 +59,31 @@
         </NavigationViewItem>
         <NavigationViewItem Content="Developer" Tag="Developer"><NavigationViewItem.Icon><FontIcon Glyph="&#xE756;"/></NavigationViewItem.Icon></NavigationViewItem>
       </NavigationView.MenuItems>
-      <!-- Pinned at the bottom. These run an action instead of opening a page. -->
-      <NavigationView.FooterMenuItems>
-        <NavigationViewItem Content="Set up and repair" Tag="action:setup" SelectsOnInvoked="False"><NavigationViewItem.Icon><FontIcon Glyph="&#xE90F;"/></NavigationViewItem.Icon></NavigationViewItem>
-        <NavigationViewItem Content="Command palette" Tag="action:palette" SelectsOnInvoked="False"
-                            ToolTipService.ToolTip="Ctrl+K"><NavigationViewItem.Icon><FontIcon Glyph="&#xE945;"/></NavigationViewItem.Icon></NavigationViewItem>
-        <NavigationViewItem Content="Copy bug report details" Tag="action:report" SelectsOnInvoked="False"><NavigationViewItem.Icon><FontIcon Glyph="&#xED15;"/></NavigationViewItem.Icon></NavigationViewItem>
-      </NavigationView.FooterMenuItems>
 
-      <!-- The macOS runtime at a glance, like the web Manager's side panel. Hidden while the pane is compact. -->
+      <!-- The macOS runtime at a glance, two lines so the pane never clips it at 900 x 600. Hidden while the pane is compact. -->
       <NavigationView.PaneFooter>
-        <StackPanel x:Name="RuntimePanel" Margin="8,4,8,8" Padding="12" Spacing="6" CornerRadius="8"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-          <StackPanel Orientation="Horizontal" Spacing="8">
+        <Grid x:Name="RuntimePanel" Margin="8,4,8,8" Padding="12,8,8,10" RowSpacing="6" ColumnSpacing="4" CornerRadius="8"
+              Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
             <Ellipse x:Name="RtDot" Width="8" Height="8" VerticalAlignment="Center" Fill="{ThemeResource SystemFillColorNeutralBrush}"/>
-            <TextBlock x:Name="RtLabel" Text="Checking" Style="{StaticResource BodyStrongTextBlockStyle}"/>
-            <TextBlock x:Name="RtSub" Style="{StaticResource Note}" VerticalAlignment="Center"/>
+            <TextBlock x:Name="RtLabel" Text="Checking" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.LiveSetting="Polite"/>
           </StackPanel>
-          <ProgressBar x:Name="RtMeter" Maximum="100" Value="0" AutomationProperties.Name="Memory in use by macOS"/>
-          <Grid><TextBlock Text="Memory" Style="{StaticResource Note}"/><TextBlock x:Name="RtMem" Text="–" HorizontalAlignment="Right" Style="{StaticResource CaptionTextBlockStyle}"/></Grid>
-          <Grid><TextBlock Text="Uptime" Style="{StaticResource Note}"/><TextBlock x:Name="RtUptime" Text="–" HorizontalAlignment="Right" Style="{StaticResource CaptionTextBlockStyle}"/></Grid>
-          <Grid x:Name="RtProfileRow" Visibility="Collapsed"><TextBlock Text="Profile" Style="{StaticResource Note}"/><TextBlock x:Name="RtProfile" Text="–" HorizontalAlignment="Right" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" MaxWidth="150"/></Grid>
-          <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
-            <Button x:Name="RtToggle" Content="Sleep" Click="RtToggle_Click" ToolTipService.ToolTip="Sleep keeps macOS in memory; waking takes a few seconds."/>
-            <Button x:Name="RtStop" Content="Shut down" Click="RtStop_Click" ToolTipService.ToolTip="Shut down macOS and free its memory."/>
-          </StackPanel>
-        </StackPanel>
+          <Button x:Name="RtToggle" Grid.Column="1" Width="32" Height="30" Padding="0" Background="Transparent" BorderThickness="0" Click="RtToggle_Click"
+                  ToolTipService.ToolTip="Sleep" AutomationProperties.Name="Sleep">
+            <FontIcon x:Name="RtToggleIcon" Glyph="&#xE708;" FontSize="14"/>
+          </Button>
+          <Button x:Name="RtStop" Grid.Column="2" Width="32" Height="30" Padding="0" Background="Transparent" BorderThickness="0" Click="RtStop_Click"
+                  ToolTipService.ToolTip="Shut down macOS" AutomationProperties.Name="Shut down macOS">
+            <FontIcon Glyph="&#xE7E8;" FontSize="14"/>
+          </Button>
+          <Grid Grid.Row="1" Grid.ColumnSpan="3" ColumnSpacing="8" Margin="0,0,4,0">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <ProgressBar x:Name="RtMeter" Maximum="100" Value="0" VerticalAlignment="Center" AutomationProperties.Name="Memory in use by macOS"/>
+            <TextBlock x:Name="RtMem" Grid.Column="1" Text="–" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+          </Grid>
+        </Grid>
       </NavigationView.PaneFooter>
 
       <Grid>

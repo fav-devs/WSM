@@ -92,11 +92,12 @@ public sealed partial class MainWindow : Window
         if (Root.XamlRoot == null) return;
         var scale = Root.XamlRoot.RasterizationScale;
         var rects = new List<Windows.Graphics.RectInt32>();
-        if (Search.Visibility == Visibility.Visible && Search.ActualWidth > 0)
+        foreach (FrameworkElement el in new FrameworkElement[] { Search, PaletteButton })
         {
-            var at = Search.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
+            if (el.Visibility != Visibility.Visible || el.ActualWidth <= 0) continue;
+            var at = el.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
             rects.Add(new Windows.Graphics.RectInt32((int)Math.Round(at.X * scale), (int)Math.Round(at.Y * scale),
-                (int)Math.Round(Search.ActualWidth * scale), (int)Math.Round(Search.ActualHeight * scale)));
+                (int)Math.Round(el.ActualWidth * scale), (int)Math.Round(el.ActualHeight * scale)));
         }
         try { InputNonClientPointerSource.GetForWindowId(AppWindow.Id).SetRegionRects(NonClientRegionKind.Passthrough, rects.ToArray()); } catch { }
     }
@@ -105,7 +106,7 @@ public sealed partial class MainWindow : Window
     public void ShowSetup()
     {
         runtimeTimer.Stop(); hostTimer.Stop(); appsTimer.Stop();
-        Nav.Visibility = Visibility.Collapsed; Search.Visibility = Visibility.Collapsed;
+        Nav.Visibility = Visibility.Collapsed; Search.Visibility = PaletteButton.Visibility = Visibility.Collapsed;
         SetupFrame.Visibility = Visibility.Visible;
         TitleText.Text = "Set up WSM";
         UpdateDragRegions();
@@ -114,7 +115,7 @@ public sealed partial class MainWindow : Window
     public void ShowShell(string tag = "Library")
     {
         SetupFrame.Visibility = Visibility.Collapsed; SetupFrame.Content = null;
-        Nav.Visibility = Visibility.Visible; Search.Visibility = Visibility.Visible;
+        Nav.Visibility = Visibility.Visible; Search.Visibility = PaletteButton.Visibility = Visibility.Visible;
         TitleText.Text = "WSM";
         UpdateDragRegions();
         Navigate(tag);
@@ -149,19 +150,6 @@ public sealed partial class MainWindow : Window
         }
         Go(tag);
     }
-    // Footer items run an action and keep the current page selected.
-    async void Nav_ItemInvoked(NavigationView s, NavigationViewItemInvokedEventArgs e)
-    {
-        if (e.InvokedItemContainer?.Tag is not string t || !t.StartsWith("action:")) return;
-        switch (t)
-        {
-            case "action:setup":
-                if (await Ui.Confirm("Open setup?", "Setup can reinstall the runtime. Shared files are kept.", "Open setup")) ShowSetup();
-                break;
-            case "action:palette": await Palette.ShowAsync(); break;
-            case "action:report": await Diagnostics.CopyBugReport(); break;
-        }
-    }
     void Nav_SelectionChanged(NavigationView s, NavigationViewSelectionChangedEventArgs e)
     {
         if (e.SelectedItem is NavigationViewItem i && i.Tag is string t) Go(t);
@@ -174,8 +162,12 @@ public sealed partial class MainWindow : Window
         if (PageFrame.CurrentSourcePageType != p.Page) PageFrame.Navigate(p.Page);
         RenderRuntime();
     }
+    // The runtime panel shows only while the pane is open; the compact 48 px pane has no room for it.
     void Nav_PaneOpening(NavigationView s, object e) => RuntimePanel.Visibility = Visibility.Visible;
     void Nav_PaneClosing(NavigationView s, NavigationViewPaneClosingEventArgs e) => RuntimePanel.Visibility = Visibility.Collapsed;
+    void Nav_DisplayModeChanged(NavigationView s, NavigationViewDisplayModeChangedEventArgs e) => SyncRuntimePanel();
+    void Nav_Loaded(object s, RoutedEventArgs e) => SyncRuntimePanel();
+    void SyncRuntimePanel() => RuntimePanel.Visibility = Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
 
     // ---------- runtime panel and banner ----------
     void RenderRuntime()
@@ -187,26 +179,26 @@ public sealed partial class MainWindow : Window
             Tone.Bad => "SystemFillColorCriticalBrush", _ => "SystemFillColorNeutralBrush",
         }];
         RtLabel.Text = Wsm.StateLabel;
-        RtSub.Text = Wsm.Runtime == "paused" ? "Held in memory" : "";
         double ram = Wsm.Vm.D("ram_mb"), used = Wsm.Vm.D("working_set_mb");
         RtMem.Text = used > 0 ? Fmt.Gb(used) : ram > 0 ? $"Up to {Fmt.Gb(ram)}" : "–";
         RtMeter.Value = ram > 0 && used > 0 ? Math.Min(100, Math.Round(used / ram * 100)) : 0;
         var live = Wsm.IsAwake || Wsm.Runtime == "paused";
-        RtUptime.Text = live && Wsm.Vm.D("uptime_ms") > 0 ? Fmt.Uptime(Wsm.Vm.D("uptime_ms")) : "–";
-        RtToggle.Content = Wsm.IsAwake ? "Sleep" : "Wake";
-        RtToggle.IsEnabled = !Wsm.Blocked;
-        RtStop.IsEnabled = !Wsm.Blocked && Wsm.Runtime != "stopped";
-
+        var tip = live && Wsm.Vm.D("uptime_ms") > 0 ? $"{Wsm.Status.Text} Up {Fmt.Uptime(Wsm.Vm.D("uptime_ms"))}." : Wsm.Status.Text;
         var p = Profiles.Status;
-        RtProfileRow.Visibility = p.B("enabled") ? Visibility.Visible : Visibility.Collapsed;
         if (p.B("enabled"))
         {
             string Name(System.Text.Json.Nodes.JsonNode? n) => Profiles.Names.TryGetValue(n.S("name") ?? "", out var x) ? x : n.S("name") ?? "";
-            RtProfile.Text = p.N("active") is System.Text.Json.Nodes.JsonObject a
-                ? $"{Name(a)} · {Ui.ProfileText(a)}" + (p.B("restart_pending") ? " · changes at next start" : "")
-                : $"Next start: {Name(p.N("next_start"))} · {Ui.ProfileText(p.N("next_start"))}";
-            ToolTipService.SetToolTip(RtProfile, $"Lean {Ui.ProfileText(p.N("profiles").N("lean"))}; Mac desktop {Ui.ProfileText(p.N("profiles").N("desktop"))}");
+            tip += p.N("active") is System.Text.Json.Nodes.JsonObject a
+                ? $"\nProfile: {Name(a)}, {Ui.ProfileText(a)}" + (p.B("restart_pending") ? ", changes at next start" : "")
+                : $"\nNext start: {Name(p.N("next_start"))}, {Ui.ProfileText(p.N("next_start"))}";
         }
+        ToolTipService.SetToolTip(RuntimePanel, tip);
+        var toggle = Wsm.IsAwake ? "Sleep" : "Wake";
+        RtToggleIcon.Glyph = Wsm.IsAwake ? "\uE708" : "\uE768";          // moon to rest, play to wake
+        ToolTipService.SetToolTip(RtToggle, Wsm.IsAwake ? "Sleep: keeps macOS in memory, wakes in seconds" : "Wake macOS");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(RtToggle, toggle);
+        RtToggle.IsEnabled = !Wsm.Blocked;
+        RtStop.IsEnabled = !Wsm.Blocked && Wsm.Runtime != "stopped";
 
         var libraryApps = Wsm.Apps.Count(a => !SystemApps.Ids.Contains(a.S("id") ?? ""));
         AppCount.Value = libraryApps;
@@ -276,6 +268,7 @@ public sealed partial class MainWindow : Window
     {
         if (Search.Visibility == Visibility.Visible) { Search.Focus(FocusState.Keyboard); e.Handled = true; }
     }
+    async void PaletteButton_Click(object s, RoutedEventArgs e) { if (Nav.Visibility == Visibility.Visible) await Palette.ShowAsync(); }
     async void Palette_Invoked(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e)
     {
         e.Handled = true;

@@ -3,8 +3,7 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:tk="using:CommunityToolkit.WinUI.Controls"
       xmlns:local="using:WsmManager">
-  <local:PageShell Title="Devices" Glyph="&#xE88E;"
-                   Description="A second Mac display, and iPhone, iPad or Bluetooth hardware handed to macOS. Windows can't use a device while macOS has it.">
+  <local:PageShell Title="Devices">
     <StackPanel Style="{StaticResource CardStack}">
       <TextBlock Text="Displays" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
       <tk:SettingsCard x:Name="SecondCard" Description="Its own window on another monitor. Applies the next time macOS starts.">

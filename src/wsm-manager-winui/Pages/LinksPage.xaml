@@ -3,8 +3,7 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:tk="using:CommunityToolkit.WinUI.Controls"
       xmlns:local="using:WsmManager">
-  <local:PageShell Title="Links" Glyph="&#xE71B;"
-                   Description="Links clicked in Mac apps open in your Windows browser, and sites you choose open in macOS. Only web, mail and phone links cross, never files or scripts.">
+  <local:PageShell Title="Links">
     <StackPanel Style="{StaticResource CardStack}">
       <tk:SettingsCard x:Name="LinksCard" Header="Open Mac links in Windows" Description="Uses your default Windows browser.">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE71B;"/></tk:SettingsCard.HeaderIcon>
