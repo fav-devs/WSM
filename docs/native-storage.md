@@ -109,3 +109,20 @@ stays Mac-only. Dev servers on both sides work because each side has its own ful
   -chardev socket,id=wsmch,path=...,server=on,wait=off -device virtserialport,chardev=wsmch,name=com.wsm.fs`).
 * File-level benchmarks on the USB volume (blocked by TCC), FSKit/macFUSE/FUSE-T installation (would modify the owner's Mac).
 * A user-space APFS/exFAT reader on Windows for no-admin offline access.
+
+## Design F in progress: virtio-fs for real
+
+Gate results (2026-12-09): macOS `AppleVirtIOFS` matches a standard virtio-fs device (virtio id 26, PCI vendor 1af4), and
+`virtiofs.util` auto-mounts a share by tag, the way Apple's own VMs get "My Shared Files". Nothing in the guest needs installing.
+
+Pieces:
+
+| Piece | Where | State |
+|---|---|---|
+| FUSE server for a Windows folder (lookup, attrs, read/write, create, mkdir, rename, unlink, readdir/readdirplus, statfs, truncate, times) | `src/wsm-virtiofs/` | built, 100+ assertions in `tests/wsm_virtiofs_tests.cpp` pass; framed TCP daemon `wsm-virtiofsd` smoke-tested |
+| QEMU device `virtio-fs-wsm-pci` forwarding FUSE requests over a chardev | `packaging/qemu/virtio-fs-wsm/` | source only, **not compiled** |
+| Rebuilt reims QEMU with that device | needs MSYS2 CLANG64 + Rust + the reims-vgpu repo (~1.4 GB of sources, ~10 GB total with toolchain; C: has 17 GB free) | not started |
+| Boot the Mac with it | needs one VM restart and the rebuilt qemu pointed at by the VM, no installed binary replaced | not started |
+
+Known gaps in the server: no symlinks / hard links / xattrs (ENOSYS), requests served one at a time, no change notifications
+to the guest (1 s attribute timeout instead), Linux errno values on the wire (unknown whether Apple's client expects Darwin ones).
