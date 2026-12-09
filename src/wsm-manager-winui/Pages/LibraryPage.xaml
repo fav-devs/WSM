@@ -53,15 +53,26 @@
         <HyperlinkButton x:Name="StatusAction" Visibility="Collapsed" Padding="4,0" Click="StatusAction_Click"/>
       </StackPanel>
       <InfoBar x:Name="Unreachable" Grid.Row="1" IsOpen="False" IsClosable="False" Severity="Error" Title="WSM's background service isn't responding"
-               Message="Your apps are unchanged. Close and reopen WSM. If this keeps happening, save a diagnostic report from Settings once the service is back.">
+               Message="Your apps are unchanged. Close and reopen WSM.">
         <InfoBar.ActionButton><Button Content="Try again" Click="Retry_Click"/></InfoBar.ActionButton>
       </InfoBar>
-      <StackPanel x:Name="Empty" Grid.Row="2" Visibility="Collapsed" Spacing="8" Padding="20" CornerRadius="8"
-                  Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-        <TextBlock Text="No Mac apps installed" Style="{StaticResource SubtitleTextBlockStyle}"/>
-        <TextBlock Text="Choose a .dmg, .pkg, .zip or .app file, or drop one on this window." TextWrapping="Wrap"/>
-        <Button Content="Choose a file" Style="{StaticResource AccentButtonStyle}" Click="Install_Click"/>
-      </StackPanel>
+      <!-- No apps yet: a drop target drawn with a dashed outline, a glyph and one line. -->
+      <Grid x:Name="Empty" Grid.Row="2" Visibility="Collapsed" MinHeight="180">
+        <Rectangle RadiusX="8" RadiusY="8" Stroke="{ThemeResource ControlStrongStrokeColorDefaultBrush}" StrokeThickness="2" StrokeDashArray="4,3"
+                   Fill="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
+        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Padding="20">
+          <FontIcon Glyph="&#xE896;" FontSize="40" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+          <TextBlock Text="No Mac apps yet" Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center"/>
+          <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+            <Border Style="{StaticResource Tag}"><TextBlock Text=".dmg"/></Border>
+            <Border Style="{StaticResource Tag}"><TextBlock Text=".pkg"/></Border>
+            <Border Style="{StaticResource Tag}"><TextBlock Text=".zip"/></Border>
+            <Border Style="{StaticResource Tag}"><TextBlock Text=".app"/></Border>
+          </StackPanel>
+          <Button Content="Choose a file" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Center" Click="Install_Click"
+                  ToolTipService.ToolTip="Or drop one on this window"/>
+        </StackPanel>
+      </Grid>
       <GridView x:Name="Shelf" Grid.Row="3" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Shelf_ItemClick"
                 ContextRequested="Shelf_ContextRequested" ItemTemplate="{StaticResource TileTemplate}" Padding="0,0,0,24"
                 AutomationProperties.Name="Installed apps"/>
