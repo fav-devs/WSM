@@ -273,8 +273,8 @@ public:
         if (!v->is_str()) { type_error(*v, k, "a string"); return; }
         if (std::find(allowed.begin(), allowed.end(), v->s) == allowed.end()) {
             std::string list; for (auto& a : allowed) list += (list.empty() ? "" : ", ") + ("\"" + a + "\"");
-            const std::string near = detail::suggest(v->s, allowed);
-            error(*v, k, "must be one of " + list + " (got \"" + v->s + "\")" + (near.empty() ? "" : "; did you mean \"" + near + "\"?"));
+            const std::string closest = detail::suggest(v->s, allowed);
+            error(*v, k, "must be one of " + list + " (got \"" + v->s + "\")" + (closest.empty() ? "" : "; did you mean \"" + closest + "\"?"));
             return;
         }
         out = v->s;
@@ -319,8 +319,8 @@ public:
             Diag d{Diag::Sev::Error, v.key_pos.line ? v.key_pos : v.pos, at(kv.first), ""};
             if (detail::secret_key_name(kv.first)) d.message = "looks like a secret; passwords, tokens and keys never go in wsm.toml (WSM keeps them in its own protected store)";
             else {
-                const std::string near = detail::suggest(kv.first, known_);
-                d.message = "unknown key" + (near.empty() ? std::string(path_.empty() ? " (not a wsm.toml section)" : "") : "; did you mean '" + at(near) + "'?");
+                const std::string closest = detail::suggest(kv.first, known_);
+                d.message = "unknown key" + (closest.empty() ? std::string(path_.empty() ? " (not a wsm.toml section)" : "") : "; did you mean '" + at(closest) + "'?");
             }
             d_.push_back(std::move(d));
         }
