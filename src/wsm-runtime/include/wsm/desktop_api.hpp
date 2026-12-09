@@ -19,6 +19,7 @@ struct Request {
     bool capture_keys = true;
     bool guest_cursor = false;
     bool match_resolution = false;
+    bool restart_for_profile = false;      // resource profiles: allow a clean restart of macOS to get the desktop profile
 };
 
 namespace detail {
@@ -68,8 +69,9 @@ inline bool parse_request(const std::string& body, Request& r, std::string& err)
     ModifierMode mm;
     if (!parse_modifier_mode(r.modifiers, mm)) { err = "modifiers must be windows or mac"; return false; }
     if (!detail::get_bool(body, "borderless", r.borderless) || !detail::get_bool(body, "capture_keys", r.capture_keys) ||
-        !detail::get_bool(body, "guest_cursor", r.guest_cursor) || !detail::get_bool(body, "match_resolution", r.match_resolution)) {
-        err = "borderless, capture_keys, guest_cursor and match_resolution must be true or false";
+        !detail::get_bool(body, "guest_cursor", r.guest_cursor) || !detail::get_bool(body, "match_resolution", r.match_resolution) ||
+        !detail::get_bool(body, "restart_for_profile", r.restart_for_profile)) {
+        err = "borderless, capture_keys, guest_cursor, match_resolution and restart_for_profile must be true or false";
         return false;
     }
     const size_t p = detail::value_pos(body, "monitor");

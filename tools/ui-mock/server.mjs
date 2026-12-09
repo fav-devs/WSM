@@ -26,6 +26,7 @@ export const SCENARIOS = {
   "attention":      "macOS setup needs attention.",
   "app-installing": "Ready, with an app install in progress.",
   "desktop":        "Ready with the Mac desktop open on monitor 2.",
+  "profiles":       "Ready, resource profiles on, macOS running lean: opening the Mac desktop asks to restart. &speed=N runs the restart faster.",
   "no-desktop":     "Ready, daemon without /api/desktop (404).",
   "offline":        "Daemon unreachable: every API call fails.",
 };
@@ -44,11 +45,11 @@ const SYSTEM = ["Finder", "System Settings", "Console", "Disk Utility", "Message
 const SYSTEM_IDS = { Finder: "com.apple.finder", "System Settings": "com.apple.systempreferences", Console: "com.apple.Console", "Disk Utility": "com.apple.DiskUtility", Messages: "com.apple.MobileSMS", FaceTime: "com.apple.FaceTime", Terminal: "com.apple.Terminal", "Activity Monitor": "com.apple.ActivityMonitor" };
 
 const state = () => S.scenario;
-const READY_LIKE = ["ready", "desktop", "no-desktop"];
+const READY_LIKE = ["ready", "desktop", "no-desktop", "profiles"];
 const appList = () => state() === "ready-empty" || state() === "fresh" || state() === "installing" ? [] :
   [...APPS.map(([id, name, version]) => ({ id, name, version, min_macos: "13.0", bundle_path: "/Applications/" + name + ".app", executable_path: "", arch: name === "Nova" ? "arm64" : "x86_64", requires_arm64_translation: name === "Nova" })),
    ...SYSTEM.slice(0, 5).map((name) => ({ id: SYSTEM_IDS[name], name, version: "26.0", min_macos: "26.0", bundle_path: "/System/Applications/" + name + ".app", executable_path: "", arch: "x86_64", requires_arm64_translation: false }))];
-const openWindows = () => (["ready", "desktop", "no-desktop", "app-installing"].includes(state()) ? [{ id: 1, pid: 410, title: "Xcode", width: 1280, height: 800, frames: 9000 }, { id: 2, pid: 512, title: "Safari", width: 1100, height: 760, frames: 4000 }] : []);
+const openWindows = () => (["ready", "desktop", "no-desktop", "profiles", "app-installing"].includes(state()) ? [{ id: 1, pid: 410, title: "Xcode", width: 1280, height: 800, frames: 9000 }, { id: 2, pid: 512, title: "Safari", width: 1100, height: 760, frames: 4000 }] : []);
 
 function setupProgress() {
   const sc = state();
@@ -69,11 +70,11 @@ function setupProgress() {
 }
 const vmStatus = () => {
   const sc = state();
-  const map = { ready: "ready", desktop: "ready", "no-desktop": "ready", "ready-empty": "ready", "app-installing": "ready", paused: "paused", stopped: "stopped", waking: "booting", crashed: "crashed", attention: "setup_attention", installing: "stopped", fresh: "stopped" };
+  const map = { ready: "ready", profiles: "ready", desktop: "ready", "no-desktop": "ready", "ready-empty": "ready", "app-installing": "ready", paused: "paused", stopped: "stopped", waking: "booting", crashed: "crashed", attention: "setup_attention", installing: "stopped", fresh: "stopped" };
   const st = map[sc] || "stopped";
   const live = ["ready", "booting", "setup_attention"].includes(st);
   return { state: st, working_set_mb: st === "ready" ? 3180 : st === "paused" ? 2650 : 0, pid: live ? 4120 : 0, uptime_ms: live ? 1000 * 60 * 94 + 12000 : 0, guest_connected: live,
-    open_windows: openWindows().length, last_error: sc === "crashed" ? "qemu exited with code 3" : "", vcpus: S.res.cpus, ram_mb: S.res.memory_mib, headless: true };
+    open_windows: openWindows().length, last_error: sc === "crashed" ? "qemu exited with code 3" : "", vcpus: PROF.enabled ? PROF.active.cpus : S.res.cpus, ram_mb: PROF.enabled ? PROF.active.memory_mib : S.res.memory_mib, headless: true };
 };
 const plan = () => {
   const base = { reuse_installer: false, whpx_ready: true, whpx_problem: "", emulated: false, macos_name: "macOS Tahoe 26", download_bytes: 13100000000,
@@ -92,6 +93,30 @@ function installStatus() {
   if (percent >= 100) { S.appJob = null; return { job: j.id, running: false, done: true, ok: true, percent: 100, stage: "Done", error: "", file: j.file, opens: true, apps: [{ id: "com.example.New", name: j.file.replace(/\.\w+$/, "") }] }; }
   return { job: j.id, running: true, done: false, ok: false, percent, stage: percent < 40 ? "Mounting the disk image" : "Copying into macOS", error: "", file: j.file, opens: true, apps: [] };
 }
+// Resource profiles (GET /api/vm/profile, /api/settings/resource-profiles; POST /api/desktop may answer 409 restart_required / 202).
+const PROF = { enabled: false, lean: { cpus: 3, memory_mib: 6144 }, desktop: { cpus: 5, memory_mib: 10240 }, active: { name: "lean", cpus: 3, memory_mib: 6144 },
+  job: null, error: "" };
+const HOST = { cpus: 16, memory_mib: 32768, min_cpus: 2, max_cpus: 15, min_memory_mib: 4096, max_memory_mib: 16384 };
+const sameSize = (a, b) => a.cpus === b.cpus && a.memory_mib === b.memory_mib;
+const profName = (s) => sameSize(s, PROF.desktop) ? "desktop" : sameSize(s, PROF.lean) ? "lean" : "custom";
+const JOB_STEPS = [["shutting_down", 2], ["starting", 2], ["waiting_ready", 2], ["opening_desktop", 1]];     // seconds each, divided by speed
+function profJobState() {
+  if (!PROF.job) return PROF.error ? "failed" : "idle";
+  const t = (now() - PROF.job.t0) / 1000 * S.speed;
+  let acc = 0;
+  for (const [name, d] of JOB_STEPS) { acc += d; if (t < acc) return name; }
+  PROF.active = { name: "desktop", ...PROF.desktop }; DESK.active = true; PROF.job = null;                 // done
+  return "idle";
+}
+function profStatus() {
+  const st = profJobState();
+  const running = ["ready", "profiles", "desktop"].includes(state());
+  return { enabled: PROF.enabled, running, active: running ? { ...PROF.active, name: profName(PROF.active) } : null,
+    next_start: { name: PROF.enabled ? "lean" : "custom", ...(PROF.enabled ? PROF.lean : S.res) },
+    restart_pending: running && PROF.enabled && !sameSize(PROF.active, PROF.lean),
+    desktop_needs_restart: PROF.enabled && running && !(PROF.active.cpus >= PROF.desktop.cpus && PROF.active.memory_mib >= PROF.desktop.memory_mib),
+    profiles: { lean: PROF.lean, desktop: PROF.desktop }, host: HOST, transition: { state: st, error: PROF.error } };
+}
 const json = (res, obj, code = 200) => { res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(obj)); };
 
 const ICON_SVG = (c, l) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="13" fill="${c}"/><text x="32" y="42" text-anchor="middle" font-family="Segoe UI,Arial" font-size="28" font-weight="700" fill="#fff">${l}</text></svg>`;
@@ -109,10 +134,28 @@ function api(req, res, url, body) {
   if (p === "/api/desktop") {
     if (state() === "no-desktop") return json(res, { error: "not_found" }, 404);
     if (m === "POST") { let b = {}; try { b = JSON.parse(body); } catch {}
+      const opening = b.action === "open" || (b.action === "toggle" && !DESK.active);
+      if (PROF.enabled && opening && !(PROF.active.cpus >= PROF.desktop.cpus && PROF.active.memory_mib >= PROF.desktop.memory_mib)) {
+        if (!b.restart_for_profile) return json(res, { ok: false, error: "restart_required", profile: "desktop", from: { ...PROF.active, name: profName(PROF.active) },
+          to: { name: "desktop", ...PROF.desktop }, message: "Restart macOS with more resources?" }, 409);
+        PROF.job = { t0: now() }; PROF.error = "";
+        return json(res, { ok: true, restarting: true, profile: "desktop", to: { name: "desktop", ...PROF.desktop } }, 202);
+      }
       if (b.action === "open") DESK.active = true; if (b.action === "close") DESK.active = false; if (b.action === "toggle") DESK.active = !DESK.active;
       for (const k of ["monitor", "scale", "borderless", "ctrl_as_cmd"]) if (b[k] !== undefined) DESK[k] = b[k];
       if (b.hotkeys) Object.assign(DESK.hotkeys, b.hotkeys); }
     return json(res, DESK);
+  }
+  if (p === "/api/vm/profile" || p === "/api/settings/resource-profiles") {
+    if (m === "POST" && p !== "/api/vm/profile") { let b = {}; try { b = JSON.parse(body); } catch {}
+      if (typeof b.enabled === "boolean") PROF.enabled = b.enabled;
+      for (const k of ["lean", "desktop"]) if (b[k]) {
+        const s = { cpus: Math.min(HOST.max_cpus, Math.max(HOST.min_cpus, b[k].cpus)), memory_mib: Math.min(HOST.max_memory_mib, Math.max(HOST.min_memory_mib, Math.floor(b[k].memory_mib / 256) * 256)) };
+        PROF[k] = s;
+      }
+      return json(res, { ok: true, adjusted: false, status: profStatus() });
+    }
+    return json(res, profStatus());
   }
   if (p === "/api/vm/status") return json(res, vmStatus());
   if (p === "/api/provision/status") return json(res, { ...setupProgress(), vm_exists: !["fresh", "installing"].includes(state()) });
@@ -131,6 +174,7 @@ function api(req, res, url, body) {
   if (p === "/api/diagnostics/export") return json(res, { ok: true, path: "C:\\Users\\you\\Desktop\\wsm-diagnostics.zip" });
   if (p === "/api/system/storage") return json(res, { drive: "F:", bus: "nvme", spinning: false, slow: S.plan.includes("hdd") });
   if (p === "/api/settings/resources") {
+    if (m === "POST" && PROF.enabled) return json(res, { ok: false, error: "Resource profiles are on. Change the sizes under Resource profiles instead." }, 409);
     if (m === "POST") { const [c, mem] = body.split(" ").map(Number); S.res = { cpus: c, memory_mib: mem }; return json(res, { ok: true, restart_needed: state() === "ready" }); }
     return json(res, { cpus: S.res.cpus, memory_mib: S.res.memory_mib, host_cpus: 16, host_mib: 32768, max_cpus: 12, max_mib: 20480, running: state() === "ready" });
   }
@@ -171,7 +215,8 @@ http.createServer((req, res) => {
   let chunks = []; req.on("data", (c) => chunks.push(c)); req.on("end", () => {
     const body = Buffer.concat(chunks).toString();
     const q = url.searchParams;
-    if (q.get("scenario")) { DESK.active = q.get("scenario") === "desktop"; S.scenario = q.get("scenario"); S.started = now(); S.pin = q.get("p") != null ? Number(q.get("p")) : null; S.speed = Number(q.get("speed") || 1); S.plan = q.get("plan") || ""; S.appJob = null; }
+    if (q.get("scenario")) { PROF.enabled = q.get("scenario") === "profiles"; PROF.active = { name: "lean", ...PROF.lean }; PROF.job = null; PROF.error = "";
+      DESK.active = q.get("scenario") === "desktop"; S.scenario = q.get("scenario"); S.started = now(); S.pin = q.get("p") != null ? Number(q.get("p")) : null; S.speed = Number(q.get("speed") || 1); S.plan = q.get("plan") || ""; S.appJob = null; }
     if (url.pathname.startsWith("/api/")) return api(req, res, url, body);
     if (url.pathname === "/mock") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });

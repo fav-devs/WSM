@@ -507,7 +507,7 @@ function setSettings(open) {
   $("main").scrollTop = 0;
   if (open) {
     const h = $("settings-title"); h.focus({ preventScroll: true });
-    refreshDesktop(); refreshAutoStart(); refreshUsbDevices(); refreshResources(); refreshUpdate(); refreshIdleShutdown(); refreshUiScale();
+    refreshDesktop(); refreshAutoStart(); refreshUsbDevices(); refreshResources(); refreshProfiles(); refreshUpdate(); refreshIdleShutdown(); refreshUiScale();
   } else {
     $("lib-title").focus({ preventScroll: true });
     $("runtime-password").value = ""; $("runtime-password").type = "password";
@@ -556,6 +556,7 @@ async function refreshResources() {
   try { r = await api("/api/settings/resources"); } catch { return; }
   if (!r || !r.cpus) { $("resources-row").hidden = true; return; }
   resourcesLoaded = r;
+  if (profiles && profiles.enabled) { $("resources-row").hidden = true; return; }   // the profiles decide the size then
   const mem = $("res-memory"), cpu = $("res-cpus");
   mem.replaceChildren(); cpu.replaceChildren();
   const memChoices = new Set([4096, 5120, 6144, 8192, 10240, 12288, 16384, 20480, 24576, 32768, 49152, 65536, r.memory_mib]);
@@ -598,6 +599,101 @@ $("res-apply").onclick = async () => {
     toast("Saved. The new resources apply the next time macOS starts.");
   } else toast("Saved.");
 };
+
+// ---------- resource profiles (lean / Mac desktop sizes) ----------
+// GET/POST /api/settings/resource-profiles, GET /api/vm/profile. A daemon without them keeps the whole section hidden.
+let profiles = null, profileJob = null, profileSaveTimer = null, profileDirty = false;
+const profileText = (s) => s ? `${(s.memory_mib / 1024).toFixed(s.memory_mib % 1024 ? 1 : 0)} GB, ${s.cpus} CPUs` : "–";
+const PROFILE_NAMES = { lean: "Lean", desktop: "Mac desktop", custom: "Custom" };
+const JOB_TEXT = { shutting_down: "Shutting macOS down", starting: "Starting macOS with more resources", waiting_ready: "Waiting for macOS to be ready", opening_desktop: "Opening the Mac desktop" };
+async function refreshProfiles() {
+  let p;
+  try { p = await api("/api/vm/profile"); } catch { return; }
+  if (!p || typeof p.enabled !== "boolean") { profiles = null; $("profiles-group").hidden = true; $("rt-profile-row").hidden = true; return; }
+  if (p.transition && JOB_TEXT[p.transition.state] && !profileJob) trackProfileRestart();      // a restart started elsewhere (hotkey, CLI)
+  if (profileDirty && profiles) p.profiles = profiles.profiles;                               // unsaved stepper changes win over the poll
+  profiles = p;
+  renderProfiles();
+}
+function renderProfiles() {
+  const p = profiles; if (!p) return;
+  $("profiles-group").hidden = false;
+  setSwitch($("profiles-toggle"), p.enabled);
+  $("profile-lean-row").hidden = $("profile-desktop-row").hidden = $("profile-limits-row").hidden = !p.enabled;
+  const h = p.host;
+  const gb = (m) => `${(m / 1024).toFixed(m % 1024 ? 1 : 0)} GB`;
+  for (const k of ["lean", "desktop"]) {
+    const s = p.profiles[k];
+    $(`${k}-cpus`).textContent = String(s.cpus);
+    $(`${k}-mem`).textContent = gb(s.memory_mib);
+    document.querySelectorAll(`.stepper .btn[data-p="${k}"]`).forEach((b) => {
+      const d = Number(b.dataset.d), key = b.dataset.k;
+      b.disabled = key === "cpus" ? (d < 0 ? s.cpus <= h.min_cpus : s.cpus >= h.max_cpus) : (d < 0 ? s.memory_mib <= h.min_memory_mib : s.memory_mib >= h.max_memory_mib);
+    });
+  }
+  $("profile-limits").textContent = `This PC has ${gb(h.memory_mib)} of memory and ${h.cpus} logical cores. Choose ${h.min_cpus} to ${h.max_cpus} cores and ${gb(h.min_memory_mib)} to ${gb(h.max_memory_mib)} (half of this PC's memory at most).` +
+    (p.restart_pending ? " The running macOS keeps its size until it restarts." : "");
+  const row = $("rt-profile-row");
+  row.hidden = !p.enabled;
+  if (p.enabled) $("rt-profile").textContent = p.active ? `${PROFILE_NAMES[p.active.name] || p.active.name} · ${profileText(p.active)}` + (p.restart_pending ? " · changes at next start" : "") : `Next start: ${PROFILE_NAMES[p.next_start.name] || p.next_start.name} · ${profileText(p.next_start)}`;
+  $("rt-profile").title = p.enabled ? `Lean ${profileText(p.profiles.lean)}; Mac desktop ${profileText(p.profiles.desktop)}` : "";
+  if (!p.enabled) $("resources-row").hidden = !resourcesLoaded ? true : false;
+  else $("resources-row").hidden = true;
+}
+$("profiles-toggle").onclick = async () => {
+  const b = $("profiles-toggle"); const on = !isOn(b);
+  b.disabled = true;
+  try {
+    const r = await api("/api/settings/resource-profiles", { method: "POST", body: JSON.stringify({ enabled: on }) });
+    if (!r.ok) toast(r.error || "Couldn't change the setting.", "bad");
+    else toast(on ? "Resource profiles are on. They apply the next time macOS starts." : "Resource profiles are off. Your own sizes return the next time macOS starts.");
+  } catch { toast("Couldn't change the setting.", "bad"); }
+  b.disabled = false;
+  await refreshProfiles(); refreshResources();
+};
+document.querySelectorAll(".stepper .btn").forEach((b) => (b.onclick = () => {
+  if (!profiles) return;
+  const s = profiles.profiles[b.dataset.p], key = b.dataset.k, d = Number(b.dataset.d);
+  s[key] += key === "cpus" ? d : d * 1024;                               // one core, or 1 GB, per step
+  const h = profiles.host;
+  s.cpus = Math.min(h.max_cpus, Math.max(h.min_cpus, s.cpus));
+  s.memory_mib = Math.min(h.max_memory_mib, Math.max(h.min_memory_mib, s.memory_mib));
+  if (profiles.profiles.desktop.cpus < profiles.profiles.lean.cpus) profiles.profiles.desktop.cpus = profiles.profiles.lean.cpus;
+  if (profiles.profiles.desktop.memory_mib < profiles.profiles.lean.memory_mib) profiles.profiles.desktop.memory_mib = profiles.profiles.lean.memory_mib;
+  renderProfiles();
+  profileDirty = true;
+  clearTimeout(profileSaveTimer);                                        // save once the user stops clicking
+  profileSaveTimer = setTimeout(async () => {
+    let r;
+    try { r = await api("/api/settings/resource-profiles", { method: "POST", body: JSON.stringify({ lean: profiles.profiles.lean, desktop: profiles.profiles.desktop }) }); } catch { r = { ok: false }; }
+    profileDirty = false;
+    toast(r.ok ? "Saved. The new sizes apply the next time macOS starts." : (r.error || "Couldn't save the sizes."), r.ok ? "" : "bad");
+    refreshProfiles();
+  }, 700);
+}));
+// A restart for the desktop profile runs in the daemon (clean shutdown, start, wait for ready, open the desktop).
+function trackProfileRestart() {
+  if (profileJob) return;
+  profileJob = true;
+  const bar = $("desktop-bar");
+  const poll = async () => {
+    let p;
+    try { p = await api("/api/vm/profile"); } catch { setTimeout(poll, 2500); return; }       // the daemon may be busy; keep waiting
+    const st = p && p.transition ? p.transition.state : "idle";
+    if (JOB_TEXT[st]) {
+      bar.hidden = false; delete bar.dataset.sig;
+      bar.innerHTML = `<div class="notice" data-tone="info">${ICON("desktop")}<div><b>Restarting macOS with more resources</b><span role="status"> ${JOB_TEXT[st]}… Open Mac apps are closed.</span></div></div>`;
+      setTimeout(poll, 2000);
+      return;
+    }
+    profileJob = null;
+    bar.hidden = true;
+    if (st === "failed") toast((p.transition.error || "macOS couldn't restart.") + " The Mac desktop was not opened.", "bad");
+    profiles = p; renderProfiles();
+    refreshDesktop(); refreshRuntime();
+  };
+  poll();
+}
 
 // ---------- WSM updates ----------
 let updateState = null, updatePoll = null;
@@ -771,7 +867,8 @@ async function deskCall(body) {
     const r = await fetch(API + "/api/desktop", body ? { method: "POST", body: JSON.stringify(body) } : {});
     if (r.status === 404 || r.status === 405 || r.status === 501) { deskAvailable = false; return null; }
     const j = await r.json();
-    if (!r.ok || j.ok === false) { deskAvailable = true; return { error: j.error || "The Mac desktop couldn't be changed." }; }
+    if (j.error === "restart_required") { deskAvailable = true; return { restart_required: true, from: j.from, to: j.to, message: j.message }; }
+    if (!r.ok || j.ok === false) { deskAvailable = true; return { error: j.error === "profile_restart_in_progress" ? "macOS is already restarting." : (j.error || "The Mac desktop couldn't be changed.") }; }
     deskAvailable = true; return j;
   } catch { return null; }        // unreachable: leave the last known state
 }
@@ -781,7 +878,14 @@ async function refreshDesktop() {
   renderDesktop();
 }
 async function setDesktop(body, okMsg) {
-  const j = await deskCall(body);
+  let j = await deskCall(body);
+  if (j && j.restart_required) {                       // resource profiles: macOS has less than the desktop wants
+    const ok = await confirmDialog("Restart macOS with more resources?",
+      `Open Mac apps will close. (${profileText(j.from)} \u2192 ${profileText(j.to)})`, "Restart and open");
+    if (!ok) { await refreshDesktop(); return; }
+    j = await deskCall({ ...body, restart_for_profile: true });
+  }
+  if (j && j.restarting) { trackProfileRestart(); return; }
   if (!j || j.error) { toast((j && j.error) || "The Mac desktop couldn't be changed.", "bad"); await refreshDesktop(); return; }
   desk = j; renderDesktop(); if (okMsg) toast(okMsg);
 }
@@ -805,7 +909,7 @@ function renderDesktop() {
       <div class="actions"><button class="btn sm" id="desk-close" type="button">Back to app windows</button></div></div></div>`;
     $("desk-close").onclick = () => setDesktop({ action: "close" });
     }
-  } else { bar.hidden = true; delete bar.dataset.sig; }
+  } else if (!profileJob) { bar.hidden = true; delete bar.dataset.sig; }
   $("desktop-unavailable").hidden = !off;
   const ctls = ["desk-monitor", "desk-style", "desk-cmd", "hk-toggle", "hk-release"];
   ctls.forEach((id) => ($(id).disabled = off || !desk));
@@ -886,6 +990,7 @@ async function refreshRuntime() {
   renderStatus();
   renderApps();
   if (deskAvailable !== false) refreshDesktop(); else renderDesktop();
+  refreshProfiles();
 }
 
 // The runtime's disk speed matters more than anything else. Say so once if it's a hard disk.

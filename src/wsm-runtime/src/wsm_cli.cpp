@@ -31,7 +31,7 @@ static void print_usage() {
               << "  wsm register-shell      Register .dmg, .pkg, .app double-click handlers in Windows\n"
               << "  wsm desktop [options]   Show the whole macOS desktop in one Windows window (toggle with Ctrl+Alt+M)\n"
               << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"
-              << "                          --modifiers windows|mac  --no-capture  --guest-cursor  --match-resolution  --status\n"
+              << "                          --modifiers windows|mac  --no-capture  --guest-cursor  --match-resolution  --status  --restart-for-profile\n"
               << "  wsm bench               Measure real DirectComposition full-frame & dirty-rect latency\n"
               << "  wsm compositor-verify   Verify hardware DirectComposition rootless surface\n"
               << "  wsm audio-verify        Verify WASAPI low-latency audio endpoint\n";
@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
     if (cmd == "desktop") {
         // Talks to wsmd (http://127.0.0.1:17421/api/desktop, see docs/desktop-mode.md).
         std::string action = "open", monitor = "null", scale = "fit", modifiers = "windows";
-        bool borderless = true, capture = true, guest_cursor = false, match = false, status = false;
+        bool borderless = true, capture = true, guest_cursor = false, match = false, status = false, restart = false;
         for (int i = 2; i < argc; ++i) {
             const std::string a = argv[i];
             if (a == "--monitor" && i + 1 < argc) monitor = argv[++i];
@@ -61,6 +61,7 @@ int main(int argc, char** argv) {
             else if (a == "--guest-cursor") guest_cursor = true;
             else if (a == "--match-resolution") match = true;
             else if (a == "--status") status = true;
+            else if (a == "--restart-for-profile") restart = true;
             else { std::cerr << "wsm desktop: unknown option " << a << "\n"; return 2; }
         }
         WSADATA wsa{};
@@ -76,7 +77,8 @@ int main(int argc, char** argv) {
         if (!status) body = "{\"action\":\"" + action + "\",\"monitor\":" + monitor + ",\"scale\":\"" + scale +
                             "\",\"borderless\":" + (borderless ? "true" : "false") + ",\"modifiers\":\"" + modifiers +
                             "\",\"capture_keys\":" + (capture ? "true" : "false") + ",\"guest_cursor\":" + (guest_cursor ? "true" : "false") +
-                            ",\"match_resolution\":" + (match ? "true" : "false") + "}";
+                            ",\"match_resolution\":" + (match ? "true" : "false") +
+                            ",\"restart_for_profile\":" + (restart ? "true" : "false") + "}";
         const std::string req = std::string(status ? "GET" : "POST") + " /api/desktop HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
                                 std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
         send(s, req.data(), static_cast<int>(req.size()), 0);
@@ -84,7 +86,18 @@ int main(int argc, char** argv) {
         while ((n = recv(s, buf, sizeof(buf), 0)) > 0) resp.append(buf, static_cast<size_t>(n));
         closesocket(s);
         const auto p = resp.find("\r\n\r\n");
-        std::cout << (p == std::string::npos ? resp : resp.substr(p + 4)) << "\n";
+        const std::string payload = p == std::string::npos ? resp : resp.substr(p + 4);
+        std::cout << payload << "\n";
+        if (payload.find("\"restart_required\"") != std::string::npos) {
+            // Resource profiles are on and the running macOS is too small for the desktop. Never restarted silently.
+            std::cerr << "\nThe Mac desktop needs more resources than macOS has now. Restarting closes the open Mac apps.\n"
+                         "Run again with --restart-for-profile to shut macOS down cleanly, restart it and open the desktop.\n";
+            return 3;
+        }
+        if (resp.find(" 202 ") != std::string::npos) {
+            std::cerr << "\nmacOS is restarting with the desktop profile; the desktop opens when it is ready (wsm desktop --status).\n";
+            return 0;
+        }
         return resp.find(" 200 ") != std::string::npos ? 0 : 1;
     }
 

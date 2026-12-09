@@ -33,6 +33,7 @@
           <div><dt>Open apps</dt><dd class="num" id="rt-open">&ndash;</dd></div>
           <div><dt>CPU cores</dt><dd class="num" id="rt-cpus">&ndash;</dd></div>
           <div class="wide"><dt>Mode</dt><dd id="rt-mode">App windows</dd></div>
+          <div class="wide" id="rt-profile-row" hidden><dt>Resource profile</dt><dd id="rt-profile">&ndash;</dd></div>
         </dl>
         <div class="rt-actions">
           <button class="btn sm" id="rt-toggle" type="button" title="Sleep keeps macOS in memory; waking takes a few seconds.">Sleep</button>
@@ -126,6 +127,38 @@
               <div><div class="t">Storage</div><div class="d" id="storage-note">&ndash;</div></div>
               <div class="ctl"><button class="btn" id="free-space" type="button" title="Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open.">Free up space</button></div>
             </div>
+          </div>
+        </section>
+
+        <section class="set-group" id="profiles-group" aria-labelledby="g-profiles" hidden>
+          <h2 id="g-profiles">Resource profiles</h2>
+          <div class="set-card">
+            <div class="set-row">
+              <div>
+                <div class="t" id="l-profiles">Use resource profiles</div>
+                <div class="d" id="profiles-note">Mac apps in their own windows need little. The full Mac desktop is happier with more. With profiles on, macOS starts small and gets more memory and cores only when you open the Mac desktop. macOS can't change its size while it runs, so the Mac desktop restarts it once.</div>
+              </div>
+              <div class="switch-line"><span class="state" id="profiles-toggle-state" aria-hidden="true">Off</span><button class="switch" id="profiles-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="l-profiles"></button></div>
+            </div>
+            <div class="set-row stack" id="profile-lean-row" hidden>
+              <div><div class="t" id="l-lean">App windows (lean)</div><div class="d">Used whenever macOS starts, unless you open the Mac desktop.</div></div>
+              <div class="res-line">
+                <div class="stepper-field"><span class="lbl" id="l-lean-cpus">CPU cores</span>
+                  <div class="stepper" role="group" aria-labelledby="l-lean-cpus"><button class="btn sm" type="button" data-p="lean" data-k="cpus" data-d="-1" aria-label="Fewer CPU cores for app windows">&minus;</button><output class="num" id="lean-cpus">3</output><button class="btn sm" type="button" data-p="lean" data-k="cpus" data-d="1" aria-label="More CPU cores for app windows">+</button></div></div>
+                <div class="stepper-field"><span class="lbl" id="l-lean-mem">Memory</span>
+                  <div class="stepper" role="group" aria-labelledby="l-lean-mem"><button class="btn sm" type="button" data-p="lean" data-k="memory_mib" data-d="-1" aria-label="Less memory for app windows">&minus;</button><output class="num" id="lean-mem">6 GB</output><button class="btn sm" type="button" data-p="lean" data-k="memory_mib" data-d="1" aria-label="More memory for app windows">+</button></div></div>
+              </div>
+            </div>
+            <div class="set-row stack" id="profile-desktop-row" hidden>
+              <div><div class="t" id="l-desk-prof">Mac desktop</div><div class="d">Used when you open the Mac desktop. If macOS is running with less, WSM asks before restarting it.</div></div>
+              <div class="res-line">
+                <div class="stepper-field"><span class="lbl" id="l-desk-cpus">CPU cores</span>
+                  <div class="stepper" role="group" aria-labelledby="l-desk-cpus"><button class="btn sm" type="button" data-p="desktop" data-k="cpus" data-d="-1" aria-label="Fewer CPU cores for the Mac desktop">&minus;</button><output class="num" id="desktop-cpus">5</output><button class="btn sm" type="button" data-p="desktop" data-k="cpus" data-d="1" aria-label="More CPU cores for the Mac desktop">+</button></div></div>
+                <div class="stepper-field"><span class="lbl" id="l-desk-mem">Memory</span>
+                  <div class="stepper" role="group" aria-labelledby="l-desk-mem"><button class="btn sm" type="button" data-p="desktop" data-k="memory_mib" data-d="-1" aria-label="Less memory for the Mac desktop">&minus;</button><output class="num" id="desktop-mem">10 GB</output><button class="btn sm" type="button" data-p="desktop" data-k="memory_mib" data-d="1" aria-label="More memory for the Mac desktop">+</button></div></div>
+              </div>
+            </div>
+            <div class="set-row" id="profile-limits-row" hidden><div class="d" id="profile-limits" role="status" aria-live="polite"></div></div>
           </div>
         </section>
 

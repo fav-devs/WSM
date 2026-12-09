@@ -103,6 +103,9 @@ int main() {
               !r.capture_keys && r.guest_cursor && r.match_resolution);
         CHECK(parse_request("{ \"action\" : \"close\" , \"monitor\" : null }", r, err) && r.action == "close" && !r.monitor);
         CHECK(!parse_request("{\"action\":\"explode\"}", r, err) && !err.empty());
+        CHECK(parse_request("{\"restart_for_profile\":true}", r, err) && r.restart_for_profile);
+        CHECK(parse_request("{}", r, err) && !r.restart_for_profile);
+        CHECK(!parse_request("{\"restart_for_profile\":1}", r, err));
         CHECK(!parse_request("{\"scale\":\"zoom\"}", r, err));
         CHECK(!parse_request("{\"modifiers\":\"dvorak\"}", r, err));
         CHECK(!parse_request("{\"borderless\":\"yes\"}", r, err));
