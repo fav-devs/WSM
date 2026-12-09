@@ -1692,6 +1692,19 @@ int main() {
                 resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(res_err) + "\"}");
             }
             }
+        } else if (method == "GET" && path == "/api/settings/gpu") {
+            // Experimental: which graphics adapter the Mac's virtual GPU uses. "" = Auto. AMD may render incorrectly.
+            const std::string sel = runtime.gpu_select();
+            resp = http_response(200, "OK", "{\"selected\":\"" + json_escape_str(sel) + "\",\"active\":\"" + json_escape_str(compositor.gpu_adapter_name()) +
+                                 "\",\"experimental\":true,\"running\":" + (runtime.status().pid ? "true" : "false") + "}");
+        } else if (method == "POST" && path == "/api/settings/gpu") {
+            // Body: "auto" or "vendor:device". Applied at the next start.
+            std::string gpu_err;
+            if (runtime.set_gpu_select(extract_http_body(req), gpu_err)) {
+                resp = http_response(200, "OK", std::string("{\"ok\":true,\"restart_needed\":") + (runtime.status().pid ? "true" : "false") + "}");
+            } else {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(gpu_err) + "\"}");
+            }
         } else if (method == "GET" && path == "/api/update/status") {
             resp = http_response(200, "OK", updater.state_json());
         } else if (method == "POST" && path == "/api/update/check") {

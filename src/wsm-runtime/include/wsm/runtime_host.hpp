@@ -52,6 +52,9 @@ public:
     void resources(int& cpus, uint64_t& memory_mib) const;
     // Saves new values; they apply at the runtime's next start.
     bool set_resources(int cpus, uint64_t memory_mib, std::string& err);
+    // Graphics adapter (experimental): "" = Auto, else "vendor:device" (MESA_VK_DEVICE_SELECT in vm.toml's extra_env).
+    std::string gpu_select() const;
+    bool set_gpu_select(const std::string& setting, std::string& err);
     std::string qmp_socket() const { return vm_dir_ + "\\qmp.sock"; }
     // Resource profiles: called right before every cold start (the runtime is off). Return true with the
     // CPU/memory the runtime must start with; they are written to vm.toml when they differ.

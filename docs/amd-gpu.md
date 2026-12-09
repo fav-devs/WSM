@@ -1,0 +1,73 @@
+# Running the Mac VM on an AMD GPU (Radeon RX 5700 / Navi10)
+
+Status: **does not work today; the fault is inside reims-vgpu / metal2vulkan (closed binary), not in WSM.**
+Keep the Mac on the NVIDIA card (default). The GPU selection setting below is experimental.
+
+## What was tested
+Host: Windows 11, RTX 3060 (10de:2503, driver 610.88) + RX 5700 (1002:731f, AMD proprietary 25.10.30.02, Vulkan 1.4).
+`vm.toml [extra_env] MESA_VK_DEVICE_SELECT = "1002:731f"` makes reims-vgpu pick the AMD card
+(`device_choice: ... MESA_VK_DEVICE_SELECT names it`). macOS boots and reports "AMD Radeon RX 5700, 8 GB, Metal 3",
+but the screen is empty (QEMU console: "Guest has not initialized the display").
+
+## Exact point of failure (REIMS_VGPU_LOG=debug, REIMS_VGPU_TRACE=1)
+The very first render pass the guest submits (context 1, command buffer 0x10000000031, pipeline 0x10000000030,
+shaders `UberCompositeVertex` / `UberCompositeFragment`, vertex layout stride 24, attrs a0 float2@0, a1 float2@8, a2 @16,
+colour format 80) kills the Vulkan device:
+
+```
+vkCreateGraphicsPipelines failed: The logical device has been lost
+the rt platform's device on AMD Radeon RX 5700 (1002:731f) was lost at vkQueueSubmit2 (ERROR_DEVICE_LOST) ... (rt-device-lost)
+device faulted: description "GPU fault", access READ_INVALID 0x203788000 precision 0x1000,
+  in no live object / no mapped block / no released range (nearest above: buffer 0x10000000029 at 0x301380000, 0xfdbf8000 bytes away)
+buffers bound by the lost command buffer: 0x10000000033, 0x10000000036; useResource/useHeap: none
+command buffer ... failed: status 2, code 2 (DeviceLost { in_flight: true })
+```
+After that "every command buffer fails from here on, and nothing makes the device again": all later command buffers fail
+(`DeviceLost { in_flight: false }`, thousands of them) while the guest keeps presenting never-drawn IOSurfaces. That is the
+"white band / black" per-window capture and the black VNC console. Setup fails at the first draw, so nothing the guest
+does afterwards can render.
+
+So: a GPU page fault, a read from an address that belongs to nothing the runtime knows, caused by the first pipeline that
+reads vertex/uniform buffers through GPU addresses. It is not a missing extension (reims-vgpu starts fine, and the device
+is created and used), and not out of memory.
+
+## Capability diff the runtime reported (same runtime, same binary)
+| | RTX 3060 | RX 5700 |
+|---|---|---|
+| subgroup (vertex/fragment) | 32, pinnable | **64**, not pinnable |
+| compute shared memory | 49152 | 32768 |
+| buffer alignment | 64 | 16 |
+| present fences / VK_KHR_swapchain_maintenance1 | yes | **no** |
+| VK_EXT_pipeline_robustness | yes | **no** |
+| VK_KHR_fragment_shader_barycentric | yes | **no** |
+| VK_NV_linear_color_attachment | yes | no |
+| VK_EXT_shader_stencil_export, custom_border_color, border_color_swizzle | no | yes (used) |
+Full lists: `vulkaninfoSDK --json=<n>` diffs; reims-vgpu logs both at INFO (`rt_platform: ...`).
+Prime suspects, in order: the 64-wide wave / 16-byte buffer alignment path (a buffer address or offset computed assuming
+32 lanes / 64-byte alignment), missing pipeline_robustness (out-of-range reads become faults instead of zeros), and the
+AMD proprietary shader compiler (25.10.30.02). These cannot be separated without the metal2vulkan source.
+
+## Workarounds tried / available
+* `MESA_VK_DEVICE_SELECT` only chooses the device. No knob in the binary changes the subgroup size, alignment or robustness
+  (env names in the exe: REIMS_VGPU_LOG/STRICT/TRACE/RECORD/REFUSED_AIR_DIR/WINDOW*, REIMS_GRAPHICS_POOL_PIECE only).
+* REIMS_VGPU_REFUSED_AIR_DIR got no dumps: the shader is not "refused" by translation; the device is lost afterwards.
+* VK_DRIVER_FILES / VK_LOADER_DRIVERS_DISABLE break the loader (do not use).
+* Hackintosh drive (disk 0, APFS, Patriot 240 GB): needs admin to read, unreadable from Windows. Skipped. Note it would
+  not apply anyway: `agdpmod=pikera` etc. patch Apple's own AMD drivers, while this VM runs Apple's paravirtual GPU
+  driver and the host side translates Metal to Vulkan.
+* Not tested: another AMD driver version (older/newer Adrenalin) or RDNA2+ card, which may or may not fault.
+
+## Upstream
+Report to the reims-vgpu / metal2vulkan authors (https://github.com/Nwflower/Reims-Go mentions both). Ready-to-paste text:
+[amd-gpu-upstream-issue.md](amd-gpu-upstream-issue.md). Not posted.
+
+## GPU selection setting (experimental)
+Settings > Graphics: **Auto** (default, loader order = RTX 3060 here) or a specific adapter. WSM writes
+`MESA_VK_DEVICE_SELECT=<vendor:device>` to the VM's `[extra_env]` through `reims-ctl set --env` (empty value removes it),
+effective at the next start. UI label: "experimental: AMD may render incorrectly".
+* Pure logic: `src/wsm-runtime/include/wsm/gpu_select.hpp` (vendor:device parsing, canonical lowercase form), tested by `tests/wsm_gpu_select_tests.cpp`.
+* wsmd: `GET /api/settings/gpu` -> `{selected, active, experimental, running}`; `POST /api/settings/gpu` body `auto` or `1002:731f`.
+* The Manager UI picker is not built yet (adapter list would come from DXGI/Vulkan enumeration).
+
+## Restoring
+`vm.toml.pre-amd2` = good NVIDIA config; `vm.toml.amd-select` = AMD test config; `vm.toml.amd-diag` = AMD + debug logging.

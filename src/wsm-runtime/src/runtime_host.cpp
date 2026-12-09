@@ -1,3 +1,4 @@
+#include "wsm/gpu_select.hpp"
 #include "wsm/child_processes.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/qmp_unix.hpp"
@@ -205,6 +206,29 @@ bool RuntimeHost::set_resources_locked(int cpus, uint64_t memory_mib, std::strin
     if (fs::exists(root_ + "\\runtime\\config\\setup-running")) { err = "macOS is still being set up."; return false; }
     if (reims("set " + vm_ + " --cpus " + std::to_string(cpus) + " --memory " + std::to_string(memory_mib) + "M") != 0) {
         err = "WSM couldn't save the runtime's resources."; return false;
+    }
+    return true;
+}
+
+std::string RuntimeHost::gpu_select() const {
+    std::ifstream toml(vm_dir_ + "\vm.toml");
+    std::string line;
+    while (std::getline(toml, line)) {
+        if (line.rfind("MESA_VK_DEVICE_SELECT", 0) != 0) continue;
+        const auto q1 = line.find('"'), q2 = line.rfind('"');
+        if (q1 != std::string::npos && q2 > q1) return line.substr(q1 + 1, q2 - q1 - 1);
+    }
+    return "";
+}
+
+bool RuntimeHost::set_gpu_select(const std::string& setting, std::string& err) {
+    std::lock_guard<std::mutex> l(mu_);
+    if (!fs::exists(vm_dir_ + "\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
+    bool ok = false;
+    const auto v = wsm::runtime::gpu::env_value_for(setting, ok);
+    if (!ok) { err = "Use Auto or a vendor:device id such as 10de:2503."; return false; }
+    if (reims("set " + vm_ + " --env MESA_VK_DEVICE_SELECT=" + (v ? *v : std::string())) != 0) {
+        err = "WSM couldn't save the graphics adapter."; return false;
     }
     return true;
 }

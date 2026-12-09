@@ -86,3 +86,7 @@ add_test(NAME wsm_icon_builder_tests COMMAND wsm_icon_builder_tests)
 add_executable(wsm_window_sync_tests wsm_window_sync_tests.cpp)
 target_link_libraries(wsm_window_sync_tests PRIVATE wsm-compositor)
 add_test(NAME wsm_window_sync_tests COMMAND wsm_window_sync_tests)
+
+add_executable(wsm_gpu_select_tests wsm_gpu_select_tests.cpp)
+target_include_directories(wsm_gpu_select_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_gpu_select_tests COMMAND wsm_gpu_select_tests)
