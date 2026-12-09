@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf-8><style>
+body{margin:0;width:1600px;font:15px "Segoe UI",sans-serif;background:#f3f4f8;color:#1b1d24}
+.grid{display:grid;grid-template-columns:repeat(4,1fr)}
+.c{padding:28px 24px 22px;display:grid;justify-items:center;gap:16px;border:1px solid #e1e3ea}
+.dark{background:#14161d;color:#eee;border-color:#22252e}
+.big{width:260px;height:260px}.s{display:flex;gap:14px;align-items:end}b{font-size:17px}
+</style><div class=grid id=g></div><script>
+const n=["1-square-meets-circle","2-diagonal","3-bite","4-two-outlines","5-two-vs-make-a-w","6-window-orb","7-halves","8-w-in-window"];
+g.innerHTML=n.map((k,i)=>'<div class="c '+((i%2)?'dark':'')+'"><b>'+k.replace('-',' ').replace(/-/g,' ')+'</b><img class=big src="'+k+'.svg"><div class=s>'+[16,24,32,48,64].map(s=>'<img src="'+k+'.svg" width='+s+' height='+s+'>').join('')+'</div></div>').join('');
+</script>
