@@ -185,6 +185,8 @@ private:
     void apply_window_list(const std::string& line);
     void sync_host_window(GuestWin& g);
     bool lookup(uint64_t host_id, GuestWin& out) const;
+    std::vector<std::string> stage_dropped_files(const std::vector<std::wstring>& list, bool share_on);
+    void open_staged_files(const std::string& bundle, const std::vector<std::string>& guest_paths);
     bool focus_guest_window(const GuestWin& window, bool pointer_click = false, int x = 0, int y = 0);
     void queue_events(const std::string& events_json, bool urgent = true);
 public:
@@ -192,6 +194,9 @@ public:
     // shared Windows drive are opened in place (~/Windows/C/...), so saving writes the Windows
     // file; anything else (network shares, sharing off) is copied to ~/Downloads first.
     void open_dropped_files(uint64_t host_window_id, const std::vector<std::wstring>& paths);
+    // The same drop with the pointer position (window-local runtime points): a real drop through the guest-side dropper when it is
+    // installed, else the same as open_dropped_files.
+    void drop_files_at(uint64_t host_window_id, int local_x, int local_y, const std::vector<std::wstring>& paths);
     // Finder at the Windows drives (Settings > Files).
     void reveal_windows_drives();
 private:

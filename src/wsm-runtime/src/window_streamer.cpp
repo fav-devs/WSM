@@ -1,4 +1,5 @@
 #include "wsm/child_processes.hpp"
+#include "wsm/guest_drop.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/winshot_client.hpp"
 #include "wsm/text_input.hpp"
@@ -466,37 +467,9 @@ void WindowStreamer::set_share(const std::string& url, bool on) {
 }
 
 namespace {
-std::string utf8_of(const std::wstring& w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(static_cast<size_t>(n > 0 ? n : 0), '\0');
-    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
-
-// C:\Users\x\file.txt -> $HOME/Windows/C/Users/x/file.txt (as the WebDAV share mounts it).
-// Empty for paths the share doesn't cover (\\server\share, \\?\ forms).
-std::string guest_path_of_windows(const std::wstring& path) {
-    if (path.size() < 3 || path[1] != L':' || (path[2] != L'\\' && path[2] != L'/')) return {};
-    const wchar_t drive = static_cast<wchar_t>(towupper(path[0]));
-    if (drive < L'A' || drive > L'Z') return {};
-    std::wstring rest = path.substr(3);
-    for (auto& c : rest) if (c == L'\\') c = L'/';
-    while (!rest.empty() && rest.back() == L'/') rest.pop_back();
-    return "$HOME/Windows/" + std::string(1, static_cast<char>(drive)) + (rest.empty() ? "" : "/" + utf8_of(rest));
-}
-
-// A double-quoted zsh word that keeps $HOME live and everything else literal.
-std::string dq_home(const std::string& p) {
-    std::string o = "\"";
-    for (size_t i = 0; i < p.size(); ++i) {
-        const char c = p[i];
-        if (c == '$' && p.compare(i, 5, "$HOME") == 0) { o += "$HOME"; i += 4; continue; }
-        if (c == '"' || c == '\\' || c == '$' || c == '`') o += '\\';
-        o += c;
-    }
-    return o + "\"";
-}
+std::string utf8_of(const std::wstring& w) { return guestdrop::utf8_of(w); }
+std::string guest_path_of_windows(const std::wstring& path) { return guestdrop::guest_path_of_windows(path); }
+std::string dq_home(const std::string& p) { return guestdrop::dq_home(p); }
 
 std::string known_folder_guest(REFKNOWNFOLDERID id) {
     PWSTR p = nullptr;
@@ -512,6 +485,41 @@ void WindowStreamer::reveal_windows_drives() {
     quick("mkdir -p ~/Windows; open ~/Windows", nullptr, 15000);
 }
 
+// Puts each dropped file where the guest can read it: in place on a shared Windows drive (~/Windows/C/...), else copied to
+// ~/Downloads/WSM. Returns the guest paths ($HOME may lead), skipping folders and files it could not copy. Slow (ssh): not on a UI thread.
+std::vector<std::string> WindowStreamer::stage_dropped_files(const std::vector<std::wstring>& list, bool share_on) {
+    std::vector<std::string> out;
+    if (share_on) mount_share();
+    for (const auto& w : list) {
+        std::string guest = share_on ? guest_path_of_windows(w) : std::string();
+        if (guest.empty()) {
+            // Not on a shared drive: copy it into the runtime first.
+            const std::wstring name = std::filesystem::path(w).filename().wstring();
+            const std::string safe = guestdrop::safe_name(utf8_of(name));
+            if (safe.empty() || std::filesystem::is_directory(w)) continue;
+            quick("mkdir -p ~/Downloads/WSM", nullptr, 10000);
+            std::string local;
+            try { local = std::filesystem::path(w).string(); } catch (...) { continue; }   // not representable in the ANSI code page
+            if (!copy_to_guest(local, "Downloads/WSM/" + safe)) continue;
+            guest = "$HOME/Downloads/WSM/" + safe;
+        }
+        out.push_back(guest);
+    }
+    return out;
+}
+
+void WindowStreamer::open_staged_files(const std::string& bundle, const std::vector<std::string>& guest_paths) {
+    if (guest_paths.empty()) return;
+    std::string args;
+    for (const auto& g : guest_paths) args += " " + dq_home(g);
+    bool ok_bundle = !bundle.empty();
+    for (char c : bundle) if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_')) ok_bundle = false;
+    // Finder: show the items; any other app: open them with it.
+    if (ok_bundle && bundle == "com.apple.finder") quick("open -R" + args, nullptr, 20000);
+    else if (ok_bundle) quick("open -b " + bundle + args, nullptr, 20000);
+    else quick("open" + args, nullptr, 20000);
+}
+
 void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vector<std::wstring>& paths) {
     GuestWin g;
     if (!lookup(host_window_id, g) || paths.empty()) return;
@@ -519,32 +527,29 @@ void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vect
     { std::lock_guard<std::mutex> lk(share_mu_); share_on = share_on_ && !share_url_.empty(); }
     const std::string bundle = g.bundle;
     std::vector<std::wstring> list = paths;
-    std::thread([this, bundle, list, share_on] {
-        if (share_on) mount_share();
-        std::string args;
-        for (const auto& w : list) {
-            std::string guest = share_on ? guest_path_of_windows(w) : std::string();
-            if (guest.empty()) {
-                // Not on a shared drive: copy it into the runtime first.
-                const std::wstring name = std::filesystem::path(w).filename().wstring();
-                std::string safe;
-                for (char c : utf8_of(name)) safe += (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_') ? c : '_';
-                if (safe.empty() || std::filesystem::is_directory(w)) continue;
-                quick("mkdir -p ~/Downloads/WSM", nullptr, 10000);
-                std::string local;
-                try { local = std::filesystem::path(w).string(); } catch (...) { continue; }   // not representable in the ANSI code page
-                if (!copy_to_guest(local, "Downloads/WSM/" + safe)) continue;
-                guest = "$HOME/Downloads/WSM/" + safe;
-            }
-            args += " " + dq_home(guest);
+    std::thread([this, bundle, list, share_on] { open_staged_files(bundle, stage_dropped_files(list, share_on)); }).detach();
+}
+
+// A real drop at the pointer: the files are staged as above, then the guest-side dropper (wsm_dropper, see docs/shell-integration.md)
+// drags them onto the point. Without the dropper, or when it fails, the app just opens them as before.
+void WindowStreamer::drop_files_at(uint64_t host_window_id, int local_x, int local_y, const std::vector<std::wstring>& paths) {
+    GuestWin g;
+    if (!lookup(host_window_id, g) || paths.empty()) return;
+    bool share_on;
+    { std::lock_guard<std::mutex> lk(share_mu_); share_on = share_on_ && !share_url_.empty(); }
+    const std::string bundle = g.bundle;
+    const auto pt = guestdrop::screen_point(g.x, g.y, local_x, local_y);
+    std::vector<std::wstring> list = paths;
+    std::thread([this, bundle, list, share_on, pt] {
+        const auto staged = stage_dropped_files(list, share_on);
+        if (staged.empty()) return;
+        std::string out;
+        const int rc = quick(guestdrop::dropper_command(pt.x, pt.y, staged), &out, 30000);
+        if (rc != 0) {
+            std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "drop at (" << pt.x << "," << pt.y << "): "
+                << (rc == guestdrop::kNoDropper ? "no dropper in the guest, opening instead" : "dropper failed (" + std::to_string(rc) + "): " + out) << "\n";
+            open_staged_files(bundle, staged);
         }
-        if (args.empty()) return;
-        bool ok_bundle = !bundle.empty();
-        for (char c : bundle) if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_')) ok_bundle = false;
-        // Finder: show the items; any other app: open them with it.
-        if (ok_bundle && bundle == "com.apple.finder") quick("open -R" + args, nullptr, 20000);
-        else if (ok_bundle) quick("open -b " + bundle + args, nullptr, 20000);
-        else quick("open" + args, nullptr, 20000);
     }).detach();
 }
 

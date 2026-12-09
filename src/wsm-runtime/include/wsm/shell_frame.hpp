@@ -27,12 +27,12 @@ inline TitleColors title_colors(bool dark) {
 
 inline bool apps_use_dark() {
     DWORD v = 1, n = sizeof(v);
-    RegGetValueW(HKEY_CURRENT_USER, L"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &n);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &v, &n);
     return v == 0;
 }
 inline bool transparency_on() {
     DWORD v = 1, n = sizeof(v);
-    RegGetValueW(HKEY_CURRENT_USER, L"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &v, &n);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"EnableTransparency", RRF_RT_REG_DWORD, nullptr, &v, &n);
     return v != 0;
 }
 inline DWORD windows_build() {

@@ -36,6 +36,9 @@ struct InputCallbacks {
     std::function<int(uint64_t window_id, int x, int y)> hit_caption;
     // Files dropped from File Explorer onto an app window (full Windows paths, UTF-16).
     std::function<void(uint64_t window_id, const std::vector<std::wstring>& paths)> on_files_dropped;
+    // The same drop with where the pointer let go: window-local runtime points (the same space as mouse events).
+    // When set it is called instead of on_files_dropped (IDropTarget on every app window).
+    std::function<void(uint64_t window_id, int x, int y, const std::vector<std::wstring>& paths)> on_files_dropped_at;
     // Text that is not a physical key press: SendInput with KEYEVENTF_UNICODE (VK_PACKET), IME
     // results, emoji, non-US layouts. UTF-8, whole code points (surrogate pairs already joined).
     std::function<void(uint64_t window_id, const std::string& utf8)> on_text;

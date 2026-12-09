@@ -141,6 +141,7 @@ struct WindowEntry {
     ComPtr<IDXGISwapChain1> native_sc;
     uint32_t native_w = 0, native_h = 0;
     bool native_shown = false;     // dcomp_visual currently shows native_sc
+    bool drop_registered = false;  // RegisterDragDrop succeeded
     std::vector<uint8_t> shadow;
     uint32_t shadow_w = 0, shadow_h = 0;
     bool iconic_seen = false;      // DWM has asked for a bitmap at least once
@@ -377,6 +378,62 @@ struct RootlessCompositor::Impl {
             v = {p.x, p.y, p.w, p.h};
         }
         return v;
+    }
+
+    // OLE drop target on every app window: a file dropped from Explorer arrives with the pointer position (WM_DROPFILES had none).
+    struct DropTarget : IDropTarget {
+        Impl* impl; uint64_t wid; HWND hwnd; LONG refs = 1; bool files = false;
+        DropTarget(Impl* i, uint64_t w, HWND h) : impl(i), wid(w), hwnd(h) {}
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+            if (id == IID_IUnknown || id == IID_IDropTarget) { *out = static_cast<IDropTarget*>(this); AddRef(); return S_OK; }
+            *out = nullptr; return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs)); }
+        ULONG STDMETHODCALLTYPE Release() override { const LONG r = InterlockedDecrement(&refs); if (!r) delete this; return static_cast<ULONG>(r); }
+        static bool has_files(IDataObject* d) {
+            FORMATETC f{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+            return d && d->QueryGetData(&f) == S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* d, DWORD, POINTL, DWORD* effect) override {
+            files = has_files(d);
+            if (GetEnvironmentVariableW(L"WSM_DROP_DEBUG", nullptr, 0)) { fputs("DragEnter", stderr); fputc(10, stderr); } *effect = files ? DROPEFFECT_COPY : DROPEFFECT_NONE; return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL, DWORD* effect) override { *effect = files ? DROPEFFECT_COPY : DROPEFFECT_NONE; return S_OK; }
+        HRESULT STDMETHODCALLTYPE DragLeave() override { files = false; return S_OK; }
+        HRESULT STDMETHODCALLTYPE Drop(IDataObject* d, DWORD, POINTL pt, DWORD* effect) override {
+            *effect = DROPEFFECT_NONE;
+            FORMATETC f{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+            STGMEDIUM m{};
+            if (!d || FAILED(d->GetData(&f, &m))) return S_OK;
+            std::vector<std::wstring> paths;
+            if (HDROP drop = static_cast<HDROP>(GlobalLock(m.hGlobal))) {
+                const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+                for (UINT i = 0; i < count && i < 64; ++i) {
+                    const UINT len = DragQueryFileW(drop, i, nullptr, 0);
+                    std::wstring path(len, 0);
+                    if (len && DragQueryFileW(drop, i, path.data(), len + 1)) paths.push_back(path);
+                }
+                GlobalUnlock(m.hGlobal);
+            }
+            ReleaseStgMedium(&m);
+            files = false;
+            if (paths.empty()) return S_OK;
+            *effect = DROPEFFECT_COPY;
+            POINT p{pt.x, pt.y}; ScreenToClient(hwnd, &p);
+            int x = p.x, y = p.y;
+            impl->map_point(wid, x, y);                      // window-local runtime points
+            if (impl->callbacks.on_files_dropped_at) impl->callbacks.on_files_dropped_at(wid, x, y, paths);
+            else if (impl->callbacks.on_files_dropped) impl->callbacks.on_files_dropped(wid, paths);
+            return S_OK;
+        }
+    };
+    void register_drop_target(WindowEntry& e, uint64_t wid) {
+        auto* t = new DropTarget(this, wid, e.hwnd);
+        const HRESULT rhr = RegisterDragDrop(e.hwnd, t);
+        if (GetEnvironmentVariableW(L"WSM_DROP_DEBUG", nullptr, 0)) { char b[100]; wsprintfA(b, "RegisterDragDrop hr=%08x", static_cast<unsigned>(rhr)); OutputDebugStringA(b); fputs(b, stderr); fputc(10, stderr); }
+        if (SUCCEEDED(rhr)) e.drop_registered = true;
+        else DragAcceptFiles(e.hwnd, TRUE);                // OLE not available on this thread: the old WM_DROPFILES path
+        t->Release();
     }
 
     bool init_native() {
@@ -1166,8 +1223,8 @@ struct RootlessCompositor::Impl {
                 DwmSetWindowAttribute(hwnd, 10 /*DWMWA_HAS_ICONIC_BITMAP*/, &yes, sizeof(yes));
                 DwmSetWindowAttribute(hwnd, 7 /*DWMWA_FORCE_ICONIC_REPRESENTATION*/, &yes, sizeof(yes));
             }
-            DragAcceptFiles(hwnd, TRUE);
             entry->hwnd = hwnd;
+            register_drop_target(*entry, desc.window_id);
             ensure_swapchain(*entry, static_cast<uint32_t>(w), static_cast<uint32_t>(h));
 
             hwnd_to_id[hwnd] = desc.window_id;
@@ -1248,6 +1305,7 @@ struct RootlessCompositor::Impl {
         if (it == windows.end()) return;
         HWND hwnd = it->second->hwnd;
         hwnd_to_id.erase(hwnd);
+        if (hwnd && it->second->drop_registered) RevokeDragDrop(hwnd);
         if (hwnd) DestroyWindow(hwnd);
         windows.erase(it);
     }
@@ -1345,6 +1403,7 @@ bool RootlessCompositor::start(InputCallbacks callbacks, std::string& err) {
     std::atomic<bool> ready{false};
     impl_->pump_thread = std::thread([this, &ready]() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        OleInitialize(nullptr);                       // RegisterDragDrop needs OLE (an STA) on the window thread
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = Impl::WindowProc;

@@ -62,3 +62,28 @@ Screenshots: `docs/media/shell-integration/dpi-bilinear-vs-bicubic.png` (left bi
 display mode (a HiDPI "scaled" resolution on the reims display, fixed at VM start, so it needs a restart and a bigger frame budget); not attempted
 here, and not something this work may do to the owner's VM.
 Not tested live: real Mac windows, two physical monitors with different scaling (the probe runs on one monitor).
+
+## Drag and drop (roadmap #6)
+
+**Windows to Mac, done on the host.** Every Mac window now has an OLE `IDropTarget` (`RegisterDragDrop`; it replaces `DragAcceptFiles`, which
+stays as the fallback if OLE is unavailable). A drop from Explorer arrives with the pointer position, mapped into window-local runtime points
+(the space mouse events use), through `InputCallbacks::on_files_dropped_at`. `tests/wsm_drop_target_tests.cpp` is a real round trip: `DoDragDrop`
+with synthetic mouse input drags a `CF_HDROP` onto a compositor window; the test sees `DragEnter`, the copy effect, the path and the point (150, 90)
+for a drop at client (150, 90).
+
+`WindowStreamer::drop_files_at` then stages the files as before (in place on a shared Windows drive, `~/Windows/C/...`, else copied to
+`~/Downloads/WSM` over ssh; one shared `stage_dropped_files`, pure helpers in `guest_drop.hpp`, tested by `wsm_guest_drop_tests`) and asks the guest-side
+**dropper** to perform the drop at the screen point (window origin + local point). No dropper, or it fails: the app opens the files, exactly as
+before (`open_dropped_files`, unchanged behaviour), and `logs\window-stream.log` says which.
+
+**The dropper (`src/wsm-guest-agent/wsm_dropper.m`) is untested and not installed by anything**, because it needs the Mac. macOS has no API to deliver a
+file drop into another app's window, so it makes a real drag: a near-invisible borderless window under the pointer starts an `NSDraggingSession`
+with the file URLs, synthetic `CGEvent` mouse events move to the target, hover a moment and release. It needs a GUI session (the host runs it through
+`launchctl asuser`) and the Accessibility grant `wsm_winshot` already requests. To try: build it in the guest (command in the file header) and drop a
+file on any Mac window. Until then every drop opens the file.
+
+**Mac to Windows (drag out): not implemented, design only.** The drag starts inside a streamed bitmap, so the host does not know a drag began. Needed:
+(1) the guest helper reports the start of a drag (a global `leftMouseDragged` monitor plus a change of `NSPasteboardNameDrag` carrying file URLs);
+(2) the host, which sees the mouse still down over its window, calls `DoDragDrop` with a `CF_HDROP` of staged copies: files on the `~/Windows` share
+already exist on Windows, others are pulled with `scp` into a temp folder first (slow: start it at drag start, not at drop); (3) the host mouse-up
+is mirrored to the guest so macOS ends its own drag. Risks: latency of staging large files, and a drop that lands on the same window.
