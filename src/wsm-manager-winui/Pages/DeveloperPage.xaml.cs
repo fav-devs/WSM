@@ -69,9 +69,10 @@ public sealed partial class DeveloperPage : Page
             sims.Count == 0 ? "neutral" : booted > 0 ? "good" : "accent", sims.Count == 0 ? "" : "\uE8EA");
         foreach (var s in sims.OrderByDescending(s => s.S("state") == "Booted").Take(40))
         {
-            var card = new SettingsCard { Header = s.S("name") ?? "Simulator" };
-            card.Note(s.S("runtime"));
-            if (s.S("state") == "Booted") card.Content = new Badge { Text = "Running", Tone = "good" };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            if (s.S("state") == "Booted") row.Children.Add(new Badge { Text = "Running", Tone = "good" });
+            if (s.S("runtime") is { Length: > 0 } rt) row.Children.Add(new Badge { Text = rt, Tone = "neutral", Glyph = "\uE8EA" });
+            var card = new SettingsCard { Header = s.S("name") ?? "Simulator", Content = row };
             SimsCard.Items.Add(card);
         }
         SimsCard.IsEnabled = sims.Count > 0;

@@ -61,17 +61,21 @@
               <TextBlock x:Name="CpusText" Text="–" Style="{StaticResource TileValue}"/>
               <TextBlock x:Name="CpusSub" Style="{StaticResource TileLabel}" VerticalAlignment="Bottom" Margin="0,0,0,6"/>
             </StackPanel>
-            <VariableSizedWrapGrid x:Name="CoreGrid" Orientation="Horizontal" ItemWidth="18" ItemHeight="18" MaximumRowsOrColumns="12" Margin="0,10,0,0"
+            <VariableSizedWrapGrid x:Name="CoreGrid" Orientation="Horizontal" ItemWidth="18" ItemHeight="18" MaximumRowsOrColumns="10" Margin="0,10,0,0"
                                    AutomationProperties.Name="CPU cores given to macOS"/>
           </StackPanel>
         </Border>
         <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource Tile}">
           <Grid ColumnSpacing="14">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <FontIcon Glyph="&#xE823;" FontSize="32" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center"/>
+            <FontIcon x:Name="OpenGlyph" Glyph="&#xE71D;" FontSize="32" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center"/>
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-              <TextBlock Text="Uptime" Style="{StaticResource TileLabel}"/>
-              <TextBlock x:Name="UptimeText" Text="–" Style="{StaticResource SubtitleTextBlockStyle}"/>
+              <TextBlock x:Name="OpenLabel" Text="Open apps" Style="{StaticResource TileLabel}"/>
+              <TextBlock x:Name="OpenText" Text="–" Style="{StaticResource TileValue}"/>
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <FontIcon Glyph="&#xE823;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <TextBlock x:Name="UptimeText" Text="–" Style="{StaticResource TileLabel}" AutomationProperties.Name="Uptime"/>
+              </StackPanel>
             </StackPanel>
           </Grid>
         </Border>
@@ -101,9 +105,9 @@
         <StackPanel Orientation="Horizontal" Spacing="12">
           <local:Badge x:Name="HostUseBadge" Visibility="Collapsed"/>
           <ComboBox x:Name="HostUseBox" MinWidth="140" SelectionChanged="HostUse_Changed" AutomationProperties.Name="Share of this PC">
-            <ComboBoxItem Content="Balanced" Tag="balanced"/>
-            <ComboBoxItem Content="Low" Tag="low"/>
-            <ComboBoxItem Content="Unlimited" Tag="unlimited"/>
+            <ComboBoxItem Content="Balanced" Tag="balanced" ToolTipService.ToolTip="Full speed while you use a Mac window, gentler in the background."/>
+            <ComboBoxItem Content="Low" Tag="low" ToolTipService.ToolTip="At most half of macOS's cores, a quarter in the background."/>
+            <ComboBoxItem Content="Unlimited" Tag="unlimited" ToolTipService.ToolTip="macOS may use all its cores at any time."/>
           </ComboBox>
         </StackPanel>
       </tk:SettingsCard>

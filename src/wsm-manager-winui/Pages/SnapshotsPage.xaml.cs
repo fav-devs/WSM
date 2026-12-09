@@ -117,21 +117,28 @@ public sealed partial class SnapshotsPage : Page
         }
         finally { rendering = false; }
 
-        // restore points: one timeline row each, newest first
+        // restore points: a card per point on a horizontal rail, oldest first, then a "Now" stop
         PointList.Children.Clear();
-        NowLine.Visibility = points.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        var ordered = points.OrderByDescending(p => p.D("created")).ToList();
-        for (int k = 0; k < ordered.Count; ++k)
+        var ordered = points.OrderBy(p => p.D("created")).ToList();
+        if (ordered.Count == 0) PointList.Children.Add(Stop("\uE722", false, new TextBlock { Text = "No restore points yet", Style = (Style)Application.Current.Resources["TileLabel"] }));
+        foreach (var p in ordered)
         {
-            var p = ordered[k];
             bool auto = p.S("kind") == "auto", inImage = p.B("in_image");
             var name = p.S("name") ?? "";
-            var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            header.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center });
+            var body = new StackPanel { Spacing = 6 };
+            body.Children.Add(new TextBlock { Text = name, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"], TextTrimming = TextTrimming.CharacterEllipsis });
+            body.Children.Add(new TextBlock { Text = When(p, "created"), Style = (Style)Application.Current.Resources["TileLabel"] });
+            var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
             var kind = new Badge(); kind.Set(auto ? Reason.GetValueOrDefault(p.S("reason") ?? "", "Automatic") : "Yours", auto ? "neutral" : "accent", auto ? "\uE823" : "\uE77B");
-            header.Children.Add(kind);
-            if (!inImage) { var miss = new Badge(); miss.Set("Missing from the disk", "bad"); header.Children.Add(miss); }
-            var meta = When(p, "created") + (inImage && p.D("grown_bytes") > 0 ? $" · +{Fmt.Bytes(p.D("grown_bytes"))} since" : "") + (p.S("notes") is { Length: > 0 } notes ? " · " + notes : "");
+            badges.Children.Add(kind);
+            if (!inImage) { var miss = new Badge(); miss.Set("Missing", "bad"); badges.Children.Add(miss); }
+            else if (p.D("grown_bytes") > 0)
+            {
+                var size = new Badge(); size.Set("+" + Fmt.Bytes(p.D("grown_bytes")), "neutral", "\uEDA2");
+                ToolTipService.SetToolTip(size, "Space the Mac's changes since then take");
+                badges.Children.Add(size);
+            }
+            body.Children.Add(badges);
 
             var restore = new Button { Content = "Restore", IsEnabled = !busy && inImage };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(restore, $"Restore {name}");
@@ -150,30 +157,18 @@ public sealed partial class SnapshotsPage : Page
             var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 14 }, Flyout = menu };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(more, $"More options for {name}");
             ToolTipService.SetToolTip(more, "More options");
-            var card = new SettingsCard { Header = header, Description = meta, Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { restore, more } }, Margin = new Thickness(0, 0, 0, 4) };
+            body.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 6, 0, 0), Children = { restore, more } });
 
-            // The timeline rail: a line through every row, a dot per point (accent for yours).
-            var row = new Grid();
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.Children.Add(new Microsoft.UI.Xaml.Shapes.Rectangle
-            {
-                Width = 2, HorizontalAlignment = HorizontalAlignment.Center, Fill = Vis.Res("ControlStrongStrokeColorDefaultBrush"),
-                Height = k == ordered.Count - 1 ? 30 : double.NaN,                       // the last one ends at its dot
-                VerticalAlignment = k == ordered.Count - 1 ? VerticalAlignment.Top : VerticalAlignment.Stretch,
-            });
-            row.Children.Add(new Border
-            {
-                Width = 22, Height = 22, CornerRadius = new CornerRadius(11), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 22, 0, 0),
-                BorderThickness = new Thickness(2), BorderBrush = Vis.Res(auto ? "ControlStrongStrokeColorDefaultBrush" : "AccentFillColorDefaultBrush"),
-                Background = Vis.Res("SolidBackgroundFillColorBaseBrush"),
-                Child = new FontIcon { Glyph = auto ? "\uE823" : "\uE722", FontSize = 10, Foreground = Vis.Res(auto ? "TextFillColorSecondaryBrush" : "AccentTextFillColorPrimaryBrush") },
-            });
-            Grid.SetColumn(card, 1);
-            row.Children.Add(card);
-            PointList.Children.Add(row);
+            var card = Stop(auto ? "\uE823" : "\uE722", !auto, body);
+            if (p.S("notes") is { Length: > 0 } notes) ToolTipService.SetToolTip(card, notes);
+            PointList.Children.Add(card);
         }
-        if (ordered.Count == 0) { var none = new SettingsCard { Header = "No restore points yet", Margin = new Thickness(40, 0, 0, 0) }; PointList.Children.Add(none); }
+        var now = new StackPanel { Width = 40, Spacing = 4, VerticalAlignment = VerticalAlignment.Top };
+        now.Children.Add(Dot("\uE7F8", true, true));
+        now.Children.Add(new TextBlock { Text = "Now", HorizontalAlignment = HorizontalAlignment.Center, Style = (Style)Application.Current.Resources["TileLabel"] });
+        PointList.Children.Add(now);
+        TimelineScroll.UpdateLayout();
+        TimelineScroll.ChangeView(TimelineScroll.ScrollableWidth, null, null, true);       // newest in view
 
         // Macs, when there is more than one
         VmList.Children.Clear();
@@ -306,4 +301,32 @@ public sealed partial class SnapshotsPage : Page
         if (await PickFolder() is { } path) { BackupDir.Text = path; Store.Set("backup-dir", path); }
     }
     async void BrowseImport_Click(object s, RoutedEventArgs e) { if (await PickFolder() is { } path) ImportDir.Text = path; }
+
+    // One stop on the timeline: a dot on the rail, the card under it.
+    static FrameworkElement Stop(string glyph, bool yours, UIElement body)
+    {
+        var col = new StackPanel { Width = 216, Spacing = 10 };
+        col.Children.Add(Dot(glyph, yours, false));
+        var card = new Border { Style = (Style)Application.Current.Resources["Tile"], Padding = new Thickness(16, 14, 16, 14) };
+        var g = new Grid { ColumnSpacing = 12 };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition());
+        g.Children.Add(new FontIcon { Glyph = "\uE722", FontSize = 24, VerticalAlignment = VerticalAlignment.Top, Foreground = Vis.Res(yours ? "AccentTextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush") });
+        Grid.SetColumn((FrameworkElement)body, 1);
+        g.Children.Add(body);
+        card.Child = g;
+        col.Children.Add(card);
+        return col;
+    }
+    static Border Dot(string glyph, bool lit, bool filled) => new()
+    {
+        Width = 32, Height = 32, CornerRadius = new CornerRadius(16), HorizontalAlignment = HorizontalAlignment.Center,
+        BorderThickness = new Thickness(2), BorderBrush = Vis.Res(lit ? "AccentFillColorDefaultBrush" : "ControlStrongStrokeColorDefaultBrush"),
+        Background = Vis.Res(filled ? "AccentFillColorDefaultBrush" : "SolidBackgroundFillColorBaseBrush"),
+        Child = new FontIcon
+        {
+            Glyph = glyph, FontSize = 14,
+            Foreground = Vis.Res(filled ? "TextOnAccentFillColorPrimaryBrush" : lit ? "AccentTextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush"),
+        },
+    };
 }

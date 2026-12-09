@@ -76,14 +76,21 @@ public static class Vis
     }
 
     // A link between two diagram nodes, level with the circles' centers: solid accent when up, dashed grey when not.
-    public static FrameworkElement Link(bool up, string? label = null)
+    // tone: good (green), busy (amber), bad (red), accent; anything else is a dashed grey line.
+    public static FrameworkElement Link(bool up, string? label = null) => Link(up ? "accent" : "off", label);
+    public static FrameworkElement Link(string tone, string? label = null)
     {
+        bool lit = tone is "good" or "busy" or "bad" or "accent";
         var line = new Line
         {
-            X1 = 0, X2 = 1, Stretch = Stretch.Fill, StrokeThickness = 2, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 27, 0, 0),
-            Stroke = Res(up ? "AccentFillColorDefaultBrush" : "ControlStrongStrokeColorDefaultBrush"),
+            X1 = 0, X2 = 1, Stretch = Stretch.Fill, StrokeThickness = lit ? 3 : 2, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 27, 0, 0),
+            Stroke = Res(tone switch
+            {
+                "good" => "SystemFillColorSuccessBrush", "busy" => "SystemFillColorCautionBrush", "bad" => "SystemFillColorCriticalBrush",
+                "accent" => "AccentFillColorDefaultBrush", _ => "ControlStrongStrokeColorDefaultBrush",
+            }),
         };
-        if (!up) line.StrokeDashArray = new DoubleCollection { 3, 3 };
+        if (!lit || tone == "bad") line.StrokeDashArray = new DoubleCollection { 3, 3 };
         var g = new Grid { MinWidth = 40 };
         g.Children.Add(line);
         if (!string.IsNullOrEmpty(label))
@@ -141,15 +148,16 @@ public sealed class MonitorPreview : UserControl
             cw = ww - 2; ch = wh - 11; cx = wx + 1; cy = wy + 10;
         }
 
-        double w, h;
-        switch (scale)
+        double w, h = 0;
+        if (scale == "stretch") { w = cw; h = ch; }                            // stretch: fills the area, shapes distorted
+        else switch (scale)
         {
             case "fill": w = Math.Max(cw, ch * MacAspect); break;                 // covers the area, edges cropped
             case "integer": w = Math.Min(cw, ch * MacAspect) * 0.72; break;       // whole-number steps leave a border
             case "native": w = Math.Min(cw, ch * MacAspect) * 0.86; break;        // one Mac pixel per screen pixel
             default: w = Math.Min(cw, ch * MacAspect); break;                    // fit: bars where the shapes differ
         }
-        h = w / MacAspect;
+        if (scale != "stretch") h = w / MacAspect;
         var mac = new Grid
         {
             Width = w, Height = h, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
@@ -165,6 +173,12 @@ public sealed class MonitorPreview : UserControl
             Margin = new Thickness(0, 0, 0, Math.Max(2, h * 0.05)), Fill = Res("TextOnAccentFillColorPrimaryBrush"), Opacity = 0.7,
         });
         screen.Children.Add(mac);
+        if (!active)
+            screen.Children.Add(new FontIcon
+            {
+                Glyph = "\uE7E8", FontSize = 22, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(cx * 2 + cw - ScreenW, cy * 2 + ch - ScreenH, 0, 0), Foreground = Res("TextFillColorPrimaryBrush"),
+            });
         AutomationProperties.SetName(this, $"Mac desktop preview: {(fullscreen ? "full screen" : "in a window")}, {scale} scaling, {(active ? "open" : "closed")}");
     }
 }

@@ -33,7 +33,7 @@ public sealed partial class FilesPage : Page
         var reads = s.N("counters").N("reads") != null ? s.N("counters").I("reads") : -1;
         if (!live) ProviderBadge.Set("Coming soon", "neutral", "\uE753");
         else if (!installed) ProviderBadge.Set("Not installed", "bad");
-        else if (running) ProviderBadge.Set(reads >= 0 ? $"Running · {reads:N0} reads" : "Running", "good");
+        else if (running) ProviderBadge.Set(reads >= 0 ? $"Mounted · {reads:N0} reads" : "Mounted", "good", "\uE73E");
         else if (!macOn) ProviderBadge.Set("Mac is off", "neutral", "\uE708");
         else ProviderBadge.Set("Stopped", "busy", "\uE71A");
         ProviderCard.Note(!live ? "For now: wsmfs mount in a terminal."
