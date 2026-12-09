@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stand-in for pkgutil --payload-files <pkg>: lines of the test package that start with ./
+[ "$1" = --payload-files ] && grep '^\./' "$2"

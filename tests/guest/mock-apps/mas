@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stand-in for mas: list/outdated from $MOCK_MAS files; upgrade writes $MOCK_MAS/to into $MOCK_APP's Info.plist.
+case "$1" in
+    list) cat "$MOCK_MAS/list" 2>/dev/null ;;
+    outdated) cat "$MOCK_MAS/outdated" 2>/dev/null ;;
+    upgrade) echo "mas upgrade $2" >> "$MOCK_LOG"; [ -f "$MOCK_MAS/fail" ] && exit 1
+             sed -i "s|\(<key>CFBundleShortVersionString</key><string>\)[^<]*|\1$(cat "$MOCK_MAS/to")|" "$MOCK_APP/Contents/Info.plist" ;;
+esac

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stand-in for codesign. -dv: TeamIdentifier from <app>/Contents/team ("not set" without). --verify: fails when
+# <app>/Contents/badsig exists.
+for a in "$@"; do last=$a; done
+case "$1" in
+    -dv|-d) echo "Executable=$last/Contents/MacOS/x" >&2
+            if [ -f "$last/Contents/team" ]; then echo "TeamIdentifier=$(cat "$last/Contents/team")" >&2; else echo "TeamIdentifier=not set" >&2; fi ;;
+    --verify) [ ! -e "$last/Contents/badsig" ] ;;
+    *) echo "codesign $*" >> "${MOCK_LOG:-/dev/null}" ;;
+esac

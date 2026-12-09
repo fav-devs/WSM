@@ -1,0 +1,4 @@
+#!/bin/sh
+for a in "$@"; do p=$a; done
+[ -f "$MOCK_RUNNING" ] && { grep -vF -- "${p%/Contents/MacOS/}" "$MOCK_RUNNING" > "$MOCK_RUNNING.n"; mv "$MOCK_RUNNING.n" "$MOCK_RUNNING"; }
+exit 0

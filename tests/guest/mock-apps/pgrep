@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for pgrep -f <pattern>: "running" apps are lines "<bundle id>|<app path>" in $MOCK_RUNNING.
+for a in "$@"; do p=$a; done
+[ -f "$MOCK_RUNNING" ] && grep -qF -- "${p%/Contents/MacOS/}" "$MOCK_RUNNING"

@@ -12,6 +12,8 @@ case "$1" in
         [ -f "$f" ] && [ -f "$n" ] && [ "$(cat "$f")" != "$(cat "$n")" ] && echo "$t ($(cat "$f")) != $(cat "$n")"
         exit 0 ;;
     upgrade) log "$@"; for t in "$@"; do :; done; cp "$MOCK_BREW/latest/$t" "$MOCK_BREW/cask/$t"
-             [ -n "${MOCK_APP:-}" ] && printf '%s' "$(cat "$MOCK_BREW/latest/$t")" > "$MOCK_APP/Contents/version" ; exit 0 ;;
+             [ -f "$MOCK_BREW/fail" ] && exit 1
+             [ -n "${MOCK_APP:-}" ] && sed -i "s|\(<key>CFBundleShortVersionString</key><string>\)[^<]*|\1$(cat "$MOCK_BREW/latest/$t")|" "$MOCK_APP/Contents/Info.plist"
+             exit 0 ;;
 esac
 exit 0
