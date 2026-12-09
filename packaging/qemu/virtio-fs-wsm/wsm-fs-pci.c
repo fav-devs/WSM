@@ -52,6 +52,8 @@ struct WsmFsState {
     void *(*fn_open)(const wchar_t *root, int read_only, double attr_timeout_s);
     size_t (*fn_handle)(void *srv, const uint8_t *req, size_t len, uint8_t *out, size_t cap);
     void (*fn_close)(void *srv);
+    int (*fn_poll)(void *srv, uint8_t *out, int max);
+    int64_t notify_last_ns;
 
     /* registers */
     uint64_t ctrl;              /* qatomic */
@@ -76,6 +78,43 @@ struct WsmFsState {
 static uint8_t *slot_base(WsmFsState *s, uint32_t i)
 {
     return (uint8_t *)memory_region_get_ram_ptr(&s->win) + WSMFS_SLOT_BASE + (size_t)i * WSMFS_SLOT_SIZE;
+}
+
+QEMU_BUILD_BUG_ON(sizeof(struct wsmfs_notify) != 128);
+QEMU_BUILD_BUG_ON(sizeof(struct wsmfs_notify_ring) > 4096 - WSMFS_NOTIFY_OFF);
+
+static struct wsmfs_notify_ring *wsm_fs_ring(WsmFsState *s)
+{
+    return (struct wsmfs_notify_ring *)((uint8_t *)memory_region_get_ram_ptr(&s->win) + WSMFS_NOTIFY_OFF);
+}
+
+/* host -> guest invalidations: drain the backend's queue into the shared ring (producer side of the ring in wsm_fs_proto.h) */
+static void wsm_fs_pump_notify(WsmFsState *s)
+{
+    struct wsmfs_notify_ring *r = wsm_fs_ring(s);
+    uint8_t buf[WSMFS_NOTIFY_ENTRIES * sizeof(struct wsmfs_notify)];
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+    uint32_t head, tail, freen;
+    int n;
+
+    if (!s->fn_poll || !s->srv || now - s->notify_last_ns < 100000) {
+        return;
+    }
+    s->notify_last_ns = now;
+    head = r->head;
+    tail = qatomic_load_acquire(&r->tail);
+    freen = WSMFS_NOTIFY_ENTRIES - (head - tail);
+    if (freen == 0 || freen > WSMFS_NOTIFY_ENTRIES) {
+        return;                     /* ring full (or a corrupt tail): entries stay queued in the backend, which flags overflow itself */
+    }
+    n = s->fn_poll(s->srv, buf, (int)freen);
+    for (int i = 0; i < n; i++) {
+        memcpy(&r->entries[(head + i) % WSMFS_NOTIFY_ENTRIES], buf + (size_t)i * sizeof(struct wsmfs_notify), sizeof(struct wsmfs_notify));
+    }
+    if (n > 0) {
+        smp_wmb();
+        qatomic_store_release(&r->head, head + n);
+    }
 }
 
 static bool wsm_fs_msi(WsmFsState *s) { return msi_enabled(PCI_DEVICE(s)); }
@@ -183,6 +222,7 @@ static void *wsm_fs_scanner(void *opaque)
     for (;;) {
         bool any = false;
         int64_t first = -1;
+        wsm_fs_pump_notify(s);
         uint64_t ctrl = qatomic_read(&s->ctrl);
 
         if (qatomic_read(&s->quit)) {
@@ -333,6 +373,7 @@ static void wsm_fs_realize(PCIDevice *pdev, Error **errp)
     s->fn_open = (void *)GetProcAddress(mod, "wsmfuse_open");
     s->fn_handle = (void *)GetProcAddress(mod, "wsmfuse_handle");
     s->fn_close = (void *)GetProcAddress(mod, "wsmfuse_close");
+    s->fn_poll = (void *)GetProcAddress(mod, "wsmfuse_poll_inval");   /* optional: older DLLs have no invalidations */
     if (!s->fn_open || !s->fn_handle || !s->fn_close ||
         !MultiByteToWideChar(CP_UTF8, 0, s->root, -1, wroot, MAX_PATH) ||
         !(s->srv = s->fn_open(wroot, 0, s->attr_ms / 1000.0))) {
@@ -353,6 +394,7 @@ static void wsm_fs_realize(PCIDevice *pdev, Error **errp)
     pci_register_bar(pdev, 1, PCI_BASE_ADDRESS_SPACE_MEMORY | PCI_BASE_ADDRESS_MEM_TYPE_64 |
                      PCI_BASE_ADDRESS_MEM_PREFETCH, &s->win);
 
+    wsm_fs_ring(s)->epoch = 1;
     qemu_mutex_init(&s->lock);
     qemu_cond_init(&s->wake);
     qemu_cond_init(&s->work);
@@ -405,6 +447,11 @@ static void wsm_fs_reset(DeviceState *dev)
     s->irq_status = 0;
     pci_set_irq(PCI_DEVICE(s), 0);
     s->epoch++;
+    {
+        struct wsmfs_notify_ring *r = wsm_fs_ring(s);
+        memset(r, 0, sizeof(*r));
+        r->epoch = (uint32_t)s->epoch;
+    }
     if (s->scanner_started) {
         qemu_mutex_lock(&s->lock);
         s->q_head = s->q_tail = s->q_count = 0;

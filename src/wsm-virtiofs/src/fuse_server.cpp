@@ -64,6 +64,8 @@ struct FuseServer::Impl {
     struct Node { std::wstring rel; uint64_t lookups = 0; };
     std::unordered_map<uint64_t, Node> nodes;
     std::unordered_map<std::wstring, uint64_t> by_path;
+    std::unordered_map<std::wstring, uint64_t> by_lower;          // lowercase rel -> node id (the watcher reports names in Windows case)
+    std::vector<Invalidation> invq; bool inv_overflow = false;
     uint64_t next_node = 2, next_fh = 1;
     std::unordered_map<uint64_t, HANDLE> files;
     struct DirEnt { std::wstring name; bool dir; };
@@ -218,6 +220,19 @@ struct FuseServer::Impl {
         }
     }
 
+    uint64_t id_of_lower(const std::wstring& rel) { auto it = by_lower.find(lower(rel)); return it == by_lower.end() ? 0 : it->second; }
+    void push_inv(Invalidation&& v) {
+        if (invq.size() >= 4096) { inv_overflow = true; return; }
+        invq.push_back(std::move(v));
+    }
+    void push_inode(const std::wstring& rel) { uint64_t id = id_of_lower(rel); if (id) { Invalidation v; v.kind = Invalidation::Inode; v.nodeid = id; push_inv(std::move(v)); } }
+    void push_entry(const std::wstring& rel) {          // something appeared, vanished or was renamed at `rel`
+        const std::wstring par = parent_of(rel);
+        uint64_t pid = par.empty() ? 1 : id_of_lower(par);
+        if (pid) { Invalidation v; v.kind = Invalidation::Entry; v.nodeid = pid; v.name = w_to_utf8(base_of(rel)); push_inv(std::move(v));
+                   Invalidation w; w.kind = Invalidation::Inode; w.nodeid = pid; push_inv(std::move(w)); }
+        push_inode(rel);
+    }
     void watch_loop() {
         std::vector<BYTE> buf(256 * 1024);
         while (!stop) {
@@ -227,13 +242,13 @@ struct FuseServer::Impl {
                 &n, nullptr, nullptr);
             if (stop) break;
             std::lock_guard<std::mutex> g(mu);
-            if (!ok || n == 0) { dcache.clear(); continue; }        // buffer overflow: anything may have changed
+            if (!ok || n == 0) { dcache.clear(); invq.clear(); Invalidation a; a.kind = Invalidation::All; invq.push_back(a); continue; }        // buffer overflow: anything may have changed
             for (BYTE* p = buf.data();;) {
                 auto* fi = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(p);
                 std::wstring rel(fi->FileName, fi->FileNameLength / sizeof(WCHAR));
                 if (is_self(rel)) { if (!fi->NextEntryOffset) break; p += fi->NextEntryOffset; continue; }
-                if (fi->Action == FILE_ACTION_MODIFIED) stale_entry(rel);
-                else { inval_dir(parent_of(rel)); inval_tree(rel); hdrop(rel); }
+                if (fi->Action == FILE_ACTION_MODIFIED) { stale_entry(rel); push_inode(rel); }
+                else { inval_dir(parent_of(rel)); inval_tree(rel); hdrop(rel); push_entry(rel); }
                 if (!fi->NextEntryOffset) break;
                 p += fi->NextEntryOffset;
             }
@@ -261,7 +276,7 @@ struct FuseServer::Impl {
     uint64_t node_for(const std::wstring& rel) {
         auto it = by_path.find(rel);
         if (it != by_path.end()) return it->second;
-        uint64_t id = next_node++; nodes[id] = {rel, 0}; by_path[rel] = id; return id;
+        uint64_t id = next_node++; nodes[id] = {rel, 0}; by_path[rel] = id; by_lower[lower(rel)] = id; return id;
     }
 
     static std::vector<uint8_t> reply(uint64_t unique, int err, const void* data = nullptr, size_t n = 0) {
@@ -308,9 +323,9 @@ struct FuseServer::Impl {
         std::vector<std::pair<std::wstring, uint64_t>> moved;
         for (auto& kv : by_path) if (kv.first == from || kv.first.compare(0, from.size() + 1, from + L"\\") == 0) moved.push_back(kv);
         for (auto& kv : moved) {
-            by_path.erase(kv.first);
+            by_path.erase(kv.first); by_lower.erase(lower(kv.first));
             std::wstring np = to + kv.first.substr(from.size());
-            nodes[kv.second].rel = np; by_path[np] = kv.second;
+            nodes[kv.second].rel = np; by_path[np] = kv.second; by_lower[lower(np)] = kv.second;
         }
     }
 
@@ -344,7 +359,7 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         auto drop = [&](uint64_t id, uint64_t n) {
             auto it = nodes.find(id); if (it == nodes.end() || id == 1) return;
             it->second.lookups = it->second.lookups > n ? it->second.lookups - n : 0;
-            if (!it->second.lookups) { by_path.erase(it->second.rel); nodes.erase(it); }
+            if (!it->second.lookups) { by_path.erase(it->second.rel); by_lower.erase(lower(it->second.rel)); nodes.erase(it); }
         };
         if (h.opcode == FORGET && need(sizeof(ForgetIn))) { ForgetIn f; std::memcpy(&f, arg, sizeof f); drop(h.nodeid, f.nlookup); }
         if (h.opcode == BATCH_FORGET && need(sizeof(BatchForgetIn))) {
@@ -550,6 +565,14 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
     case INTERRUPT: return {};
     default: return reply(h.unique, E_NOSYS);   // symlinks, hard links, xattrs, locks, ioctl, ...
     }
+}
+
+void FuseServer::drain_invalidations(std::vector<Invalidation>& out, size_t max, bool& overflow) {
+    std::lock_guard<std::mutex> g(impl_->mu);
+    overflow = impl_->inv_overflow; impl_->inv_overflow = false;
+    size_t n = std::min(max, impl_->invq.size());
+    out.insert(out.end(), std::make_move_iterator(impl_->invq.begin()), std::make_move_iterator(impl_->invq.begin() + n));
+    impl_->invq.erase(impl_->invq.begin(), impl_->invq.begin() + n);
 }
 
 FuseServer::FuseServer(ServerOptions o) : impl_(std::make_unique<Impl>(std::move(o))) {}

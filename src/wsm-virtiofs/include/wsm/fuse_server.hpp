@@ -16,6 +16,14 @@ struct ServerOptions {
     double attr_timeout_s = 1.0;     // how long the guest may cache attributes / names (coherence with Windows edits)
 };
 
+// A change made on Windows (not through this server) that the guest's caches must hear about.
+struct Invalidation {
+    enum Kind : uint32_t { Inode = 1, Entry = 2, All = 3 };
+    uint32_t kind = All;
+    uint64_t nodeid = 0;     // Inode: the node; Entry: the parent directory
+    std::string name;        // Entry: UTF-8 name inside that directory
+};
+
 class FuseServer {
 public:
     explicit FuseServer(ServerOptions opts);
@@ -25,6 +33,9 @@ public:
 
     // Thread-safe (one lock); the prototype serves requests one at a time.
     std::vector<uint8_t> handle(const uint8_t* request, size_t length);
+
+    // Moves pending invalidations into `out` (at most `max`); `overflow` is set if some were dropped (the guest must then drop everything).
+    void drain_invalidations(std::vector<Invalidation>& out, size_t max, bool& overflow);
 
 private:
     struct Impl;

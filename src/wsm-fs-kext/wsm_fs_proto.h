@@ -89,4 +89,37 @@ struct wsmfs_slot_hdr {
  * A slot is only ever touched by the side that owns it in the current state. The guest allocates slots (any free-list scheme).
  * Requests may complete out of order. A request with no reply (FUSE_FORGET / BATCH_FORGET / INTERRUPT) still goes DONE with rsp_len 0.
  */
+
+/* ---- invalidation ring (host -> guest) ------------------------------------------------------------------------------
+ * BAR1 [WSMFS_NOTIFY_OFF, WSMFS_NOTIFY_OFF + WSMFS_NOTIFY_SIZE) is a single-producer (host) / single-consumer (guest) ring that tells the
+ * guest which cached names/attributes are stale because something changed ON WINDOWS (ReadDirectoryChangesW). The guest MUST drain it before
+ * it trusts any cached attribute, name or directory listing (a plain read of two 32-bit words when the ring is empty: no VM exit), so cache
+ * lifetimes can be long without losing coherence. Changes made through this very channel are not announced (the guest already knows).
+ *   hdr.head   : next entry index to write (host, free-running u32)   hdr.tail : next entry index to read (guest, free-running u32)
+ *   hdr.epoch  : copy of REG_EPOCH at ring init;  hdr.overflow: host sets 1 when it dropped entries (ring was full): guest drops ALL caches, then writes 0.
+ *   entry i lives at entries[i % WSMFS_NOTIFY_ENTRIES]; ordering: host writes the entry, store-release head; guest load-acquire head, reads entries, store-release tail.
+ */
+#define WSMFS_NOTIFY_OFF      2048u
+#define WSMFS_NOTIFY_ENTRIES  15u            /* 15 * 128 + 64 header = 1984 bytes: fits [2048, 4096) with room */
+#define WSMFS_NOTIFY_NAME_MAX 96u
+enum wsmfs_notify_kind {
+    WSMFS_NOTIFY_INODE = 1,   /* attributes (and cached data) of `nodeid` are stale */
+    WSMFS_NOTIFY_ENTRY = 2,   /* the name `name` inside directory `nodeid` was added/removed/renamed: drop that name-cache entry and the directory's listing */
+    WSMFS_NOTIFY_ALL   = 3,   /* anything may have changed: drop every cache */
+};
+struct wsmfs_notify {         /* 128 bytes */
+    uint32_t kind;
+    uint32_t name_len;        /* for ENTRY: UTF-8 bytes of name (no NUL) */
+    uint64_t nodeid;
+    uint8_t  name[WSMFS_NOTIFY_NAME_MAX];
+    uint8_t  pad[16];
+};
+struct wsmfs_notify_ring {    /* at BAR1 + WSMFS_NOTIFY_OFF */
+    volatile uint32_t head;
+    volatile uint32_t tail;
+    volatile uint32_t overflow;
+    uint32_t epoch;
+    uint8_t  pad[48];
+    struct wsmfs_notify entries[WSMFS_NOTIFY_ENTRIES];
+};
 #endif /* WSM_FS_PROTO_H */
