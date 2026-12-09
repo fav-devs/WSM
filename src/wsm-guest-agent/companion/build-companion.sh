@@ -27,7 +27,7 @@ if [ -d "$APP" ]; then run rm -rf "$APP"; fi
 run mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # shellcheck disable=SC2086  # C_SOURCES is a word list on purpose (paths without spaces)
 run clang -O2 -Wall -Wextra -fobjc-arc -mmacosx-version-min=12.0 -I"$SRC" \
-    "$HERE/WSMCompanion.m" $C_SOURCES -o "$APP/Contents/MacOS/WSM Companion" \
+    "$HERE/WSMCompanion.m" $C_SOURCES -o "$APP/Contents/MacOS/WSMCompanion" \
     -framework Cocoa
 run cp "$HERE/Info.plist" "$APP/Contents/Info.plist"
 run plutil -lint "$APP/Contents/Info.plist"

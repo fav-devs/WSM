@@ -7,7 +7,8 @@
 Output in --out (default dist/guest):
     wsm-guest-<version>.zip    one top directory wsm-guest-<version>/ holding wsmg, guest-manifest.json,
                                shims/, src/... (the guest sources and scripts, at their repository paths)
-                               and, with --prebuilt, bin/ (helpers compiled on a Mac)
+                               and, with --prebuilt, bin/ (helpers compiled on a Mac; a space in a
+                               top-level name, "WSM Companion.app", is stored as "+")
     wsm-guest.json             the index the Windows host reads without opening the zip:
                                {"version","content_id","min_host_version","zip","zip_sha256","zip_size"}
 --stage DIR also writes the payload unpacked into DIR (tests, `wsmg install --from DIR`).
@@ -131,6 +132,13 @@ def collect(root, prebuilt):
                 rel = os.path.relpath(full, prebuilt).replace(os.sep, "/")
                 if os.path.islink(full):
                     raise SystemExit("prebuilt: symbolic links are not supported: " + rel)
+                # Payload paths have no spaces (wsmg parses the manifest with sed), but two app bundles do
+                # ("WSM Companion.app", "WSM Link Router.app"): a space in the top-level name is carried as
+                # "+", and wsmg turns it back after copying bin/. Spaces deeper down are not supported.
+                top, _, rest = rel.partition("/")
+                if "+" in rel or " " in rest:
+                    raise SystemExit("prebuilt: unsupported name (no '+', spaces only in top-level names): " + rel)
+                rel = top.replace(" ", "+") + ("/" + rest if rest else "")
                 with open(full, "rb") as f:
                     data = f.read()
                 is_exec = os.access(full, os.X_OK) or "/Contents/MacOS/" in "/" + rel

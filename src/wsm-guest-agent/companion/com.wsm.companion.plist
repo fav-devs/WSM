@@ -10,7 +10,7 @@
     <string>com.wsm.companion</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/wsm/Applications/WSM Companion.app/Contents/MacOS/WSM Companion</string>
+        <string>/Users/wsm/Applications/WSM Companion.app/Contents/MacOS/WSMCompanion</string>
     </array>
     <key>RunAtLoad</key>
     <true/>

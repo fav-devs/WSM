@@ -77,6 +77,7 @@ static NSString *Mb(long long mb) {
     self.menu.autoenablesItems = NO;
     self.item.menu = self.menu;
     [NSApp setServicesProvider:self];
+    NSRegisterServicesProvider(self, @"WSM Companion");   // the NSPortName in Info.plist
     NSUpdateDynamicServices();
     self.timer = [NSTimer scheduledTimerWithTimeInterval:5.0 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     [self tick:nil];

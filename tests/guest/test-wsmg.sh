@@ -58,7 +58,7 @@ expect "wsmg link" [ "$(readlink "$H/bin/wsmg")" = "$G/current/wsmg" ]
 for b in wsm-guest-agent wsm_notify wsm_winshot wsm_apps; do
     expect "$b published as a real file" sh -c '[ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ]' _ "$H/bin/$b"
 done
-expect "companion app published" [ -x "$H/Applications/WSM Companion.app/Contents/MacOS/WSM Companion" ]
+expect "companion app published" [ -x "$H/Applications/WSM Companion.app/Contents/MacOS/WSMCompanion" ]
 expect "link router not installed (user never did)" [ ! -e "$H/Applications/WSM Link Router.app" ]
 expect "dropper failure reported" grep -q "wsm_dropper FAILED" "$T/i1.out"
 expect "apps agent plist" grep -q "<string>$H/bin/wsm_apps</string>" "$H/Library/LaunchAgents/com.wsm.apps.plist"
@@ -123,6 +123,25 @@ expect "winshot path rewritten" grep -q "<string>$H/bin/wsm_winshot</string>" "$
 sh "$T/s3/wsmg" install > /dev/null 2>&1
 expect "choice kept across installs" sh -c '! grep -qx apps "$1/agents" && grep -qx winshot "$1/agents"' _ "$G"
 refuse "unknown agent" sh "$H/bin/wsmg" agents enable nope
+
+# A payload with helpers prebuilt on a Mac: used as they are, app names with spaces restored.
+pb="$T/prebuilt"
+mkdir -p "$pb/WSM Companion.app/Contents/MacOS"
+for b in wsm-guest-agent wsm_notify wsm_winshot wsm_apps wsm_dropper "WSM Companion.app/Contents/MacOS/WSMCompanion"; do
+    printf '#!/bin/sh\necho "prebuilt %s $*"\n' "$(basename "$b")" > "$pb/$b"
+    chmod 755 "$pb/$b"
+done
+python3 -I "$R/scripts/build-guest-bundle.py" --root "$R" --version 0.3.3 --prebuilt "$pb" --out "$T/out-pb" --stage "$T/s4" >/dev/null
+expect "prebuilt app name stored without spaces" [ -x "$T/s4/bin/WSM+Companion.app/Contents/MacOS/WSMCompanion" ]
+sh "$T/s4/wsmg" install > "$T/i4.out" 2>&1
+expect "prebuilt install" [ "$(cur)" = 0.3.3 ]
+expect "prebuilt helpers used (no compile)" grep -q "using prebuilt helpers" "$T/i4.out"
+expect "prebuilt agent published" [ "$(sh "$H/bin/wsmg" pump)" = "prebuilt wsm-guest-agent pump" ]
+expect "prebuilt companion published" [ "$("$H/Applications/WSM Companion.app/Contents/MacOS/WSMCompanion")" = "prebuilt WSMCompanion " ]
+expect "no encoded name left" [ ! -e "$G/0.3.3/build/WSM+Companion.app" ]
+expect "prebuilt payload passes doctor" sh "$H/bin/wsmg" doctor
+mkdir -p "$T/pb-bad/a b"; echo x > "$T/pb-bad/a b/c d"
+refuse "prebuilt: spaces below the top level refused" python3 -I "$R/scripts/build-guest-bundle.py" --root "$R" --version 0.3.4 --prebuilt "$T/pb-bad" --out "$T/out-bad"
 
 # Uninstall.
 sh "$H/bin/wsmg" uninstall > /dev/null

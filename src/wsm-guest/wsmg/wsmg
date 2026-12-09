@@ -180,6 +180,13 @@ do_build() {   # <payload dir> <out dir>: compiled helpers (prebuilt bin/ wins u
     if [ "${REBUILD:-0}" = 0 ] && [ -x "$pd/bin/wsm-guest-agent" ]; then
         say "using prebuilt helpers from the payload"
         cp -R "$pd/bin/." "$out/"
+        # The bundle stores "WSM Companion.app" as "WSM+Companion.app" (no spaces in payload paths).
+        for f in "$out"/*+*; do
+            [ -e "$f" ] || continue
+            n=$(basename "$f" | tr '+' ' ')
+            rm -rf "${out:?}/$n"
+            mv "$f" "$out/$n"
+        done
         return 0
     fi
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/wsmg-build.XXXXXX")
@@ -251,7 +258,7 @@ agent_binary() {
         notify) echo "$BIN/wsm_notify" ;;
         winshot) echo "$BIN/wsm_winshot" ;;
         apps) echo "$BIN/wsm_apps" ;;
-        companion) echo "$APPS_DIR/WSM Companion.app/Contents/MacOS/WSM Companion" ;;
+        companion) echo "$APPS_DIR/WSM Companion.app/Contents/MacOS/WSMCompanion" ;;
     esac
 }
 enabled_agents() {
