@@ -264,6 +264,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                             const bool ready = std::filesystem::exists(wsm::core::resolve_wsm_root() + "\\runtime\\config\\runtime-ready.json");
                             std::wstring url = ready ? L"http://127.0.0.1:17421/" : L"http://127.0.0.1:17421/setup";
                             if (ready && wcsstr(GetCommandLineW(), L"--settings")) url += L"#settings";
+                            else if (ready && wcsstr(GetCommandLineW(), L"--snapshots")) url += L"#snapshots";
                             // Drag and drop: the page posts dropped files ("install"); a web page
                             // can't see file paths, so the host reads them and hands them back.
                             g_webview->add_WebMessageReceived(

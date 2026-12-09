@@ -22,6 +22,7 @@
 #include "wsm/desktop_api.hpp"
 #include "wsm/resource_profiles.hpp"
 #include "wsm/desktop_hotkey.hpp"
+#include "wsm/tray_menu.hpp"
 #include "wsm/app_installer.hpp"
 #include "wsm/diagnostic_output.hpp"
 #include "wsm/reims_registry.hpp"
@@ -1350,9 +1351,54 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Tray menu state: a small thread so a slow QMP answer never stalls the menu or the HTTP loop.
+    std::thread([&] {
+        while (g_running.load()) {
+            wsm::runtime::TrayState ts;
+            const auto rt = runtime.status();
+            switch (rt.state) {
+            case wsm::runtime::RtState::NotInstalled: ts.vm = wsm::runtime::TrayVm::NotInstalled; break;
+            case wsm::runtime::RtState::Off: ts.vm = wsm::runtime::TrayVm::Stopped; break;
+            case wsm::runtime::RtState::Starting: ts.vm = wsm::runtime::TrayVm::Starting; break;
+            case wsm::runtime::RtState::Running: ts.vm = wsm::runtime::TrayVm::Running; break;
+            case wsm::runtime::RtState::Paused: ts.vm = wsm::runtime::TrayVm::Paused; break;
+            case wsm::runtime::RtState::Stopping: ts.vm = wsm::runtime::TrayVm::Stopping; break;
+            }
+            ts.open_apps = static_cast<int>(streamer.window_count());
+            ts.desktop_open = streamer.desktop_active();
+            const auto fst = full_session.state();
+            ts.session_active = fst != fs::State::Off && fst != fs::State::Failed;
+            tray.set_state(ts);
+            for (int i = 0; i < 20 && g_running.load(); ++i) Sleep(100);
+        }
+    }).detach();
+
     std::mutex api_mutex;
     while (g_running.load()) {
         const auto tray_action = tray_request.exchange(-1);
+        using TA = wsm::runtime::TrayAction;
+        if (tray_action == static_cast<int>(TA::PauseRuntime) || tray_action == static_cast<int>(TA::ResumeRuntime) ||
+            tray_action == static_cast<int>(TA::StartRuntime)) {
+            const int which = tray_action;
+            std::thread([&, which] {                 // QMP / boot can take seconds: never on the HTTP loop
+                std::string e;
+                if (which == static_cast<int>(TA::PauseRuntime)) runtime.pause(e);
+                else if (which == static_cast<int>(TA::ResumeRuntime)) runtime.resume(e);
+                else runtime.ensure_running(e);
+            }).detach();
+        }
+        if (tray_action == static_cast<int>(TA::OpenFiles)) {
+            if (const char* up = std::getenv("USERPROFILE")) {
+                const std::filesystem::path dir = std::filesystem::path(up) / "WSM-Mac";
+                std::error_code ec; std::filesystem::create_directories(dir, ec);
+                ShellExecuteW(nullptr, L"open", L"explorer.exe", dir.wstring().c_str(), nullptr, SW_SHOWNORMAL);
+            }
+        }
+        if (tray_action == static_cast<int>(TA::Snapshots)) {
+            wchar_t executable[32768]{}; GetModuleFileNameW(nullptr, executable, 32768);
+            const auto manager = std::filesystem::path(executable).parent_path() / "WsmManager.exe";
+            ShellExecuteW(nullptr, L"open", manager.c_str(), L"--snapshots", manager.parent_path().c_str(), SW_SHOWNORMAL);
+        }
         if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Desktop)) desktop_toggle_saved();
         if (tray_action == static_cast<int>(wsm::runtime::TrayAction::FullSession)) fs_toggle_tray();
         if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Open)) {
