@@ -8,17 +8,18 @@ Status: implemented and unit-tested on Linux (`tests/guest/test_link.c`, `test-l
 
 | Direction | How |
 |-----------|-----|
-| Mac -> Windows | "WSM Link Router.app" is the Mac's default app for `http`, `https`, `mailto`, `tel` and HTML files. Each link is routed by rules: to Windows (a `U <base64(url)>` line through the bridge, the host opens it with its default browser), or to a real Mac app. |
-| Windows -> Mac | The host sends `OPENURL <base64(url)>` on the bridge. The guest opens it in the Mac app the rules choose (default: the browser/mail app that was the default before the router), in the logged-in user's GUI session. |
+| Mac -> Windows | "WSM Link Router.app" is the Mac's default app for `http`, `https`, `mailto`, `tel` and HTML files. Each link is routed by rules: to Windows (a `U <base64(url)>` line that the host's window reporter collects with `wsm-guest-agent pump`; the host opens it with its default browser), or to a real Mac app. |
+| Windows -> Mac | The host appends `OPENURL <base64(url)>` to `~/Library/Caches/WSM/host-commands`; the next `pump` runs it. The guest opens it in the Mac app the rules choose (default: the browser/mail app that was the default before the router), in the logged-in user's GUI session. |
 
 The wire format is in [guest-host-protocol.md](guest-host-protocol.md); nothing in this document
 changes it.
 
 ```
 Mac app click -> LaunchServices -> WSM Link Router.app -> wl_decide()
-     |  windows: outbox/…-U.line -> wsm-guest-agent bridge -> "U <b64>" -> host ShellExecuteW
+     |  windows: outbox/…-U.line -> wsm-guest-agent pump (run by the host's window reporter)
+     |           -> "U <b64>" -> host ShellExecuteW
      |  mac:     NSWorkspace open with the saved browser (never the router itself)
-host "OPENURL <b64>" -> bridge -> allow-list -> loop-guard record -> open -b <app> <url> (GUI session)
+host "OPENURL <b64>" -> host-commands -> pump -> allow-list -> loop-guard record -> open -b <app> <url> (GUI session)
 ```
 
 ## Files
@@ -32,8 +33,9 @@ host "OPENURL <b64>" -> bridge -> allow-list -> loop-guard record -> open -b <ap
 | `link_router/install-link-router.sh` | `--install [--plist]`, `--status`, `--uninstall`, `--dry-run` |
 | `link_router/link-rules.example.json` | Example rules (installed as `link-rules.json` if none exists) |
 
-`wsm-guest-agent` (built by `build-notify.sh` or `make`) now includes the link code: `OPENURL` works on
-the bridge as soon as the new agent binary is deployed, even without the app.
+`wsm-guest-agent` (built by `build-notify.sh` or `make`) now includes the link code: `OPENURL` works
+as soon as the new agent binary is in `~/bin` (`install-notify.sh --install` puts it there), even
+without the app. The router's `U` lines also leave through that binary's `pump`.
 
 ## Rules: `~/Library/Application Support/WSM/link-rules.json`
 
@@ -44,10 +46,11 @@ the bridge as soon as the new agent binary is deployed, even without the app.
   "loop_guard_seconds": 15,
   "when_disconnected": "mac",
   "mac_browser": "com.apple.Safari",
-  "windows_schemes": ["http", "https", "mailto"],
+  "windows_schemes": ["http", "https", "mailto", "tel"],
   "mac_handlers": { "mailto": "com.apple.mail" },
   "rules": [
-    { "host": "*.apple.com", "action": "mac" },
+    { "host": "apple.com", "action": "mac" },
+    { "match": "icloud.com", "target": "mac" },
     { "contains": "redirect_uri=http%3A%2F%2Flocalhost", "action": "mac" },
     { "prefix": "https://github.com/settings", "action": "app:com.google.Chrome" }
   ]
@@ -56,23 +59,28 @@ the bridge as soon as the new agent binary is deployed, even without the app.
 
 - **Rules** are tried in order and the first match wins. A rule's fields must all match:
   - `scheme`: exact, case-insensitive;
-  - `host`: exact, or `*.example.com`, which matches `example.com` and its subdomains (no userinfo or port);
+  - `host` (or `match`, the Windows side's name): the same meaning as the host's link rules
+    (`link_rules.hpp`), so one list can be kept for both sides. No userinfo or port.
+    - `example.com`: that host and its subdomains;
+    - `*.example.com`: subdomains only;
+    - `=example.com`: that host only.
   - `prefix`: the URL (with its scheme and host lower-cased) starts with this; the rest is case-sensitive;
   - `contains`: a substring, ASCII case-insensitive.
-- **Actions**:
+- **Actions** (`action`, or `target` as on the Windows side):
   - `windows`;
   - `mac`: the saved or default app for that scheme;
   - `app:<bundle id>`: a specific Mac app.
 - **Settings**, all optional:
-  - `default`: what happens when no rule matches. It applies only to schemes in `windows_schemes`; every other scheme (`tel`, …) stays in the Mac.
-  - `windows_schemes`: what the host opens. It must match the host's own allow-list (http, https, mailto).
+  - `default`: what happens when no rule matches. It applies only to schemes in `windows_schemes`; every other scheme (`facetime`, …) stays in the Mac.
+  - `windows_schemes`: what the host opens. It must match the host's own allow-list: http, https, mailto and tel (the default).
+  - URLs longer than 2048 characters always stay in the Mac: the host refuses them.
   - `loop_guard_seconds`: 0..3600; 0 turns the guard off.
   - `when_disconnected`: `mac`, or `queue` to keep the URL for 2 minutes in case the host connects.
   - `mac_browser`: the app used for http/https when the action is `mac`.
   - `mac_handlers`: scheme -> bundle id.
 - **Comments**: keys that start with `_`, plus `comment` and `note`, are ignored.
 - **Mistakes**:
-  - An invalid rule (unknown key, bad action, no match field, a host that is only `*`) is skipped and logged. The other rules still apply.
+  - An invalid rule (unknown key, bad action, no match field, a host that is only `*`, `*.` or `=`) is skipped and logged. The other rules still apply.
   - If the file is not valid JSON at all, it is ignored and the defaults are used.
   - Problems show in the router's log (`log show --predicate 'process == "WSMLinkRouter"'`) and on the stderr of `wsm-guest-agent route --dry-run <url>`.
 - **Built-in safety**, which no rule can override:
@@ -102,10 +110,10 @@ The app is chosen in this order:
 
 - **Why it matters:** a link sent to Windows while no host is connected would sit in the outbox and
   expire after 2 minutes.
-- **How the guest knows:** the bridge touches `<support>/host-seen` every 5 s, and `drain`/`cmd` touch
-  it on every call. If the file is older than 30 s, the router opens the link in the Mac
-  (`when_disconnected: "mac"`).
-- **What the host must do:** nothing beyond running the bridge (or polling `drain`).
+- **How the guest knows:** every `pump` touches `<support>/host-seen`; the host's window reporter runs
+  it at least every 10 s. A bridge does the same every 5 s, and `drain`/`cmd` on every call. If the
+  file is older than 30 s, the router opens the link in the Mac (`when_disconnected: "mac"`).
+- **What the host must do:** nothing beyond running its window reporter (`kWindowScript`, which runs `pump`).
 
 ## Loop guard
 
@@ -179,11 +187,12 @@ rules file is kept. Switching the browser back to Safari shows the same dialog.
 
 ## Host requirements (Windows side)
 
-1. Run `wsm-guest-agent bridge` (or poll `drain`) as for notifications. Open `U` URLs with the host's
-   own allow-list (`http`, `https`, `mailto`) and apply its own loop guard (see above).
-2. To open a Windows link in the Mac (for example a "Open in Mac" context-menu entry, or Windows'
-   default browser pointing at a WSM shim), send `OPENURL <base64(url)>`. Expect no reply; failures
-   are logged on the bridge's stderr.
+Done on `feature/all` (`feature/notify-links-misc`), plus the reporter hook from this branch:
+
+1. The window reporter runs `pump` and passes `U` lines to the watch loop, which opens them after
+   its own checks (`link_rules.hpp`: http, https, mailto, tel; at most 2048 characters; loop guard).
+2. To open a Windows link in the Mac, `send_guest_command("OPENURL <base64(url)>")`. Expect no reply;
+   the guest runs it within about a second.
 3. Deploy the helpers, in the same flow as `wsm_winshot`:
    - `sh link_router/build-link-router.sh`
    - `sh link_router/install-link-router.sh --install --plist`
@@ -204,15 +213,15 @@ rules file is kept. Switching the browser back to Safari shows the same dialog.
    - `--status` shows `http -> com.wsm.linkrouter (router)`;
    - `link-handlers.json` holds the previous browser.
 4. Route a link to Windows:
-   - with the host bridge running, `open https://example.com` in Terminal;
+   - with the Windows host connected (its window reporter runs `pump`), `open https://example.com` in Terminal;
    - the host log shows a `U` line and Windows opens the page;
    - `log show --last 1m --predicate 'process == "WSMLinkRouter"'` explains the decision.
 5. Rules and fallbacks:
-   - a rule `{"host":"*.apple.com","action":"mac"}` keeps apple.com in Safari;
-   - stop the bridge, wait 30 s: links open in Safari.
+   - a rule `{"match":"apple.com","target":"mac"}` keeps apple.com and its subdomains in Safari;
+   - stop the host (or `mv ~/bin/wsm-guest-agent` aside), wait 30 s: links open in Safari.
 6. OPENURL:
-   - the host sends `OPENURL` for `https://example.com`: Safari opens it in the GUI session, even
-     though the bridge runs over ssh;
+   - the host sends `OPENURL` for `https://example.com` (a line in `~/Library/Caches/WSM/host-commands`):
+     Safari opens it in the GUI session within about a second;
    - immediately `open https://example.com` in the Mac: it stays in Safari (loop guard).
 7. `--uninstall`: the previous browser is back (after the dialog) and the app is gone.
 8. `--install --plist` on a fresh guest, then log out and back in: `--status` shows the router with
