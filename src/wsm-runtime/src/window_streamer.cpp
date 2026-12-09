@@ -413,6 +413,13 @@ void WindowStreamer::set_guest_clipboard(const std::string& text) {
     }).detach();
 }
 
+bool WindowStreamer::send_guest_command(const std::string& line) {
+    if (!watching_.load() || line.empty() || line.size() > 4096) return false;
+    for (unsigned char c : line)       // base64, ids and spaces only: nothing a shell could interpret
+        if (!(std::isalnum(c) || c == '+' || c == '/' || c == '=' || c == '_' || c == '-' || c == '.' || c == ' ')) return false;
+    return quick("mkdir -p ~/Library/Caches/WSM && printf '%s\\n' '" + line + "' >> ~/Library/Caches/WSM/host-commands", nullptr, 15000, false) == 0;
+}
+
 bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
     auto cmd = gui_open_command(app);
     int timeout_ms = 30000;
@@ -885,6 +892,8 @@ void WindowStreamer::watch_loop() {
                         last_clip_ = text;
                     }
                     if (on_guest_clipboard_) on_guest_clipboard_(text);
+                } else if ((line.rfind("N ", 0) == 0 || line.rfind("U ", 0) == 0) && on_guest_event_) {
+                    on_guest_event_(line[0], line.substr(2));
                 } else if (line == "A 1") {
                     setup_detection_known_.store(true);
                     if (!setup_active_.exchange(true)) apply_window_list(kDisconnected);

@@ -214,7 +214,47 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         return 0;
     }
-    std::wstring wid = argv[1];
+    // Protocol handlers registered in HKCU (notify_os.cpp): a toast click (wsm-app:<bundle>), "open this link in
+    // macOS" (wsm-open:<url>) and the .url "Open in macOS" verb. The URL goes through the daemon's allowlist.
+    std::wstring first = argv[1];
+    if (first.rfind(L"wsm-open:", 0) == 0 || first == L"--open-url-file") {
+        std::string url = utf8(first);
+        if (first == L"--open-url-file") {
+            url.clear();
+            if (argc < 3) return 2;
+            wchar_t line[2100]{}; std::wstring f = argv[2];
+            GetPrivateProfileStringW(L"InternetShortcut", L"URL", L"", line, 2100, f.c_str());
+            url = utf8(line);
+        } else {
+            std::string u = url.substr(9);
+            if (u.rfind("//", 0) == 0) u = u.substr(2);
+            std::string d;                                         // percent-decode
+            for (size_t i = 0; i < u.size(); ++i) {
+                if (u[i] == '%' && i + 2 < u.size() && isxdigit(static_cast<unsigned char>(u[i + 1])) && isxdigit(static_cast<unsigned char>(u[i + 2]))) {
+                    d.push_back(static_cast<char>(std::stoi(u.substr(i + 1, 2), nullptr, 16))); i += 2;
+                } else d.push_back(u[i]);
+            }
+            url = d;
+        }
+        WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
+        if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
+        std::string body = "{\"mac\":true,\"url\":\"";
+        for (char c : url) { if (c == '"' || c == '\\') body.push_back('\\'); if (static_cast<unsigned char>(c) >= 0x20) body.push_back(c); }
+        body += "\"}";
+        std::string r = post("/api/open-url", body);
+        if (r.find("\"ok\":true") == std::string::npos) {
+            std::string e = json_field(r, "error");
+            error_box(e.empty() ? L"The link couldn't be opened on the Mac." : widen(e));
+            return 1;
+        }
+        return 0;
+    }
+    std::wstring wid = first;
+    if (wid.rfind(L"wsm-app:", 0) == 0) {                                      // toast click: bring the app forward
+        wid = wid.substr(8);
+        while (!wid.empty() && (wid.back() == L'/' || wid.back() == L'\\')) wid.pop_back();
+        while (!wid.empty() && wid.front() == L'/') wid.erase(0, 1);
+    }
     std::string id(wid.begin(), wid.end());
 
     WSADATA wsa{};

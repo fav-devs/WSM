@@ -21,6 +21,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include "wsm_cli_extra.hpp"
 
 static void print_usage() {
     std::cout << "WSM — Windows Subsystem for macOS (CLI v0.1.0)\n"
@@ -32,6 +33,8 @@ static void print_usage() {
               << "  wsm import <path>       Import a macOS .app/.dmg/.pkg and create Start Menu shortcut\n"
               << "  wsm open <path>         Handle double-clicked .dmg/.pkg/.app from Windows Explorer\n"
               << "  wsm launch <bundle_id>  Auto-start WSM runtime and launch a registered macOS app\n"
+              << "  wsm notify <status|on|off|--test \"title\" \"body\"|mute|unmute <bundle>>   Mac notifications on Windows\n"
+              << "  wsm open-url <url> [--mac]   Open a link on the Mac;  wsm links ...  Which links go to the Mac\n"
               << "  wsm register-shell      Register .dmg, .pkg, .app double-click handlers in Windows\n"
               << "  wsm desktop [options]   Show the whole macOS desktop in one Windows window (toggle with Ctrl+Alt+M)\n"
               << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"
@@ -296,6 +299,9 @@ int main(int argc, char** argv) {
 
     if (cmd == "net") return net_command(argc, argv);
     if (cmd == "storage") return storage_command(argc, argv);
+    if (cmd == "notify") return wsm::cli_extra::notify_command(argc, argv, daemon_call);
+    if (cmd == "open-url") return wsm::cli_extra::open_url_command(argc, argv, daemon_call);
+    if (cmd == "links") return wsm::cli_extra::links_command(argc, argv, daemon_call);
 
     if (cmd == "desktop") {
         // Talks to wsmd (http://127.0.0.1:17421/api/desktop, see docs/desktop-mode.md).
