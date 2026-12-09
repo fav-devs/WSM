@@ -87,6 +87,23 @@ Short, specific, no marketing words, no emoji. Errors say what happened and what
 next. Estimates say "about" and are the daemon's own `minutes`; elapsed time is measured
 by the page, and no remaining-time figure is invented.
 
+## UI v2 (feature/ui-v2)
+
+The look is unchanged: flat surfaces, 4 and 8 px radii, system fonts, no blur or gradients. An attempt at a macOS
+"Liquid Glass" Manager was dropped on feedback; the glass that matters is macOS's own, inside Mac apps, which the
+Manager doesn't render.
+
+- **Structure:** the sidebar now holds a Search field (Ctrl+K), Apps, a Mac group (Desktop, Files, Developer,
+  Snapshots), a Runtime group (Performance, Settings) and the runtime panel. Group labels are sentence case. Pages
+  deep-link with `#desktop`, `#files`, `#developer`, `#snapshots`, `#performance`, `#settings`.
+- **Copy rule:** a page title, groups, and rows with a title and at most one short line. No subtitles under titles
+  except the Apps status line.
+- **New components:** segmented control (scaling, window style), card (Performance), sparkline, "Soon" tag (disabled
+  controls for features without daemon support), palette dialog.
+- **Logo:** `assets/brand/wsm-logo.svg`, two stacked glass-like window panes on a rounded square. `wsm-tray.svg` is the
+  simplified drawing used for 16 to 40 px and in `wsm.ico`; the SVG master is used from 48 px up.
+- Feature status and daemon contracts: `docs/feature-roadmap-ui.md`.
+
 ## Mac desktop mode
 
 Mac desktop is a second way to see macOS: the whole desktop in one Windows window or full
@@ -99,15 +116,13 @@ buried in settings.
   panel shows `Mode: Mac desktop` or `App windows`. If `/api/desktop` is missing (404) the
   button is disabled with a tooltip and the settings section says the feature isn't
   available in this version.
-- **Settings, Mac desktop:** monitor (name, resolution, primary), scaling as four radio
-  chips with a one-line explanation of the selected one (Fit keeps the shape and may add
-  bars; Fill covers the window and crops; Integer scales by whole numbers for sharp
-  pixels; 1:1 shows each Mac pixel as one screen pixel), window style (borderless full
-  screen or window), "Use Ctrl as Command", the toggle and release hotkeys (press Change,
-  then the new combination; a modifier is required; the two can't match) and the current
-  guest resolution. Every change posts immediately.
-- **Contract used:** `GET /api/desktop` and `POST /api/desktop` as agreed; the page polls
-  GET with the runtime status and sends only the fields that changed.
+- **Desktop page:** a status card (open or closed, Mac screen size, window size, whether keys go to the Mac), then
+  Display (monitor, scaling with a one-line note, window style, hide the Windows cursor, match resolution) and
+  Keyboard (Ctrl as Command, send system keys, the rebindable toggle hotkey with Turn off, the fixed release
+  shortcut). While the desktop is closed the choices are stored and applied on the next Open; while it is open each
+  change is sent at once. A missing endpoint (404) disables everything with one line of text.
+- **Contract:** the real `GET/POST /api/desktop` and `POST /api/settings/desktop-hotkey` (see
+  `docs/feature-roadmap-ui.md` for how it differs from the first draft).
 
 ### Overlay spec (native, not built here)
 
