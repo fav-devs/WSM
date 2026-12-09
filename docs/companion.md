@@ -127,8 +127,11 @@ Wrong methods get 405. `stub_snapshot()` feeds the Manager page without Windows 
 `SnapshotBuilder::build()` gathers:
 - apps: the Start-menu `.lnk` files under `FOLDERID_Programs` and `FOLDERID_CommonPrograms` (deduplicated by
   name; Uninstall, Readme, Help and similar shortcuts skipped; at most 400), with their targets read
-  through `IShellLinkW`. This scan is cached for 60 s. Store apps (`shell:AppsFolder`) are not listed yet;
-- running state: each process's image path (`QueryFullProcessImageNameW`) matched to a shortcut target;
+  through `IShellLinkW`, then Store apps: the `shell:AppsFolder` entries whose AUMID is a packaged app's
+  (`<family>!<app>`, checked by `packaged_aumid_valid`); a shortcut of the same name wins. This scan is
+  cached for 60 s;
+- running state: each process's image path (`QueryFullProcessImageNameW`) matched to a shortcut target,
+  or its package family (`GetPackageFamilyName`) matched to a Store app;
 - windows: `EnumWindows` filtered like the taskbar (visible, unowned, not a tool window, not cloaked, has a
   title), without wsmd's own windows (the Mac apps), front to back, at most 200;
 - folders: `FOLDERID_Documents`, `Downloads` and `Desktop`, mapped under `~/Windows`;
@@ -138,7 +141,7 @@ Wrong methods get 405. `stub_snapshot()` feeds the Manager page without Windows 
 
 | Kind | Action |
 |---|---|
-| app | `ShellExecuteExW(open)` on the `.lnk` this host listed |
+| app | a Store app: `IApplicationActivationManager::ActivateApplication(aumid)`; otherwise `ShellExecuteExW(open)` on the `.lnk` this host listed |
 | window | restore if minimized, then `SetForegroundWindow` (falls back to `SwitchToThisWindow`) |
 | file / folder | open the path with `FILE_FLAG_BACKUP_SEMANTICS`, take `GetFinalPathNameByHandleW` (links and junctions followed), refuse UNC, a drive that is not shared, the wrong kind, or a program extension; then `open` (file) or `explore` (folder) |
 | url | re-check the URL, then `open` |

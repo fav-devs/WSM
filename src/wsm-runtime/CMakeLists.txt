@@ -44,6 +44,7 @@ target_link_libraries(wsm-appman PUBLIC
     advapi32
     psapi
     dwmapi
+    propsys
     winhttp
     bcrypt
     crypt32

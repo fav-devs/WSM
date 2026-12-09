@@ -2,8 +2,10 @@
 #include "companion_host.hpp"
 
 #include <windows.h>
+#include <appmodel.h>
 #include <dwmapi.h>
 #include <objbase.h>
+#include <propkey.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -16,6 +18,8 @@
 #include <set>
 
 #include "wsm/version.hpp"
+
+#pragma comment(lib, "propsys.lib")
 
 namespace wsm::runtime::companion_host {
 namespace fs = std::filesystem;
@@ -85,13 +89,51 @@ bool skip_shortcut(const std::wstring& name_lower) {
     return false;
 }
 
-std::wstring process_image(DWORD pid) {
+// Store apps: shell:AppsFolder entries whose AUMID is a packaged app's ("<family>!<app>"). Desktop
+// programs are in there too; they come from the Start-menu shortcuts instead.
+template <class F> void for_each_packaged_app(F&& f) {
+    IShellItem* folder = nullptr;
+    if (FAILED(SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&folder)))) return;
+    IEnumShellItems* items = nullptr;
+    if (SUCCEEDED(folder->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&items)))) {
+        IShellItem* it = nullptr;
+        while (items->Next(1, &it, nullptr) == S_OK) {
+            IShellItem2* it2 = nullptr;
+            PWSTR aumid = nullptr, name = nullptr;
+            if (SUCCEEDED(it->QueryInterface(IID_PPV_ARGS(&it2)))) {
+                it2->GetString(PKEY_AppUserModel_ID, &aumid);
+                it2->Release();
+            }
+            it->GetDisplayName(SIGDN_NORMALDISPLAY, &name);
+            const bool more = (aumid && name) ? f(narrow(aumid), std::wstring(name)) : true;
+            if (aumid) CoTaskMemFree(aumid);
+            if (name) CoTaskMemFree(name);
+            it->Release();
+            if (!more) break;
+        }
+        items->Release();
+    }
+    folder->Release();
+}
+
+std::string process_family(HANDLE h) {
+    UINT32 n = 0;
+    if (GetPackageFamilyName(h, &n, nullptr) != ERROR_INSUFFICIENT_BUFFER || n == 0) return {};
+    std::wstring w(n, L'\0');
+    if (GetPackageFamilyName(h, &n, w.data()) != ERROR_SUCCESS) return {};
+    w.resize(n ? n - 1 : 0);
+    return narrow(lower(w));
+}
+
+// The program's path and, for a packaged app, its package family (lower case).
+std::wstring process_image(DWORD pid, std::string* family) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!h) return {};
     wchar_t buf[MAX_PATH * 4]{};
     DWORD n = static_cast<DWORD>(std::size(buf));
     std::wstring out;
     if (QueryFullProcessImageNameW(h, 0, buf, &n)) out.assign(buf, n);
+    if (family) *family = process_family(h);
     CloseHandle(h);
     return out;
 }
@@ -198,21 +240,37 @@ companion::Snapshot SnapshotBuilder::build(const HostFacts& facts, const std::st
                 const std::wstring name = p.stem().wstring(), key = lower(name);
                 if (name.empty() || skip_shortcut(key) || !names.insert(key).second) continue;
                 App a;
-                a.lnk = narrow(p.wstring());
+                a.launch = narrow(p.wstring());
                 a.name = narrow(name);
-                a.id = companion::app_id_for(a.lnk);
+                a.id = companion::app_id_for(a.launch);
                 a.target_lower = narrow(lower(shortcut_target(p.wstring())));
                 apps.push_back(std::move(a));
             }
         }
+        for_each_packaged_app([&](const std::string& aumid, const std::wstring& name) {
+            if (apps.size() >= kMaxApps) return false;
+            if (!companion::packaged_aumid_valid(aumid) || name.empty()) return true;
+            const std::wstring key = lower(name);
+            if (skip_shortcut(key) || !names.insert(key).second) return true;   // a shortcut of the same name wins
+            App a;
+            a.launch = aumid;
+            a.name = narrow(name);
+            a.id = companion::app_id_for(aumid);
+            a.family = narrow(lower(widen(companion::package_family_of(aumid))));
+            apps.push_back(std::move(a));
+            return true;
+        });
         std::sort(apps.begin(), apps.end(), [](const App& x, const App& y) { return x.name < y.name; });
         apps_ = std::move(apps);
         apps_at_ms_ = now_ms;
     }
 
     // Running programs -> app ids.
-    std::map<std::string, std::string> exe_to_app;
-    for (const auto& a : apps_) if (!a.target_lower.empty()) exe_to_app.emplace(a.target_lower, a.id);
+    std::map<std::string, std::string> exe_to_app, family_to_app;
+    for (const auto& a : apps_) {
+        if (!a.target_lower.empty()) exe_to_app.emplace(a.target_lower, a.id);
+        if (!a.family.empty()) family_to_app.emplace(a.family, a.id);   // first app of a package
+    }
     std::map<DWORD, std::string> pid_app;
     std::set<std::string> running;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -220,16 +278,19 @@ companion::Snapshot SnapshotBuilder::build(const HostFacts& facts, const std::st
         PROCESSENTRY32W pe{};
         pe.dwSize = sizeof pe;
         for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
-            if (pe.th32ProcessID == 0 || exe_to_app.empty()) continue;
-            const std::string img = narrow(lower(process_image(pe.th32ProcessID)));
-            auto it = img.empty() ? exe_to_app.end() : exe_to_app.find(img);
-            if (it == exe_to_app.end()) continue;
-            pid_app[pe.th32ProcessID] = it->second;
-            running.insert(it->second);
+            if (pe.th32ProcessID == 0 || (exe_to_app.empty() && family_to_app.empty())) continue;
+            std::string family;
+            const std::string img = narrow(lower(process_image(pe.th32ProcessID, family_to_app.empty() ? nullptr : &family)));
+            std::string app;
+            if (auto it = img.empty() ? exe_to_app.end() : exe_to_app.find(img); it != exe_to_app.end()) app = it->second;
+            else if (auto f = family.empty() ? family_to_app.end() : family_to_app.find(family); f != family_to_app.end()) app = f->second;
+            if (app.empty()) continue;
+            pid_app[pe.th32ProcessID] = app;
+            running.insert(app);
         }
         CloseHandle(snap);
     }
-    for (const auto& a : apps_) s.apps.push_back({a.id, a.name, a.lnk, running.count(a.id) > 0});
+    for (const auto& a : apps_) s.apps.push_back({a.id, a.name, a.launch, running.count(a.id) > 0});
 
     // Open windows, front to back (EnumWindows order is the z-order).
     WinScan scan;
@@ -268,7 +329,22 @@ bool perform(const companion::Decision& d, const std::vector<std::string>& share
     ComScope com;
     switch (d.kind) {
     case companion::Kind::App: {
-        // d.resolved is the .lnk this host listed itself (never a path from the Mac).
+        // d.resolved is a launch target this host listed itself (never a path from the Mac): a Store
+        // app's AUMID or a Start-menu .lnk.
+        if (companion::packaged_aumid_valid(d.resolved)) {
+            IApplicationActivationManager* am = nullptr;
+            HRESULT hr = CoCreateInstance(CLSID_ApplicationActivationManager, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&am));
+            if (SUCCEEDED(hr)) {
+                DWORD pid = 0;
+                hr = am->ActivateApplication(widen(d.resolved).c_str(), nullptr, AO_NONE, &pid);
+                am->Release();
+            }
+            if (SUCCEEDED(hr)) return true;
+            char buf[16];
+            std::snprintf(buf, sizeof buf, "%08lx", static_cast<unsigned long>(hr));
+            err = std::string("the Store app did not start (0x") + buf + ")";
+            return false;
+        }
         const std::wstring lnk = widen(d.resolved);
         if (lnk.empty() || lower(fs::path(lnk).extension().wstring()) != L".lnk") { err = "not a shortcut"; return false; }
         return shell_open(L"open", lnk, err);

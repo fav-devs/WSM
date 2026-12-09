@@ -65,6 +65,26 @@ inline std::string app_id_for(const std::string& launch) {
 }
 inline std::string window_id_for(uint64_t hwnd) { return "w" + std::to_string(hwnd); }
 
+// A packaged (Store) app's AppUserModelID, "<PackageFamilyName>!<AppId>", e.g.
+// "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App". The family name is <Name>_<PublisherId> (13 base32
+// characters). Only such ids are launched through IApplicationActivationManager; anything else (a path,
+// a desktop app's id) is refused.
+inline bool packaged_aumid_valid(const std::string& a) {
+    if (a.size() < 17 || a.size() > 255) return false;
+    const size_t bang = a.find('!'), us = a.rfind('_', bang);
+    if (bang == std::string::npos || a.find('!', bang + 1) != std::string::npos) return false;
+    if (us == std::string::npos || us == 0 || bang - us - 1 != 13 || bang + 1 == a.size()) return false;
+    auto alnum = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); };
+    for (size_t i = 0; i < us; ++i) if (!alnum(a[i]) && a[i] != '.' && a[i] != '-') return false;
+    for (size_t i = us + 1; i < bang; ++i) if (!((a[i] >= 'a' && a[i] <= 'z') || (a[i] >= '0' && a[i] <= '9'))) return false;
+    for (size_t i = bang + 1; i < a.size(); ++i) if (!alnum(a[i]) && a[i] != '.') return false;
+    return a[0] != '.' && a[0] != '-';
+}
+// The package family name of a packaged app's AUMID ("" if it is not one).
+inline std::string package_family_of(const std::string& aumid) {
+    return packaged_aumid_valid(aumid) ? aumid.substr(0, aumid.find('!')) : std::string();
+}
+
 // ---------------------------------------------------------------- paths
 // share_root: the guest path of the shared drives, e.g. "/Users/wsm/Windows" (mount_share: ~/Windows/<letter>).
 inline bool windows_name_ok(const std::string& c) {

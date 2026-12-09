@@ -19,18 +19,19 @@ struct HostFacts {
     int guest_ram_mb = 0;
 };
 
-// Builds the snapshot. The Start-menu scan (shortcut files + their targets) is cached for a minute;
+// Builds the snapshot. The app scan (Start-menu shortcuts + their targets, Store apps from
+// shell:AppsFolder) is cached for a minute;
 // windows, running state and memory are read on every call (a few ms). Call from one thread.
 class SnapshotBuilder {
 public:
     companion::Snapshot build(const HostFacts& facts, const std::string& share_root, int64_t now_ms);
 private:
-    struct App { std::string id, name, lnk, target_lower; };
+    struct App { std::string id, name, launch, target_lower, family; };   // launch: .lnk path or packaged AUMID
     std::vector<App> apps_;
     int64_t apps_at_ms_ = -1;
 };
 
-// Performs an allowed decision: an app (its Start-menu shortcut), a window (to the front), a file
+// Performs an allowed decision: an app (its Start-menu shortcut, or a Store app's AUMID), a window (to the front), a file
 // (default app) or folder (Explorer) after re-checking its final path, or a URL. Returns false with a
 // reason. Initializes COM for the calling thread; call it off the HTTP and watch threads.
 bool perform(const companion::Decision& d, const std::vector<std::string>& shared_drives, std::string& err);

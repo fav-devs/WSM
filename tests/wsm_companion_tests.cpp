@@ -61,6 +61,17 @@ int main() {
         std::string bl = w_line(big);
         CHECK(bl.size() <= kMaxWLine);
         CHECK(mj::parse(w_json(big), v) && v.boolean("truncated", false));
+        CHECK(packaged_aumid_valid("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+        CHECK(packaged_aumid_valid("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App.Preview"));
+        CHECK(package_family_of("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App") == "Microsoft.WindowsCalculator_8wekyb3d8bbwe");
+        CHECK(!packaged_aumid_valid("C:\\Windows\\notepad.exe") && !packaged_aumid_valid("Microsoft.Windows.Explorer"));
+        CHECK(!packaged_aumid_valid("Microsoft.WindowsCalculator_8wekyb3d8bbwe!"));          // no app id
+        CHECK(!packaged_aumid_valid("Microsoft.WindowsCalculator_8wekyb3d8bbw!App"));        // 12-char publisher
+        CHECK(!packaged_aumid_valid("Microsoft.WindowsCalculator_8wekyb3d8bbwE!App"));       // publisher is lower base32
+        CHECK(!packaged_aumid_valid("Microsoft.Windows Calculator_8wekyb3d8bbwe!App"));
+        CHECK(!packaged_aumid_valid("a\\b_8wekyb3d8bbwe!App") && !packaged_aumid_valid("x_8wekyb3d8bbwe!A!B"));
+        CHECK(!packaged_aumid_valid("_8wekyb3d8bbwe!App") && !packaged_aumid_valid(".x_8wekyb3d8bbwe!App"));
+        CHECK(!packaged_aumid_valid("x_8wekyb3d8bbwe!App/../y") && package_family_of("nope").empty());
         CHECK(app_id_for("C:\\A.lnk") == app_id_for("c:\\a.lnk") && app_id_for("x") != app_id_for("y") && app_id_for("x").size() == 16);
     }
     // L allowlist.
