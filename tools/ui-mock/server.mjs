@@ -44,7 +44,7 @@ const deskState = () => (DESK.active ? { ...DESK } : { ...DESK, monitor: 0, sour
 const deskGet = () => ({ ...deskState(), hotkey: HK.text, hotkey_status: HK.text ? "ok" : "off" });
 const now = () => Date.now();
 
-const S = { scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
+const S = { notify: { enabled: false, respect_focus_assist: true, show_body: true, rate_per_minute: 20, rate_per_app_per_minute: 6, apps: [] }, links: { rules: [{ match: "github.com", target: "mac" }, { match: "*.corp.example", target: "windows" }], default: "windows", mac_to_windows: false, ask_first: [] }, scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
   res: { cpus: 4, memory_mib: 5120 }, scale: "auto", password: "correct horse", failInstall: false, jobs: 0, appJob: null, update: { available: false, checking: false, checked_at: Math.floor(now() / 1000) - 7200 } };
 
 // Resource profiles (GET /api/vm/profile, /api/settings/resource-profiles; POST /api/desktop may answer 409 restart_required / 202).
@@ -370,6 +370,16 @@ function api(req, res, url, body) {
   }
   if (p === "/api/settings/ui-scale") { if (m === "POST") { S.scale = body; return json(res, { ok: true }); } return json(res, { setting: S.scale, scale: 150 }); }
   if (p === "/api/settings/idle-shutdown") { if (m === "POST") { S.toggles.idle = body === "on"; return json(res, { ok: true }); } return json(res, { enabled: S.toggles.idle, host_mib: 16384 }); }
+  if (p === "/api/settings/notifications") {
+    if (m === "POST") { if (body === "on" || body === "off") S.notify.enabled = body === "on"; else { try { Object.assign(S.notify, JSON.parse(body)); } catch { return json(res, { ok: false, error: "bad settings" }, 400); } } return json(res, { ok: true, settings: S.notify }); }
+    return json(res, S.notify);
+  }
+  if (p === "/api/notify/test" && m === "POST") return json(res, { ok: true });
+  if (p === "/api/settings/links") {
+    if (m === "POST") { try { Object.assign(S.links, JSON.parse(body)); } catch { return json(res, { ok: false, error: "bad settings" }, 400); } return json(res, { ok: true, settings: S.links }); }
+    return json(res, S.links);
+  }
+  if (p === "/api/open-url" && m === "POST") { const ok = /"url":"(https?|mailto|tel):/.test(body) || /^(https?|mailto|tel):/.test(body); return json(res, ok ? { ok: true } : { ok: false, error: "That link isn't allowed (only http, https, mailto and tel)." }, ok ? 200 : 400); }
   if (p === "/api/settings/auto-start") { if (m === "POST") { S.toggles.auto = body === "on"; return json(res, { ok: true }); } return json(res, { enabled: S.toggles.auto }); }
   if (p === "/api/usb/devices") return json(res, { ok: true, devices: [{ kind: "iphone", vendor: 0x05ac, product: 0x12a8, bus: 1, address: 7, attached: false }] });
   if (p === "/api/usb/attach" || p === "/api/usb/detach") return json(res, { ok: true });

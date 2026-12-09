@@ -15,7 +15,7 @@ daemon.
 | 6 | Clipboard and drag and drop | Settings | Drop to install is real (existing bridge). Clipboard status is coming soon. |
 | 7 | Snapshots and backups | Snapshots | Coming soon, spec below. |
 | 8 | Diagnostics | Settings | Save logs (`/api/diagnostics/export`) and Copy bug report details (assembled in the page) are real. |
-| 9 | Notifications | Settings | Coming soon, disabled switch, spec below. |
+| 9 | Notifications and Links | Settings | Real switch, per-app rules, test button, link rules editor (`/api/settings/notifications`, `/api/settings/links`, `/api/notify/test`, `/api/open-url`); see `docs/notifications.md`. Run only against the mock plus unit tests. |
 | 10 | Command palette | Ctrl+K, sidebar Search | Real, client side. |
 
 ## Resource profiles

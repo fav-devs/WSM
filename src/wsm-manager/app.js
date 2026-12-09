@@ -960,7 +960,6 @@ $("idle-shutdown-toggle").onclick = async () => {
 
 // ---------- Settings: Notifications and Links (docs/notifications.md, docs/link-handoff.md) ----------
 let notifyCfg = null, linkCfg = null;
-const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 async function refreshNotify() {
   try { notifyCfg = await api("/api/settings/notifications"); } catch { return; }
   if (notifyCfg.enabled === undefined) return;

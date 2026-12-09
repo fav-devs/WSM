@@ -88,6 +88,8 @@ export const SCREENS = [
   ["network-bridged-active", "/?scenario=ready&net=bridged&npcap=1&fwd=1#network", [`document.querySelector("#g-net-mode").scrollIntoView()`]],
   ["network-test-ok", "/?scenario=ready&net=bridged&npcap=1#network", [`document.querySelector("#g-net-mode").scrollIntoView()`, click("#net-test"), `document.querySelector("#net-checks").scrollIntoView({block:"center"})`]],
   ["network-test-fail", "/?scenario=ready&netfail=1#network", [`document.querySelector("#g-net-mode").scrollIntoView()`, click("#net-test"), `document.querySelector("#net-checks").scrollIntoView({block:"center"})`]],
+  ["settings-notifications", "/?scenario=ready#settings", [`document.querySelector("#notify-group").scrollIntoView({block:"start"})`]],
+  ["settings-links", "/?scenario=ready#settings", [`document.querySelector("#links-group").scrollIntoView({block:"start"})`]],
   ["settings-lower", "/?scenario=ready#settings", [`document.querySelector("#main").scrollTop = 9999`]],
   ["setup-1-welcome", "/setup?scenario=fresh", []],
   ["setup-2-resources", "/setup?scenario=fresh", [clickText("#cmdbar .btn", "Continue")]],
