@@ -1,12 +1,23 @@
 <Page x:Class="WsmManager.Pages.SettingsPage"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-      xmlns:tk="using:CommunityToolkit.WinUI.Controls">
-  <ScrollViewer Style="{StaticResource PageScroll}">
-    <StackPanel Style="{StaticResource PageStack}">
-      <TextBlock Text="Settings" Style="{StaticResource PageTitle}"/>
+      xmlns:tk="using:CommunityToolkit.WinUI.Controls"
+      xmlns:local="using:WsmManager">
+  <!-- General, after PowerToys' General page: version and updates first, then the runtime, then the rest. -->
+  <local:PageShell Title="General">
+    <StackPanel Style="{StaticResource CardStack}">
+      <TextBlock Text="Version" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
+      <tk:SettingsExpander x:Name="UpdateCard" Header="WSM" Description="Checks once a day." IsExpanded="True">
+        <tk:SettingsExpander.HeaderIcon><BitmapIcon UriSource="ms-appx:///Assets/wsm.png" ShowAsMonochrome="False"/></tk:SettingsExpander.HeaderIcon>
+        <Button x:Name="UpdateButton" Content="Check for updates" Click="Update_Click"/>
+        <tk:SettingsExpander.Items>
+          <tk:SettingsCard Header="Install updates automatically" Description="Only while macOS is shut down.">
+            <ToggleSwitch x:Name="AutoUpdateSwitch" Toggled="AutoUpdate_Toggled"/>
+          </tk:SettingsCard>
+        </tk:SettingsExpander.Items>
+      </tk:SettingsExpander>
 
-      <TextBlock Text="General" Style="{StaticResource SectionHeader}" Margin="1,0,0,6"/>
+      <TextBlock Text="macOS runtime" Style="{StaticResource SectionHeader}"/>
       <tk:SettingsCard x:Name="RuntimeCard" Header="macOS Tahoe" Description="–">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7F8;"/></tk:SettingsCard.HeaderIcon>
         <TextBlock x:Name="RuntimeMem" Style="{StaticResource Note}"/>
@@ -15,6 +26,13 @@
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7E8;"/></tk:SettingsCard.HeaderIcon>
         <ToggleSwitch x:Name="AutoStartSwitch" Toggled="AutoStart_Toggled"/>
       </tk:SettingsCard>
+      <tk:SettingsCard x:Name="StorageCard" Header="Storage" Description="–" Visibility="Collapsed">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEDA2;"/></tk:SettingsCard.HeaderIcon>
+        <Button Content="Free up space" Click="FreeSpace_Click"
+                ToolTipService.ToolTip="Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open."/>
+      </tk:SettingsCard>
+
+      <TextBlock Text="Appearance" Style="{StaticResource SectionHeader}"/>
       <tk:SettingsCard x:Name="ScaleCard" Header="Mac app size">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE740;"/></tk:SettingsCard.HeaderIcon>
         <ComboBox x:Name="ScaleBox" MinWidth="140" SelectionChanged="Scale_Changed" AutomationProperties.Name="Mac app size">
@@ -27,121 +45,18 @@
           <ComboBoxItem Content="250%" Tag="250"/>
         </ComboBox>
       </tk:SettingsCard>
-      <tk:SettingsCard x:Name="StorageCard" Header="Storage" Description="–" Visibility="Collapsed">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEDA2;"/></tk:SettingsCard.HeaderIcon>
-        <Button Content="Free up space" Click="FreeSpace_Click"
-                ToolTipService.ToolTip="Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open."/>
-      </tk:SettingsCard>
-
-      <StackPanel x:Name="GpuSection" Visibility="Collapsed" Spacing="4">
-        <TextBlock Text="Graphics" Style="{StaticResource SectionHeader}"/>
-        <tk:SettingsCard x:Name="GpuCard" Description="Auto uses the best card. Other cards, especially AMD, may render incorrectly.">
-          <tk:SettingsCard.Header>
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <TextBlock Text="Graphics card for macOS"/>
-              <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
-            </StackPanel>
-          </tk:SettingsCard.Header>
-          <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7F4;"/></tk:SettingsCard.HeaderIcon>
-          <ComboBox x:Name="GpuBox" MinWidth="220" SelectionChanged="Gpu_Changed" AutomationProperties.Name="Graphics card for macOS"/>
-        </tk:SettingsCard>
-      </StackPanel>
-
-      <TextBlock Text="Clipboard and drag and drop" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard Header="Drop files to install" Description="Drop a .dmg, .pkg, .zip or .app on the Apps page.">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE896;"/></tk:SettingsCard.HeaderIcon>
-        <Border Style="{StaticResource Tag}"><TextBlock Text="Available"/></Border>
-      </tk:SettingsCard>
-      <tk:SettingsCard Header="Shared clipboard" Description="State isn't reported yet.">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE77F;"/></tk:SettingsCard.HeaderIcon>
-        <Border Style="{StaticResource Tag}"><TextBlock Text="Status soon"/></Border>
-      </tk:SettingsCard>
-
-      <TextBlock Text="Notifications" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsExpander x:Name="NotifyCard" Header="Show Mac notifications as Windows toasts"
-                           Description="Off by default. Notifications from Mac apps appear as Windows notifications with the app's icon; clicking one brings that app forward.">
-        <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xEA8F;"/></tk:SettingsExpander.HeaderIcon>
-        <ToggleSwitch x:Name="NotifySwitch" Toggled="Notify_Toggled" Tag="enabled"/>
-        <tk:SettingsExpander.Items>
-          <tk:SettingsCard Header="Respect Do Not Disturb" Description="No toast while Windows Focus Assist is on or a full-screen app is running.">
-            <ToggleSwitch x:Name="NotifyDndSwitch" Toggled="Notify_Toggled" Tag="respect_focus_assist"/>
-          </tk:SettingsCard>
-          <tk:SettingsCard Header="Show the message text" Description="Off shows only &quot;New notification&quot;, so private messages stay off shared screens.">
-            <ToggleSwitch x:Name="NotifyBodySwitch" Toggled="Notify_Toggled" Tag="show_body"/>
-          </tk:SettingsCard>
-          <tk:SettingsCard x:Name="NotifyTestCard" Header="Try it" Description="Sends a sample notification without needing the Mac.">
-            <Button x:Name="NotifyTest" Content="Send test notification" Click="NotifyTest_Click"/>
-          </tk:SettingsCard>
-        </tk:SettingsExpander.Items>
-      </tk:SettingsExpander>
-      <tk:SettingsExpander x:Name="NotifyAppsCard" Header="Per-app rules" Description="Mute an app, or let it show without sound.">
-        <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE71D;"/></tk:SettingsExpander.HeaderIcon>
-        <tk:SettingsExpander.ItemsHeader>
-          <TextBlock x:Name="NotifyAppsEmpty" Margin="58,12,16,12" Style="{StaticResource Note}" Text="Apps you install appear here." Visibility="Collapsed"/>
-        </tk:SettingsExpander.ItemsHeader>
-      </tk:SettingsExpander>
-
-      <TextBlock Text="Links" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard Header="Open links from Mac apps in your Windows browser"
-                       Description="A link clicked in a Mac app opens in your default Windows browser. Only web, mail and phone links cross, never files or scripts.">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE71B;"/></tk:SettingsCard.HeaderIcon>
-        <ToggleSwitch x:Name="LinksSwitch" Toggled="Links_Toggled"/>
-      </tk:SettingsCard>
-      <tk:SettingsCard Header="Links with no rule open in" Description="Used by &quot;Open in macOS&quot; and when a rule below doesn't match.">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8A7;"/></tk:SettingsCard.HeaderIcon>
-        <ComboBox x:Name="LinksDefault" MinWidth="140" SelectionChanged="LinksDefault_Changed" AutomationProperties.Name="Links with no rule open in">
-          <ComboBoxItem Content="Windows" Tag="windows"/>
-          <ComboBoxItem Content="macOS" Tag="mac"/>
-        </ComboBox>
-      </tk:SettingsCard>
-      <tk:SettingsExpander x:Name="LinkRulesCard" Header="Sites that always open in one place"
-                           Description="A site matches its subdomains too (github.com covers gist.github.com). Windows links open in macOS with the &quot;Open in macOS&quot; entry on a .url shortcut, or wsm open-url.">
-        <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE774;"/></tk:SettingsExpander.HeaderIcon>
-        <tk:SettingsExpander.ItemsHeader>
-          <StackPanel Margin="58,12,16,12" Spacing="8">
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <TextBox x:Name="LinkHost" Header="Site" PlaceholderText="github.com" MaxLength="80" MinWidth="200" IsSpellCheckEnabled="False" KeyDown="LinkHost_KeyDown"/>
-              <ComboBox x:Name="LinkTarget" Header="Opens in" SelectedIndex="0" MinWidth="120">
-                <ComboBoxItem Content="macOS" Tag="mac"/>
-                <ComboBoxItem Content="Windows" Tag="windows"/>
-              </ComboBox>
-              <Button Content="Add rule" VerticalAlignment="Bottom" Click="LinkAdd_Click"/>
-            </StackPanel>
-            <TextBlock x:Name="LinkMsg" Style="{StaticResource Note}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
-          </StackPanel>
-        </tk:SettingsExpander.ItemsHeader>
-      </tk:SettingsExpander>
-
-      <TextBlock Text="Second Mac display" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard x:Name="SecondCard" Description="Shows a second Mac screen in its own window on another monitor. Takes effect the next time macOS starts. Off by default.">
+      <tk:SettingsCard x:Name="GpuCard" Visibility="Collapsed" Description="Auto uses the best card. Others, especially AMD, may render incorrectly.">
         <tk:SettingsCard.Header>
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <TextBlock Text="Give macOS a second display"/>
+            <TextBlock Text="Graphics card for macOS"/>
             <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
           </StackPanel>
         </tk:SettingsCard.Header>
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7F4;"/></tk:SettingsCard.HeaderIcon>
-        <ToggleSwitch x:Name="SecondSwitch" Toggled="Second_Toggled" AutomationProperties.Name="Give macOS a second display"/>
+        <ComboBox x:Name="GpuBox" MinWidth="220" SelectionChanged="Gpu_Changed" AutomationProperties.Name="Graphics card for macOS"/>
       </tk:SettingsCard>
 
-      <TextBlock Text="Camera and microphone" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard Header="Webcam and microphone in macOS" IsEnabled="False"
-                       Description="Not available yet. macOS has no camera or microphone input from Windows today. A USB webcam can be handed to the Mac with wsm usb list, which takes it away from Windows meanwhile (experimental).">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE714;"/></tk:SettingsCard.HeaderIcon>
-        <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
-      </tk:SettingsCard>
-
-      <TextBlock Text="Updates" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard x:Name="UpdateCard" Header="WSM" Description="Checks once a day.">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE895;"/></tk:SettingsCard.HeaderIcon>
-        <Button x:Name="UpdateButton" Content="Check now" Click="Update_Click"/>
-      </tk:SettingsCard>
-      <tk:SettingsCard Header="Install updates automatically" Description="Only while macOS is shut down.">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE777;"/></tk:SettingsCard.HeaderIcon>
-        <ToggleSwitch x:Name="AutoUpdateSwitch" Toggled="AutoUpdate_Toggled"/>
-      </tk:SettingsCard>
-
-      <StackPanel x:Name="AccountSection" Visibility="Collapsed" Spacing="4">
+      <StackPanel x:Name="AccountSection" Visibility="Collapsed" Style="{StaticResource CardStack}">
         <TextBlock Text="macOS account" Style="{StaticResource SectionHeader}"/>
         <tk:SettingsExpander x:Name="PasswordCard" Header="Runtime password" Description="Mac apps ask for it to authorize changes.">
           <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8D7;"/></tk:SettingsExpander.HeaderIcon>
@@ -152,7 +67,7 @@
             <Button x:Name="PasswordShow" Content="Show" Click="PasswordShow_Click"/>
           </StackPanel>
           <tk:SettingsExpander.Items>
-            <tk:SettingsCard Header="Change password" Description="Use 8 to 128 standard printable characters.">
+            <tk:SettingsCard Header="Change password" Description="8 to 128 standard printable characters.">
               <StackPanel Spacing="8" MinWidth="260">
                 <PasswordBox x:Name="NewPassword" Header="New password" MaxLength="128"/>
                 <PasswordBox x:Name="ConfirmPassword" Header="Confirm new password" MaxLength="128" KeyDown="ConfirmPassword_KeyDown"/>
@@ -163,15 +78,6 @@
         </tk:SettingsExpander>
         <TextBlock x:Name="PasswordMessage" Style="{StaticResource Note}" Margin="2,2,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
       </StackPanel>
-
-      <TextBlock Text="Devices" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsExpander x:Name="UsbCard" Header="iPhone, iPad and Bluetooth (experimental)" Description="Experimental. Windows can't use a device while macOS has it.">
-        <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE88E;"/></tk:SettingsExpander.HeaderIcon>
-        <Button Content="Refresh" Click="UsbRefresh_Click"/>
-        <tk:SettingsExpander.ItemsHeader>
-          <TextBlock x:Name="UsbMessage" Margin="58,12,16,12" Style="{StaticResource Note}" Text="Choose Refresh to look for Apple USB devices." AutomationProperties.LiveSetting="Polite"/>
-        </tk:SettingsExpander.ItemsHeader>
-      </tk:SettingsExpander>
 
       <TextBlock Text="Diagnostics" Style="{StaticResource SectionHeader}"/>
       <tk:SettingsCard Header="Collect logs" Description="A zip with your user name and paths removed.">
@@ -188,11 +94,6 @@
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE90F;"/></tk:SettingsCard.HeaderIcon>
         <Button Content="Repair" Click="Repair_Click"/>
       </tk:SettingsCard>
-
-      <StackPanel Orientation="Horizontal" Spacing="10" Margin="2,28,0,0">
-        <Image Source="ms-appx:///Assets/wsm.png" Width="24" Height="24"/>
-        <TextBlock x:Name="AboutText" Text="WSM" VerticalAlignment="Center" Style="{StaticResource Note}"/>
-      </StackPanel>
     </StackPanel>
-  </ScrollViewer>
+  </local:PageShell>
 </Page>

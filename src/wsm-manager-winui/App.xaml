@@ -17,11 +17,15 @@
         <Setter Property="MaxWidth" Value="1000"/>
         <Setter Property="HorizontalAlignment" Value="Stretch"/>
       </Style>
+      <!-- Inside local:PageShell: the cards of a page, 4 px apart like PowerToys. -->
+      <Style x:Key="CardStack" TargetType="StackPanel">
+        <Setter Property="Spacing" Value="4"/>
+      </Style>
       <Style x:Key="PageTitle" TargetType="TextBlock" BasedOn="{StaticResource TitleTextBlockStyle}">
         <Setter Property="Margin" Value="0,8,0,16"/>
       </Style>
       <Style x:Key="SectionHeader" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
-        <Setter Property="Margin" Value="1,28,0,6"/>
+        <Setter Property="Margin" Value="1,30,0,4"/>
       </Style>
       <Style x:Key="Note" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
         <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>

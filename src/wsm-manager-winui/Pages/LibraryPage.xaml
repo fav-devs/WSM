@@ -1,5 +1,5 @@
 <Page x:Class="WsmManager.Pages.LibraryPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-      xmlns:local="using:WsmManager.Pages" AllowDrop="True" DragOver="Page_DragOver" DragLeave="Page_DragLeave" Drop="Page_Drop">
+      xmlns:local="using:WsmManager.Pages" xmlns:shell="using:WsmManager" AllowDrop="True" DragOver="Page_DragOver" DragLeave="Page_DragLeave" Drop="Page_Drop">
   <Page.Resources>
     <DataTemplate x:Key="TileTemplate" x:DataType="local:Tile">
       <Grid Width="116" Padding="6,10,6,8" RowSpacing="6" AutomationProperties.Name="{x:Bind Label, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Tip, Mode=OneWay}">
@@ -35,25 +35,23 @@
   </Page.Resources>
 
   <Grid>
-    <Grid Padding="36,8,36,0" RowSpacing="12">
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-      <Grid ColumnSpacing="8">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <StackPanel>
-          <TextBlock Text="Apps" Style="{StaticResource TitleTextBlockStyle}"/>
-          <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
-            <TextBlock x:Name="StatusText" Text="Checking the runtime" Style="{StaticResource Note}" VerticalAlignment="Center"/>
-            <HyperlinkButton x:Name="StatusAction" Visibility="Collapsed" Padding="4,0" Click="StatusAction_Click"/>
-          </StackPanel>
+    <shell:PageShell Title="Apps" Scrolls="False">
+      <shell:PageShell.HeaderContent>
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Button x:Name="DesktopButton" Click="Desktop_Click" ToolTipService.ToolTip="Shows the whole macOS desktop in one window instead of separate app windows.">
+            <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE7F4;" FontSize="16"/><TextBlock x:Name="DesktopButtonText" Text="Open Mac desktop"/></StackPanel>
+          </Button>
+          <Button Style="{StaticResource AccentButtonStyle}" Click="Install_Click">
+            <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE710;" FontSize="16"/><TextBlock Text="Install app"/></StackPanel>
+          </Button>
         </StackPanel>
-        <Button x:Name="DesktopButton" Grid.Column="1" VerticalAlignment="Center" Click="Desktop_Click"
-                ToolTipService.ToolTip="Shows the whole macOS desktop in one window instead of separate app windows.">
-          <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE7F4;" FontSize="16"/><TextBlock x:Name="DesktopButtonText" Text="Open Mac desktop"/></StackPanel>
-        </Button>
-        <Button Grid.Column="2" Style="{StaticResource AccentButtonStyle}" VerticalAlignment="Center" Click="Install_Click">
-          <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE710;" FontSize="16"/><TextBlock Text="Install app"/></StackPanel>
-        </Button>
-      </Grid>
+      </shell:PageShell.HeaderContent>
+    <Grid RowSpacing="12">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,-12,0,0">
+        <TextBlock x:Name="StatusText" Text="Checking the runtime" Style="{StaticResource Note}" VerticalAlignment="Center"/>
+        <HyperlinkButton x:Name="StatusAction" Visibility="Collapsed" Padding="4,0" Click="StatusAction_Click"/>
+      </StackPanel>
       <InfoBar x:Name="Unreachable" Grid.Row="1" IsOpen="False" IsClosable="False" Severity="Error" Title="WSM's background service isn't responding"
                Message="Your apps are unchanged. Close and reopen WSM. If this keeps happening, save a diagnostic report from Settings once the service is back.">
         <InfoBar.ActionButton><Button Content="Try again" Click="Retry_Click"/></InfoBar.ActionButton>
@@ -68,6 +66,7 @@
                 ContextRequested="Shelf_ContextRequested" ItemTemplate="{StaticResource TileTemplate}" Padding="0,0,0,24"
                 AutomationProperties.Name="Installed apps"/>
     </Grid>
+    </shell:PageShell>
     <Border x:Name="DropOverlay" Visibility="Collapsed" Margin="24" CornerRadius="12" BorderThickness="2"
             BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" Background="{ThemeResource SmokeFillColorDefaultBrush}">
       <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Padding="24" CornerRadius="8" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">

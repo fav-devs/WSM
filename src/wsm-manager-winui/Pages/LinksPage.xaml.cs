@@ -1,0 +1,88 @@
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using CommunityToolkit.WinUI.Controls;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Navigation;
+namespace WsmManager.Pages;
+
+// GET/POST /api/settings/links: mac_to_windows, default ("windows" or "mac"), rules [{ match, target }].
+public sealed partial class LinksPage : Page
+{
+    bool rendering;
+    JsonNode? links;
+
+    public LinksPage() => InitializeComponent();
+    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Refresh();
+
+    async Task Refresh()
+    {
+        var r = await Api.Get("/api/settings/links");
+        if (r.Json.A("rules") is not JsonArray rules)
+        {
+            LinksCard.IsEnabled = DefaultCard.IsEnabled = LinkRulesCard.IsEnabled = false;
+            LinksCard.Description = r.Offline ? Wsm.NoService : "This version of WSM can't route links.";
+            return;
+        }
+        links = r.Json;
+        rendering = true;
+        try
+        {
+            LinksCard.IsEnabled = DefaultCard.IsEnabled = LinkRulesCard.IsEnabled = true;
+            LinksCard.Description = "Uses your default Windows browser.";
+            LinksSwitch.IsOn = links.B("mac_to_windows");
+            var def = links.S("default") ?? "windows";
+            LinksDefault.SelectedItem = LinksDefault.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == def);
+            LinkRulesCard.Items.Clear();
+            if (rules.Count == 0) LinkRulesCard.Items.Add(new SettingsCard { Header = "No rules. Every link follows the default above." });
+            int i = 0;
+            foreach (var rule in rules.Items())
+            {
+                int index = i++;
+                var match = rule.S("match") ?? "";
+                var remove = new Button { Content = "Remove" };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, $"Remove the rule for {match}");
+                remove.Click += async (_, _) =>
+                {
+                    var next = new JsonArray();
+                    int j = 0;
+                    foreach (var x in links.A("rules").Items()) if (j++ != index) next.Add(x.DeepClone());
+                    await Save(new JsonObject { ["rules"] = next });
+                };
+                LinkRulesCard.Items.Add(new SettingsCard { Header = match, Description = $"Opens in {(rule.S("target") == "mac" ? "macOS" : "Windows")}", Content = remove });
+            }
+        }
+        finally { rendering = false; }
+    }
+    async Task<bool> Save(JsonObject patch)
+    {
+        var r = await Api.Post("/api/settings/links", patch);
+        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't change the setting.", InfoBarSeverity.Error);
+        await Refresh();
+        return r.Ok;
+    }
+    async void Links_Toggled(object s, RoutedEventArgs e) { if (!rendering) await Save(new JsonObject { ["mac_to_windows"] = LinksSwitch.IsOn }); }
+    async void LinksDefault_Changed(object s, SelectionChangedEventArgs e)
+    {
+        if (!rendering && LinksDefault.SelectedItem is ComboBoxItem { Tag: string v }) await Save(new JsonObject { ["default"] = v });
+    }
+    void LinkHost_KeyDown(object s, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    {
+        if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; LinkAdd_Click(s, e); }
+    }
+    void Msg(string t) { LinkMsg.Text = t; LinkMsg.Visibility = t.Length > 0 ? Visibility.Visible : Visibility.Collapsed; }
+    async void LinkAdd_Click(object s, RoutedEventArgs e)
+    {
+        var host = Regex.Replace(LinkHost.Text.Trim().ToLowerInvariant(), "^https?://", "");
+        host = Regex.Replace(host, "/.*$", "");
+        if (!Regex.IsMatch(host, "^[a-z0-9.*=-]+$") || !host.Contains('.')) { Msg("Enter a site like github.com."); return; }
+        if (links == null) { Msg(Wsm.NoService); return; }
+        var target = (LinkTarget.SelectedItem as ComboBoxItem)?.Tag as string ?? "mac";
+        var next = new JsonArray();
+        foreach (var x in links.A("rules").Items()) if (x.S("match") != host) next.Add(x.DeepClone());
+        next.Add(new JsonObject { ["match"] = host, ["target"] = target });
+        LinkHost.Text = "";
+        Msg("");
+        if (!await Save(new JsonObject { ["rules"] = next })) Msg("Couldn't save.");
+    }
+}

@@ -1,3 +1,4 @@
+using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -10,9 +11,10 @@ public sealed partial class MainWindow : Window
 {
     public static readonly (string Tag, string Title, Type Page)[] PageList =
     {
-        ("Library", "Apps", typeof(LibraryPage)), ("Desktop", "Desktop", typeof(DesktopPage)), ("Files", "Files", typeof(FilesPage)),
+        ("Library", "Apps", typeof(LibraryPage)), ("Settings", "General", typeof(SettingsPage)),
+        ("Desktop", "Desktop", typeof(DesktopPage)), ("Files", "Files", typeof(FilesPage)), ("Performance", "Performance", typeof(PerformancePage)),
+        ("Notifications", "Notifications", typeof(NotificationsPage)), ("Links", "Links", typeof(LinksPage)), ("Devices", "Devices", typeof(DevicesPage)),
         ("Developer", "Developer", typeof(DeveloperPage)), ("Snapshots", "Snapshots", typeof(SnapshotsPage)),
-        ("Performance", "Performance", typeof(PerformancePage)), ("Settings", "Settings", typeof(SettingsPage)),
     };
     // Title-bar search: settings by name, each with the page that holds it.
     static readonly (string Label, string Tag)[] SearchIndex =
@@ -24,8 +26,10 @@ public sealed partial class MainWindow : Window
         ("Show in Finder", "Files"), ("SSH into macOS", "Developer"), ("Xcode", "Developer"), ("iOS Simulator", "Developer"),
         ("Restore points", "Snapshots"), ("Clones", "Snapshots"), ("Memory and CPU cores", "Performance"), ("Sleep when idle", "Performance"),
         ("Resource profiles", "Performance"), ("Start with Windows", "Settings"), ("Mac app size", "Settings"), ("Free up space", "Settings"),
-        ("Graphics card for macOS", "Settings"), ("Mac notifications", "Settings"), ("Open links in Windows", "Settings"),
-        ("Second Mac display", "Settings"), ("USB devices", "Settings"), ("Full session", "Desktop"), ("Check for updates", "Settings"), ("Install updates automatically", "Settings"),
+        ("Graphics card for macOS", "Settings"), ("Mac notifications", "Notifications"), ("Do not disturb", "Notifications"),
+        ("Notification preview", "Notifications"), ("Test notification", "Notifications"), ("Per-app notification rules", "Notifications"),
+        ("Open links in Windows", "Links"), ("Default browser", "Links"), ("Link rules", "Links"),
+        ("Second Mac display", "Devices"), ("USB devices", "Devices"), ("Camera", "Devices"), ("Clipboard", "Files"), ("Drag and drop", "Files"), ("Full session", "Desktop"), ("Check for updates", "Settings"), ("Install updates automatically", "Settings"),
         ("Runtime password", "Settings"), ("Save logs", "Settings"), ("Bug report details", "Settings"), ("Repair the runtime", "Settings"),
     };
 
@@ -75,7 +79,23 @@ public sealed partial class MainWindow : Window
         var s = Root.XamlRoot?.RasterizationScale ?? 1.0;
         if (AppWindow.Presenter is OverlappedPresenter p) { p.PreferredMinimumWidth = (int)(900 * s); p.PreferredMinimumHeight = (int)(600 * s); }
         if (!sized) { sized = true; AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(1100 * s), (int)(720 * s))); }
-        CaptionSpace.Width = new GridLength(AppWindow.TitleBar.RightInset / s + 4);
+        UpdateDragRegions();
+    }
+
+    // The title bar drags the window, except the search box: tell Windows where clicks must reach XAML.
+    void Search_SizeChanged(object s, SizeChangedEventArgs e) => UpdateDragRegions();
+    void UpdateDragRegions()
+    {
+        if (Root.XamlRoot == null) return;
+        var scale = Root.XamlRoot.RasterizationScale;
+        var rects = new List<Windows.Graphics.RectInt32>();
+        if (Search.Visibility == Visibility.Visible && Search.ActualWidth > 0)
+        {
+            var at = Search.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
+            rects.Add(new Windows.Graphics.RectInt32((int)Math.Round(at.X * scale), (int)Math.Round(at.Y * scale),
+                (int)Math.Round(Search.ActualWidth * scale), (int)Math.Round(Search.ActualHeight * scale)));
+        }
+        try { InputNonClientPointerSource.GetForWindowId(AppWindow.Id).SetRegionRects(NonClientRegionKind.Passthrough, rects.ToArray()); } catch { }
     }
 
     // ---------- shell / setup ----------
@@ -85,6 +105,7 @@ public sealed partial class MainWindow : Window
         Nav.Visibility = Visibility.Collapsed; Search.Visibility = Visibility.Collapsed;
         SetupFrame.Visibility = Visibility.Visible;
         TitleText.Text = "Set up WSM";
+        UpdateDragRegions();
         SetupFrame.Navigate(typeof(SetupPage));
     }
     public void ShowShell(string tag = "Library")
@@ -92,6 +113,7 @@ public sealed partial class MainWindow : Window
         SetupFrame.Visibility = Visibility.Collapsed; SetupFrame.Content = null;
         Nav.Visibility = Visibility.Visible; Search.Visibility = Visibility.Visible;
         TitleText.Text = "WSM";
+        UpdateDragRegions();
         Navigate(tag);
         runtimeTimer.Start(); hostTimer.Start(); appsTimer.Start();
         _ = PollRuntime(); _ = Wsm.RefreshHostAsync(); _ = Wsm.RefreshAppsAsync();
@@ -112,11 +134,30 @@ public sealed partial class MainWindow : Window
     }
 
     // ---------- navigation ----------
+    // Selects the page's item, opening its group first so the selection shows.
     public void Navigate(string tag)
     {
         foreach (var o in Nav.MenuItems.Concat(Nav.FooterMenuItems))
-            if (o is NavigationViewItem n && (string?)n.Tag == tag) { Nav.SelectedItem = n; break; }
+        {
+            if (o is not NavigationViewItem n) continue;
+            if ((string?)n.Tag == tag) { Nav.SelectedItem = n; break; }
+            var child = n.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(c => (string?)c.Tag == tag);
+            if (child != null) { n.IsExpanded = true; Nav.SelectedItem = child; break; }
+        }
         Go(tag);
+    }
+    // Footer items run an action and keep the current page selected.
+    async void Nav_ItemInvoked(NavigationView s, NavigationViewItemInvokedEventArgs e)
+    {
+        if (e.InvokedItemContainer?.Tag is not string t || !t.StartsWith("action:")) return;
+        switch (t)
+        {
+            case "action:setup":
+                if (await Ui.Confirm("Open setup?", "Setup can reinstall the runtime. Shared files are kept.", "Open setup")) ShowSetup();
+                break;
+            case "action:palette": await Palette.ShowAsync(); break;
+            case "action:report": await Diagnostics.CopyBugReport(); break;
+        }
     }
     void Nav_SelectionChanged(NavigationView s, NavigationViewSelectionChangedEventArgs e)
     {

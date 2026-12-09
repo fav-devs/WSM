@@ -1,5 +1,4 @@
 using System.Text.Json.Nodes;
-using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
@@ -24,7 +23,7 @@ public sealed partial class SettingsPage : Page
         RenderRuntime();
         // The runtime password needs wsm_manager_bridge.dll (the same code the launcher ran in-process); without it the section stays hidden.
         AccountSection.Visibility = Bridge.Available ? Visibility.Visible : Visibility.Collapsed;
-        await Task.WhenAll(RefreshAutoStart(), RefreshScale(), RefreshStorage(), RefreshGpu(), RefreshUpdate(), RefreshNotify(), RefreshLinks(), RefreshSecond());
+        await Task.WhenAll(RefreshAutoStart(), RefreshScale(), RefreshStorage(), RefreshGpu(), RefreshUpdate());
     }
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
@@ -95,7 +94,7 @@ public sealed partial class SettingsPage : Page
     {
         var r = (await Api.Get("/api/settings/gpu")).Json;
         var adapters = r.A("adapters").Items().ToList();
-        if (adapters.Count < 2) { GpuSection.Visibility = Visibility.Collapsed; return; }   // one card: nothing to choose
+        if (adapters.Count < 2) { GpuCard.Visibility = Visibility.Collapsed; return; }   // one card: nothing to choose
         gpu = r;
         rendering = true;
         try
@@ -107,8 +106,8 @@ public sealed partial class SettingsPage : Page
             GpuBox.SelectedItem = GpuBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == selected && selected.Length > 0) ?? GpuBox.Items[0];
             var cur = adapters.FirstOrDefault(a => a.S("id") == selected);
             GpuCard.Description = cur.B("experimental") ? "This card may render incorrectly: macOS can stay black. Choose Auto to go back."
-                : "Auto uses the best card. Other cards, especially AMD, may render incorrectly.";
-            GpuSection.Visibility = Visibility.Visible;
+                : "Auto uses the best card. Others, especially AMD, may render incorrectly.";
+            GpuCard.Visibility = Visibility.Visible;
         }
         finally { rendering = false; }
     }
@@ -129,150 +128,6 @@ public sealed partial class SettingsPage : Page
         else Ui.Toast("Saved.", InfoBarSeverity.Success);
     }
 
-    // ---------- notifications (GET/POST /api/settings/notifications, POST /api/notify/test) ----------
-    JsonNode? notify, links;
-    async Task RefreshNotify()
-    {
-        var r = await Api.Get("/api/settings/notifications");
-        if (r.Json.Bn("enabled") is not bool enabled) { NotifyCard.IsEnabled = NotifyAppsCard.IsEnabled = false; return; }
-        notify = r.Json;
-        NotifyCard.IsEnabled = NotifyAppsCard.IsEnabled = true;
-        rendering = true;
-        try
-        {
-            NotifySwitch.IsOn = enabled;
-            NotifyDndSwitch.IsOn = notify.B("respect_focus_assist");
-            NotifyBodySwitch.IsOn = notify.B("show_body");
-            var rules = notify.A("apps").Items().Where(x => x.S("bundle") != null).ToDictionary(x => x.S("bundle")!, x => x.S("mode") ?? "default");
-            var apps = Wsm.Apps.Where(a => !SystemApps.Ids.Contains(a.S("id") ?? "")).Select(a => (Id: a.S("id") ?? "", Name: a.S("name") ?? a.S("id") ?? "")).ToList();
-            var known = apps.Select(a => a.Id).ToHashSet();
-            apps.AddRange(rules.Keys.Where(b => !known.Contains(b)).Select(b => (b, b)));
-            NotifyAppsCard.Items.Clear();
-            NotifyAppsEmpty.Visibility = apps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-            foreach (var (id, name) in apps)
-            {
-                var box = new ComboBox { MinWidth = 180 };
-                foreach (var (mode, label) in new[] { ("default", "Show"), ("silent", "Show without sound"), ("mute", "Mute") })
-                    box.Items.Add(new ComboBoxItem { Content = label, Tag = mode });
-                var current = rules.GetValueOrDefault(id, "default");
-                box.SelectedItem = box.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == current) ?? box.Items[0];
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, $"Notifications from {name}");
-                box.SelectionChanged += async (_, _) =>
-                {
-                    if (rendering || box.SelectedItem is not ComboBoxItem { Tag: string mode }) return;
-                    var next = new JsonArray();
-                    foreach (var x in notify.A("apps").Items()) if (x.S("bundle") != id) next.Add(x.DeepClone());
-                    if (mode != "default") next.Add(new JsonObject { ["bundle"] = id, ["mode"] = mode });
-                    await SaveNotify(new JsonObject { ["apps"] = next });
-                };
-                NotifyAppsCard.Items.Add(new SettingsCard { Header = name, Content = box });
-            }
-        }
-        finally { rendering = false; }
-    }
-    async Task SaveNotify(JsonObject patch)
-    {
-        var r = await Api.Post("/api/settings/notifications", patch);
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
-        await RefreshNotify();
-    }
-    async void Notify_Toggled(object s, RoutedEventArgs e)
-    {
-        if (rendering || s is not ToggleSwitch { Tag: string key } t) return;
-        await SaveNotify(new JsonObject { [key] = t.IsOn });
-    }
-    async void NotifyTest_Click(object s, RoutedEventArgs e)
-    {
-        NotifyTest.IsEnabled = false;
-        var r = await Api.Post("/api/notify/test", "{}");
-        NotifyTestCard.Description = r.Offline ? Wsm.NoService : r.Ok
-            ? "Sent. If nothing appeared, check Windows Focus Assist and Settings > System > Notifications." : r.Error ?? "Couldn't send it.";
-        NotifyTest.IsEnabled = true;
-    }
-
-    // ---------- links (GET/POST /api/settings/links) ----------
-    async Task RefreshLinks()
-    {
-        var r = await Api.Get("/api/settings/links");
-        if (r.Json.A("rules") is not JsonArray rules) return;
-        links = r.Json;
-        rendering = true;
-        try
-        {
-            LinksSwitch.IsOn = links.B("mac_to_windows");
-            var def = links.S("default") ?? "windows";
-            LinksDefault.SelectedItem = LinksDefault.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == def);
-            LinkRulesCard.Items.Clear();
-            if (rules.Count == 0) LinkRulesCard.Items.Add(new SettingsCard { Header = "No rules. Every link follows the default above." });
-            int i = 0;
-            foreach (var rule in rules.Items())
-            {
-                int index = i++;
-                var match = rule.S("match") ?? "";
-                var remove = new Button { Content = "Remove" };
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, $"Remove the rule for {match}");
-                remove.Click += async (_, _) =>
-                {
-                    var next = new JsonArray();
-                    int j = 0;
-                    foreach (var x in links.A("rules").Items()) if (j++ != index) next.Add(x.DeepClone());
-                    await SaveLinks(new JsonObject { ["rules"] = next });
-                };
-                LinkRulesCard.Items.Add(new SettingsCard { Header = match, Description = $"Opens in {(rule.S("target") == "mac" ? "macOS" : "Windows")}", Content = remove });
-            }
-        }
-        finally { rendering = false; }
-    }
-    async Task<bool> SaveLinks(JsonObject patch)
-    {
-        var r = await Api.Post("/api/settings/links", patch);
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't change the setting.", InfoBarSeverity.Error);
-        await RefreshLinks();
-        return r.Ok;
-    }
-    async void Links_Toggled(object s, RoutedEventArgs e) { if (!rendering) await SaveLinks(new JsonObject { ["mac_to_windows"] = LinksSwitch.IsOn }); }
-    async void LinksDefault_Changed(object s, SelectionChangedEventArgs e)
-    {
-        if (!rendering && LinksDefault.SelectedItem is ComboBoxItem { Tag: string v }) await SaveLinks(new JsonObject { ["default"] = v });
-    }
-    void LinkHost_KeyDown(object s, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
-    {
-        if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; LinkAdd_Click(s, e); }
-    }
-    async void LinkAdd_Click(object s, RoutedEventArgs e)
-    {
-        var host = System.Text.RegularExpressions.Regex.Replace(LinkHost.Text.Trim().ToLowerInvariant(), "^https?://", "");
-        host = System.Text.RegularExpressions.Regex.Replace(host, "/.*$", "");
-        void Msg(string t) { LinkMsg.Text = t; LinkMsg.Visibility = t.Length > 0 ? Visibility.Visible : Visibility.Collapsed; }
-        if (!System.Text.RegularExpressions.Regex.IsMatch(host, "^[a-z0-9.*=-]+$") || !host.Contains('.')) { Msg("Enter a site like github.com."); return; }
-        var target = (LinkTarget.SelectedItem as ComboBoxItem)?.Tag as string ?? "mac";
-        var next = new JsonArray();
-        foreach (var x in links.A("rules").Items()) if (x.S("match") != host) next.Add(x.DeepClone());
-        next.Add(new JsonObject { ["match"] = host, ["target"] = target });
-        LinkHost.Text = "";
-        Msg("");
-        if (!await SaveLinks(new JsonObject { ["rules"] = next })) Msg("Couldn't save.");
-    }
-
-    // ---------- second Mac display (GET/POST /api/settings/second-display) ----------
-    async Task RefreshSecond()
-    {
-        var r = await Api.Get("/api/settings/second-display");
-        if (r.Json.N("settings") is not JsonObject st) { SecondCard.IsEnabled = false; return; }
-        SecondCard.IsEnabled = true;
-        rendering = true; SecondSwitch.IsOn = st.B("enabled"); rendering = false;
-    }
-    async void Second_Toggled(object s, RoutedEventArgs e)
-    {
-        if (rendering) return;
-        SecondSwitch.IsEnabled = false;
-        var r = await Api.Post("/api/settings/second-display", new JsonObject { ["enabled"] = SecondSwitch.IsOn });
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
-        else SecondCard.Description = "Saved. macOS needs to restart to apply it: shut it down, then open any Mac app.";
-        SecondSwitch.IsEnabled = true;
-        await RefreshSecond();
-    }
-
     // ---------- updates ----------
     async Task RefreshUpdate()
     {
@@ -281,7 +136,6 @@ public sealed partial class SettingsPage : Page
         update = u;
         var current = u.S("current") ?? "";
         UpdateCard.Header = current.Length > 0 ? $"WSM {current}" : "WSM";
-        AboutText.Text = current.Length > 0 ? $"WSM {current}" : "WSM";
         rendering = true; AutoUpdateSwitch.IsOn = u.B("automatic"); rendering = false;
         bool checking = u.B("checking"), installing = u.B("installing");
         UpdateButton.IsEnabled = !(checking || installing);
@@ -289,13 +143,13 @@ public sealed partial class SettingsPage : Page
         if (installing) { UpdateCard.Description = $"Installing WSM {latest}. WSM closes and opens again."; UpdateButton.Content = "Updating"; }
         else if (checking) { UpdateCard.Description = "Checking for updates."; UpdateButton.Content = "Checking"; }
         else if (u.B("available")) { UpdateCard.Description = $"WSM {latest} is available." + (u.B("winget") ? " It installs through winget." : ""); UpdateButton.Content = $"Update to {latest}"; }
-        else if (u.S("error") is { Length: > 0 } err) { UpdateCard.Description = err; UpdateButton.Content = "Check now"; }
+        else if (u.S("error") is { Length: > 0 } err) { UpdateCard.Description = err; UpdateButton.Content = "Check for updates"; }
         else if (u.D("checked_at") > 0)
         {
             UpdateCard.Description = $"Up to date. Checked {DateTimeOffset.FromUnixTimeSeconds((long)u.D("checked_at")).LocalDateTime:g}.";
-            UpdateButton.Content = "Check now";
+            UpdateButton.Content = "Check for updates";
         }
-        else { UpdateCard.Description = "Checks once a day."; UpdateButton.Content = "Check now"; }
+        else { UpdateCard.Description = "Checks once a day."; UpdateButton.Content = "Check for updates"; }
         if (checking) updatePoll.Start();
     }
     async void Update_Click(object s, RoutedEventArgs e) { await Updates.Run(update); await RefreshUpdate(); }
@@ -350,41 +204,6 @@ public sealed partial class SettingsPage : Page
             NewPassword.Password = ConfirmPassword.Password = "";
             PasswordCard.IsExpanded = false;
             HidePassword();
-        }
-    }
-
-    // ---------- USB devices ----------
-    async void UsbRefresh_Click(object s, RoutedEventArgs e) => await RefreshUsb();
-    async Task RefreshUsb()
-    {
-        UsbCard.IsExpanded = true;
-        UsbCard.Items.Clear();
-        UsbMessage.Text = "Looking for Apple USB devices.";
-        var r = await Api.Get("/api/usb/devices", Api.Slow);
-        if (r.Offline) { UsbMessage.Text = "Couldn't list USB devices."; return; }
-        if (!r.Ok) { UsbMessage.Text = r.Error ?? "USB support is unavailable."; return; }
-        var devices = r.Json.A("devices").Items().ToList();
-        UsbMessage.Text = devices.Count == 0 ? "No iPhone, iPad or USB Bluetooth adapter found." : "";
-        foreach (var d in devices)
-        {
-            static string Hex(int n) => n.ToString("x4");
-            int vendor = d.I("vendor", 0x05ac), product = d.I("product");
-            bool attached = d.B("attached");
-            var button = new Button { Content = attached ? "Disconnect" : "Connect" };
-            var bus = d.I("bus"); var address = d.I("address");
-            button.Click += async (_, _) =>
-            {
-                button.IsEnabled = false;
-                var res = await Api.Post(attached ? "/api/usb/detach" : "/api/usb/attach", $"{bus} {address} {product} {vendor}", Api.Slow);
-                if (!res.Ok) Ui.Toast(res.Offline ? Wsm.NoService : res.Error ?? "Couldn't change USB connection.", InfoBarSeverity.Error);
-                await RefreshUsb();
-            };
-            UsbCard.Items.Add(new SettingsCard
-            {
-                Header = d.S("kind") switch { "bluetooth" => "Bluetooth adapter", "camera" => "USB camera", _ => "Apple device" },
-                Description = $"{Hex(vendor)}:{Hex(product)} · {bus}:{address}" + (attached ? " · connected to macOS" : ""),
-                Content = button,
-            });
         }
     }
 

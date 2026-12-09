@@ -1,0 +1,44 @@
+<Page x:Class="WsmManager.Pages.DevicesPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:tk="using:CommunityToolkit.WinUI.Controls"
+      xmlns:local="using:WsmManager">
+  <local:PageShell Title="Devices" Glyph="&#xE88E;"
+                   Description="A second Mac display, and iPhone, iPad or Bluetooth hardware handed to macOS. Windows can't use a device while macOS has it.">
+    <StackPanel Style="{StaticResource CardStack}">
+      <TextBlock Text="Displays" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
+      <tk:SettingsCard x:Name="SecondCard" Description="Its own window on another monitor. Applies the next time macOS starts.">
+        <tk:SettingsCard.Header>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="Give macOS a second display"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
+          </StackPanel>
+        </tk:SettingsCard.Header>
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7F4;"/></tk:SettingsCard.HeaderIcon>
+        <ToggleSwitch x:Name="SecondSwitch" Toggled="Second_Toggled" AutomationProperties.Name="Give macOS a second display"/>
+      </tk:SettingsCard>
+
+      <TextBlock Text="USB" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsExpander x:Name="UsbCard" Description="Connect one to macOS. Disconnect it to give it back to Windows.">
+        <tk:SettingsExpander.Header>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="iPhone, iPad and Bluetooth"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
+          </StackPanel>
+        </tk:SettingsExpander.Header>
+        <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE88E;"/></tk:SettingsExpander.HeaderIcon>
+        <Button x:Name="UsbRefresh" Content="Find devices" Click="UsbRefresh_Click"/>
+        <tk:SettingsExpander.ItemsHeader>
+          <TextBlock x:Name="UsbMessage" Margin="58,12,16,12" Style="{StaticResource Note}" Text="Choose Find devices to look for Apple USB devices." AutomationProperties.LiveSetting="Polite"/>
+        </tk:SettingsExpander.ItemsHeader>
+      </tk:SettingsExpander>
+
+      <TextBlock Text="Camera and microphone" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsCard Header="Webcam and microphone in macOS" IsEnabled="False"
+                       Description="macOS gets no camera or microphone from Windows yet. A USB webcam can be connected above.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE714;"/></tk:SettingsCard.HeaderIcon>
+        <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
+      </tk:SettingsCard>
+    </StackPanel>
+  </local:PageShell>
+</Page>

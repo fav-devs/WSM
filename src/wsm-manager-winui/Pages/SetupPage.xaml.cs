@@ -160,6 +160,8 @@ public sealed partial class SetupPage : Page
             Notice(InfoBarSeverity.Error, "Can't reach WSM's background service", "Close and reopen WSM, then try again.", Pane);
             Foot("Try again", () => Go("welcome"));
         }
+        // Opened for a repair from a working install: let the user go back without changing anything.
+        if (WsmRoot.RuntimeReady) Foot("Back to WSM", () => { App.Main!.ShowShell("Settings"); return Task.CompletedTask; });
         Foot("Continue", () => Go("runtime"), true, offline);
     }
 

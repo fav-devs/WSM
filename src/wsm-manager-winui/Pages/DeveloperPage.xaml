@@ -1,12 +1,12 @@
 <Page x:Class="WsmManager.Pages.DeveloperPage"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-      xmlns:tk="using:CommunityToolkit.WinUI.Controls">
-  <ScrollViewer Style="{StaticResource PageScroll}">
-    <StackPanel Style="{StaticResource PageStack}">
-      <TextBlock Text="Developer" Style="{StaticResource PageTitle}"/>
+      xmlns:tk="using:CommunityToolkit.WinUI.Controls"
+      xmlns:local="using:WsmManager">
+  <local:PageShell Title="Developer" Description="Terminal access and Apple developer tools. Most of this page is coming soon." Glyph="&#xE756;">
+    <StackPanel Style="{StaticResource CardStack}">
 
-      <TextBlock Text="Terminal" Style="{StaticResource SectionHeader}"/>
+      <TextBlock Text="Terminal" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
       <tk:SettingsCard Header="SSH into macOS" Description="ssh wsm">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE756;"/></tk:SettingsCard.HeaderIcon>
         <Button Click="CopySsh_Click">
@@ -35,5 +35,5 @@
         <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
       </tk:SettingsCard>
     </StackPanel>
-  </ScrollViewer>
+  </local:PageShell>
 </Page>
