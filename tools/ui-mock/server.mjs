@@ -26,16 +26,47 @@ export const SCENARIOS = {
   "attention":      "macOS setup needs attention.",
   "app-installing": "Ready, with an app install in progress.",
   "desktop":        "Ready with the Mac desktop open on monitor 2.",
-  "profiles":       "Ready, resource profiles on, macOS running lean: opening the Mac desktop asks to restart. &speed=N runs the restart faster.",
   "no-desktop":     "Ready, daemon without /api/desktop (404).",
+  "profiles":       "Ready, resource profiles on, macOS running lean: opening the Mac desktop asks to restart. &speed=N runs the restart faster.",
   "offline":        "Daemon unreachable: every API call fails.",
 };
 
-const DESK = { active: false, monitor: 1, scale: "fit", borderless: true, guest: { width: 2560, height: 1440 }, ctrl_as_cmd: true, hotkeys: { toggle: "Ctrl+Alt+M", release: "Ctrl+Alt+G" },
-  monitors: [{ id: 0, name: "Monitor 1", width: 1920, height: 1080, dpi: 96, primary: true }, { id: 1, name: "Monitor 2", width: 3440, height: 1440, dpi: 120, primary: false }] };
+// Mirrors the real handlers: GET /api/desktop = window_streamer desktop_state_json() plus hotkey fields; POST fields that are
+// left out reset to their defaults (desktop_api.hpp Request); the answer is {ok, state}.
+const DESK = { active: false, monitors: 2, monitor: 0, scale: "fit", fullscreen: true, keys_captured: true, focused: true, modifiers: "windows",
+  filter: "auto", source: "2560x1440", client: "3440x1440", frames_rendered: 0, uploads: 0, gpu: "NVIDIA GeForce RTX 3060", vnc: true, guest_resolution_changed: false };
+const HK = { text: "Ctrl+Alt+M" };
+const deskState = () => (DESK.active ? { ...DESK } : { ...DESK, monitor: 0, source: "0x0", client: "0x0", keys_captured: false, focused: false });
+const deskGet = () => ({ ...deskState(), hotkey: HK.text, hotkey_status: HK.text ? "ok" : "off" });
 const now = () => Date.now();
+
 const S = { scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
   res: { cpus: 4, memory_mib: 5120 }, scale: "auto", password: "correct horse", failInstall: false, jobs: 0, appJob: null, update: { available: false, checking: false, checked_at: Math.floor(now() / 1000) - 7200 } };
+
+// Resource profiles (GET /api/vm/profile, /api/settings/resource-profiles; POST /api/desktop may answer 409 restart_required / 202).
+const PROF = { enabled: false, lean: { cpus: 3, memory_mib: 6144 }, desktop: { cpus: 5, memory_mib: 10240 }, active: { name: "lean", cpus: 3, memory_mib: 6144 },
+  job: null, error: "" };
+const HOST = { cpus: 16, memory_mib: 32768, min_cpus: 2, max_cpus: 15, min_memory_mib: 4096, max_memory_mib: 16384 };
+const sameSize = (a, b) => a.cpus === b.cpus && a.memory_mib === b.memory_mib;
+const profName = (s) => sameSize(s, PROF.desktop) ? "desktop" : sameSize(s, PROF.lean) ? "lean" : "custom";
+const JOB_STEPS = [["shutting_down", 2], ["starting", 2], ["waiting_ready", 2], ["opening_desktop", 1]];     // seconds each, divided by speed
+function profJobState() {
+  if (!PROF.job) return PROF.error ? "failed" : "idle";
+  const t = (now() - PROF.job.t0) / 1000 * S.speed;
+  let acc = 0;
+  for (const [name, d] of JOB_STEPS) { acc += d; if (t < acc) return name; }
+  PROF.active = { name: "desktop", ...PROF.desktop }; DESK.active = true; PROF.job = null;                 // done
+  return "idle";
+}
+function profStatus() {
+  const st = profJobState();
+  const running = ["ready", "profiles", "desktop"].includes(state());
+  return { enabled: PROF.enabled, running, active: running ? { ...PROF.active, name: profName(PROF.active) } : null,
+    next_start: { name: PROF.enabled ? "lean" : "custom", ...(PROF.enabled ? PROF.lean : S.res) },
+    restart_pending: running && PROF.enabled && !sameSize(PROF.active, PROF.lean),
+    desktop_needs_restart: PROF.enabled && running && !(PROF.active.cpus >= PROF.desktop.cpus && PROF.active.memory_mib >= PROF.desktop.memory_mib),
+    profiles: { lean: PROF.lean, desktop: PROF.desktop }, host: HOST, transition: { state: st, error: PROF.error } };
+}
 
 const APPS = [
   ["com.apple.Safari", "Safari", "26.0", "#0a84ff"], ["com.apple.dt.Xcode", "Xcode", "26.1", "#1575f9"], ["com.apple.garageband10", "GarageBand", "10.4.12", "#f59f0b"],
@@ -74,7 +105,7 @@ const vmStatus = () => {
   const st = map[sc] || "stopped";
   const live = ["ready", "booting", "setup_attention"].includes(st);
   return { state: st, working_set_mb: st === "ready" ? 3180 : st === "paused" ? 2650 : 0, pid: live ? 4120 : 0, uptime_ms: live ? 1000 * 60 * 94 + 12000 : 0, guest_connected: live,
-    open_windows: openWindows().length, last_error: sc === "crashed" ? "qemu exited with code 3" : "", vcpus: PROF.enabled ? PROF.active.cpus : S.res.cpus, ram_mb: PROF.enabled ? PROF.active.memory_mib : S.res.memory_mib, headless: true };
+    open_windows: openWindows().length, last_error: sc === "crashed" ? "qemu exited with code 3" : "", vcpus: PROF.enabled ? PROF.active.cpus : S.res.cpus, ram_mb: PROF.enabled ? PROF.active.memory_mib : S.res.memory_mib, headless: true, compositor_gpu: "NVIDIA GeForce RTX 3060" };
 };
 const plan = () => {
   const base = { reuse_installer: false, whpx_ready: true, whpx_problem: "", emulated: false, macos_name: "macOS Tahoe 26", download_bytes: 13100000000,
@@ -93,30 +124,6 @@ function installStatus() {
   if (percent >= 100) { S.appJob = null; return { job: j.id, running: false, done: true, ok: true, percent: 100, stage: "Done", error: "", file: j.file, opens: true, apps: [{ id: "com.example.New", name: j.file.replace(/\.\w+$/, "") }] }; }
   return { job: j.id, running: true, done: false, ok: false, percent, stage: percent < 40 ? "Mounting the disk image" : "Copying into macOS", error: "", file: j.file, opens: true, apps: [] };
 }
-// Resource profiles (GET /api/vm/profile, /api/settings/resource-profiles; POST /api/desktop may answer 409 restart_required / 202).
-const PROF = { enabled: false, lean: { cpus: 3, memory_mib: 6144 }, desktop: { cpus: 5, memory_mib: 10240 }, active: { name: "lean", cpus: 3, memory_mib: 6144 },
-  job: null, error: "" };
-const HOST = { cpus: 16, memory_mib: 32768, min_cpus: 2, max_cpus: 15, min_memory_mib: 4096, max_memory_mib: 16384 };
-const sameSize = (a, b) => a.cpus === b.cpus && a.memory_mib === b.memory_mib;
-const profName = (s) => sameSize(s, PROF.desktop) ? "desktop" : sameSize(s, PROF.lean) ? "lean" : "custom";
-const JOB_STEPS = [["shutting_down", 2], ["starting", 2], ["waiting_ready", 2], ["opening_desktop", 1]];     // seconds each, divided by speed
-function profJobState() {
-  if (!PROF.job) return PROF.error ? "failed" : "idle";
-  const t = (now() - PROF.job.t0) / 1000 * S.speed;
-  let acc = 0;
-  for (const [name, d] of JOB_STEPS) { acc += d; if (t < acc) return name; }
-  PROF.active = { name: "desktop", ...PROF.desktop }; DESK.active = true; PROF.job = null;                 // done
-  return "idle";
-}
-function profStatus() {
-  const st = profJobState();
-  const running = ["ready", "profiles", "desktop"].includes(state());
-  return { enabled: PROF.enabled, running, active: running ? { ...PROF.active, name: profName(PROF.active) } : null,
-    next_start: { name: PROF.enabled ? "lean" : "custom", ...(PROF.enabled ? PROF.lean : S.res) },
-    restart_pending: running && PROF.enabled && !sameSize(PROF.active, PROF.lean),
-    desktop_needs_restart: PROF.enabled && running && !(PROF.active.cpus >= PROF.desktop.cpus && PROF.active.memory_mib >= PROF.desktop.memory_mib),
-    profiles: { lean: PROF.lean, desktop: PROF.desktop }, host: HOST, transition: { state: st, error: PROF.error } };
-}
 const json = (res, obj, code = 200) => { res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(obj)); };
 
 const ICON_SVG = (c, l) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="13" fill="${c}"/><text x="32" y="42" text-anchor="middle" font-family="Segoe UI,Arial" font-size="28" font-weight="700" fill="#fff">${l}</text></svg>`;
@@ -133,19 +140,30 @@ function api(req, res, url, body) {
   }
   if (p === "/api/desktop") {
     if (state() === "no-desktop") return json(res, { error: "not_found" }, 404);
-    if (m === "POST") { let b = {}; try { b = JSON.parse(body); } catch {}
-      const opening = b.action === "open" || (b.action === "toggle" && !DESK.active);
+    if (m === "POST") {
+      let b = {}; try { b = JSON.parse(body); } catch { return json(res, { ok: false, error: "body must be a JSON object" }, 400); }
+      const action = b.action || "open";
+      if (!["open", "close", "toggle"].includes(action)) return json(res, { ok: false, error: "action must be open, close or toggle" }, 400);
+      if (b.scale !== undefined && !["fit", "fill", "integer", "native"].includes(b.scale)) return json(res, { ok: false, error: "scale must be fit, fill, integer or native" }, 400);
+      const opening = action === "open" || (action === "toggle" && !DESK.active);
       if (PROF.enabled && opening && !(PROF.active.cpus >= PROF.desktop.cpus && PROF.active.memory_mib >= PROF.desktop.memory_mib)) {
-        if (!b.restart_for_profile) return json(res, { ok: false, error: "restart_required", profile: "desktop", from: { ...PROF.active, name: profName(PROF.active) },
-          to: { name: "desktop", ...PROF.desktop }, message: "Restart macOS with more resources?" }, 409);
+        if (!b.restart_for_profile) return json(res, { ok: false, error: "restart_required", profile: "desktop", from: { ...PROF.active, name: profName(PROF.active) }, to: { name: "desktop", ...PROF.desktop }, message: "Restart macOS with more resources?" }, 409);
         PROF.job = { t0: now() }; PROF.error = "";
         return json(res, { ok: true, restarting: true, profile: "desktop", to: { name: "desktop", ...PROF.desktop } }, 202);
       }
-      if (b.action === "open") DESK.active = true; if (b.action === "close") DESK.active = false; if (b.action === "toggle") DESK.active = !DESK.active;
-      for (const k of ["monitor", "scale", "borderless", "ctrl_as_cmd"]) if (b[k] !== undefined) DESK[k] = b[k];
-      if (b.hotkeys) Object.assign(DESK.hotkeys, b.hotkeys); }
-    return json(res, DESK);
+      if (b.filter !== undefined && !["auto", "nearest", "bilinear", "bicubic", "lanczos"].includes(b.filter)) return json(res, { ok: false, error: "filter must be auto, nearest, bilinear, bicubic or lanczos" }, 400);
+      if (action === "close" || (action === "toggle" && DESK.active)) DESK.active = false;
+      else { DESK.active = true; DESK.scale = b.scale || "fit"; DESK.fullscreen = b.borderless !== false; DESK.modifiers = b.modifiers || "windows"; DESK.monitor = b.monitor == null ? 0 : b.monitor; DESK.keys_captured = b.capture_keys !== false; DESK.filter = b.filter || "auto"; }
+      return json(res, { ok: true, state: deskState() });
+    }
+    return json(res, deskGet());
   }
+  if (p === "/api/settings/desktop-hotkey") {
+    if (m === "POST") { const v = body.trim(); if (v && !/^((ctrl|alt|shift|win)\+)+[a-z0-9]$|^((ctrl|alt|shift|win)\+)+f\d+$/i.test(v)) return json(res, { ok: false, error: "not a hotkey (use for example Ctrl+Alt+M)" }, 400); HK.text = v; return json(res, { ok: true }); }
+    return json(res, { hotkey: HK.text, status: HK.text ? "ok" : "off" });
+  }
+  if (p === "/api/share") { if (m === "POST") { S.toggles.share = body.includes("on"); return json(res, { ok: true, enabled: S.toggles.share }); } return json(res, { enabled: S.toggles.share, mac_path: "~/Windows" }); }
+  if (p === "/api/system") return json(res, { cpu_name: "AMD Ryzen 7 5800X", logical_cpus: 16, total_ram_mb: 32768, avail_ram_mb: state() === "ready" ? 17400 : 24000, gpu: "NVIDIA GeForce RTX 3060", storage_free_gb: 412 });
   if (p === "/api/vm/profile" || p === "/api/settings/resource-profiles") {
     if (m === "POST" && p !== "/api/vm/profile") { let b = {}; try { b = JSON.parse(body); } catch {}
       if (typeof b.enabled === "boolean") PROF.enabled = b.enabled;
@@ -215,8 +233,7 @@ http.createServer((req, res) => {
   let chunks = []; req.on("data", (c) => chunks.push(c)); req.on("end", () => {
     const body = Buffer.concat(chunks).toString();
     const q = url.searchParams;
-    if (q.get("scenario")) { PROF.enabled = q.get("scenario") === "profiles"; PROF.active = { name: "lean", ...PROF.lean }; PROF.job = null; PROF.error = "";
-      DESK.active = q.get("scenario") === "desktop"; S.scenario = q.get("scenario"); S.started = now(); S.pin = q.get("p") != null ? Number(q.get("p")) : null; S.speed = Number(q.get("speed") || 1); S.plan = q.get("plan") || ""; S.appJob = null; }
+    if (q.get("scenario")) { PROF.enabled = q.get("scenario") === "profiles"; PROF.active = { name: "lean", ...PROF.lean }; PROF.job = null; PROF.error = ""; DESK.active = q.get("scenario") === "desktop"; HK.text = "Ctrl+Alt+M"; S.scenario = q.get("scenario"); S.started = now(); S.pin = q.get("p") != null ? Number(q.get("p")) : null; S.speed = Number(q.get("speed") || 1); S.plan = q.get("plan") || ""; S.appJob = null; }
     if (url.pathname.startsWith("/api/")) return api(req, res, url, body);
     if (url.pathname === "/mock") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
