@@ -112,6 +112,45 @@ await until(`/Restarting macOS/.test(document.getElementById("desktop-bar").text
 check("Restart shows progress in the desktop bar", /Restarting macOS/.test(await txt("#desktop-bar")));
 await until(`false`, 9000);
 check("restart finishes and the desktop is open with the desktop profile", (await (await fetch(BASE + "/api/desktop")).json()).active === true && (await (await fetch(BASE + "/api/vm/profile")).json()).active.name === "desktop");
+// Full macOS session: card, start (login window), reveal password, account rules, stop; auto sign-in; failure; profiles ask first
+{
+  const post = (p, b) => fetch(BASE + p, { method: "POST", body: JSON.stringify(b) });
+  const sj = async () => (await (await fetch(BASE + "/api/session")).json());
+  await fetch(BASE + "/?scenario=profiles"); await nav("/?scenario=profiles");
+  const r409 = await post("/api/session/start", {});
+  check("full session asks before a profile restart", r409.status === 409 && (await r409.json()).error === "restart_required" && (await sj()).state === "off");
+  await nav("/?scenario=session&speed=8#settings");
+  check("session card visible, off, password not shown", (await ev(`!document.getElementById("session-group").hidden`)) === true && (await txt("#session-state-title")) === "Full session is off" && (await txt("#session-pw")) === "");
+  check("reveal disabled before an account exists", (await ev(`document.getElementById("session-pw-show").disabled`)) === true);
+  await ev(`document.getElementById("session-account").value="wsm"; document.getElementById("session-account").dispatchEvent(new Event("change"))`); await wait(300);
+  check("the rootless account name is refused", /app-window account/.test(await txt("#session-account-msg")) && (await sj()).settings.account === "wsmfull");
+  await ev(`document.getElementById("session-account").value="Bad Name"; document.getElementById("session-account").dispatchEvent(new Event("change"))`); await wait(300);
+  check("an invalid account name is explained", /lowercase/.test(await txt("#session-account-msg")));
+  await ev(`document.getElementById("session-account").value="ada"; document.getElementById("session-account").dispatchEvent(new Event("change"))`); await wait(500);
+  check("a good account name is saved", (await sj()).settings.account === "ada");
+  await ev(`document.getElementById("session-start").click()`); await wait(400);
+  check("start shows a progress state", /…$/.test(await txt("#session-state-title")));
+  check("account is locked while it runs", (await ev(`document.getElementById("session-account").disabled`)) === true);
+  await until(`/login window/.test(document.getElementById("session-state-title").textContent)`, 9000);
+  check("login window mode waits for the person", /Sign in as ada/.test(await txt("#session-state-note")));
+  await ev(`document.getElementById("session-pw-show").click()`); await until(`document.getElementById("session-pw").textContent.length>10`, 3000);
+  check("reveal shows the password only on request", (await txt("#session-pw")).length === 24 && (await ev(`!document.getElementById("session-pw-copy").hidden`)) === true);
+  await ev(`document.getElementById("session-pw-show").click()`); await wait(150);
+  check("hide clears the password", (await txt("#session-pw")) === "");
+  check("status JSON never carries the password", !JSON.stringify(await sj()).includes("Kq7mWn"));
+  await ev(`document.getElementById("session-stop").click()`); await until(`document.getElementById("confirm").open`, 3000);
+  await ev(`document.getElementById("confirm-ok").click()`);
+  await until(`/off/.test(document.getElementById("session-state-title").textContent)`, 9000);
+  check("stop returns to off", (await sj()).state === "off");
+  await nav("/?scenario=session&speed=8&signin=auto#settings");
+  await ev(`document.getElementById("session-start").click()`);
+  await until(`/running/.test(document.getElementById("session-state-title").textContent)`, 12000);
+  check("auto sign-in reaches the running session", (await sj()).active === true && (await txt("#session-state-title")) === "Full session is running");
+  await nav("/?scenario=session&speed=8&fail=1#settings");
+  await ev(`document.getElementById("session-start").click()`);
+  await until(`!document.getElementById("session-error-row").hidden`, 12000);
+  check("a failure is shown with its reason", /did not quit/.test(await txt("#session-error")) && (await ev(`!document.getElementById("session-start").disabled`)) === true);
+}
 await nav("/?scenario=no-desktop#settings");
 check("missing /api/desktop disables controls with message", (await ev(`document.getElementById("open-desktop").disabled && !document.getElementById("desktop-unavailable").hidden && document.getElementById("desk-monitor").disabled`)) === true);
 check("no console exceptions on library", true);
