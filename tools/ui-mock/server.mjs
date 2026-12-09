@@ -41,6 +41,21 @@ const DESK = { active: false, monitors: 2, monitor: 0, scale: "fit", fullscreen:
   filter: "auto", source: "2560x1440", client: "3440x1440", frames_rendered: 0, uploads: 0, gpu: "NVIDIA GeForce RTX 3060", vnc: true, guest_resolution_changed: false };
 const HK = { text: "Ctrl+Alt+M" };
 const deskState = () => (DESK.active ? { ...DESK } : { ...DESK, monitor: 0, source: "0x0", client: "0x0", keys_captured: false, focused: false });
+// Mac Files, Terminal, Developer tools, Clipboard (docs/feature-roadmap-ui.md). ?dev=full|clt|none picks the developer report, ?files=1 starts with the file provider running.
+const MAC = { files: false, filesFail: false, dev: "full", devCheckedAt: 0, devRefreshing: 0, terminalVia: "wt", clipTo: -1, clipFrom: -1, installed: true };
+const DEV_REPORTS = {
+  full: { xcode: { installed: true, version: "15.4", build: "15F31d", path: "/Applications/Xcode.app/Contents/Developer" }, clt: { installed: true, version: "15.3.0.0.1.1708646388" },
+    simulators: [{ name: "iPhone 15", runtime: "iOS 17.5", state: "Booted" }, { name: "iPhone 15 Pro", runtime: "iOS 17.5", state: "Shutdown" }, { name: "iPad Air (5th generation)", runtime: "iOS 17.5", state: "Shutdown" }],
+    identities: [{ hash: "0123456789ABCDEF0123456789ABCDEF01234567", name: "Apple Development: Jane Doe (AB12CD34EF)" }] },
+  clt: { xcode: { installed: false, version: "", build: "", path: "" }, clt: { installed: true, version: "15.3.0.0.1.1708646388" }, simulators: [], identities: [] },
+  none: { xcode: { installed: false, version: "", build: "", path: "" }, clt: { installed: false, version: "" }, simulators: [], identities: [] },
+};
+const macUp = () => state() === "ready";
+const filesJson = () => ({ running: MAC.files && macUp(), path: "C:\\Users\\you\\WSM-Mac", installed: MAC.installed, mac_running: macUp(), counters: MAC.files && macUp() ? { reads: 128, listings: 14 } : null });
+const HOSTUSE = { mode: "balanced", bg: true };
+
+const HKS = { desktop: "Ctrl+Alt+M", "show-hide": "Ctrl+Alt+H", launcher: "Ctrl+Alt+Space", "pause-resume": "Ctrl+Alt+P" };
+const HKS_BUSY = new Set(["Ctrl+Alt+Space"]);   // pretend another program owns this one (shows the conflict message)
 const deskGet = () => ({ ...deskState(), hotkey: HK.text, hotkey_status: HK.text ? "ok" : "off" });
 const now = () => Date.now();
 
@@ -270,6 +285,57 @@ function api(req, res, url, body) {
     if (m === "POST") { const v = body.trim(); if (v && !/^((ctrl|alt|shift|win)\+)+[a-z0-9]$|^((ctrl|alt|shift|win)\+)+f\d+$/i.test(v)) return json(res, { ok: false, error: "not a hotkey (use for example Ctrl+Alt+M)" }, 400); HK.text = v; return json(res, { ok: true }); }
     return json(res, { hotkey: HK.text, status: HK.text ? "ok" : "off" });
   }
+  if (p === "/api/files/status") return json(res, filesJson());
+  if (p === "/api/files/open") return json(res, { ok: true });
+  if (p === "/api/files/start") { if (!macUp()) return json(res, { ok: false, error: "macOS isn't running. Start it first; WSM does not start it for this." }, 409); MAC.files = true; return json(res, filesJson()); }
+  if (p === "/api/files/stop") { MAC.files = false; return json(res, filesJson()); }
+  if (p === "/api/terminal/open") return json(res, { ok: true, via: MAC.terminalVia });
+  if (p === "/api/dev/status") {
+    const up = macUp(); if (MAC.devRefreshing && now() - MAC.devRefreshing > 1200) { MAC.devRefreshing = 0; MAC.devCheckedAt = now(); }
+    if (up && !MAC.devCheckedAt && !MAC.devRefreshing) MAC.devRefreshing = now();
+    const out = { mac: up ? "running" : "off", refreshing: !!MAC.devRefreshing, checked_ms_ago: MAC.devCheckedAt ? now() - MAC.devCheckedAt : -1 };
+    if (MAC.devCheckedAt && DEV_REPORTS[MAC.dev]) out.report = DEV_REPORTS[MAC.dev];
+    return json(res, out);
+  }
+  if (p === "/api/dev/refresh") { if (!macUp()) return json(res, { ok: false, error: "Mac is off" }, 409); MAC.devRefreshing = now(); return json(res, { ok: true }, 202); }
+  if (p === "/api/clipboard") { const t = now(); return json(res, { shared: true, mac: macUp() ? "running" : "off", to_mac_ms_ago: MAC.clipTo < 0 ? -1 : t - MAC.clipTo, from_mac_ms_ago: MAC.clipFrom < 0 ? -1 : t - MAC.clipFrom }); }
+  if (p === "/api/settings/audio-input") { if (m === "POST") HOSTUSE.mic = body.trim() === "on"; return json(res, { enabled: !!HOSTUSE.mic, windows_consent: "allowed", applies: "next macOS start" }); }
+
+  if (p === "/api/settings/native-resample") { if (m === "POST") HOSTUSE.native = body.trim() === "on"; return json(res, { enabled: !!HOSTUSE.native }); }
+
+  if (p === "/api/settings/iconic-thumbnails") { if (m === "POST") HOSTUSE.iconic = body.trim() === "on"; return json(res, { enabled: !!HOSTUSE.iconic }); }
+
+  if (p === "/api/settings/host-usage") {
+    if (m === "POST") { const v = body.trim().toLowerCase(); if (!["balanced", "low", "unlimited"].includes(v)) return json(res, { ok: false, error: "mode must be balanced, low or unlimited" }, 400); HOSTUSE.mode = v; }
+    const bg = HOSTUSE.mode !== "unlimited" && state() === "ready" && HOSTUSE.bg;
+    const cap = HOSTUSE.mode === "low" ? (bg ? 25 : 50) : HOSTUSE.mode === "balanced" && bg ? 60 : 0;
+    return json(res, { mode: HOSTUSE.mode, background: bg, attached: state() === "ready", cpu_cap_supported: true, cap_pct_of_vcpus: cap, priority: cap ? "below_normal" : "normal", eco_qos: bg, qemu_cpu_cores: 0.4, vcpus: 4, host_logical: 16 });
+  }
+  if (p === "/api/settings/hotkeys") {
+    const labels = { desktop: "Mac Desktop", "show-hide": "Show or hide all Mac windows", launcher: "Quick launcher", "pause-resume": "Pause or resume macOS" };
+    const defs = { desktop: "Ctrl+Alt+M", "show-hide": "Ctrl+Alt+H", launcher: "Ctrl+Alt+Space", "pause-resume": "Ctrl+Alt+P" };
+    HKS.desktop = HK.text;
+    const view = () => {
+      const keys = Object.keys(defs), conflicts = [];
+      for (let i = 0; i < keys.length; i++) for (let j = i + 1; j < keys.length; j++) if (HKS[keys[i]] && HKS[keys[i]] === HKS[keys[j]]) conflicts.push({ a: keys[i], b: keys[j], chord: HKS[keys[i]] });
+      return { hotkeys: keys.map((k) => ({ action: k, label: labels[k], chord: HKS[k], default: defs[k], status: !HKS[k] ? "off" : HKS_BUSY.has(HKS[k]) ? "another program already uses " + HKS[k] : "ok" })), conflicts };
+    };
+    if (m === "POST") {
+      let b; try { b = JSON.parse(body); } catch { b = {}; }
+      if (!(b.action in defs)) return json(res, { ok: false, error: "unknown action" }, 400);
+      let c = b.chord === "default" ? defs[b.action] : (b.chord || "");
+      if (c) {
+        const parts = c.replace(/\s/g, "").split("+"), key = parts.pop();
+        if (!parts.length || !parts.every((x) => /^(ctrl|alt|shift|win)$/i.test(x)) || !/^([a-z0-9]|f\d{1,2}|space|enter|tab|up|down|left|right)$/i.test(key)) return json(res, { ok: false, error: "not a hotkey (use for example Ctrl+Alt+H)" }, 409);
+        const order = ["Ctrl", "Alt", "Shift", "Win"], mods = order.filter((o) => parts.some((x) => x.toLowerCase() === o.toLowerCase()));
+        c = [...mods, key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1).toLowerCase()].join("+").replace(/\+F(\d+)$/i, "+F$1");
+        const other = Object.keys(defs).find((k) => k !== b.action && HKS[k] === c);
+        if (other) return json(res, { ok: false, error: `${c} is already used by ${labels[other]}` }, 409);
+      }
+      HKS[b.action] = c; if (b.action === "desktop") HK.text = c;
+    }
+    return json(res, view());
+  }
   if (p === "/api/share") { if (m === "POST") { S.toggles.share = body.includes("on"); return json(res, { ok: true, enabled: S.toggles.share }); } return json(res, { enabled: S.toggles.share, mac_path: "~/Windows" }); }
   if (p === "/api/system") return json(res, { cpu_name: "AMD Ryzen 7 5800X", logical_cpus: 16, total_ram_mb: 32768, avail_ram_mb: state() === "ready" ? 17400 : 24000, gpu: "NVIDIA GeForce RTX 3060", storage_free_gb: 412 });
   if (p === "/api/vm/profile" || p === "/api/settings/resource-profiles") {
@@ -420,6 +486,7 @@ http.createServer((req, res) => {
     const body = Buffer.concat(chunks).toString();
     const q = url.searchParams;
     if (q.get("scenario")) { if (q.get("scenario").startsWith("snapshots")) snapReset(q.get("scenario")); PROF.enabled = q.get("scenario") === "profiles"; PROF.active = { name: "lean", ...PROF.lean }; PROF.job = null; PROF.error = ""; DESK.active = q.get("scenario") === "desktop"; HK.text = "Ctrl+Alt+M"; S.scenario = q.get("scenario"); S.started = now(); S.pin = q.get("p") != null ? Number(q.get("p")) : null; S.speed = Number(q.get("speed") || 1); S.plan = q.get("plan") || ""; S.appJob = null; }
+    if (q.get("scenario")) { MAC.files = q.get("files") === "1"; MAC.dev = q.get("dev") || "full"; MAC.devCheckedAt = q.get("dev") === "off" ? 0 : (q.get("checked") === "0" ? 0 : now() - 95000); MAC.devRefreshing = 0; MAC.installed = q.get("wsmfs") !== "missing"; MAC.clipTo = q.get("clip") === "1" ? now() - 140000 : -1; MAC.clipFrom = q.get("clip") === "1" ? now() - 25000 : -1; }
     if (q.get("scenario")) {
       NET.mode = q.get("net") === "bridged" ? "bridged" : "nat"; NET.npcap = q.get("npcap") === "1"; NET.testFail = q.get("netfail") === "1"; NET.forwards = q.get("fwd") ? [{ proto: "tcp", bind: "127.0.0.1", host: 8080, guest: 80, label: "Dev server" }, { proto: "tcp", bind: "0.0.0.0", host: 3000, guest: 3000, label: "Next.js" }, { proto: "udp", bind: "0.0.0.0", host: 5353, guest: 5353, label: "mDNS" }] : [];
       NET.adapter = NET.mode === "bridged" && q.get("adapter") !== "none" ? "{8A3F-WIFI}" : ""; NET.applied = q.get("applied") || (NET.mode === "bridged" && NET.npcap ? "bridged" : "nat");

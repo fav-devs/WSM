@@ -1,6 +1,6 @@
 // Screenshot driver for the mock harness: node tools/ui-mock/shots.mjs [outDir] [filter]
 // Needs the mock running (node tools/ui-mock/server.mjs) and Edge or Chrome installed.
-import { spawn } from "node:child_process";
+import { launchBrowser } from "./browser.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,7 +11,6 @@ const FILTER = process.argv[3] || "";
 const SIZES = process.env.SIZES ? process.env.SIZES.split(",") : ["1400x900"];
 const SCHEMES = process.env.SCHEMES ? process.env.SCHEMES.split(",") : ["light", "dark"];
 const EXTRA = process.env.EMU ? JSON.parse(process.env.EMU) : []; // e.g. [{"name":"forced-colors","value":"active"}]
-const BROWSER = [process.env.BROWSER, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe"].find((p) => p && fs.existsSync(p));
 
 
 // In-page audit: text contrast (WCAG), horizontal overflow, unnamed controls, missing alt.
@@ -59,6 +58,13 @@ export const SCREENS = [
   ["desktop-page-open", "/?scenario=desktop#desktop", []],
   ["desktop-unavailable", "/?scenario=no-desktop#desktop", []],
   ["performance", "/?scenario=ready#performance", [`document.getElementById("main").scrollTop=0`]],
+  ["shell-files-running", "/?scenario=ready&files=1#files", []],
+  ["shell-files-stopped", "/?scenario=ready#files", []],
+  ["shell-files-mac-off", "/?scenario=stopped#files", []],
+  ["shell-developer-full", "/?scenario=ready&dev=full#developer", []],
+  ["shell-developer-clt", "/?scenario=ready&dev=clt#developer", []],
+  ["shell-developer-mac-off", "/?scenario=stopped&dev=full#developer", []],
+  ["shell-clipboard", "/?scenario=ready&clip=1#settings", [`document.querySelector("#clip-note").scrollIntoView({block:"center"})`]],
   ["files", "/?scenario=ready#files", []],
   ["developer", "/?scenario=ready#developer", []],
   ["snapshots", "/?scenario=ready#snapshots", []],
@@ -68,6 +74,8 @@ export const SCREENS = [
   ["performance-profiles-on", "/?scenario=profiles#performance", [`document.querySelector("#g-profiles").scrollIntoView()`]],
   ["library-profile-restart-dialog", "/?scenario=profiles", [click("#open-desktop")]],
   ["settings", "/?scenario=ready#settings", []],
+  ["settings-shortcuts", "/?scenario=ready#settings", [`document.querySelector("#hotkeys-group").scrollIntoView({block:"center"})`]],
+  ["settings-integration", "/?scenario=ready#settings", [`document.querySelector("#shell-group").scrollIntoView({block:"center"})`]],
   ["settings-password", "/?scenario=ready#settings", [click("#change-runtime-password"), `document.querySelector("#password-change-form").scrollIntoView({block:"center"})`]],
   ["page-snapshots", "/?scenario=snapshots#snapshots", [`document.querySelector("#snap-group").scrollIntoView({block:"start"})`]],
   ["page-snapshots-restore-confirm", "/?scenario=snapshots#snapshots", [`document.querySelector("#snap-group").scrollIntoView({block:"start"})`, `[...document.querySelectorAll("#snap-list .snap-item")].find(r=>/Xcode installed/.test(r.textContent)).querySelector("button").click()`]],
@@ -105,8 +113,7 @@ export const SCREENS = [
 
 async function main() {
   const port = 9300 + Math.floor(Math.random() * 500);
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wsm-shots-"));
-  const proc = spawn(BROWSER, ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", "about:blank"], { stdio: "ignore" });
+  const { proc, cleanup } = launchBrowser("shots", port, ["--hide-scrollbars"]);
   let targets;
   for (let i = 0; i < 50; i++) { try { targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); if (targets.length) break; } catch {} await new Promise((r) => setTimeout(r, 200)); }
   const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
@@ -137,8 +144,7 @@ async function main() {
       }
     }
   }
-  ws.close(); proc.kill();
-  try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
+  ws.close(); cleanup();
 }
 if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, "/")}`) main();
 export { main };

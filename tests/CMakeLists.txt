@@ -113,6 +113,34 @@ add_executable(wsm_storage_disk_tests wsm_storage_disk_tests.cpp)
 target_include_directories(wsm_storage_disk_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_storage_disk_tests COMMAND wsm_storage_disk_tests)
 
+foreach(t tray_menu hotkeys host_resources thumbnail shell_frame guest_drop audio_input dev_tools)
+    add_executable(wsm_${t}_tests wsm_${t}_tests.cpp)
+    target_include_directories(wsm_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include" "${PROJECT_SOURCE_DIR}/src/wsm-compositor/include")
+    add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)
+endforeach()
+
+add_executable(wsm_hotkey_manager_tests wsm_hotkey_manager_tests.cpp)
+target_include_directories(wsm_hotkey_manager_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+target_link_libraries(wsm_hotkey_manager_tests PRIVATE dwmapi user32)
+add_test(NAME wsm_hotkey_manager_tests COMMAND wsm_hotkey_manager_tests)
+
+add_executable(wsm_host_governor_tests wsm_host_governor_tests.cpp)
+target_include_directories(wsm_host_governor_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_host_governor_tests COMMAND wsm_host_governor_tests)
+
+add_executable(wsm_dwm_thumbnail_probe wsm_dwm_thumbnail_probe.cpp)
+target_link_libraries(wsm_dwm_thumbnail_probe PRIVATE wsm-compositor dwmapi gdi32 user32)
+add_test(NAME wsm_dwm_thumbnail_probe COMMAND wsm_dwm_thumbnail_probe)
+target_link_libraries(wsm_shell_frame_tests PRIVATE dwmapi user32 advapi32)
+
+add_executable(wsm_dpi_probe wsm_dpi_probe.cpp)
+target_link_libraries(wsm_dpi_probe PRIVATE wsm-compositor gdi32 user32)
+add_test(NAME wsm_dpi_probe COMMAND wsm_dpi_probe)
+
+add_executable(wsm_drop_target_tests wsm_drop_target_tests.cpp)
+target_link_libraries(wsm_drop_target_tests PRIVATE wsm-compositor ole32 shell32 user32)
+add_test(NAME wsm_drop_target_tests COMMAND wsm_drop_target_tests)
+
 add_executable(wsm_notify_tests wsm_notify_tests.cpp)
 target_include_directories(wsm_notify_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_notify_tests COMMAND wsm_notify_tests)

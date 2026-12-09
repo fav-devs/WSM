@@ -1,25 +1,23 @@
 // Brand tooling (development only). Needs Edge or Chrome.
 //   node tools/brand/build.mjs candidates   -> docs/media/logo-candidates.png
 //   node tools/brand/build.mjs icons        -> assets/brand/*.png, wsm.ico, tray, manager favicon and wsm.png, docs/media/logo.png
-import { spawn } from "node:child_process";
+import { launchBrowser } from "../ui-mock/browser.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "../..");
-const BROWSER = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe"].find((p) => fs.existsSync(p));
 
 async function withPage(fn) {
   const port = 9100 + Math.floor(Math.random() * 300);
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wsm-brand-"));
-  const proc = spawn(BROWSER, ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-first-run", "--allow-file-access-from-files", "about:blank"], { stdio: "ignore" });
+  const { cleanup } = launchBrowser("brand", port, ["--allow-file-access-from-files"]);
   let targets; for (let i = 0; i < 50; i++) { try { targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); if (targets.length) break; } catch {} await new Promise((r) => setTimeout(r, 200)); }
   const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl); await new Promise((r) => (ws.onopen = r));
   let id = 0; const pending = new Map();
   ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); } };
   const send = (method, params = {}) => new Promise((res) => { const i = ++id; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
-  try { return await fn(send); } finally { ws.close(); proc.kill(); try { fs.rmSync(profile, { recursive: true, force: true }); } catch {} }
+  try { return await fn(send); } finally { ws.close(); cleanup(); }
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
