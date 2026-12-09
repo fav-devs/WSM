@@ -40,3 +40,11 @@ if(WSM_TEST_BASH)
         "${CMAKE_CURRENT_SOURCE_DIR}/wsm-stage-installer-tests.sh"
         "${PROJECT_SOURCE_DIR}/src/wsm-guest/provision/wsm-stage-installer.sh")
 endif()
+
+add_executable(wsmfs_sftp_tests wsmfs_sftp_tests.cpp)
+target_link_libraries(wsmfs_sftp_tests PRIVATE wsmfs-core)
+add_test(NAME wsmfs_sftp_tests COMMAND wsmfs_sftp_tests)
+
+add_executable(wsmfs_name_tests wsmfs_name_tests.cpp)
+target_link_libraries(wsmfs_name_tests PRIVATE wsmfs-core)
+add_test(NAME wsmfs_name_tests COMMAND wsmfs_name_tests)
