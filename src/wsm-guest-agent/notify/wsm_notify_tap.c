@@ -150,7 +150,12 @@ static int forward(wn_tap *t, int64_t rec_id, const char *app_id, const void *da
         char *icon = t->cfg.icons && t->hooks.icon_png_b64 && r.bundle ? t->hooks.icon_png_b64(t->hooks.ctx, r.bundle) : NULL;
         char *json = wn_build_json(&t->cfg, id, &r, name, icon, (double)now_ms / 1000.0 - WN_MAC_EPOCH);
         char *line = json ? wn_build_line(json) : NULL;
-        if (line) { emit(t, id, line); sent = 1; }
+        if (line && icon && strlen(line) > WN_MAX_LINE) {   // the host would refuse it: no icon
+            free(line); free(json);
+            json = wn_build_json(&t->cfg, id, &r, name, NULL, (double)now_ms / 1000.0 - WN_MAC_EPOCH);
+            line = json ? wn_build_line(json) : NULL;
+        }
+        if (line && strlen(line) <= WN_MAX_LINE) { emit(t, id, line); sent = 1; }
         free(line); free(json); free(name); free(icon);
     }
     wn_record_free(&r);

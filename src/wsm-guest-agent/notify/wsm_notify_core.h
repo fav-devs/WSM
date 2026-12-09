@@ -18,6 +18,11 @@ typedef enum { WN_CONTENT_FULL, WN_CONTENT_TITLE, WN_CONTENT_NONE } wn_content;
 
 #define WN_MAX_LIST 32
 #define WN_MAX_BUNDLE 128
+// The host's limits (src/wsm-runtime/include/wsm/notify_rules.hpp): a PNG icon of at most 256 KB,
+// a whole `N` line of at most 512 KB. Bigger icons are left out; a line that would still be too
+// long is rebuilt without its icon.
+#define WN_MAX_ICON_B64 (((256u * 1024u + 2u) / 3u) * 4u)
+#define WN_MAX_LINE     (512u * 1024u)
 
 typedef struct {
     int enabled;                    // first line "on" (anything else, or no file: off)
