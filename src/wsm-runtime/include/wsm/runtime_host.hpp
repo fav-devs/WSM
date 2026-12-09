@@ -13,6 +13,7 @@
 //   - Off: after a longer idle period, the runtime shuts down cleanly and its memory is freed.
 //     The next app start boots macOS (cold start).
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 
@@ -52,6 +53,13 @@ public:
     // Saves new values; they apply at the runtime's next start.
     bool set_resources(int cpus, uint64_t memory_mib, std::string& err);
     std::string qmp_socket() const { return vm_dir_ + "\\qmp.sock"; }
+    // Resource profiles: called right before every cold start (the runtime is off). Return true with the
+    // CPU/memory the runtime must start with; they are written to vm.toml when they differ.
+    using StartSizeProvider = std::function<bool(int& cpus, uint64_t& memory_mib)>;
+    void set_start_size_provider(StartSizeProvider f) { start_size_provider_ = std::move(f); }
+    // Called after a cold start succeeded with the CPU/memory vm.toml held at that moment.
+    using StartedCallback = std::function<void(int cpus, uint64_t memory_mib)>;
+    void set_started_callback(StartedCallback f) { started_cb_ = std::move(f); }
 
 private:
     int reims(const std::string& args, std::string* out = nullptr) const;
@@ -60,8 +68,11 @@ private:
     void ensure_free_ssh_port();
     uint32_t pid() const;
 
+    bool set_resources_locked(int cpus, uint64_t memory_mib, std::string& err);
     std::string root_, vm_, vm_dir_, reims_ctl_;
     mutable std::mutex mu_;
+    StartSizeProvider start_size_provider_;
+    StartedCallback started_cb_;
 };
 
 const char* rt_state_name(RtState s);

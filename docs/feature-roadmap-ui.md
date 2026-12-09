@@ -18,11 +18,13 @@ daemon.
 | 9 | Notifications | Settings | Coming soon, disabled switch, spec below. |
 | 10 | Command palette | Ctrl+K, sidebar Search | Real, client side. |
 
-## Integration slot: resource profiles
+## Resource profiles
 
-`feature/resource-profiles` is built by another agent. The slot is the row `#slot-resource-profiles`
-(`data-slot="resource-profiles"`) under Performance, Allocation, with a disabled `#resource-profile` select. Replace
-that row with the profile picker and keep the id. Memory and cores stay in `#res-memory`, `#res-cpus`, `#res-apply`.
+`feature/resource-profiles` is merged in `feature/all`. Its Manager UI now sits under Performance, Allocation
+(`#profiles-group`: switch, lean and desktop steppers, limits), the sidebar shows the active profile, and opening
+the Mac desktop asks before restarting macOS (`409 restart_required`, then `restart_for_profile`). Picture
+sharpness (`filter`) is a Desktop page setting. Both were ported from that branch into the v2 layout and run only
+against the mock.
 
 ## Differences found in the daemon (read from `wsmd.cpp`, `desktop_api.hpp`)
 

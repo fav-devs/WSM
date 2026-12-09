@@ -64,6 +64,8 @@ export const SCREENS = [
   ["snapshots", "/?scenario=ready#snapshots", []],
   ["palette", "/?scenario=ready", [click("#open-palette")]],
   ["palette-search", "/?scenario=ready", [click("#open-palette"), `(()=>{const i=document.getElementById("pal-input");i.value="des";i.dispatchEvent(new Event("input"))})()`]],
+  ["performance-profiles-on", "/?scenario=profiles#performance", [`document.querySelector("#g-profiles").scrollIntoView()`]],
+  ["library-profile-restart-dialog", "/?scenario=profiles", [click("#open-desktop")]],
   ["settings", "/?scenario=ready#settings", []],
   ["settings-password", "/?scenario=ready#settings", [click("#change-runtime-password"), `document.querySelector("#password-change-form").scrollIntoView({block:"center"})`]],
   ["settings-lower", "/?scenario=ready#settings", [`document.querySelector("#main").scrollTop = 9999`]],

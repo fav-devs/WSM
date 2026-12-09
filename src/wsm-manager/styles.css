@@ -216,7 +216,7 @@ kbd { font: 12px var(--mono); padding: 1px 6px; border: 1px solid var(--line-str
 .tile:hover { background: var(--card); border-color: var(--line); }
 .tile:active { background: var(--inset); }
 .tile-icon { position: relative; width: 56px; height: 56px; display: grid; place-items: center; margin-bottom: 4px; }
-.tile-icon img { width: 56px; height: 56px; object-fit: contain; }
+.tile-icon img { width: 56px; height: 56px; object-fit: contain; image-rendering: auto; }
 .fallback-icon { width: 56px; height: 56px; display: grid; place-items: center; border-radius: 13px; background: var(--inset); border: 1px solid var(--line-strong); color: var(--ink-2); font: 600 22px var(--font-display); }
 .tile-name { font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile-note { color: var(--ink-3); font-size: var(--fs-caption); min-height: 1.4em; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -262,6 +262,12 @@ body.dropping .drop { display: grid; }
 .set-row .chips { margin-top: 0; }
 .set-row kbd { font-size: 13px; padding: 3px 8px; }
 .res-line { display: flex; gap: var(--s5); flex-wrap: wrap; margin-top: var(--s3); }
+.set-row.stack .res-line { margin-top: 0; }
+.stepper-field { display: grid; gap: var(--s2); }
+.stepper-field .lbl { color: var(--ink-2); }
+.stepper { display: inline-flex; align-items: center; gap: var(--s2); }
+.stepper output { min-width: 4.5em; text-align: center; font-weight: 600; }
+.stepper .btn { min-width: 32px; padding-inline: 0; }
 .pw-line { display: flex; gap: var(--s2); flex-wrap: wrap; align-items: center; }
 .pw-line input { flex: 1 1 220px; max-width: 320px; font-family: var(--mono); }
 .pw-form { display: grid; gap: var(--s3); max-width: 360px; }

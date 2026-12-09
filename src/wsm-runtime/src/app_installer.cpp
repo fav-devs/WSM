@@ -1,5 +1,6 @@
 #include "wsm/app_installer.hpp"
 #include "wsm/guest_app_path.hpp"
+#include "wsm/icon_builder.hpp"
 #include "wsm/shell_integration.hpp"
 
 #include <windows.h>
@@ -121,23 +122,8 @@ int run_hidden_w(std::wstring cmdline, DWORD timeout_ms) {
 } // namespace
 
 bool png_to_ico(const std::string& png_path, const std::string& ico_path) {
-    std::ifstream in(png_path, std::ios::binary);
-    if (!in) return false;
-    std::string png((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (png.size() < 24 || png.compare(1, 3, "PNG") != 0) return false;
-    auto u32 = [](uint32_t v, std::string& o) { for (int i = 0; i < 4; ++i) o += static_cast<char>((v >> (8 * i)) & 0xFF); };
-    auto u16 = [](uint16_t v, std::string& o) { o += static_cast<char>(v & 0xFF); o += static_cast<char>(v >> 8); };
-    std::string ico;
-    u16(0, ico); u16(1, ico); u16(1, ico);               // ICONDIR: reserved, type=icon, count
-    ico += '\0'; ico += '\0'; ico += '\0'; ico += '\0';  // 256x256 (0 = 256), no palette, reserved
-    u16(1, ico); u16(32, ico);                           // planes, bpp
-    u32(static_cast<uint32_t>(png.size()), ico);
-    u32(22, ico);                                        // data offset
-    ico += png;
-    fs::create_directories(fs::path(ico_path).parent_path());
-    std::ofstream out(ico_path, std::ios::binary | std::ios::trunc);
-    out.write(ico.data(), static_cast<std::streamsize>(ico.size()));
-    return static_cast<bool>(out);
+    // Multi-resolution (16..256) ico from the guest's master png; see icon_builder.hpp.
+    return master_png_to_ico(png_path, ico_path);
 }
 
 AppInstaller::AppInstaller(std::string wsm_root, RuntimeHost& runtime, WindowStreamer& streamer,

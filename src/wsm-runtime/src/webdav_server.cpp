@@ -295,7 +295,7 @@ bool WebDavServer::start(std::string& err) {
     if (running_.load()) return true;
     WSADATA w{};
     WSAStartup(MAKEWORD(2, 2), &w);
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    SOCKET s = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);   // never inherited by QEMU
     if (s == INVALID_SOCKET) { err = "socket"; return false; }
     BOOL excl = TRUE;
     setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&excl), sizeof(excl));
@@ -323,6 +323,7 @@ void WebDavServer::stop() {
 void WebDavServer::accept_loop() {
     while (running_.load()) {
         SOCKET c = accept(static_cast<SOCKET>(listen_), nullptr, nullptr);
+        if (c != INVALID_SOCKET) SetHandleInformation(reinterpret_cast<HANDLE>(c), HANDLE_FLAG_INHERIT, 0);
         if (c == INVALID_SOCKET) { if (!running_.load()) break; Sleep(50); continue; }
         if (clients_.load() >= 32) { closesocket(c); continue; }
         clients_.fetch_add(1);

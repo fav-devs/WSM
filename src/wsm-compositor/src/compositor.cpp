@@ -1167,10 +1167,15 @@ bool RootlessCompositor::set_window_identity(uint64_t window_id, const std::stri
     }
     if (!icon_path.empty()) {
         std::wstring ip = utf8_to_wide(icon_path);
-        auto big = static_cast<HICON>(LoadImageW(nullptr, ip.c_str(), IMAGE_ICON, 32, 32, LR_LOADFROMFILE));
-        auto little = static_cast<HICON>(LoadImageW(nullptr, ip.c_str(), IMAGE_ICON, 16, 16, LR_LOADFROMFILE));
-        if (big) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
-        if (little) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(little));
+        // Sizes for this window's monitor DPI (32/16 at 100%, 48/24 at 150%, 64/32 at 200%): the
+        // multi-resolution .ico has a hand-downscaled entry for each, so Windows never rescales.
+        const UINT dpi = std::max<UINT>(GetDpiForWindow(hwnd), 96);
+        const int big_px = GetSystemMetricsForDpi(SM_CXICON, dpi), small_px = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+        auto load = [&](int px) {
+            return static_cast<HICON>(LoadImageW(nullptr, ip.c_str(), IMAGE_ICON, px, px, LR_LOADFROMFILE | LR_SHARED));
+        };
+        if (HICON big = load(big_px)) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
+        if (HICON little = load(small_px)) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(little));
     }
     return true;
 }

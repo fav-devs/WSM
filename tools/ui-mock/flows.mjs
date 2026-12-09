@@ -15,7 +15,9 @@ let id = 0; const pending = new Map();
 ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); } };
 const send = (method, params = {}) => new Promise((res) => { const i = ++id; pending.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
 const ev = async (e) => { const r = await send("Runtime.evaluate", { expression: e, awaitPromise: true, returnByValue: true }); if (r.result?.exceptionDetails) return "EXC " + r.result.exceptionDetails.text; return r.result?.result?.value; };
+const untilNode = async (fn, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { try { if (await fn()) return true; } catch {} await new Promise((r) => setTimeout(r, 150)); } return false; };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (expr, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await ev(expr)) return true; await wait(150); } return false; };
 const results = []; const check = (name, ok, extra = "") => { results.push(ok); console.log(ok ? "PASS" : "FAIL", name, extra); };
 const nav = async (u) => { await send("Page.navigate", { url: BASE + "/mock-blank" }); await wait(100); await send("Page.navigate", { url: BASE + u }); await wait(1500); };
 const txt = (sel) => ev(`document.querySelector(${JSON.stringify(sel)})?.textContent`);
@@ -63,7 +65,7 @@ await nav("/?scenario=ready#performance");
 await ev(`document.getElementById("res-memory").value="6144"; document.getElementById("res-memory").dispatchEvent(new Event("change")); document.getElementById("res-apply").click()`); await wait(700);
 check("resources apply asks to restart in-page", (await ev(`document.getElementById("confirm").open`)) === true);
 await ev(`document.getElementById("confirm-cancel").click()`); await wait(300);
-check("performance shows live memory, host memory and the profiles slot", /GB/.test(await txt("#perf-mem")) && /GB/.test(await txt("#perf-host")) && (await ev(`!!document.getElementById("slot-resource-profiles")`)) === true);
+check("performance shows live memory and host memory", /GB/.test(await txt("#perf-mem")) && /GB/.test(await txt("#perf-host")) && true);
 
 // Library: install app, offline banner keeps last list
 await nav("/?scenario=ready");
@@ -98,6 +100,31 @@ check("hotkey can be turned off", (await (await fetch(BASE + "/api/desktop")).js
 await nav("/?scenario=no-desktop#desktop");
 check("missing /api/desktop disables controls with message", (await ev(`document.getElementById("open-desktop").disabled && !document.getElementById("desktop-unavailable").hidden && document.getElementById("desk-monitor").disabled`)) === true);
 
+// Resource profiles: off by default, toggle, steppers, restart prompt, restart flow
+await nav("/?scenario=ready#performance");
+check("profiles section visible with the toggle off", (await ev(`!document.getElementById("profiles-group").hidden && document.getElementById("profiles-toggle").getAttribute("aria-checked")`)) === "false");
+check("profile steppers hidden while off", (await ev(`document.getElementById("profile-lean-row").hidden`)) === true);
+await ev(`document.getElementById("profiles-toggle").click()`); await until(`!document.getElementById("profile-lean-row").hidden`);
+check("toggle on persists and shows both profiles", (await (await fetch(BASE + "/api/settings/resource-profiles")).json()).enabled === true && (await ev(`!document.getElementById("profile-lean-row").hidden && !document.getElementById("profile-desktop-row").hidden`)) === true);
+check("manual memory row hidden while profiles are on", (await ev(`document.getElementById("resources-row").hidden`)) === true);
+await ev(`document.querySelector('.stepper .btn[data-p="lean"][data-k="cpus"][data-d="1"]').click()`); await untilNode(async () => (await (await fetch(BASE + "/api/settings/resource-profiles")).json()).profiles.lean.cpus === 4);
+check("stepper saves the lean CPU count", (await (await fetch(BASE + "/api/settings/resource-profiles")).json()).profiles.lean.cpus === 4 && (await txt("#lean-cpus")) === "4");
+await ev(`document.querySelector('.stepper .btn[data-p="lean"][data-k="cpus"][data-d="-1"]').click()`); await untilNode(async () => (await (await fetch(BASE + "/api/settings/resource-profiles")).json()).profiles.lean.cpus === 3);
+await nav("/?scenario=profiles");
+await until(`/Lean/.test(document.getElementById("rt-profile").textContent)`);
+check("runtime card shows the lean profile", /Lean/.test(await txt("#rt-profile")) && (await ev(`!document.getElementById("rt-profile-row").hidden`)) === true);
+await ev(`document.getElementById("open-desktop").click()`); await until(`document.getElementById("confirm").open`);
+check("desktop asks before restarting macOS", (await ev(`document.getElementById("confirm").open`)) === true && /6 GB, 3 CPUs/.test(await txt("#confirm-text")) && /10 GB, 5 CPUs/.test(await txt("#confirm-text")) && (await txt("#confirm-title")).startsWith("Restart macOS"));
+check("nothing restarted before the answer", (await (await fetch(BASE + "/api/vm/profile")).json()).transition.state === "idle");
+await ev(`document.getElementById("confirm-cancel").click()`); await wait(400);
+check("Cancel leaves desktop closed", (await (await fetch(BASE + "/api/desktop")).json()).active === false);
+await ev(`document.getElementById("open-desktop").click()`); await until(`document.getElementById("confirm").open`);
+await wait(500);
+await ev(`document.getElementById("confirm-ok").click()`);
+await until(`/Restarting macOS/.test(document.getElementById("desktop-bar").textContent)`);
+check("Restart shows progress in the desktop bar", /Restarting macOS/.test(await txt("#desktop-bar")));
+await until(`false`, 9000);
+check("restart finishes and the desktop is open with the desktop profile", (await (await fetch(BASE + "/api/desktop")).json()).active === true && (await (await fetch(BASE + "/api/vm/profile")).json()).active.name === "desktop");
 // Navigation, palette, new pages
 await nav("/?scenario=ready");
 await ev(`document.querySelector('.nav button[data-view="files"]').click()`); await wait(500);

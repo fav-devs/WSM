@@ -139,7 +139,10 @@ function renderStatus() {
 
 // ---------- shelf ----------
 function initials(name) { return (name || "?").trim().charAt(0).toUpperCase(); }
-const iconUrl = (id, extra = "") => `${API}/api/apps/icon?id=${encodeURIComponent(id)}${extra}`;
+// Ask for the variant closest to what is drawn: the icon box is 64 CSS px, so 64 * devicePixelRatio
+// device pixels (the service serves its 64/96/128/256 px entry that fits). No browser rescaling blur.
+const iconPx = () => Math.min(256, Math.ceil(64 * (window.devicePixelRatio || 1)));
+const iconUrl = (id, extra = "") => `${API}/api/apps/icon?id=${encodeURIComponent(id)}&size=${iconPx()}${extra}`;
 
 function makeTile(app, firstPaint) {
   const node = $("tile-tpl").content.firstElementChild.cloneNode(true);
@@ -519,7 +522,7 @@ function showView(v, focus = true) {
   try { history.replaceState(null, "", v === "library" ? location.pathname + location.search : "#" + v); } catch {}
   if (v === "settings") { refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
   if (v === "desktop") refreshDesktop();
-  if (v === "performance") { refreshResources(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
+  if (v === "performance") { refreshProfiles(); refreshResources(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
   if (v === "files") refreshShare();
 }
 document.querySelectorAll(".nav button").forEach((b) => (b.onclick = () => showView(b.dataset.view)));
@@ -559,6 +562,7 @@ async function refreshResources() {
   try { r = await api("/api/settings/resources"); } catch { return; }
   if (!r || !r.cpus) { $("resources-row").hidden = true; return; }
   resourcesLoaded = r;
+  if (profiles && profiles.enabled) { $("resources-row").hidden = true; return; }   // the profiles decide the size then
   const mem = $("res-memory"), cpu = $("res-cpus");
   mem.replaceChildren(); cpu.replaceChildren();
   const memChoices = new Set([4096, 5120, 6144, 8192, 10240, 12288, 16384, 20480, 24576, 32768, 49152, 65536, r.memory_mib]);
@@ -600,6 +604,101 @@ $("res-apply").onclick = async () => {
     toast("Saved. The new resources apply the next time macOS starts.");
   } else toast("Saved.");
 };
+
+// ---------- resource profiles (lean / Mac desktop sizes) ----------
+// GET/POST /api/settings/resource-profiles, GET /api/vm/profile. A daemon without them keeps the whole section hidden.
+let profiles = null, profileJob = null, profileSaveTimer = null, profileDirty = false;
+const profileText = (s) => s ? `${(s.memory_mib / 1024).toFixed(s.memory_mib % 1024 ? 1 : 0)} GB, ${s.cpus} CPUs` : "–";
+const PROFILE_NAMES = { lean: "Lean", desktop: "Mac desktop", custom: "Custom" };
+const JOB_TEXT = { shutting_down: "Shutting macOS down", starting: "Starting macOS with more resources", waiting_ready: "Waiting for macOS to be ready", opening_desktop: "Opening the Mac desktop" };
+async function refreshProfiles() {
+  let p;
+  try { p = await api("/api/vm/profile"); } catch { return; }
+  if (!p || typeof p.enabled !== "boolean") { profiles = null; $("profiles-group").hidden = true; $("rt-profile-row").hidden = true; return; }
+  if (p.transition && JOB_TEXT[p.transition.state] && !profileJob) trackProfileRestart();      // a restart started elsewhere (hotkey, CLI)
+  if (profileDirty && profiles) p.profiles = profiles.profiles;                               // unsaved stepper changes win over the poll
+  profiles = p;
+  renderProfiles();
+}
+function renderProfiles() {
+  const p = profiles; if (!p) return;
+  $("profiles-group").hidden = false;
+  setSwitch($("profiles-toggle"), p.enabled);
+  $("profile-lean-row").hidden = $("profile-desktop-row").hidden = $("profile-limits-row").hidden = !p.enabled;
+  const h = p.host;
+  const gb = (m) => `${(m / 1024).toFixed(m % 1024 ? 1 : 0)} GB`;
+  for (const k of ["lean", "desktop"]) {
+    const s = p.profiles[k];
+    $(`${k}-cpus`).textContent = String(s.cpus);
+    $(`${k}-mem`).textContent = gb(s.memory_mib);
+    document.querySelectorAll(`.stepper .btn[data-p="${k}"]`).forEach((b) => {
+      const d = Number(b.dataset.d), key = b.dataset.k;
+      b.disabled = key === "cpus" ? (d < 0 ? s.cpus <= h.min_cpus : s.cpus >= h.max_cpus) : (d < 0 ? s.memory_mib <= h.min_memory_mib : s.memory_mib >= h.max_memory_mib);
+    });
+  }
+  $("profile-limits").textContent = `This PC has ${gb(h.memory_mib)} of memory and ${h.cpus} logical cores. Choose ${h.min_cpus} to ${h.max_cpus} cores and ${gb(h.min_memory_mib)} to ${gb(h.max_memory_mib)} (half of this PC's memory at most).` +
+    (p.restart_pending ? " The running macOS keeps its size until it restarts." : "");
+  const row = $("rt-profile-row");
+  row.hidden = !p.enabled;
+  if (p.enabled) $("rt-profile").textContent = p.active ? `${PROFILE_NAMES[p.active.name] || p.active.name} · ${profileText(p.active)}` + (p.restart_pending ? " · changes at next start" : "") : `Next start: ${PROFILE_NAMES[p.next_start.name] || p.next_start.name} · ${profileText(p.next_start)}`;
+  $("rt-profile").title = p.enabled ? `Lean ${profileText(p.profiles.lean)}; Mac desktop ${profileText(p.profiles.desktop)}` : "";
+  if (!p.enabled) $("resources-row").hidden = !resourcesLoaded ? true : false;
+  else $("resources-row").hidden = true;
+}
+$("profiles-toggle").onclick = async () => {
+  const b = $("profiles-toggle"); const on = !isOn(b);
+  b.disabled = true;
+  try {
+    const r = await api("/api/settings/resource-profiles", { method: "POST", body: JSON.stringify({ enabled: on }) });
+    if (!r.ok) toast(r.error || "Couldn't change the setting.", "bad");
+    else toast(on ? "Resource profiles are on. They apply the next time macOS starts." : "Resource profiles are off. Your own sizes return the next time macOS starts.");
+  } catch { toast("Couldn't change the setting.", "bad"); }
+  b.disabled = false;
+  await refreshProfiles(); refreshResources();
+};
+document.querySelectorAll(".stepper .btn").forEach((b) => (b.onclick = () => {
+  if (!profiles) return;
+  const s = profiles.profiles[b.dataset.p], key = b.dataset.k, d = Number(b.dataset.d);
+  s[key] += key === "cpus" ? d : d * 1024;                               // one core, or 1 GB, per step
+  const h = profiles.host;
+  s.cpus = Math.min(h.max_cpus, Math.max(h.min_cpus, s.cpus));
+  s.memory_mib = Math.min(h.max_memory_mib, Math.max(h.min_memory_mib, s.memory_mib));
+  if (profiles.profiles.desktop.cpus < profiles.profiles.lean.cpus) profiles.profiles.desktop.cpus = profiles.profiles.lean.cpus;
+  if (profiles.profiles.desktop.memory_mib < profiles.profiles.lean.memory_mib) profiles.profiles.desktop.memory_mib = profiles.profiles.lean.memory_mib;
+  renderProfiles();
+  profileDirty = true;
+  clearTimeout(profileSaveTimer);                                        // save once the user stops clicking
+  profileSaveTimer = setTimeout(async () => {
+    let r;
+    try { r = await api("/api/settings/resource-profiles", { method: "POST", body: JSON.stringify({ lean: profiles.profiles.lean, desktop: profiles.profiles.desktop }) }); } catch { r = { ok: false }; }
+    profileDirty = false;
+    toast(r.ok ? "Saved. The new sizes apply the next time macOS starts." : (r.error || "Couldn't save the sizes."), r.ok ? "" : "bad");
+    refreshProfiles();
+  }, 700);
+}));
+// A restart for the desktop profile runs in the daemon (clean shutdown, start, wait for ready, open the desktop).
+function trackProfileRestart() {
+  if (profileJob) return;
+  profileJob = true;
+  const bar = $("desktop-bar");
+  const poll = async () => {
+    let p;
+    try { p = await api("/api/vm/profile"); } catch { setTimeout(poll, 2500); return; }       // the daemon may be busy; keep waiting
+    const st = p && p.transition ? p.transition.state : "idle";
+    if (JOB_TEXT[st]) {
+      bar.hidden = false; delete bar.dataset.sig;
+      bar.innerHTML = `<div class="notice" data-tone="info">${ICON("desktop")}<div><b>Restarting macOS with more resources</b><span role="status"> ${JOB_TEXT[st]}… Open Mac apps are closed.</span></div></div>`;
+      setTimeout(poll, 2000);
+      return;
+    }
+    profileJob = null;
+    bar.hidden = true;
+    if (st === "failed") toast((p.transition.error || "macOS couldn't restart.") + " The Mac desktop was not opened.", "bad");
+    profiles = p; renderProfiles();
+    refreshDesktop(); refreshRuntime();
+  };
+  poll();
+}
 
 // ---------- WSM updates ----------
 let updateState = null, updatePoll = null;
@@ -769,20 +868,22 @@ const SCALE_NOTES = {
   native: "1:1: shows each Mac pixel as one screen pixel. A desktop larger than the window is cropped.",
 };
 const DESK_KEY = "wsm-desktop-config";
-const deskCfg = { monitor: null, scale: "fit", borderless: true, modifiers: "windows", capture_keys: true, guest_cursor: false, match_resolution: false };
+const deskCfg = { monitor: null, scale: "fit", borderless: true, modifiers: "windows", capture_keys: true, guest_cursor: false, match_resolution: false, filter: "auto" };
 try { Object.assign(deskCfg, JSON.parse(localStorage.getItem(DESK_KEY) || "{}")); } catch {}
 const saveDeskCfg = () => { try { localStorage.setItem(DESK_KEY, JSON.stringify(deskCfg)); } catch {} };
 let desk = null, deskAvailable = null, hkCapture = null;
 const normDesk = (g) => ({ active: !!g.active, monitors: Math.max(1, Number(g.monitors) || 1), monitor: g.monitor, scale: g.scale, fullscreen: !!g.fullscreen,
   keysCaptured: !!g.keys_captured, modifiers: g.modifiers, source: g.source || "", client: g.client || "", gpu: g.gpu || "",
-  hotkey: g.hotkey ?? "", hotkeyStatus: g.hotkey_status || "ok" });
+  hotkey: g.hotkey ?? "", hotkeyStatus: g.hotkey_status || "ok", filter: g.filter || "" });
 async function deskCall(body) {
   try {
     const r = await fetch(API + "/api/desktop", body ? { method: "POST", body: JSON.stringify(body) } : {});
     if (r.status === 404 || r.status === 405 || r.status === 501) { deskAvailable = false; return null; }
     const j = await r.json().catch(() => ({}));
     deskAvailable = true;
-    if (!r.ok || j.ok === false) return { error: j.error || "The Mac desktop couldn't be changed." };
+    if (j.error === "restart_required") return { restart_required: true, from: j.from, to: j.to, message: j.message };
+    if (j.restarting) return { restarting: true };
+    if (!r.ok || j.ok === false) return { error: j.error === "profile_restart_in_progress" ? "macOS is already restarting." : (j.error || "The Mac desktop couldn't be changed.") };
     return normDesk(j.state || j);
   } catch { return null; }        // unreachable: keep the last known state
 }
@@ -796,7 +897,14 @@ async function refreshDesktop() {
   renderDesktop();
 }
 async function sendDesktop(body, okMsg) {
-  const j = await deskCall(body);
+  let j = await deskCall(body);
+  if (j && j.restart_required) {                       // resource profiles: macOS has less than the desktop wants
+    const ok = await confirmDialog("Restart macOS with more resources?",
+      `Open Mac apps will close. (${profileText(j.from)} → ${profileText(j.to)})`, "Restart and open");
+    if (!ok) { await refreshDesktop(); return; }
+    j = await deskCall({ ...body, restart_for_profile: true });
+  }
+  if (j && j.restarting) { trackProfileRestart(); return; }
   if (!j || j.error) { toast((j && j.error) || "The Mac desktop couldn't be changed.", "bad"); await refreshDesktop(); return; }
   takeDesk(j); renderDesktop(); if (okMsg) toast(okMsg);
 }
@@ -831,8 +939,8 @@ function renderDesktop() {
         <div class="actions"><button class="btn sm" id="desk-close" type="button">Back to app windows</button></div></div></div>`;
       $("desk-close").onclick = () => sendDesktop({ action: "close" });
     }
-  } else { bar.hidden = true; delete bar.dataset.sig; }
-  const ctls = ["desk-monitor", "desk-cursor", "desk-match", "desk-cmd", "desk-capture", "hk-toggle", "hk-off"];
+  } else if (!profileJob) { bar.hidden = true; delete bar.dataset.sig; }
+  const ctls = ["desk-monitor", "desk-filter", "desk-cursor", "desk-match", "desk-cmd", "desk-capture", "hk-toggle", "hk-off"];
   ctls.forEach((id) => ($(id).disabled = blocked));
   [$("desk-scale"), $("desk-style")].forEach((g) => g.querySelectorAll("button").forEach((b) => (b.disabled = blocked)));
   $("desk-pending").hidden = on || blocked;
@@ -853,6 +961,7 @@ function renderDesktop() {
   setSeg($("desk-style"), deskCfg.borderless ? "borderless" : "window");
   setSwitch($("desk-cursor"), deskCfg.guest_cursor); setSwitch($("desk-match"), deskCfg.match_resolution);
   setSwitch($("desk-cmd"), deskCfg.modifiers === "windows"); setSwitch($("desk-capture"), deskCfg.capture_keys);
+  if (desk.filter && !$("desk-filter").matches(":focus")) $("desk-filter").value = deskCfg.filter = desk.filter;
   if (!hkCapture) $("hk-toggle-text").textContent = desk.hotkey || "Off";
   $("hk-off").hidden = !desk.hotkey;
   $("hk-status").textContent = desk.hotkeyStatus === "ok" ? "Works from any window." : desk.hotkeyStatus === "off" ? "Turned off." : `The shortcut isn't active: ${desk.hotkeyStatus}`;
@@ -862,6 +971,7 @@ $("desk-toggle").onclick = toggleDesktop;
 $("desk-monitor").onchange = () => chooseDesk({ monitor: $("desk-monitor").value === "" ? null : Number($("desk-monitor").value) });
 $("desk-scale").querySelectorAll("button").forEach((b) => (b.onclick = () => chooseDesk({ scale: b.dataset.v })));
 $("desk-style").querySelectorAll("button").forEach((b) => (b.onclick = () => chooseDesk({ borderless: b.dataset.v === "borderless" })));
+$("desk-filter").onchange = () => chooseDesk({ filter: $("desk-filter").value });
 $("desk-cursor").onclick = () => chooseDesk({ guest_cursor: !isOn($("desk-cursor")) });
 $("desk-match").onclick = () => chooseDesk({ match_resolution: !isOn($("desk-match")) });
 $("desk-cmd").onclick = () => chooseDesk({ modifiers: isOn($("desk-cmd")) ? "mac" : "windows" });
@@ -1073,6 +1183,7 @@ async function refreshRuntime() {
   renderStatus(); renderPerf();
   renderApps();
   if (deskAvailable !== false) refreshDesktop(); else renderDesktop();
+  refreshProfiles();
 }
 
 // The runtime's disk speed matters more than anything else. Say so once if it's a hard disk.

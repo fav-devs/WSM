@@ -51,7 +51,10 @@ int RuntimeHost::reims(const std::string& args, std::string* out) const {
     si.hStdOutput = wr; si.hStdError = wr; si.hStdInput = nul;   // never wait on an input nobody gives
     PROCESS_INFORMATION pi{};
     std::vector<char> buf(cmd.begin(), cmd.end()); buf.push_back(0);
-    BOOL started = wsm::runtime::create_owned_process_a(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, root_.c_str(), &si, &pi);
+    // Only the three standard handles are inherited: reims-ctl starts QEMU, and QEMU must not end up holding
+    // any other handle of wsmd (a listen socket of the WebDAV share, for one).
+    BOOL started = wsm::runtime::create_owned_process_with_handles_a(nullptr, buf.data(), CREATE_NO_WINDOW, nullptr, root_.c_str(), &si, &pi,
+                                                                     {wr, nul, wr});
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     if (!started) {
         CloseHandle(rd); CloseHandle(wr); return -1;
@@ -159,10 +162,21 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
         fs::rename(vm_dir_ + "\\qemu.pid", vm_dir_ + "\\qemu.pid.stale-" + std::to_string(GetTickCount64()), ec);
         if (ec) { err = "WSM couldn't preserve the stale runtime process record."; return false; }
     }
+    if (start_size_provider_) {                    // resource profiles: this cold start's CPU and memory
+        int want_cpus = 0; uint64_t want_mib = 0;
+        if (start_size_provider_(want_cpus, want_mib)) {
+            int cur_cpus = 0; uint64_t cur_mib = 0;
+            resources(cur_cpus, cur_mib);
+            std::string set_err;
+            if ((want_cpus != cur_cpus || want_mib != cur_mib) && !set_resources_locked(want_cpus, want_mib, set_err))
+                std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "resource profile not applied: " << set_err << "\n";
+        }
+    }
     apply_profile();
     ensure_free_ssh_port();
     std::string out;
     if (reims("start " + vm_, &out) != 0) { err = "The macOS runtime didn't start."; return false; }
+    if (started_cb_) { int c = 0; uint64_t m = 0; resources(c, m); started_cb_(c, m); }
     return done();
 }
 
@@ -182,9 +196,13 @@ void RuntimeHost::resources(int& cpus, uint64_t& memory_mib) const {
 }
 
 bool RuntimeHost::set_resources(int cpus, uint64_t memory_mib, std::string& err) {
+    std::lock_guard<std::mutex> l(mu_);
+    return set_resources_locked(cpus, memory_mib, err);
+}
+
+bool RuntimeHost::set_resources_locked(int cpus, uint64_t memory_mib, std::string& err) {
     if (!fs::exists(vm_dir_ + "\\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
     if (fs::exists(root_ + "\\runtime\\config\\setup-running")) { err = "macOS is still being set up."; return false; }
-    std::lock_guard<std::mutex> l(mu_);
     if (reims("set " + vm_ + " --cpus " + std::to_string(cpus) + " --memory " + std::to_string(memory_mib) + "M") != 0) {
         err = "WSM couldn't save the runtime's resources."; return false;
     }
