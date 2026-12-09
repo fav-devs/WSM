@@ -70,3 +70,7 @@ add_test(NAME wsmfs_sftp_tests COMMAND wsmfs_sftp_tests)
 add_executable(wsmfs_name_tests wsmfs_name_tests.cpp)
 target_link_libraries(wsmfs_name_tests PRIVATE wsmfs-core)
 add_test(NAME wsmfs_name_tests COMMAND wsmfs_name_tests)
+
+add_executable(wsm_icon_builder_tests wsm_icon_builder_tests.cpp)
+target_link_libraries(wsm_icon_builder_tests PRIVATE wsm-appman)
+add_test(NAME wsm_icon_builder_tests COMMAND wsm_icon_builder_tests)
