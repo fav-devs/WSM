@@ -44,7 +44,7 @@ int main() {
     auto km = map_directory({"Readme", "README", "readme.md"}, 10);
     CHECK(km[0].skip == SkipReason::None && km[1].skip == SkipReason::CaseCollision && km[2].skip == SkipReason::None);
     // hidden Mac metadata
-    for (const char* n : {".DS_Store", "._photo.jpg", "._", ".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems"}) CHECK(is_mac_metadata_name(n));
+    for (const char* n : {".DS_Store", "._photo.jpg", "._", ".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems", ".wsmfs-0123abcd.tmp"}) CHECK(is_mac_metadata_name(n));
     for (const char* n : {".zshrc", "_x", ".config", "DS_Store", ".Trash"}) CHECK(!is_mac_metadata_name(n));
     auto hm = map_directory({".DS_Store", "a", "._a"}, 10); CHECK(hm[0].skip == SkipReason::Hidden && hm[1].skip == SkipReason::None && hm[2].skip == SkipReason::Hidden);
     // invalid UTF-8 and empty names are skipped with a reason

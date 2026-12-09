@@ -50,6 +50,7 @@ bool is_mac_metadata_name(const std::string& n) {
                                         ".DocumentRevisions-V100", ".VolumeIcon.icns", ".localized", ".apdisk",
                                         ".com.apple.timemachine.donotpresent", ".PKInstallSandboxManager"};
     for (auto e : exact) if (n == e) return true;
+    if (n.rfind(".wsmfs-", 0) == 0 && n.size() > 4 && n.compare(n.size() - 4, 4, ".tmp") == 0) return true;   // our own upload temp files
     return n.size() >= 2 && n[0] == '.' && n[1] == '_';        // AppleDouble sidecars
 }
 
