@@ -3,11 +3,17 @@
 //   GET|POST /api/settings/notifications   {enabled, respect_focus_assist, show_body, rate_*, apps:[{bundle,mode}]} or "on"/"off"
 //   POST     /api/notify/test              {title, body, bundle?}  raises a toast without any Mac
 //   GET|POST /api/settings/links           {rules:[{match,target}], default, mac_to_windows, ask_first:[host]}
+//   GET|POST /api/settings/second-display {enabled, monitor, width, height}; applies at the next VM start
 //   POST     /api/open-url                 "<url>" or {url, mac?} : open a Windows link on the Mac (sends OPENURL)
 #include <string>
 
 #include "wsm/mini_json.hpp"
 #include "wsm/notify_service.hpp"
+#include "wsm/second_display.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 namespace wsm::runtime {
 
@@ -35,6 +41,20 @@ inline bool handle_notify_api(const std::string& method, const std::string& path
     if (path == "/api/settings/links" && method == "POST") {
         if (links.apply_settings_json(body, err)) { code = 200; json = "{\"ok\":true,\"settings\":" + links.settings_json() + "}"; }
         else { code = 400; json = api_error(err); }
+        return true;
+    }
+    if (path == "/api/settings/second-display" && (method == "GET" || method == "POST")) {
+        const std::string file = notify.root() + "/runtime/config/second-display.json";
+        sd::Settings cur;
+        { std::ifstream f(file, std::ios::binary); std::stringstream ss; ss << f.rdbuf(); sd::from_json(ss.str(), sd::Settings{}, cur); }
+        if (method == "POST") {
+            sd::Settings next;
+            if (!sd::from_json(body, cur, next)) { code = 400; json = api_error("bad settings"); return true; }
+            std::error_code ec; std::filesystem::create_directories(std::filesystem::path(file).parent_path(), ec);
+            std::ofstream(file, std::ios::binary | std::ios::trunc) << sd::to_json(next);
+            cur = next;
+        }
+        code = 200; json = "{\"ok\":true,\"restart_needed\":" + std::string(method == "POST" ? "true" : "false") + ",\"settings\":" + sd::to_json(cur) + "}";
         return true;
     }
     if (path == "/api/open-url" && method == "POST") {

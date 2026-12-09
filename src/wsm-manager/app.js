@@ -520,7 +520,7 @@ function showView(v, focus = true) {
   if (was === "settings" && v !== "settings") resetPasswordUi();
   if (focus) viewEl(v).querySelector("h1").focus({ preventScroll: true });
   try { history.replaceState(null, "", v === "library" ? location.pathname + location.search : "#" + v); } catch {}
-  if (v === "settings") { refreshNotify(); refreshLinks(); refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
+  if (v === "settings") { refreshNotify(); refreshLinks(); refreshSecond(); refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
   if (v === "desktop") { refreshDesktop(); refreshSession(); } else if (was === "desktop") sessHidePassword();
   if (v === "performance") { refreshProfiles(); refreshResources(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
   if (v === "files") refreshShare();
@@ -1029,6 +1029,22 @@ $("links-form").onsubmit = (e) => {
   const rules = (linkCfg.rules || []).filter((r) => r.match !== host).concat([{ match: host, target: $("links-target").value }]);
   $("links-host").value = "";
   saveLinks({ rules }, msg);
+};
+
+
+async function refreshSecond() {
+  let r; try { r = await api("/api/settings/second-display"); } catch { return; }
+  if (!r.settings) return;
+  setSwitch($("second-toggle"), r.settings.enabled);
+}
+$("second-toggle").onclick = async () => {
+  const b = $("second-toggle"); const on = !isOn(b); b.disabled = true;
+  try {
+    const r = await api("/api/settings/second-display", { method: "POST", body: JSON.stringify({ enabled: on }) });
+    if (!r.ok) toast("Couldn't change the setting.", "bad");
+    else $("second-note").textContent = "Saved. macOS needs to restart to apply it: shut it down, then open any Mac app.";
+  } catch { toast("Couldn't change the setting.", "bad"); }
+  b.disabled = false; refreshSecond();
 };
 
 async function refreshAutoStart() {

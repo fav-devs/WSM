@@ -44,7 +44,7 @@ const deskState = () => (DESK.active ? { ...DESK } : { ...DESK, monitor: 0, sour
 const deskGet = () => ({ ...deskState(), hotkey: HK.text, hotkey_status: HK.text ? "ok" : "off" });
 const now = () => Date.now();
 
-const S = { notify: { enabled: false, respect_focus_assist: true, show_body: true, rate_per_minute: 20, rate_per_app_per_minute: 6, apps: [] }, links: { rules: [{ match: "github.com", target: "mac" }, { match: "*.corp.example", target: "windows" }], default: "windows", mac_to_windows: false, ask_first: [] }, scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
+const S = { second: { enabled: false, monitor: -1, width: 0, height: 0 }, notify: { enabled: false, respect_focus_assist: true, show_body: true, rate_per_minute: 20, rate_per_app_per_minute: 6, apps: [] }, links: { rules: [{ match: "github.com", target: "mac" }, { match: "*.corp.example", target: "windows" }], default: "windows", mac_to_windows: false, ask_first: [] }, scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
   res: { cpus: 4, memory_mib: 5120 }, scale: "auto", password: "correct horse", failInstall: false, jobs: 0, appJob: null, update: { available: false, checking: false, checked_at: Math.floor(now() / 1000) - 7200 } };
 
 // Resource profiles (GET /api/vm/profile, /api/settings/resource-profiles; POST /api/desktop may answer 409 restart_required / 202).
@@ -374,6 +374,7 @@ function api(req, res, url, body) {
     if (m === "POST") { if (body === "on" || body === "off") S.notify.enabled = body === "on"; else { try { Object.assign(S.notify, JSON.parse(body)); } catch { return json(res, { ok: false, error: "bad settings" }, 400); } } return json(res, { ok: true, settings: S.notify }); }
     return json(res, S.notify);
   }
+  if (p === "/api/settings/second-display") { if (m === "POST") { try { Object.assign(S.second, JSON.parse(body)); } catch { return json(res, { ok: false }, 400); } } return json(res, { ok: true, restart_needed: m === "POST", settings: S.second }); }
   if (p === "/api/notify/test" && m === "POST") return json(res, { ok: true });
   if (p === "/api/settings/links") {
     if (m === "POST") { try { Object.assign(S.links, JSON.parse(body)); } catch { return json(res, { ok: false, error: "bad settings" }, 400); } return json(res, { ok: true, settings: S.links }); }
