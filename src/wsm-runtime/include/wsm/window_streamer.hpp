@@ -121,6 +121,8 @@ public:
     // Monotonic ms (steady_clock) of the last command, copy or input sent to the runtime.
     int64_t last_activity_ms() const noexcept { return last_activity_ms_.load(); }
     size_t window_count() const;
+    // (bundle id, window id) of each Mac app window shown on Windows (the running-apps model's counts).
+    std::vector<std::pair<std::string, uint32_t>> window_bundles() const;
     std::string debug_json() const;   // runtime windows as the streamer sees them (diagnostics)
     bool debug_dump_frame(uint32_t wid, const std::string& path);  // last presented frame, .bmp
     uint64_t frames_presented() const noexcept { return frames_.load(); }

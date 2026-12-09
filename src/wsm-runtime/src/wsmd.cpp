@@ -46,6 +46,9 @@
 #include "wsm/shell_integration.hpp"
 #include "wsm/version.hpp"
 #include "wsm/vm_guest_detect.hpp"
+#include "wsm/guest_integration.hpp"
+#include "guest_bundle.hpp"
+#include "companion_host.hpp"
 #include <shobjidl.h>
 
 #include <winsock2.h>
@@ -67,6 +70,7 @@
 #include <fstream>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -820,9 +824,36 @@ int main(int argc, char** argv) {
     wsm::runtime::LinkService link_svc(wsm_root, wsm_bin_dir);
     notify_svc.set_ack([&](const std::string& id) { streamer.send_guest_command(wsm::runtime::nt::ack_command(id)); });
     link_svc.set_send_to_guest([&](const std::string& line) { return streamer.send_guest_command(line); });
+    // Running Mac apps (A/M lines, docs/mac-apps-mirroring.md) and WSM Companion (W/L lines,
+    // docs/companion.md). integ only queues guest commands; the sender thread below delivers them.
+    const std::string companion_off_file = wsm_root + "\\runtime\\config\\companion-off";
+    wsm::runtime::guestint::Integration integ(!std::filesystem::exists(companion_off_file));
+    const auto steady_now_ms = [] {
+        return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    };
+    std::atomic<bool> share_on_cache{false};
     streamer.set_on_guest_event([&](char kind, const std::string& payload) {
-        if (kind == 'N') notify_svc.on_line(payload); else if (kind == 'U') link_svc.on_guest_url(payload);
+        if (kind == 'N') { notify_svc.on_line(payload); return; }
+        if (kind == 'U') { link_svc.on_guest_url(payload); return; }
+        auto d = integ.on_guest_event(kind, payload, steady_now_ms());
+        if (!d) return;
+        // Allowed L request: act off the watch thread (ShellExecute can block on a slow app or drive).
+        std::thread([d = *d, &share_on_cache] {
+            const auto drives = share_on_cache.load() ? wsm::runtime::companion_host::shared_drive_letters() : std::vector<std::string>{};
+            std::string err;
+            if (!wsm::runtime::companion_host::perform(d, drives, err))
+                std::fprintf(stderr, "[wsmd] companion: %s request not performed: %s\n", wsm::runtime::companion::kind_name(d.kind), err.c_str());
+        }).detach();
     });
+    // One thread sends everything integ queued (ACTIVATE/HIDE/QUIT/APPS_SYNC, W) in order.
+    std::thread([&] {
+        while (!integ.stopping()) {
+            for (const auto& o : integ.take(500))
+                if (!streamer.send_guest_command(o.line, o.max_len) && o.line.size() > 1)
+                    std::fprintf(stderr, "[wsmd] guest command not delivered (%c)\n", o.line[0]);
+        }
+    }).detach();
 
     // (The old in-guest agent bridge isn't started: windows, input and launching go through the
     // streamer, and nothing listens on the agent port, so it only spun reconnecting.)
@@ -848,12 +879,16 @@ int main(int argc, char** argv) {
     }
     wsm::runtime::WebDavServer share(17422, share_token);
     const std::string share_off_file = wsm_root + "\\runtime\\config\\share-off";
+    bool share_started = false;   // the WebDAV server is listening (the companion only offers shared drives then)
     {
         std::string serr;
         bool on = !std::filesystem::exists(share_off_file);
         share.set_enabled(on);
-        if (share.start(serr)) streamer.set_share(share.guest_url(), on);
+        share_started = share.start(serr);
+        if (share_started) streamer.set_share(share.guest_url(), on);
         else std::fprintf(stderr, "[wsmd] Windows drives not shared: %s\n", serr.c_str());
+        share_on_cache.store(share_started && on);
+        integ.set_share("/Users/wsm/Windows", wsm::runtime::companion_host::shared_drive_letters(), share_started && on);
     }
 
     const std::string auto_start_file = wsm_root + "\\runtime\\config\\auto-start";
@@ -1139,6 +1174,7 @@ int main(int argc, char** argv) {
 
     std::atomic<int> tray_request{-1};
     wsm::runtime::TrayIcon tray;
+    tray.set_mac_app_action([&](const std::string& bundle, wsm::runtime::macapps::Verb verb) { integ.mac_command(verb, bundle); });
     tray.start([&](wsm::runtime::TrayAction action) { tray_request.store(static_cast<int>(action)); });
 
     // ---- Mac Desktop mode (docs/desktop-mode.md): API, hotkey, tray entry
@@ -1461,6 +1497,68 @@ int main(int argc, char** argv) {
         }
     }).detach();
 
+    // ---- Guest payload (docs/guest-bundle.md): the bundle shipped in <root>\guest is what the Mac runs.
+    // Checked and, when different, installed ~30 s after each connect (an install can compile for
+    // minutes, so AsyncUpdater runs it on its own thread). Off when runtime\config\guest-auto-update-off exists.
+    namespace gb = wsm::runtime::guestbundle;
+    const std::string guest_auto_update_off_file = wsm_root + "\\runtime\\config\\guest-auto-update-off";
+    const auto wall_now_ms = [] {
+        return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+    };
+    gb::Io guest_io;
+    guest_io.exec = [&](const std::string& script, std::string* out) {
+        return wsm::runtime::run_guest_script_stdin(wsm_root, script, out, 20 * 60 * 1000);
+    };
+    guest_io.copy = [&](const std::string& local, const std::string& remote_rel) { return streamer.copy_to_guest(local, remote_rel); };
+    gb::AsyncUpdater guest_updater(wsm_root + "\\guest", wsm::kWsmVersion);
+
+    // ---- Mac apps + Companion: connection, window counts, tray section, W snapshots, auto-update.
+    std::thread([&] {
+        wsm::runtime::companion_host::SnapshotBuilder snap;
+        int64_t connected_at = -1, last_snapshot = -1;
+        bool updated_this_connect = false;
+        while (g_running.load() && !integ.stopping()) {
+            const int64_t now = steady_now_ms();
+            const bool up = streamer.watching();
+            integ.on_connection(up, now);
+            if (!up) { connected_at = -1; updated_this_connect = false; }
+            else if (connected_at < 0) connected_at = now;
+
+            std::vector<wsm::runtime::macapps::HostWindow> hw;
+            for (const auto& [bundle, wid] : streamer.window_bundles()) hw.push_back({bundle, wid});
+            integ.set_host_windows(hw);
+            tray.set_mac_apps(integ.tray_section(now));
+
+            if (up && (last_snapshot < 0 || now - last_snapshot >= 5000)) {
+                last_snapshot = now;
+                const bool share_on = share_started && share.enabled();
+                share_on_cache.store(share_on);
+                const auto drives = wsm::runtime::companion_host::shared_drive_letters();
+                integ.set_share("/Users/wsm/Windows", drives, share_on);
+                wsm::runtime::companion_host::HostFacts facts;
+                switch (static_cast<wsm::runtime::TrayVm>(vm_state_cache.load())) {
+                case wsm::runtime::TrayVm::Running: facts.vm_state = "running"; break;
+                case wsm::runtime::TrayVm::Paused: facts.vm_state = "paused"; break;
+                case wsm::runtime::TrayVm::Starting: facts.vm_state = "starting"; break;
+                case wsm::runtime::TrayVm::Stopping: facts.vm_state = "stopping"; break;
+                default: facts.vm_state = "stopped"; break;
+                }
+                int cpus = 0; uint64_t mib = 0; runtime.resources(cpus, mib);
+                facts.guest_cpus = cpus; facts.guest_ram_mb = static_cast<int>(mib);
+                integ.set_snapshot(snap.build(facts, "/Users/wsm/Windows", now));
+            } else if (!up) {
+                last_snapshot = -1;
+            }
+
+            if (up && !updated_this_connect && now - connected_at >= 30000 && !provisioner.busy() &&
+                !std::filesystem::exists(guest_auto_update_off_file)) {
+                updated_this_connect = guest_updater.start(guest_io, gb::AsyncUpdater::Job::Update, wall_now_ms());
+            }
+            for (int i = 0; i < 10 && g_running.load(); ++i) Sleep(100);
+        }
+    }).detach();
+
     // ---- Host resource usage (docs/host-resources.md): live CPU cap / priority / EcoQoS on QEMU, no restart.
     namespace hr = wsm::runtime::hostres;
     const std::string host_usage_file = wsm_root + "\\runtime\\config\\host-usage";
@@ -1637,10 +1735,26 @@ int main(int argc, char** argv) {
         int na_code = 0; std::string na_json;
         const bool na = wsm::runtime::handle_notify_api(method, path, extract_http_body(req), notify_svc, link_svc, na_code, na_json);
 
+        // /api/guest/* (payload updater), /api/mac/* (running Mac apps), /api/companion/*.
+        const auto status_text = [](int c) {
+            return c == 200 ? "OK" : c == 202 ? "Accepted" : c == 400 ? "Bad Request" : c == 404 ? "Not Found" :
+                   c == 405 ? "Method Not Allowed" : c == 409 ? "Conflict" : c == 503 ? "Service Unavailable" : "Error";
+        };
+        std::optional<std::pair<int, std::string>> gx;
+        if (method != "OPTIONS" && !na) {
+            if (path.rfind("/api/guest/", 0) == 0) {
+                if (auto r = guest_updater.handle_api(method, path, extract_http_body(req), guest_io, wall_now_ms())) gx.emplace(r->status, r->json);
+            } else if (auto r = integ.handle_api(method, path, extract_http_body(req), steady_now_ms())) {
+                gx.emplace(r->status, r->json);
+            }
+        }
+
         if (method == "OPTIONS") {
             resp = http_response(204, "No Content", "");
         } else if (na) {
             resp = http_response(na_code, na_code == 200 ? "OK" : "Error", na_json);
+        } else if (gx) {
+            resp = http_response(gx->first, status_text(gx->first), gx->second);
         } else if (method == "GET" && (path == "/" || path == "/index.html")) {
             std::string html = read_file_text(ui_dir + "\\index.html");
             resp = html.empty() ? http_response(404, "Not Found", "UI not found", "text/plain")
@@ -2240,6 +2354,8 @@ int main(int argc, char** argv) {
             else std::ofstream(share_off_file) << "off\n";
             share.set_enabled(on);
             streamer.set_share(share.guest_url(), on);
+            share_on_cache.store(share_started && on);
+            integ.set_share("/Users/wsm/Windows", wsm::runtime::companion_host::shared_drive_letters(), share_started && on);
             resp = http_response(200, "OK", std::string("{\"ok\":true,\"enabled\":") + (on ? "true" : "false") + "}");
         } else if (method == "GET" && path == "/api/system/storage") {
             // Follow links: the runtime's disk may live on another drive than WSM itself.
@@ -2729,6 +2845,8 @@ int main(int argc, char** argv) {
     }
 
     closesocket(listen_sock);
+    integ.stop();
+    guest_updater.wait();
     guest_bridge.stop();
     audio.shutdown();
     clipboard.stop();

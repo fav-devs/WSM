@@ -792,6 +792,14 @@ bool WindowStreamer::debug_dump_frame(uint32_t wid, const std::string& path) {
     return static_cast<bool>(o);
 }
 
+std::vector<std::pair<std::string, uint32_t>> WindowStreamer::window_bundles() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    std::vector<std::pair<std::string, uint32_t>> out;
+    for (const auto& [wid, g] : wins_)
+        if (wid != kMenuBarWid && g.created && app_layer(g.layer) && !g.bundle.empty()) out.emplace_back(g.bundle, wid);
+    return out;
+}
+
 size_t WindowStreamer::window_count() const {
     std::lock_guard<std::mutex> lk(mu_);
     return wins_.size() - wins_.count(kMenuBarWid);   // WSM's menu bar strip is no app window
