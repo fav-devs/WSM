@@ -66,3 +66,10 @@ System Settings > Sound > Input, record in Voice Memos; watch `logs\wsm-default-
 | `...,streams=2` | `streams = 2`, `input-streams = 1` |
 | `...,streams=2,input-streams=1` | `streams = 2`, `input-streams = 1` |
 | `...,streams=1,input-streams=1` | `streams = 1`, `input-streams = 1` |
+
+## See also
+
+`docs/camera-mic.md` (feasibility study by another branch) argues that macOS has no in-box virtio-sound driver. This page does not contradict it: it only
+shows the host side is correct (a card with an input stream exists and the arguments parse) and flags the guest driver as the open question. If the driver
+is indeed missing, the second card does nothing and the routes in that study (USB passthrough of a webcam or headset, or a signed CoreAudio plug-in fed from
+the host) are the ones to use. Its note that the Windows microphone consent "is not wired yet" is out of date: `GET /api/settings/audio-input` reports it.
