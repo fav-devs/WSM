@@ -1,7 +1,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wsm_bridge.h"
 #include "common/wsm_b64.h"
+#include "common/wsm_hostcmd.h"
 #include "common/wsm_outbox.h"
+#include <fcntl.h>
 #include <errno.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -37,6 +39,70 @@ int wsm_bridge_command(const char *support, const char *line, FILE *reply) {
     return 1;
 }
 
+static FILE *devnull(void) {
+    static FILE *f;
+    if (!f) f = fopen("/dev/null", "w");
+    return f ? f : stderr;
+}
+
+static int hostcmd_state(const char *support, char *cmd, size_t cn, char *state, size_t sn) {
+    if (wsm_hostcmd_path(cmd, cn) != 0) return -1;
+    int k = snprintf(state, sn, "%s/host-commands.state", support);
+    return (k < 0 || (size_t)k >= sn) ? -1 : 0;
+}
+
+static void handle_inline(const char *line, void *ctx) { wsm_bridge_command((const char *)ctx, line, devnull()); }
+
+// Runs the host's commands from ~/Library/Caches/WSM/host-commands (see wsm_hostcmd.h).
+int wsm_bridge_poll_host_commands(const char *support) {
+    char cmd[1100], state[1100];
+    if (hostcmd_state(support, cmd, sizeof cmd, state, sizeof state)) return -1;
+    return wsm_hostcmd_poll(cmd, state, WSM_HOSTCMD_ROTATE, handle_inline, (void *)support);
+}
+
+// `pump`, for the host's window reporter: run new host commands, then print every pending event
+// line, and return at once. OPENURL can take seconds (it starts an app), so those commands run in
+// a detached child that has neither the reporter's pipe nor its stdin.
+typedef struct { const char *support; char **open; size_t n, cap; } pump_ctx;
+
+static void handle_pump(const char *line, void *vctx) {
+    pump_ctx *c = (pump_ctx *)vctx;
+    if (strncmp(line, "OPENURL ", 8) != 0) { wsm_bridge_command(c->support, line, devnull()); return; }
+    if (c->n == c->cap) {
+        size_t cap = c->cap ? c->cap * 2 : 8;
+        char **v = (char **)realloc(c->open, cap * sizeof *v);
+        if (!v) return;
+        c->open = v; c->cap = cap;
+    }
+    char *d = strdup(line);
+    if (d) c->open[c->n++] = d;
+}
+
+static int run_pump(const char *support) {
+    signal(SIGPIPE, SIG_IGN);
+    wsm_outbox_recover(support, wsm_now_ms());
+    char cmd[1100], state[1100];
+    pump_ctx c = { support, NULL, 0, 0 };
+    if (hostcmd_state(support, cmd, sizeof cmd, state, sizeof state) == 0)
+        wsm_hostcmd_poll(cmd, state, WSM_HOSTCMD_ROTATE, handle_pump, &c);
+    if (c.n) {
+        fflush(stdout);
+        pid_t pid = fork();
+        if (pid == 0) {
+            setsid();
+            int nul = open("/dev/null", O_RDWR);
+            if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); if (nul > 1) close(nul); }
+            for (size_t i = 0; i < c.n; i++) wsm_bridge_command(support, c.open[i], devnull());
+            _exit(0);
+        }
+        if (pid < 0)   // no child: run them here rather than lose them
+            for (size_t i = 0; i < c.n; i++) wsm_bridge_command(support, c.open[i], devnull());
+    }
+    for (size_t i = 0; i < c.n; i++) free(c.open[i]);
+    free(c.open);
+    return wsm_outbox_drain(support, stdout, wsm_now_ms()) < 0 ? 1 : 0;
+}
+
 static int run_bridge(const char *support) {
     signal(SIGPIPE, SIG_IGN);
     wsm_outbox_recover(support, wsm_now_ms());
@@ -48,6 +114,7 @@ static int run_bridge(const char *support) {
     for (;;) {
         int64_t now = wsm_now_ms();
         if (now - touched >= 5000 || now < touched) { wsm_host_seen_touch(support); touched = now; }
+        wsm_bridge_poll_host_commands(support);
         if (wsm_outbox_drain(support, stdout, wsm_now_ms()) < 0) { free(acc); return 1; }   // host gone
         fd_set r;
         FD_ZERO(&r);
@@ -81,7 +148,8 @@ int wsm_bridge_main(int argc, const char **argv) {
     if (wsm_support_dir(support, sizeof support) != 0) { fprintf(stderr, "wsm-guest-agent: HOME is not set\n"); return 2; }
     if (wsm_outbox_prepare(support) != 0) { fprintf(stderr, "wsm-guest-agent: cannot create %s/outbox\n", support); return 2; }
     const char *sub = argc > 1 ? argv[1] : "";
-    if (!strcmp(sub, "drain") || !strcmp(sub, "cmd")) wsm_host_seen_touch(support);
+    if (!strcmp(sub, "drain") || !strcmp(sub, "cmd") || !strcmp(sub, "pump")) wsm_host_seen_touch(support);
+    if (!strcmp(sub, "pump")) return run_pump(support);
     if (!strcmp(sub, "bridge")) return run_bridge(support);
     if (!strcmp(sub, "drain")) {
         signal(SIGPIPE, SIG_IGN);
@@ -95,6 +163,6 @@ int wsm_bridge_main(int argc, const char **argv) {
         int rc = wsm_bridge_command(support, line, stdout);
         return rc == 0 ? 0 : 1;
     }
-    fprintf(stderr, "usage: wsm-guest-agent bridge | drain | cmd <COMMAND> [ARG]\n");
+    fprintf(stderr, "usage: wsm-guest-agent pump | bridge | drain | cmd <COMMAND> [ARG]\n");
     return 2;
 }

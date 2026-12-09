@@ -6,7 +6,7 @@ CC = clang
 CFLAGS = -O2 -Wall -Wextra -fobjc-arc
 FRAMEWORKS = -framework Foundation -framework AppKit -framework CoreGraphics -framework CoreServices
 
-COMMON = common/wsm_b64.c common/wsm_json.c common/wsm_outbox.c
+COMMON = common/wsm_b64.c common/wsm_json.c common/wsm_outbox.c common/wsm_hostcmd.c
 NOTIFY = notify/wsm_bplist.c notify/wsm_notify_core.c notify/wsm_notify_tap.c
 LINK = link_router/wsm_link.c link_router/wsm_link_open.c
 

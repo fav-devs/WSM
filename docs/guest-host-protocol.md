@@ -1,52 +1,80 @@
 # Guest <-> host line protocol (notifications, URL handoff)
 
-Status: guest side implemented on `feature/guest-automation` (`src/wsm-guest-agent/wsm_bridge.c`,
-`common/wsm_outbox.c`), unit-tested on Linux. Not yet run in a macOS guest. The Windows side is written
-separately against this document.
+Status: both sides are written. The guest side is on `feature/guest-automation`
+(`src/wsm-guest-agent/wsm_bridge.c`, `common/wsm_outbox.c`, `common/wsm_hostcmd.c`) and unit-tested on
+Linux. The Windows side came from `feature/notify-links-misc`, merged into `feature/all`
+(`WindowStreamer::send_guest_command`, the watch loop, `notify_service.cpp`, `link_rules.hpp`).
+Neither has run against a macOS guest yet.
 
 ## Where the lines travel
 
-Today's live channel from the guest is the JXA window reporter (`kWindowScript` in `window_streamer.cpp`):
-an `ssh ... osascript -l JavaScript -` whose stdout carries `S`/`W`/`K`/`A`/`C` lines, with stdin used
-only to send the script. The binary-framed `wsm_guest_agent.m` TCP server (port 4445) is not deployed by
-`wsmd` (and `wsm_winshot serve` uses that port), so it is not a channel either.
+The transport is the one the Windows side chose; this document follows it.
 
-The notification tap and the link router are separate processes that run at other times than any ssh
-session, so they never write to a channel directly. They queue lines in a spool, and one process relays
-them:
+- **Guest -> host:** `N`/`U` lines appear on the stdout of the JXA window reporter (`kWindowScript` in
+  `window_streamer.cpp`, run as `ssh ... osascript -l JavaScript -`). The host's watch loop parses
+  them next to `S`/`W`/`K`/`A`/`C`.
+- **Host -> guest:** `send_guest_command(line)` appends the line over the host's ssh shell:
+  `printf '%s\n' '<line>' >> ~/Library/Caches/WSM/host-commands`. Only `[A-Za-z0-9+/=_.\- ]` and at most
+  4096 bytes are sent.
 
-```
-wsm_notify (LaunchAgent) ─┐                                    ┌─ ssh stdout ──> host: N / U lines
-WSM Link Router.app ──────┼─> ~/Library/Application Support/  ─┤
-wsm-guest-agent emit ─────┘   WSM/outbox/*.line                └─ ssh stdin  <── host: commands
-                                       ▲
-                       wsm-guest-agent bridge  (one per host connection)
-```
-
-### What the host runs
-
-Preferred, a long-lived channel, started like the window reporter (same `ssh_base()`, key, port):
+The notification tap and the link router are separate processes that run whether or not a host is
+connected, so neither writes to a channel. They queue lines in a spool. `wsm-guest-agent pump` connects
+the spool and the command file to the reporter:
 
 ```
-ssh <ssh_base options> wsm@127.0.0.1 /usr/local/bin/wsm-guest-agent bridge
+wsm_notify (LaunchAgent) ─┐
+WSM Link Router.app ──────┼─> ~/Library/Application Support/WSM/outbox/*.line ─┐
+wsm-guest-agent emit-url ─┘                                                    │
+                                                                               ▼
+host send_guest_command ──> ~/Library/Caches/WSM/host-commands ──> wsm-guest-agent pump
+                                                                               │ stdout: N / U lines
+host watch loop <── reporter stdout <── kWindowScript (runs pump, passes on N/U) ┘
 ```
 
-- Read stdout line by line (`\n`, tolerate `\r\n`). Write commands to stdin, one per line, `\n`-terminated.
-- The bridge exits when stdin closes (ssh ended) or stdout breaks; nothing is lost: a line being written
-  when the pipe broke goes back to the queue, and unacknowledged notifications are re-sent by the next
-  bridge. Restart it with the same backoff as the reporter (1 s -> 15 s).
-- Only start it when the reporter itself would run (a GUI session exists, not in full-session mode), so
-  `OPENURL` lands in the logged-in user's session.
+### pump (what the reporter runs)
 
-Alternative for hosts that prefer short commands (e.g. through the persistent `quick()` shell):
+`kWindowScript` runs `~/bin/wsm-guest-agent pump` (else `/usr/local/bin/wsm-guest-agent`) with
+`NSTask`. It runs about once a second while `outbox/` holds `*.line` files or the size of
+`host-commands` changed, and every 10 s otherwise. The reporter prints only lines that match
+`^[NU] [A-Za-z0-9+/=]+$`. If the agent is not installed, the reporter behaves as it did before.
+
+One `pump` run:
+
+1. touches `<support>/host-seen`: a host is listening, so links clicked in the Mac go to Windows;
+2. re-queues notifications sent 30 s or more ago that have no `NOTIFY_ACK`;
+3. runs the new lines of `host-commands` (below). `NOTIFY_ACK` runs inline. `OPENURL` runs in a
+   detached child (new session, stdin/stdout on `/dev/null`), so the reporter never waits for an app
+   to start;
+4. prints every pending, unexpired `N`/`U` line and exits.
+
+### Reading host-commands (`common/wsm_hostcmd.c`)
+
+- The read position (device, inode, offset) is kept in `<support>/host-commands.state`, under a
+  non-blocking `flock`. When another `pump` or `bridge` holds the lock, the poll is skipped, never
+  waited for.
+- If the file was truncated, or replaced by a new inode, reading starts again at 0. An unfinished last
+  line waits for its newline. A line longer than 64 KiB is dropped whole, including a tail that arrives
+  later. `\r\n` is accepted, and empty lines and lines containing NUL are skipped. At most 1 MiB is
+  read per poll.
+- **Rotation is done by the guest; the host only appends.** Once the file has been read to the end and
+  is 64 KiB or more, it is renamed to `host-commands.old`. The host's next `>>` creates a new file. A
+  line appended to the old file during the rename is read on the next poll, from the saved offset,
+  and then `.old` is deleted.
+- On the very first poll (no state file yet), a `host-commands` file not written for two minutes is
+  skipped to its end. Caches survive a reboot, and yesterday's `OPENURL` must not open now.
+- Each command runs once. There is no reply channel: `PING`/`PONG` exist only on the bridge's stdin.
+
+### Other ways in (testing, other hosts)
 
 ```
-/usr/local/bin/wsm-guest-agent drain                # prints every pending line, exits 0
-/usr/local/bin/wsm-guest-agent cmd NOTIFY_ACK <id>  # one command, exits 0 when handled
-/usr/local/bin/wsm-guest-agent cmd OPENURL <b64>
+wsm-guest-agent bridge            # long-lived: stdout = N/U lines, stdin = commands (+ PING/PONG),
+                                  # also polls host-commands; exits when stdin closes
+wsm-guest-agent drain             # print every pending line, exit
+wsm-guest-agent cmd NOTIFY_ACK <id>
+wsm-guest-agent cmd OPENURL <b64>
 ```
 
-Polling `drain` every second or two is acceptable; the bridge is better (no ssh round trip per event).
+The host does not use these today. They run the same code as `pump`.
 
 ## Guest -> host
 
@@ -62,15 +90,19 @@ Polling `drain` every second or two is acceptable; the bridge is better (no ssh 
 - `bundle`: the posting app's bundle id (`com.wsm.notify` for WSM's own summary). Use it for the toast's
   click action (`wsmlaunch.exe <bundle>` / `open -b`).
 - `app`: display name. `title`, `subtitle`, `body`: plain text, may contain `\n`; already cut to
-  256/256/2048 bytes. With the privacy setting `content=title` subtitle/body are empty; with
+  256/256/2048 bytes (the host clips to 1024 characters). With the privacy setting `content=title` subtitle/body are empty; with
   `content=none` the title is the app name and the body is "New notification".
 - `time_iso`: `YYYY-MM-DDTHH:MM:SSZ` (UTC) when the Mac delivered it.
-- `icon_png_b64`: optional 64x64 PNG of the app icon (left out when `icons=off` or unknown).
+- `icon_png_b64`: optional 64x64 PNG of the app icon. Left out when `icons=off`, when the icon is unknown,
+  or when it is over 256 KB (the host's limit). If a line would exceed the host's 512 KB, it is rebuilt
+  without the icon.
 
-Delivery guarantees: at least once. The host **must de-duplicate by `id`** (keep the last ~500 ids), and
-answer every `N` with `NOTIFY_ACK <id>` once it has shown (or deliberately dropped) the toast. Lines
-are dropped by the guest after a time to live instead of being sent late: `N` after 10 minutes, `U`
-after 2 minutes. The queue holds at most 500 lines. A single line is at most 4 MiB.
+Delivery guarantees: at least once. The host **must de-duplicate by `id`**; it keeps the last 512.
+The host should answer every `N` with `NOTIFY_ACK <id>` once it has shown, or deliberately dropped,
+the toast. Without an ACK, the guest re-sends a notification at most every 30 s until it expires.
+Rather than send late, the guest drops a line once its time to live has passed: 10 minutes for `N`,
+2 minutes for `U`. The queue holds at most 500 lines. `U` URLs are at most 2048 characters (longer
+ones open in the Mac); `N` lines are at most 512 KB.
 
 ## Host -> guest
 
@@ -78,10 +110,11 @@ after 2 minutes. The queue holds at most 500 lines. A single line is at most 4 M
 |---------|--------|
 | `NOTIFY_ACK <id>` | Forget notification `<id>` (no re-send on the next connection). Unknown ids are ignored. |
 | `OPENURL <base64(url)>` | Open the URL in the Mac (link rules decide which app; never sent back to Windows). |
-| `PING` | Answered with `PONG`. |
+| `PING` | Answered with `PONG` (bridge stdin only; there is no reply path from `host-commands`). |
 
 Unknown commands and malformed arguments are ignored (logged to the bridge's stderr), so either side can
-be upgraded first. Commands longer than 64 KiB are dropped.
+be upgraded first. Commands longer than 64 KiB are dropped. All of them arrive through `host-commands`
+today.
 
 ## Loop guard (URLs)
 
@@ -90,14 +123,14 @@ be upgraded first. Commands longer than 64 KiB are dropped.
 - The host should do the mirror image: remember URLs it opened from a `U` line for ~15 s and not turn
   them into an `OPENURL` (e.g. when the Windows default browser is a Mac app through WSM).
 - Comparison key: the URL with scheme and host lower-cased and one trailing `/` removed.
-- While a bridge runs (or `drain`/`cmd` were called in the last 30 s) the guest considers the host
-  present; otherwise links clicked in the Mac open there instead of waiting in the outbox. Details
+- While the reporter runs `pump` (or a bridge runs, or `drain`/`cmd` ran in the last 30 s), the guest
+  considers the host present; otherwise links clicked in the Mac open there instead of waiting in the outbox. Details
   and the rules file: [link-router.md](link-router.md).
 
 ## Security notes for the host side
 
 - Treat every field as untrusted text (it comes from Mac apps). Escape for XML when building toast XML.
-- `U`: only open `http`, `https`, `mailto` (and whatever the host explicitly allows). Never `file:`,
+- `U`: only open `http`, `https`, `mailto`, `tel` (what `link_rules.hpp::check_url` allows). Never `file:`,
   `ms-*:` handlers or other local protocol handlers without a user prompt.
 - `OPENURL`: the guest allows `http`, `https`, `mailto`, `tel`, `itms-apps`, `itms-beta`, `macappstore`
   and `x-apple.systempreferences`; others are refused.

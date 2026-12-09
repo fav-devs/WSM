@@ -123,7 +123,40 @@ var last = "", n = 0, lastSetup = null;
 var pb = $.NSPasteboard.generalPasteboard, pbKey = null, pbTick = 0;
 function pbText() { var t = pb.stringForType("public.utf8-plain-text"); return (t && !t.isNil()) ? t : null; }
 (function () { var t = pbText(); pbKey = t ? t.length + ":" + t.hash : ""; })();
+// Guest events (docs/guest-host-protocol.md): `wsm-guest-agent pump` runs the host's commands from
+// ~/Library/Caches/WSM/host-commands (send_guest_command) and prints queued "N "/"U " lines, which
+// are passed on here. It runs about once a second while something is waiting, else every 10 s
+// (that also tells the guest a host is listening). Without the agent installed nothing changes.
+var gfm = $.NSFileManager.defaultManager, gHome = "/Users/wsm";
+var gAgents = [gHome + "/bin/wsm-guest-agent", "/usr/local/bin/wsm-guest-agent"];
+var gOutbox = gHome + "/Library/Application Support/WSM/outbox", gCmds = gHome + "/Library/Caches/WSM/host-commands";
+var gTick = 0, gLast = 0, gCmdSize = -1;
+function guestPumpDue() {
+  var a = gfm.attributesOfItemAtPathError(gCmds, null), size = 0;
+  if (a && !a.isNil()) size = ObjC.unwrap(a.objectForKey("NSFileSize")) || 0;
+  if (size != gCmdSize) { gCmdSize = size; return true; }
+  var l = ObjC.deepUnwrap(gfm.contentsOfDirectoryAtPathError(gOutbox, null)) || [];
+  for (var i = 0; i < l.length; i++) if (/\.line$/.test(l[i])) return true;
+  return gTick - gLast >= 200;
+}
+function guestPump() {
+  gLast = gTick;
+  var path = null;
+  for (var i = 0; i < gAgents.length && !path; i++) if (gfm.isExecutableFileAtPath(gAgents[i])) path = gAgents[i];
+  if (!path) return;
+  try {
+    var t = $.NSTask.alloc.init, p = $.NSPipe.pipe, nul = $.NSFileHandle.fileHandleWithNullDevice;
+    t.launchPath = path; t.arguments = $(["pump"]);
+    t.standardOutput = p; t.standardError = nul; t.standardInput = nul;
+    t.launch;
+    var d = p.fileHandleForReading.readDataToEndOfFile;   // pump returns at once (OPENURL is detached)
+    t.waitUntilExit;
+    var s = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding)) || "";
+    s.split("\n").forEach(function (x) { if (/^[NU] [A-Za-z0-9+\/=]+$/.test(x)) out(x); });
+  } catch (e) {}
+}
 while (true) {
+  if (++gTick % 20 == 0 && guestPumpDue()) guestPump();
   if (++pbTick % 6 == 0) {
     var t = pbText(), key = t ? t.length + ":" + t.hash : "";
     if (key != pbKey) {                           // the app copied something: send it to Windows

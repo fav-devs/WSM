@@ -13,7 +13,7 @@
     { "url": "https://github.com/Settings", "target": "windows" },
     { "url": "https://us02web.zoom.us/j/123", "target": "windows" },
     { "url": "http://example.org/", "target": "mac", "bundle": "org.mozilla.firefox", "_why": "app: the router itself is replaced" },
-    { "url": "tel:+15555550100", "target": "mac", "bundle": "com.apple.FaceTime", "_why": "saved handler is the router" },
+    { "url": "tel:+15555550100", "target": "mac", "bundle": "com.apple.FaceTime", "_why": "rule sends tel to the Mac; saved handler is the router" },
     { "url": "facetime://x", "target": "mac", "bundle": "" },
     { "url": "file:///Users/wsm/a.html", "target": "mac", "bundle": "org.mozilla.firefox" },
     { "url": "https://www.example.com/", "guard": true, "target": "mac", "bundle": "org.mozilla.firefox" },
@@ -22,6 +22,13 @@
     { "url": "https://bad-action.example/", "target": "windows" },
     { "url": "not a url", "target": "mac", "bundle": "" },
     { "url": "https://exa mple.com/", "target": "mac", "bundle": "" },
-    { "url": "https://[2001:DB8::1]:8080/", "target": "windows" }
+    { "url": "https://[2001:DB8::1]:8080/", "target": "windows" },
+    { "url": "https://a.sub.example/", "target": "mac", "bundle": "org.mozilla.firefox", "_why": "*.x: subdomains" },
+    { "url": "https://sub.example/", "target": "windows", "_why": "*.x: not the host itself" },
+    { "url": "https://exact.example/", "target": "mac", "bundle": "org.mozilla.firefox", "_why": "=x: that host" },
+    { "url": "https://www.exact.example/", "target": "windows", "_why": "=x: not subdomains" },
+    { "url": "https://deep.alias.example/p", "target": "mac", "bundle": "org.mozilla.firefox", "_why": "match/target (host's shape); plain host matches subdomains" },
+    { "url": "https://alias.example/", "target": "mac", "bundle": "org.mozilla.firefox" },
+    { "url": "https://notalias.example/", "target": "windows" }
   ]
 }
