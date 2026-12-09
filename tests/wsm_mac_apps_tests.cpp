@@ -165,6 +165,41 @@ int main() {
         auto s = stub_model(t);
         CHECK(s.apps().size() == 4 && s.find("com.apple.Safari")->windows_on_host == 2 && s.menu().ax);
     }
+    // Dock badges as taskbar overlays.
+    {
+        CHECK(badge_overlay_text("") == "" && badge_overlay_text("  ") == "" && badge_overlay_text("0") == "");
+        CHECK(badge_overlay_text("3") == "3" && badge_overlay_text(" 12 ") == "12" && badge_overlay_text("99") == "99");
+        CHECK(badge_overlay_text("100") == "99+" && badge_overlay_text("123456789") == "99+" && badge_overlay_text("1234567890") == "1");
+        CHECK(badge_overlay_text("!") == "!" && badge_overlay_text("New") == "N" && badge_overlay_text("\xE2\x80\xA2") == "\xE2\x80\xA2");
+        CHECK(badge_description("Mail", "3") == "Mail: 3 new" && badge_description("Slack", "!") == "Slack: badge" && badge_description("X", "").empty());
+        Model m;
+        std::vector<MacApp> v(2);
+        v[0].bundle = "com.apple.mail"; v[0].name = "Mail"; v[0].badge = "3";
+        v[1].bundle = "com.apple.Safari"; v[1].name = "Safari";
+        m.set_apps(v, t);
+        BadgeTracker bt;
+        std::vector<HostWindow> w = {{"com.apple.mail", 1}, {"com.apple.mail", 2}, {"com.apple.Safari", 3}};
+        auto c = bt.changes(m, w, t);
+        CHECK(c.size() == 2 && c[0].wid == 1 && c[0].text == "3" && c[0].description == "Mail: 3 new" && c[1].wid == 2);
+        CHECK(bt.changes(m, w, t).empty());                                  // nothing changed
+        w.push_back({"com.apple.mail", 4});
+        c = bt.changes(m, w, t);
+        CHECK(c.size() == 1 && c[0].wid == 4 && c[0].text == "3");           // a new window gets the badge
+        v[0].badge = "120"; m.set_apps(v, t);
+        c = bt.changes(m, w, t);
+        CHECK(c.size() == 3 && c[0].text == "99+");
+        v[0].badge = ""; m.set_apps(v, t);
+        c = bt.changes(m, w, t);
+        CHECK(c.size() == 3 && c[0].text.empty() && c[2].wid == 4);          // cleared everywhere
+        v[0].badge = "1"; m.set_apps(v, t);
+        bt.changes(m, w, t);
+        w.erase(w.begin());                                                  // window 1 closed
+        CHECK(bt.changes(m, w, t).empty());
+        c = bt.changes(m, w, t + kStaleMs);                                  // the list went stale
+        CHECK(c.size() == 2 && c[0].text.empty() && c[1].text.empty());
+        m.clear();
+        CHECK(bt.changes(m, w, t).empty());                                  // already cleared
+    }
     // The taskbar button and its jump list.
     {
         TaskbarEntry win{"a.b", "A", "", "Open in windows", "--mac-app activate a.b"};

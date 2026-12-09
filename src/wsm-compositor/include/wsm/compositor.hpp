@@ -99,6 +99,11 @@ public:
                              const std::string& icon_path, const std::string& relaunch_command = {},
                              const std::string& display_name = {});
 
+    // A small badge over the window's taskbar button (the Mac app's Dock badge, docs/mac-apps-mirroring.md):
+    // `text` up to 3 characters (macapps::badge_overlay_text), "" removes it; `description` is read by screen
+    // readers. Any thread; kept and put back when Explorer recreates the button.
+    void set_window_badge(uint64_t window_id, const std::string& text, const std::string& description);
+
     // Size of macOS windows on Windows: runtime points x scale = Windows pixels (1.0 to 3.0).
     // Without it a 150 % / 200 % Windows display showed Mac apps at their 100 % size, with text
     // far smaller than every Windows app. Windows follow on their next geometry update.

@@ -1533,6 +1533,7 @@ int main(int argc, char** argv) {
             std::vector<wsm::runtime::macapps::HostWindow> hw;
             for (const auto& [bundle, wid] : streamer.window_bundles()) hw.push_back({bundle, wid});
             integ.set_host_windows(hw);
+            for (const auto& b : integ.badge_changes(now)) streamer.set_window_badge(b.wid, b.text, b.description);
             tray.set_mac_apps(integ.tray_section(now));
             mac_taskbar.update(integ.taskbar_entries(now));
 

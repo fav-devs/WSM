@@ -146,6 +146,18 @@ Mac apps that have windows on Windows already get their own taskbar buttons (per
    on failure. The console equivalent is `wsm mac-app list [--json] | activate|hide|quit <bundle> | sync`
    (`macapps::cli_command`, tested).
 
+### Dock badges on taskbar buttons
+
+A Mac app's Dock badge (the `badge` field of `A`) appears over its windows' taskbar buttons
+(`ITaskbarList3::SetOverlayIcon`):
+- `badge_overlay_text` shortens it: counts as they are up to 99, then `99+`; any other text as its first
+  character, or `•` when that character is not ASCII.
+- `BadgeTracker` (in `Integration::badge_changes`) compares each window's overlay with the last one applied,
+  so only changes reach the compositor. Every badge goes when the app list is stale or the Mac disconnects.
+- `RootlessCompositor::set_window_badge` draws a red disc with the text at the small-icon size for the
+  window's DPI, and puts it back after `TaskbarButtonCreated` (Explorer restarted, the button was rebuilt).
+- The screen-reader text is "Mail: 3 new", or "Slack: badge" for text badges.
+
 ### Daemon endpoints
 
 The routes are `macapps::handle_api(method, path, body, model, now, send)`. In wsmd, `send` queues the

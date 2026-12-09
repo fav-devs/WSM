@@ -46,6 +46,7 @@ constexpr UINT WM_WSM_QUIT             = WM_APP + 3;
 constexpr UINT WM_WSM_RESCALE          = WM_APP + 4;   // UI scale changed: re-place every window
 constexpr UINT WM_WSM_FULLSCREEN       = WM_APP + 5;   // wParam window id, lParam 1 = on (set_fullscreen)
 constexpr UINT WM_WSM_ICONIC           = WM_APP + 7;   // wParam window id: tell DWM the thumbnail bitmaps are stale
+constexpr UINT WM_WSM_BADGE            = WM_APP + 8;   // lParam BadgePayload*: the taskbar overlay (set_window_badge)
 constexpr UINT WM_DWMSENDICONICTHUMBNAIL_ = 0x0323;
 constexpr UINT WM_DWMSENDICONICLIVEPREVIEWBITMAP_ = 0x0326;
 constexpr UINT WM_WSM_PARK             = WM_APP + 6;   // lParam 1 = hide every app window (desktop mode)
@@ -57,6 +58,75 @@ std::wstring utf8_to_wide(const std::string& s) {
     std::wstring out(static_cast<size_t>(len), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), len);
     return out;
+}
+
+struct BadgePayload { uint64_t window_id; std::wstring text, description; };
+
+// The overlay icon: a red disc with the badge text in white, drawn at the small-icon size for `dpi`.
+// The disc and the text are rasterized here (anti-aliased by coverage) because GDI writes no alpha.
+HICON make_badge_icon(const std::wstring& text, UINT dpi) {
+    const int size = std::max(16, GetSystemMetricsForDpi(SM_CXSMICON, dpi));
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = size;
+    bi.bmiHeader.biHeight = -size;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    ReleaseDC(nullptr, screen);
+    void* text_bits = nullptr;
+    void* color_bits = nullptr;
+    HBITMAP text_bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &text_bits, nullptr, 0);
+    HBITMAP color_bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &color_bits, nullptr, 0);
+    HBITMAP mask_bmp = CreateBitmap(size, size, 1, 1, nullptr);
+    HICON icon = nullptr;
+    if (text_bmp && color_bmp && mask_bmp) {
+        // 1. The text, white on black, grey-scale anti-aliased: its red channel is the text's coverage.
+        HGDIOBJ old = SelectObject(dc, text_bmp);
+        std::memset(text_bits, 0, static_cast<size_t>(size) * size * 4);
+        const int chars = static_cast<int>(text.size());
+        const int height = chars >= 3 ? size * 5 / 10 : chars == 2 ? size * 6 / 10 : size * 3 / 4;
+        HFONT font = CreateFontW(-height, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                                 CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, VARIABLE_PITCH, L"Segoe UI");
+        HGDIOBJ old_font = SelectObject(dc, font);
+        SetTextColor(dc, RGB(255, 255, 255));
+        SetBkMode(dc, TRANSPARENT);
+        RECT r{0, 0, size, size};
+        DrawTextW(dc, text.c_str(), chars, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        GdiFlush();
+        SelectObject(dc, old_font);
+        DeleteObject(font);
+        SelectObject(dc, old);
+        // 2. Disc + text, premultiplied BGRA.
+        const auto* tp = static_cast<const uint8_t*>(text_bits);
+        auto* cp = static_cast<uint8_t*>(color_bits);
+        const float c = (size - 1) / 2.0f, radius = size / 2.0f;
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                const float d = std::sqrt((x - c) * (x - c) + (y - c) * (y - c));
+                const float disc = std::clamp(radius - d, 0.0f, 1.0f);
+                const size_t i = (static_cast<size_t>(y) * size + x) * 4;
+                const float t = (tp[i + 2] / 255.0f) * disc;
+                const float rr = 0xD1 * (1 - t) + 255 * t, gg = 0x34 * (1 - t) + 255 * t, bb = 0x38 * (1 - t) + 255 * t;
+                cp[i + 0] = static_cast<uint8_t>(bb * disc);
+                cp[i + 1] = static_cast<uint8_t>(gg * disc);
+                cp[i + 2] = static_cast<uint8_t>(rr * disc);
+                cp[i + 3] = static_cast<uint8_t>(255 * disc);
+            }
+        }
+        ICONINFO ii{};
+        ii.fIcon = TRUE;
+        ii.hbmColor = color_bmp;
+        ii.hbmMask = mask_bmp;   // all zero: the alpha channel decides
+        icon = CreateIconIndirect(&ii);
+    }
+    if (text_bmp) DeleteObject(text_bmp);
+    if (color_bmp) DeleteObject(color_bmp);
+    if (mask_bmp) DeleteObject(mask_bmp);
+    DeleteDC(dc);
+    return icon;
 }
 
 uint32_t current_modifiers() {
@@ -153,6 +223,7 @@ struct WindowEntry {
     ComPtr<IDXGISwapChain1> swap_chain;
     ComPtr<IDCompositionTarget> dcomp_target;
     ComPtr<IDCompositionVisual> dcomp_visual;
+    std::wstring badge, badge_description;   // taskbar overlay (set_window_badge), "" = none
     ComPtr<IDCompositionVisual> root_visual;
     ComPtr<IDCompositionVisual> background_visual;
     ComPtr<IDCompositionSurface> background_surface;
@@ -231,6 +302,8 @@ struct RootlessCompositor::Impl {
     std::thread pump_thread;
     DWORD pump_thread_id = 0;
     HWND control_hwnd = nullptr;
+    UINT taskbar_created_msg = 0;            // "TaskbarButtonCreated": Explorer (re)made a button, overlays are gone
+    ComPtr<ITaskbarList3> taskbar;           // created on the pump thread (an STA) when first needed
 
     ComPtr<ID3D11Device> d3d_device;
     ComPtr<ID3D11DeviceContext> d3d_context;
@@ -244,6 +317,18 @@ struct RootlessCompositor::Impl {
     std::atomic<float> frame_density{1.0f}; // frame pixels per runtime point
     std::unordered_map<uint64_t, std::unique_ptr<WindowEntry>> windows;
     std::unordered_map<HWND, uint64_t> hwnd_to_id;
+
+    // Puts the window's badge on its taskbar button (pump thread). Called again on TaskbarButtonCreated.
+    void apply_badge(WindowEntry& e) {
+        if (!e.hwnd || e.menu) return;
+        if (!taskbar) {
+            if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&taskbar)))) return;
+            if (FAILED(taskbar->HrInit())) { taskbar.Reset(); return; }
+        }
+        HICON icon = e.badge.empty() ? nullptr : make_badge_icon(e.badge, std::max<UINT>(GetDpiForWindow(e.hwnd), 96));
+        taskbar->SetOverlayIcon(e.hwnd, icon, e.badge.empty() ? nullptr : e.badge_description.c_str());
+        if (icon) DestroyIcon(icon);   // the taskbar keeps its own copy
+    }
 
     // A 32-bit top-down DIB for DWM from the last frame, scaled to fit max_w x max_h (exactly that size
     // when `exact`, for the live preview which must match the client area). A neutral grey when the window has no frame yet.
@@ -741,6 +826,16 @@ struct RootlessCompositor::Impl {
             } else if (msg == WM_WSM_QUIT) {
                 PostQuitMessage(0);
                 return 0;
+            } else if (msg == WM_WSM_BADGE) {
+                std::unique_ptr<BadgePayload> p(reinterpret_cast<BadgePayload*>(lParam));
+                std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                auto it = self->windows.find(p->window_id);
+                if (it != self->windows.end() && (it->second->badge != p->text || it->second->badge_description != p->description)) {
+                    it->second->badge = p->text;
+                    it->second->badge_description = p->description;
+                    self->apply_badge(*it->second);
+                }
+                return 0;
             } else if (msg == WM_WSM_ICONIC) {
                 HWND target = nullptr;
                 { std::lock_guard<std::recursive_mutex> lock(self->mutex); auto it = self->windows.find(static_cast<uint64_t>(wParam)); if (it != self->windows.end()) target = it->second->hwnd; }
@@ -789,6 +884,13 @@ struct RootlessCompositor::Impl {
             if (it != self->hwnd_to_id.end()) wid = it->second;
         }
         if (wid == 0) return DefWindowProcW(hwnd, msg, wParam, lParam);
+
+        if (self->taskbar_created_msg && msg == self->taskbar_created_msg) {   // a new button: put the badge back
+            std::lock_guard<std::recursive_mutex> lock(self->mutex);
+            auto it = self->windows.find(wid);
+            if (it != self->windows.end() && !it->second->badge.empty()) self->apply_badge(*it->second);
+            return 0;
+        }
 
         switch (msg) {
             case WM_DWMSENDICONICTHUMBNAIL_: {
@@ -1404,6 +1506,7 @@ bool RootlessCompositor::start(InputCallbacks callbacks, std::string& err) {
     impl_->pump_thread = std::thread([this, &ready]() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         OleInitialize(nullptr);                       // RegisterDragDrop needs OLE (an STA) on the window thread
+        impl_->taskbar_created_msg = RegisterWindowMessageW(L"TaskbarButtonCreated");
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = Impl::WindowProc;
@@ -1603,6 +1706,12 @@ RootlessCompositor::PerfMetrics RootlessCompositor::benchmark_present(uint32_t w
     m.p99_us = samples_us[(samples_us.size() * 99) / 100];
     m.fps = total_sec > 0.0 ? static_cast<double>(m.frames) / total_sec : 0.0;
     return m;
+}
+
+void RootlessCompositor::set_window_badge(uint64_t window_id, const std::string& text, const std::string& description) {
+    if (!impl_->control_hwnd) return;
+    auto* p = new BadgePayload{window_id, utf8_to_wide(text), utf8_to_wide(description)};
+    if (!PostMessageW(impl_->control_hwnd, WM_WSM_BADGE, 0, reinterpret_cast<LPARAM>(p))) delete p;
 }
 
 bool RootlessCompositor::set_window_identity(uint64_t window_id, const std::string& app_user_model_id,

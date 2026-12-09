@@ -82,6 +82,13 @@ int main() {
         g.set_host_windows({{"com.apple.Safari", 7}});
         r = g.handle_api("GET", "/api/mac/apps", "", 2007);
         CHECK(mj::parse(r->json, v) && v.get("apps")->a[0].num("windows_on_host", 0) + v.get("apps")->a[1].num("windows_on_host", 0) == 1);
+        CHECK(g.badge_changes(2008).empty());              // Safari has no badge
+        std::string badged = kApps;
+        badged.replace(badged.find("\"badge\":\"\""), 10, "\"badge\":\"4\"");
+        CHECK(!g.on_guest_event('A', A(badged), 2009));
+        auto bc = g.badge_changes(2010);
+        CHECK(bc.size() == 1 && bc[0].wid == 7 && bc[0].text == "4" && bc[0].description == "Safari: 4 new");
+        CHECK(g.badge_changes(2011).empty());
 
         // L: allowed requests come back to the caller; refused ones are counted.
         auto d = g.on_guest_event('L', L("app", companion::stub_snapshot().apps[0].id), 3000);
@@ -105,6 +112,8 @@ int main() {
         g.mac_command(macapps::Verb::Activate, "com.apple.Safari");
         g.on_connection(false, 4000);
         CHECK(lines(g).empty());
+        bc = g.badge_changes(4000);                        // disconnected: the badge goes
+        CHECK(bc.size() == 1 && bc[0].wid == 7 && bc[0].text.empty());
         CHECK(g.tray_section(4001).bundles.empty());
         r = g.handle_api("GET", "/api/mac/apps", "", 4002);
         CHECK(mj::parse(r->json, v) && !v.boolean("known", true) && v.get("apps")->a.empty());

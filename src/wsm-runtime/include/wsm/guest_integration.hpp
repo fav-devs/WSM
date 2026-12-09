@@ -78,6 +78,12 @@ public:
     void set_host_windows(const std::vector<macapps::HostWindow>& w) {
         std::lock_guard<std::mutex> lk(mu_);
         model_.set_host_windows(w);
+        host_windows_ = w;
+    }
+    // Taskbar overlays to change on the windows last passed to set_host_windows (Dock badges).
+    std::vector<macapps::BadgeTracker::Change> badge_changes(int64_t now_ms) {
+        std::lock_guard<std::mutex> lk(mu_);
+        return badges_.changes(model_, host_windows_, now_ms);
     }
     // A fresh Windows snapshot (apps, windows, folders, status). Queues W when it changed (or after a
     // reconnect) and the guest is connected. Returns whether W was queued.
@@ -169,6 +175,8 @@ private:
     mutable std::mutex mu_;
     std::condition_variable cv_;
     std::deque<Outgoing> queue_;
+    std::vector<macapps::HostWindow> host_windows_;
+    macapps::BadgeTracker badges_;
     macapps::Model model_;
     companion::Hub hub_;
     bool companion_on_ = true;

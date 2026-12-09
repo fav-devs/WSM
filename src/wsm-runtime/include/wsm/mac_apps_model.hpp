@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <optional>
@@ -373,6 +374,58 @@ inline std::vector<TaskbarEntry> taskbar_entries(const Model& m, int64_t now_ms,
     }
     return out;
 }
+
+// ---------------------------------------------------------------- Dock badges on taskbar buttons
+// The Dock badge as a taskbar overlay (ITaskbarList3::SetOverlayIcon): at most 3 characters. Counts over
+// 99 become "99+"; any other text (macOS apps put "!", "•", "New", ...) shows as its first character, or
+// "•" when that is not plain ASCII. "" = no overlay.
+inline std::string badge_overlay_text(const std::string& badge) {
+    size_t b = 0, e = badge.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(badge[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(badge[e - 1]))) --e;
+    const std::string t = badge.substr(b, e - b);
+    if (t.empty()) return {};
+    bool digits = t.size() <= 9;
+    for (char c : t) digits = digits && c >= '0' && c <= '9';
+    if (digits) {
+        const long n = std::strtol(t.c_str(), nullptr, 10);
+        if (n <= 0) return {};
+        return n > 99 ? "99+" : std::to_string(n);
+    }
+    const unsigned char c = static_cast<unsigned char>(t[0]);
+    return (c > 0x20 && c < 0x7F) ? std::string(1, static_cast<char>(c)) : "\xE2\x80\xA2";   // U+2022
+}
+// What a screen reader says for the overlay.
+inline std::string badge_description(const std::string& name, const std::string& badge) {
+    const std::string t = badge_overlay_text(badge);
+    if (t.empty()) return {};
+    return name + ": " + (std::isdigit(static_cast<unsigned char>(t[0])) ? t + " new" : "badge");
+}
+// Which windows need their overlay changed: call with every window shown on Windows (bundle, window id)
+// after each update; returns (window id, overlay text) for windows whose overlay differs from the last
+// call ("" clears it). Windows that closed are forgotten. A stale or cleared model clears every badge.
+class BadgeTracker {
+public:
+    struct Change { uint64_t wid = 0; std::string text, description; };
+    std::vector<Change> changes(const Model& m, const std::vector<HostWindow>& windows, int64_t now_ms) {
+        std::vector<Change> out;
+        std::map<uint64_t, std::string> next;
+        const bool known = m.known(now_ms);
+        for (const auto& w : windows) {
+            const MacApp* a = known ? m.find(w.bundle) : nullptr;
+            const std::string t = a ? badge_overlay_text(a->badge) : std::string();
+            next[w.wid] = t;
+            auto it = applied_.find(w.wid);
+            const std::string before = it == applied_.end() ? std::string() : it->second;
+            if (t != before) out.push_back({w.wid, t, a ? badge_description(a->name, a->badge) : std::string()});
+        }
+        applied_.clear();
+        for (auto& [wid, t] : next) if (!t.empty()) applied_[wid] = t;
+        return out;
+    }
+private:
+    std::map<uint64_t, std::string> applied_;   // windows with an overlay now
+};
 
 // The "WSM Mac" taskbar button is shown while some Mac app has no window on Windows (apps with windows
 // already have their own buttons). Its jump list still lists every entry.

@@ -133,6 +133,10 @@ public:
     size_t window_count() const;
     // (bundle id, window id) of each Mac app window shown on Windows (the running-apps model's counts).
     std::vector<std::pair<std::string, uint32_t>> window_bundles() const;
+    // The Mac app's Dock badge on this window's taskbar button (macapps::BadgeTracker decides; "" clears).
+    void set_window_badge(uint64_t wid, const std::string& text, const std::string& description) {
+        compositor_.set_window_badge(kIdBase | wid, text, description);
+    }
     std::string debug_json() const;   // runtime windows as the streamer sees them (diagnostics)
     bool debug_dump_frame(uint32_t wid, const std::string& path);  // last presented frame, .bmp
     uint64_t frames_presented() const noexcept { return frames_.load(); }
