@@ -97,3 +97,7 @@ add_test(NAME wsm_full_session_tests COMMAND wsm_full_session_tests)
 add_executable(wsm_net_tests wsm_net_tests.cpp)
 target_include_directories(wsm_net_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_net_tests COMMAND wsm_net_tests)
+
+add_executable(wsm_vk_probe_tests wsm_vk_probe_tests.cpp)
+target_link_libraries(wsm_vk_probe_tests PRIVATE wsm-core)
+add_test(NAME wsm_vk_probe_tests COMMAND wsm_vk_probe_tests)

@@ -520,7 +520,7 @@ function showView(v, focus = true) {
   if (was === "settings" && v !== "settings") resetPasswordUi();
   if (focus) viewEl(v).querySelector("h1").focus({ preventScroll: true });
   try { history.replaceState(null, "", v === "library" ? location.pathname + location.search : "#" + v); } catch {}
-  if (v === "settings") { refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
+  if (v === "settings") { refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
   if (v === "desktop") { refreshDesktop(); refreshSession(); } else if (was === "desktop") sessHidePassword();
   if (v === "performance") { refreshProfiles(); refreshResources(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
   if (v === "files") refreshShare();
@@ -554,6 +554,40 @@ $("rt-stop").onclick = async () => {
   const r = await api("/api/vm/stop", { method: "POST" }).catch(() => ({ ok: false }));
   if (!r.ok) toast(r.error || "Couldn't shut down the runtime.", "bad");
   refreshRuntime();
+};
+
+// ---------- graphics card (experimental) ----------
+// GET/POST /api/settings/gpu: { selected: "" | "vendor:device", adapters: [{name, id, experimental}] }. Hidden on an older daemon.
+let gpuLoaded = null;
+async function refreshGpu() {
+  let r;
+  try { r = await api("/api/settings/gpu"); } catch { return; }
+  if (!r || !Array.isArray(r.adapters) || r.adapters.length < 2) { $("gpu-row").hidden = true; return; }   // one card: nothing to choose
+  gpuLoaded = r;
+  const sel = $("gpu-select"); sel.replaceChildren();
+  const add = (v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.appendChild(o); };
+  add("", "Auto");
+  r.adapters.forEach((a) => add(a.id, a.name + (a.experimental ? " (experimental)" : "")));
+  sel.value = r.adapters.some((a) => a.id === r.selected) ? r.selected : "";
+  const cur = r.adapters.find((a) => a.id === r.selected);
+  $("gpu-note").textContent = cur && cur.experimental ? "This card may render incorrectly: macOS can stay black. Choose Auto to go back." : "Auto uses the best card. Other cards, especially AMD, may render incorrectly.";
+  $("gpu-row").hidden = false;
+}
+$("gpu-select").onchange = async () => {
+  const sel = $("gpu-select"), want = sel.value;
+  const a = gpuLoaded && gpuLoaded.adapters.find((x) => x.id === want);
+  if (a && a.experimental && !(await confirmDialog("Use " + a.name + "?", "This card is experimental: macOS may stay black on it. You can switch back to Auto here.", "Use it"))) { await refreshGpu(); return; }
+  let r;
+  try { r = await api("/api/settings/gpu", { method: "POST", body: want || "auto" }); } catch { r = { ok: false }; }
+  if (!r.ok) { toast(r.error || "Couldn't change the graphics card.", "bad"); await refreshGpu(); return; }
+  await refreshGpu();
+  if (r.restart_needed && await confirmDialog("Restart macOS now?", "The new graphics card is used after a restart. Open Mac apps will close.", "Restart")) {
+    const s = await api("/api/vm/stop", { method: "POST" });
+    if (s.ok) await api("/api/vm/start", { method: "POST" });
+    refreshRuntime();
+    toast("macOS is restarting.");
+  } else if (r.restart_needed) toast("Saved. It applies the next time macOS starts.");
+  else toast("Saved.");
 };
 
 // ---------- runtime resources (memory, CPU cores) ----------

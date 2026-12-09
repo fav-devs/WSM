@@ -71,3 +71,15 @@ effective at the next start. UI label: "experimental: AMD may render incorrectly
 
 ## Restoring
 `vm.toml.pre-amd2` = good NVIDIA config; `vm.toml.amd-select` = AMD test config; `vm.toml.amd-diag` = AMD + debug logging.
+
+## wsmd crash inside AMD's Vulkan driver (fixed)
+wsmd.exe died twice (WER 1000/1001, 12/9/2026 12:24 AM, `amdvlk64.dll` 32.0.21030.2001 +0x2eea901, c0000409) because
+`wsm::core::probe_primary_gpu()` (used by `/api/system` through `probe_host_system`, the provisioner and `wsm doctor`)
+called `vkCreateInstance` in-process, which loads every installed Vulkan driver including AMD's.
+Now the Vulkan probe runs in a short-lived child (the same exe as `--wsm-vk-probe <result file>`, handled first thing in
+`wsmd`'s and `wsm`'s `main` via `run_vulkan_probe_child`), killed after 8 s; no handles are inherited. A driver crash costs
+one failed probe (`vulkan_supported=false`), not the daemon. The adapter list for the picker comes from DXGI only
+(`list_gpu_adapters`). Test: `wsm_vk_probe_tests` (round trip + crash via `WSM_TEST_VK_PROBE_CRASH`).
+Watchdog: while the Manager window is open it restarts a wsmd that was up and vanished (checked every 5 s, at most 3 times a
+minute). Without the Manager open nothing restarts wsmd; QEMU keeps running meanwhile.
+Any new in-process Vulkan use in wsmd must go through the child.

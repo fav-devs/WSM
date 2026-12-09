@@ -136,8 +136,27 @@ void ensure_wsmd_running() {
     }
 }
 
+// Watchdog: while the Manager is open, a wsmd that was up and then vanished (a crash, e.g. inside a
+// vendor graphics driver) is started again, at most 3 times per minute. The macOS runtime (QEMU) keeps
+// running without wsmd, but the windows and input bridge are wsmd's.
+constexpr UINT_PTR kWsmdWatchdogTimer = 0x57D;
+void wsmd_watchdog_tick() {
+    static bool was_up = false;
+    static ULONGLONG recent[3] = {0, 0, 0};
+    static int next = 0;
+    if (is_wsmd_listening()) { was_up = true; return; }
+    if (!was_up) return;
+    const ULONGLONG now = GetTickCount64();
+    if (recent[next] != 0 && now - recent[next] < 60000) return;   // 3 restarts already within a minute
+    recent[next] = now; next = (next + 1) % 3;
+    ensure_wsmd_running();
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+        case WM_TIMER:
+            if (wParam == kWsmdWatchdogTimer) { wsmd_watchdog_tick(); return 0; }
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
         case kPasswordResult: {
             auto* result = reinterpret_cast<PasswordResult*>(lParam);
             g_password_busy = false;
@@ -208,6 +227,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     DWORD backdrop = 2; /* DWMSBT_MAINWINDOW (Mica) */
     DwmSetWindowAttribute(hwnd, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &backdrop, sizeof(backdrop));
 
+    SetTimer(hwnd, kWsmdWatchdogTimer, 5000, nullptr);
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);
 

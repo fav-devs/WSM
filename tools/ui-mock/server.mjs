@@ -292,6 +292,11 @@ function api(req, res, url, body) {
   if (p === "/api/vm/compact" || p === "/api/fs/open") return json(res, { ok: true });
   if (p === "/api/diagnostics/export") return json(res, { ok: true, path: "C:\\Users\\you\\Desktop\\wsm-diagnostics.zip" });
   if (p === "/api/system/storage") return json(res, { drive: "F:", bus: "nvme", spinning: false, slow: S.plan.includes("hdd") });
+  if (p === "/api/settings/gpu") {
+    if (m === "POST") { S.gpu = body === "auto" ? "" : body.trim(); return json(res, { ok: true, restart_needed: state() === "ready" }); }
+    return json(res, { selected: S.gpu || "", active: "NVIDIA GeForce RTX 3060", experimental: true, running: state() === "ready",
+      adapters: [{ name: "NVIDIA GeForce RTX 3060", id: "10de:2503", vram_mb: 12288, experimental: false }, { name: "AMD Radeon RX 5700", id: "1002:731f", vram_mb: 8176, experimental: true }] });
+  }
   if (p === "/api/settings/resources") {
     if (m === "POST" && PROF.enabled) return json(res, { ok: false, error: "Resource profiles are on. Change the sizes under Resource profiles instead." }, 409);
     if (m === "POST") { const [c, mem] = body.split(" ").map(Number); S.res = { cpus: c, memory_mib: mem }; return json(res, { ok: true, restart_needed: state() === "ready" }); }
