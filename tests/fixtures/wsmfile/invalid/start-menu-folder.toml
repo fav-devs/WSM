@@ -1,0 +1,4 @@
+# expect-error: 4:21 integration.start_menu_folder: must be a folder name
+schema_version = 1
+[integration]
+start_menu_folder = "Mac/Apps"

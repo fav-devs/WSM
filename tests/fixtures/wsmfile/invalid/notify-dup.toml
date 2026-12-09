@@ -1,0 +1,8 @@
+# expect-error: 6:1 notifications.apps[1]: "com.apple.mail" has two rules
+schema_version = 1
+[[notifications.apps]]
+bundle = "com.apple.mail"
+mode = "mute"
+[[notifications.apps]]
+bundle = "com.apple.mail"
+mode = "silent"

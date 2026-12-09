@@ -1,0 +1,8 @@
+# expect: ok
+# expect-warning: 6:12 ports below 1024
+schema_version = 1
+[network]
+forward = [
+  { host = 80, guest = 80 },
+  { host = 443, guest = 443, label = "tls" },   # trailing comma below is fine
+]

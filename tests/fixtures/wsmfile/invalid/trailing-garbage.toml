@@ -1,0 +1,4 @@
+# expect-error: 4:10 expected the end of the line
+schema_version = 1
+[vm]
+cpus = 4 8

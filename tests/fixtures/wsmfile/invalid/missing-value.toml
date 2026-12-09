@@ -1,0 +1,4 @@
+# expect-error: 4:7 a value is missing after '='
+schema_version = 1
+[vm]
+cpus =

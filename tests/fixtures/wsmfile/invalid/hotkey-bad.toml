@@ -1,0 +1,4 @@
+# expect-error: 4:13 hotkeys.show-hide: "H" is not a shortcut
+schema_version = 1
+[hotkeys]
+show-hide = "H"

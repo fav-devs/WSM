@@ -152,3 +152,7 @@ add_test(NAME wsm_second_display_tests COMMAND wsm_second_display_tests)
 add_executable(wsm_backup_export_tests wsm_backup_export_tests.cpp)
 target_include_directories(wsm_backup_export_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_backup_export_tests COMMAND wsm_backup_export_tests)
+
+add_executable(wsm_wsmfile_tests wsm_wsmfile_tests.cpp)
+target_include_directories(wsm_wsmfile_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_wsmfile_tests COMMAND wsm_wsmfile_tests "${PROJECT_SOURCE_DIR}")

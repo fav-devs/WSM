@@ -1,0 +1,17 @@
+# expect: ok
+schema_version = 1
+[guest]
+[[guest.defaults]]
+domain = "com.example.app"
+key = "Greeting"
+value = "Gr\u00FC\u00DFe \"quoted\" tab\tend"
+[[guest.scripts]]
+name = "multi"
+run = "always"
+shell = """
+echo one \
+     two
+printf 'it''s %s\n' "fine"
+"""
+[integration]
+start_menu_folder = 'Mac Apps (work)'

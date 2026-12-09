@@ -1,0 +1,4 @@
+# expect-error: 4:7 this string is not closed on the same line
+schema_version = 1
+[vm]
+gpu = "auto

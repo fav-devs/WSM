@@ -1,0 +1,4 @@
+# expect-error: 4:14 'balanced' is not a valid number (strings need quotes)
+schema_version = 1
+[resources]
+host_usage = balanced

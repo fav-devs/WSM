@@ -1,0 +1,7 @@
+schema_version = 1
+[include]
+files = ["machine.toml"]
+[vm]
+idle_shutdown = false
+[links]
+rules = [{ match = "github.com", target = "mac" }]

@@ -1,0 +1,4 @@
+# expect-error: 3:1 set vm.cpus and vm.memory_mib together
+schema_version = 1
+[vm]
+cpus = 4

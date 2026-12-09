@@ -441,7 +441,7 @@ private:
                 uint32_t cp = 0;
                 for (int k = 0; k < n; ++k) {
                     const char h = peek();
-                    if (!std::isxdigit(static_cast<unsigned char>(h))) return fail(err, at, std::string("\\") + e + " needs " + std::to_string(n) + " hexadecimal digits");
+                    if (!std::isxdigit(static_cast<unsigned char>(h))) return fail(err, at, std::string("\\") + e + " needs " + std::to_string(n) + " hexadecimal digits (Windows paths: use 'single quotes' or double the backslashes)");
                     cp = cp * 16 + static_cast<uint32_t>(std::isdigit(static_cast<unsigned char>(h)) ? h - '0' : (std::tolower(h) - 'a' + 10));
                     adv();
                 }

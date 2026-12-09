@@ -337,6 +337,12 @@ private:
 
 namespace detail {
 
+// True when diagnostics from `from` on hold an error (an entry that already reported its own problem).
+inline bool errors_since(const std::vector<Diag>& d, size_t from) {
+    for (size_t i = from; i < d.size(); ++i) if (d[i].sev == Diag::Sev::Error) return true;
+    return false;
+}
+
 inline void read_size(Reader& parent, const std::string& k, Opt<Size>& out, std::vector<Diag>& d) {
     const toml::Value* t = parent.table(k);
     if (!t) return;
@@ -421,6 +427,7 @@ inline void read_apps(const toml::Value& t, Config& c, std::vector<Diag>& d) {
         bool good = true;
         for (size_t i = 0; i < arr->a.size(); ++i) {
             const std::string p = "apps.install[" + std::to_string(i) + "]";
+            const size_t mark = d.size();
             Reader ar(arr->a[i], p, d);
             AppEntry e; e.pos = arr->a[i].pos;
             Opt<std::string> id, src;
@@ -429,6 +436,7 @@ inline void read_apps(const toml::Value& t, Config& c, std::vector<Diag>& d) {
             ar.string("version", e.version, 64);
             ar.choice("update", e.update, {"auto", "ask", "off"});
             ar.finish();
+            if (errors_since(d, mark)) { good = false; continue; }
             if (!src) { d.push_back({Diag::Sev::Error, e.pos, p, "needs a source (cask:..., mas:..., url:..., file:... or builtin:...)"}); good = false; continue; }
             std::string kind, why;
             if (!source_ok(*src, kind, why)) { d.push_back({Diag::Sev::Error, arr->a[i].get("source")->pos, p + ".source", why}); good = false; continue; }
@@ -456,11 +464,13 @@ inline void read_links(const toml::Value& t, Config& c, std::vector<Diag>& d) {
         bool good = true;
         for (size_t i = 0; i < arr->a.size(); ++i) {
             const std::string p = "links.rules[" + std::to_string(i) + "]";
+            const size_t mark = d.size();
             Reader lr(arr->a[i], p, d);
             Opt<std::string> m, tg;
             lr.string("match", m, 253);
             lr.choice("target", tg, {"mac", "windows"});
             lr.finish();
+            if (errors_since(d, mark)) { good = false; continue; }
             if (!m || !tg) { d.push_back({Diag::Sev::Error, arr->a[i].pos, p, "needs match and target, e.g. { match = \"github.com\", target = \"mac\" }"}); good = false; continue; }
             if (!host_pattern_ok(*m)) { d.push_back({Diag::Sev::Error, arr->a[i].get("match")->pos, p + ".match", "\"" + *m + "\" is not a host pattern (letters, digits, '.', '-', '*')"}); good = false; continue; }
             rules.push_back({lower(*m), *tg});
@@ -484,11 +494,13 @@ inline void read_notifications(const toml::Value& t, Config& c, std::vector<Diag
         bool good = true;
         for (size_t i = 0; i < arr->a.size(); ++i) {
             const std::string p = "notifications.apps[" + std::to_string(i) + "]";
+            const size_t mark = d.size();
             Reader ar(arr->a[i], p, d);
             Opt<std::string> b, m;
             ar.string("bundle", b, 256);
             ar.choice("mode", m, {"default", "mute", "silent"});
             ar.finish();
+            if (errors_since(d, mark)) { good = false; continue; }
             if (!b || !m) { d.push_back({Diag::Sev::Error, arr->a[i].pos, p, "needs bundle and mode, e.g. { bundle = \"com.apple.mail\", mode = \"silent\" }"}); good = false; continue; }
             if (!bundle_id_ok(*b)) { d.push_back({Diag::Sev::Error, arr->a[i].get("bundle")->pos, p + ".bundle", "\"" + *b + "\" is not a bundle id"}); good = false; continue; }
             if (!seen.insert(*b).second) { d.push_back({Diag::Sev::Error, arr->a[i].pos, p, "\"" + *b + "\" has two rules"}); good = false; continue; }
@@ -541,6 +553,7 @@ inline void read_network(const toml::Value& t, Config& c, std::vector<Diag>& d) 
         bool good = true;
         for (size_t i = 0; i < arr->a.size(); ++i) {
             const std::string p = "network.forward[" + std::to_string(i) + "]";
+            const size_t mark = d.size();
             Reader fr(arr->a[i], p, d);
             Opt<int> h, g; Opt<std::string> proto, bind, label;
             fr.integer("host", h, 1, 65535);
@@ -549,6 +562,7 @@ inline void read_network(const toml::Value& t, Config& c, std::vector<Diag>& d) 
             fr.choice("bind", bind, {"127.0.0.1", "0.0.0.0"});
             fr.string("label", label, 40);
             fr.finish();
+            if (errors_since(d, mark)) { good = false; continue; }
             if (!h || !g) { d.push_back({Diag::Sev::Error, arr->a[i].pos, p, "needs host (the PC port) and guest (the Mac port)"}); good = false; continue; }
             Forward f; f.host = *h; f.guest = *g; f.proto = proto.value_or("tcp"); f.bind = bind.value_or("127.0.0.1"); f.label = label.value_or("");
             for (auto& o : list) if (o.same_port(f)) { d.push_back({Diag::Sev::Error, arr->a[i].pos, p, "PC port " + std::to_string(f.host) + "/" + f.proto + " is forwarded twice"}); good = false; }
@@ -593,6 +607,7 @@ inline void read_guest(const toml::Value& t, Config& c, std::vector<Diag>& d) {
         for (size_t i = 0; i < arr->a.size(); ++i) {
             const std::string p = "guest.defaults[" + std::to_string(i) + "]";
             const toml::Value& e = arr->a[i];
+            const size_t mark = d.size();
             Reader dr(e, p, d);
             DefaultsEntry x; x.pos = e.pos;
             Opt<std::string> dom, key, type; Opt<bool> ch;
@@ -602,6 +617,7 @@ inline void read_guest(const toml::Value& t, Config& c, std::vector<Diag>& d) {
             dr.boolean("current_host", ch);
             const toml::Value* val = dr.raw("value");
             dr.finish();
+            if (errors_since(d, mark)) continue;
             if (!dom || !key || !val) { d.push_back({Diag::Sev::Error, e.pos, p, "needs domain, key and value, e.g. { domain = \"com.apple.dock\", key = \"autohide\", value = true }"}); continue; }
             if (!defaults_word_ok(*dom) || dom->front() == '-') { d.push_back({Diag::Sev::Error, e.get("domain")->pos, p + ".domain", "may contain only letters, digits, '.', '-', '_' and spaces"}); continue; }
             if (!defaults_word_ok(*key) || key->front() == '-') { d.push_back({Diag::Sev::Error, e.get("key")->pos, p + ".key", "may contain only letters, digits, '.', '-', '_' and spaces"}); continue; }
@@ -622,6 +638,7 @@ inline void read_guest(const toml::Value& t, Config& c, std::vector<Diag>& d) {
         for (size_t i = 0; i < arr->a.size(); ++i) {
             const std::string p = "guest.launch_agents[" + std::to_string(i) + "]";
             const toml::Value& e = arr->a[i];
+            const size_t mark = d.size();
             Reader lr(e, p, d);
             LaunchAgent a; a.pos = e.pos;
             Opt<std::string> label; Opt<std::vector<std::string>> prog; Opt<bool> ral, ka;
@@ -630,6 +647,7 @@ inline void read_guest(const toml::Value& t, Config& c, std::vector<Diag>& d) {
             lr.boolean("run_at_load", ral);
             lr.boolean("keep_alive", ka);
             lr.finish();
+            if (errors_since(d, mark)) continue;
             if (!label || !prog || prog->empty()) { d.push_back({Diag::Sev::Error, e.pos, p, "needs label and program, e.g. { label = \"com.me.sync\", program = [\"/usr/local/bin/sync\", \"--quiet\"] }"}); continue; }
             if (!label_ok(*label)) { d.push_back({Diag::Sev::Error, e.get("label")->pos, p + ".label", "may contain only letters, digits, '.', '-' and '_'"}); continue; }
             if (label->rfind("com.wsm.", 0) == 0 || label->rfind("com.apple.", 0) == 0) { d.push_back({Diag::Sev::Error, e.get("label")->pos, p + ".label", "com.wsm.* and com.apple.* labels are reserved"}); continue; }
@@ -644,6 +662,7 @@ inline void read_guest(const toml::Value& t, Config& c, std::vector<Diag>& d) {
         for (size_t i = 0; i < arr->a.size(); ++i) {
             const std::string p = "guest.scripts[" + std::to_string(i) + "]";
             const toml::Value& e = arr->a[i];
+            const size_t mark = d.size();
             Reader sr(e, p, d);
             Script s; s.pos = e.pos;
             Opt<std::string> name, run, body;
@@ -651,10 +670,10 @@ inline void read_guest(const toml::Value& t, Config& c, std::vector<Diag>& d) {
             sr.choice("run", run, {"once", "always"});
             sr.string("shell", body, 64 * 1024);
             sr.finish();
+            if (errors_since(d, mark)) continue;
             if (!name || !body) { d.push_back({Diag::Sev::Error, e.pos, p, "needs name and shell (the script text, usually a '''multi-line string''')"}); continue; }
             if (!label_ok(*name)) { d.push_back({Diag::Sev::Error, e.get("name")->pos, p + ".name", "may contain only letters, digits, '.', '-' and '_'"}); continue; }
             if (!names.insert(*name).second) { d.push_back({Diag::Sev::Error, e.pos, p, "two scripts are named " + *name}); continue; }
-            if (detail::secret_value(*body)) { d.push_back({Diag::Sev::Error, e.get("shell")->pos, p + ".shell", "contains a private key; secrets never go in wsm.toml"}); continue; }
             s.name = *name; s.run = run.value_or("once"); s.body = *body;
             c.guest.scripts.push_back(std::move(s));
         }

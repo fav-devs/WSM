@@ -1,0 +1,5 @@
+# expect-error: 5:12 hotkeys.launcher: Ctrl+Alt+H is already used by show-hide
+schema_version = 1
+[hotkeys]
+show-hide = "Ctrl+Alt+H"
+launcher = "alt+ctrl+h"

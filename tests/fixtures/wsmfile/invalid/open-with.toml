@@ -1,0 +1,4 @@
+# expect-error: 4:22 integration.open_with[1]: ".zip" is not one of
+schema_version = 1
+[integration]
+open_with = [".dmg", ".zip"]

@@ -1,0 +1,6 @@
+# expect-error: 5:1 table [vm] is defined twice (first on line 3)
+schema_version = 1
+[vm]
+auto_start = true
+[vm]
+idle_shutdown = true

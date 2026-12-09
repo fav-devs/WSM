@@ -1,0 +1,9 @@
+# expect-error: 6:9 contains a private key
+schema_version = 1
+[guest]
+[[guest.scripts]]
+name = "k"
+shell = """
+-----BEGIN OPENSSH PRIVATE KEY-----
+abc
+"""

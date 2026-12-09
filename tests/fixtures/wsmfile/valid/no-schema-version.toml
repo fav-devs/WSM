@@ -1,0 +1,4 @@
+# expect: ok
+# expect-warning: 1:1 schema_version: is missing
+[vm]
+auto_start = false

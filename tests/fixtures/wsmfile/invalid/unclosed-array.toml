@@ -1,0 +1,4 @@
+# expect-error: 4:8 this array is never closed
+schema_version = 1
+[guest]
+brew = ["git",

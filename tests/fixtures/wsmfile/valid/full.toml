@@ -1,0 +1,150 @@
+# expect: ok
+schema_version = 1
+
+[vm]
+cpus = 6
+memory_mib = 12288
+gpu = "10DE:2684"
+auto_start = true
+idle_shutdown = false
+audio_input = true
+
+[vm.display]
+ui_scale = 150
+
+[vm.display.second]
+enabled = true
+monitor = 1
+width = 1920
+height = 1080
+
+[resources]
+host_usage = "low"
+
+[apps]
+update_policy = "ask"
+update_check = "weekly"
+update_time = "03:30"
+start_vm_for_updates = false
+remove_unlisted = false
+
+[[apps.install]]
+id = "org.mozilla.firefox"
+source = "cask:firefox"
+update = "auto"
+
+[[apps.install]]
+id = "com.apple.Safari"
+source = "builtin:/Applications/Safari.app"
+
+[[apps.install]]
+id = "com.tinyspeck.slackmacgap"
+source = "mas:803453959"
+version = "4.41.105"
+update = "off"
+
+[[apps.install]]
+id = "com.coteditor.CotEditor"
+source = 'file:C:\Users\me\Downloads\CotEditor_5.0.dmg'
+
+[links]
+mac_to_windows = true
+default = "windows"
+ask_first = ["*.bank.example"]
+rules = [
+  { match = "github.com", target = "mac" },   # Xcode stuff
+  { match = "*.apple.com", target = "mac" },
+]
+
+[notifications]
+enabled = true
+respect_focus_assist = true
+show_body = false
+rate_per_minute = 30
+rate_per_app_per_minute = 5
+
+[[notifications.apps]]
+bundle = "com.apple.mail"
+mode = "silent"
+
+[[notifications.apps]]
+bundle = "com.apple.Music"
+mode = "mute"
+
+[hotkeys]
+show-hide = "ctrl+alt+h"
+launcher = ""
+pause-resume = "default"
+desktop = "Ctrl+Alt+M"
+
+[files]
+windows_drives = true
+mac_files = true
+
+[network]
+mode = "bridged"
+adapter = "Ethernet"
+prune_forwards = true
+
+[[network.forward]]
+host = 8080
+guest = 80
+label = "web"
+
+[[network.forward]]
+host = 5353
+guest = 5353
+proto = "udp"
+bind = "0.0.0.0"
+
+[integration]
+start_menu_folder = "Mac Apps"
+desktop_shortcuts = false
+context_menu = true
+open_with = [".dmg", ".pkg"]
+
+[guest]
+start_vm = false
+command_line_tools = true
+homebrew = true
+brew = ["git", "jq", "python@3.12"]
+
+[[guest.defaults]]
+domain = "com.apple.dock"
+key = "autohide"
+value = true
+
+[[guest.defaults]]
+domain = "NSGlobalDomain"
+key = "KeyRepeat"
+type = "int"
+value = 2
+
+[[guest.defaults]]
+domain = "com.apple.screencapture"
+key = "location"
+value = "~/Windows/C/Users/me/Pictures"
+
+[[guest.launch_agents]]
+label = "com.example.sync"
+program = ["/usr/local/bin/rclone", "sync", "a", "b"]
+keep_alive = false
+
+[[guest.scripts]]
+name = "dotfiles"
+run = "once"
+shell = '''
+git clone https://example.invalid/dotfiles ~/.dotfiles || true
+'''
+
+[shell]
+iconic_thumbnails = true
+sharper_scaling = false
+full_session_shortcut = true
+
+[snapshots]
+keep_auto_points = 5
+reserve_gb = 30
+before_wsm_update = true
+before_repair = true
+safety_before_restore = true

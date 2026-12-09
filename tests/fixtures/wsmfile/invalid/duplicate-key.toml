@@ -1,0 +1,5 @@
+# expect-error: 5:1 'cpus' is defined twice (first on line 4)
+schema_version = 1
+[vm]
+cpus = 4
+cpus = 5

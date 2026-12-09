@@ -1,0 +1,4 @@
+# expect-error: 4:1 vm.cpu: unknown key; did you mean 'vm.cpus'?
+schema_version = 1
+[vm]
+cpu = 4

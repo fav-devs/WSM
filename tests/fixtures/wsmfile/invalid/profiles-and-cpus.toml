@@ -1,0 +1,7 @@
+# expect-error: 3:1 vm.cpus and vm.memory_mib cannot be set while resources.profiles.enabled = true
+schema_version = 1
+[vm]
+cpus = 4
+memory_mib = 8192
+[resources.profiles]
+enabled = true
