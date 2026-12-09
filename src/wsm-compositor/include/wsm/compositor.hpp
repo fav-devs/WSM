@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -22,6 +23,16 @@ struct WindowSummary {
     bool visible = false;
     bool focused = false;
     uint64_t frames_presented = 0;
+};
+
+// A Windows drag-and-drop started from a Mac window (docs/drag-out.md). paths: what the drop holds (CF_HDROP;
+// the files may still be on their way). wait_ready: called once when the button is released, before the drop
+// target sees the drop; it may block until the files exist, and false cancels the drop. done: after
+// DoDragDrop, with whether something took the files.
+struct OutgoingDrag {
+    std::vector<std::wstring> paths;
+    std::function<bool()> wait_ready;
+    std::function<void(bool dropped)> done;
 };
 
 struct InputCallbacks {
@@ -50,6 +61,10 @@ struct InputCallbacks {
     // Keyboard focus left the app windows for a Windows window (Start menu, Alt+Tab, Win+Shift+S
     // ...). Keys and buttons still held go up there, so the runtime never sees them released.
     std::function<void(uint64_t window_id)> on_focus_lost;
+    // The pointer left every app window while the left button is held (a drag that started in this Mac window).
+    // Returning a drag starts a Windows drag-and-drop with it; nullopt keeps sending the moves to the runtime.
+    // Called on the window thread on each such move until a drag starts; must not block.
+    std::function<std::optional<OutgoingDrag>(uint64_t window_id)> drag_out;
 };
 
 // Translates a Windows VK code to a macOS Carbon/CGKeyCode virtual keycode

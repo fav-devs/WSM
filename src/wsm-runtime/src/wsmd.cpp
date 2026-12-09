@@ -51,6 +51,7 @@
 #include "companion_host.hpp"
 #include "mac_apps_taskbar.hpp"
 #include "clip_transfer.hpp"
+#include "drag_out.hpp"
 #include <shobjidl.h>
 
 #include <winsock2.h>
@@ -755,6 +756,7 @@ int main(int argc, char** argv) {
         }
     }).detach();
 
+    std::atomic<bool> share_on_cache{false};   // the Windows drives are mounted in macOS (~/Windows)
     wsm::compositor::InputCallbacks input_cbs{};
     input_cbs.on_key = [&](const wsm::proto::InputKeyEvent& ev) {
         if (streamer.on_key(ev)) return;
@@ -785,6 +787,16 @@ int main(int argc, char** argv) {
     input_cbs.on_resize = [&](uint64_t id, int phase, int edge, int x, int y, int w, int h) {
         streamer.on_resize_drag(id, phase, edge, x, y, w, h);
     };
+    // Dragging files out of a Mac window onto Windows (docs/drag-out.md): D offers from the guest, the left
+    // button, and the compositor's "the pointer left the Mac windows".
+    wsm::runtime::DragOut drag_out(wsm_root, streamer, {input_cbs.on_key, input_cbs.on_mouse_button}, [&] {
+        return share_on_cache.load() ? wsm::runtime::companion_host::shared_drive_letters() : std::vector<std::string>{};
+    });
+    input_cbs.on_mouse_button = [&, forward = input_cbs.on_mouse_button](const wsm::proto::InputMouseButtonEvent& ev) {
+        drag_out.on_mouse_button(ev);
+        forward(ev);
+    };
+    input_cbs.drag_out = [&](uint64_t id) { return drag_out.on_leave(id); };
 
     // Settings > "Mac app size": "auto" (default) follows Windows' display scaling of the
     // primary monitor (150 % -> 1.5x), else a fixed percentage. Mac apps used to show at 100 %
@@ -837,11 +849,11 @@ int main(int argc, char** argv) {
         return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
     };
-    std::atomic<bool> share_on_cache{false};
     streamer.set_on_guest_event([&](char kind, const std::string& payload) {
         if (kind == 'N') { notify_svc.on_line(payload); return; }
         if (kind == 'U') { link_svc.on_guest_url(payload); return; }
         if (kind == 'B') { clip_transfer.on_mac_offer(payload); return; }
+        if (kind == 'D') { drag_out.on_offer(payload); return; }
         auto d = integ.on_guest_event(kind, payload, steady_now_ms());
         if (!d) return;
         // Allowed L request: act off the watch thread (ShellExecute can block on a slow app or drive).

@@ -154,8 +154,9 @@ function guestPump() {
     t.waitUntilExit;
     var s = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding)) || "";
     // N/U: notifications, URLs; A/M: running Mac apps, menu bar; L: WSM Companion launches; B: clipboard
-    // image / rich text offers (A payloads are always longer than this reporter's own "A 0"/"A 1" flag).
-    s.split("\n").forEach(function (x) { if (/^[NUAMLB] [A-Za-z0-9+\/=]{4,}$/.test(x)) out(x); });
+    // image / rich text offers; D: file drags (A payloads are always longer than this reporter's own
+    // "A 0"/"A 1" flag).
+    s.split("\n").forEach(function (x) { if (/^[NUAMLBD] [A-Za-z0-9+\/=]{4,}$/.test(x)) out(x); });
   } catch (e) {}
 }
 while (true) {
@@ -976,9 +977,9 @@ void WindowStreamer::watch_loop() {
                     clip_from_mac_ms_.store(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
                     if (on_guest_clipboard_) on_guest_clipboard_(text);
                 } else if ((line.rfind("N ", 0) == 0 || line.rfind("U ", 0) == 0 || line.rfind("M ", 0) == 0 ||
-                            line.rfind("L ", 0) == 0 || line.rfind("B ", 0) == 0 || (line.rfind("A ", 0) == 0 && line.size() > 5)) && on_guest_event_) {
+                            line.rfind("L ", 0) == 0 || line.rfind("B ", 0) == 0 || line.rfind("D ", 0) == 0 || (line.rfind("A ", 0) == 0 && line.size() > 5)) && on_guest_event_) {
                     // N/U: docs/guest-host-protocol.md; A/M: docs/mac-apps-mirroring.md; L: docs/companion.md;
-                    // B: docs/clipboard.md.
+                    // B: docs/clipboard.md; D: docs/drag-out.md.
                     on_guest_event_(line[0], line.substr(2));
                 } else if (line == "A 1") {
                     setup_detection_known_.store(true);

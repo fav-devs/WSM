@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi1_3.h>
@@ -272,6 +273,7 @@ uint32_t vk_to_mac_keycode(uint32_t vk) noexcept {
 
 struct RootlessCompositor::Impl {
     InputCallbacks callbacks;
+    bool dragging_out = false;     // DoDragDrop running (window thread only)
     // Text input (UI thread only). A VK_PACKET key-down is followed by exactly one WM_CHAR carrying its
     // UTF-16 unit; that WM_CHAR is text. WM_CHARs produced by ordinary keys are not: those keys are
     // already sent as key events.
@@ -477,7 +479,9 @@ struct RootlessCompositor::Impl {
         ULONG STDMETHODCALLTYPE Release() override { const LONG r = InterlockedDecrement(&refs); if (!r) delete this; return static_cast<ULONG>(r); }
         static bool has_files(IDataObject* d) {
             FORMATETC f{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-            return d && d->QueryGetData(&f) == S_OK;
+            // A drag WSM started from a Mac window coming back: not dropped into the Mac a second time.
+            FORMATETC own{static_cast<CLIPFORMAT>(mac_drag_format()), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+            return d && d->QueryGetData(&f) == S_OK && d->QueryGetData(&own) != S_OK;
         }
         HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* d, DWORD, POINTL, DWORD* effect) override {
             files = has_files(d);
@@ -512,6 +516,124 @@ struct RootlessCompositor::Impl {
             return S_OK;
         }
     };
+    // ---- dragging out of a Mac window (docs/drag-out.md)
+    static UINT mac_drag_format() { static const UINT f = RegisterClipboardFormatW(L"WSM.MacDrag"); return f; }
+
+    // CF_HDROP of fixed paths, "Preferred DropEffect" = copy, and WSM's own marker.
+    struct OutDataObject : IDataObject {
+        LONG refs = 1;
+        std::vector<std::wstring> paths;
+        explicit OutDataObject(std::vector<std::wstring> p) : paths(std::move(p)) {}
+        static UINT effect_format() { static const UINT f = RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT); return f; }
+        bool ours(const FORMATETC* f) const {
+            if (!f || !(f->tymed & TYMED_HGLOBAL) || f->dwAspect != DVASPECT_CONTENT) return false;
+            return f->cfFormat == CF_HDROP || f->cfFormat == mac_drag_format() || f->cfFormat == effect_format();
+        }
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+            if (id == IID_IUnknown || id == IID_IDataObject) { *out = static_cast<IDataObject*>(this); AddRef(); return S_OK; }
+            *out = nullptr; return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs)); }
+        ULONG STDMETHODCALLTYPE Release() override { const LONG r = InterlockedDecrement(&refs); if (!r) delete this; return static_cast<ULONG>(r); }
+        HRESULT STDMETHODCALLTYPE GetData(FORMATETC* f, STGMEDIUM* m) override {
+            if (!m) return E_INVALIDARG;
+            if (!ours(f)) return DV_E_FORMATETC;
+            HGLOBAL h = nullptr;
+            if (f->cfFormat == CF_HDROP) {
+                size_t chars = 1;                                       // the closing empty string
+                for (auto& p : paths) chars += p.size() + 1;
+                h = GlobalAlloc(GHND, sizeof(DROPFILES) + chars * sizeof(wchar_t));
+                if (!h) return E_OUTOFMEMORY;
+                auto* df = static_cast<DROPFILES*>(GlobalLock(h));
+                df->pFiles = sizeof(DROPFILES);
+                df->fWide = TRUE;
+                auto* w = reinterpret_cast<wchar_t*>(reinterpret_cast<char*>(df) + sizeof(DROPFILES));
+                for (auto& p : paths) { std::memcpy(w, p.c_str(), (p.size() + 1) * sizeof(wchar_t)); w += p.size() + 1; }
+                *w = 0;
+                GlobalUnlock(h);
+            } else {
+                h = GlobalAlloc(GHND, sizeof(DWORD));
+                if (!h) return E_OUTOFMEMORY;
+                *static_cast<DWORD*>(GlobalLock(h)) = DROPEFFECT_COPY;
+                GlobalUnlock(h);
+            }
+            m->tymed = TYMED_HGLOBAL;
+            m->hGlobal = h;
+            m->pUnkForRelease = nullptr;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC*, STGMEDIUM*) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* f) override { return ours(f) ? S_OK : DV_E_FORMATETC; }
+        HRESULT STDMETHODCALLTYPE GetCanonicalFormatEtc(FORMATETC*, FORMATETC* out) override {
+            if (out) out->ptd = nullptr;
+            return E_NOTIMPL;
+        }
+        HRESULT STDMETHODCALLTYPE SetData(FORMATETC*, STGMEDIUM*, BOOL) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD dir, IEnumFORMATETC** out) override {
+            if (!out) return E_INVALIDARG;
+            *out = nullptr;
+            if (dir != DATADIR_GET) return E_NOTIMPL;
+            FORMATETC f[3] = {{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL},
+                              {static_cast<CLIPFORMAT>(effect_format()), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL},
+                              {static_cast<CLIPFORMAT>(mac_drag_format()), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL}};
+            return SHCreateStdEnumFmtEtc(3, f, out);
+        }
+        HRESULT STDMETHODCALLTYPE DAdvise(FORMATETC*, DWORD, IAdviseSink*, DWORD*) override { return OLE_E_ADVISENOTSUPPORTED; }
+        HRESULT STDMETHODCALLTYPE DUnadvise(DWORD) override { return OLE_E_ADVISENOTSUPPORTED; }
+        HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA**) override { return OLE_E_ADVISENOTSUPPORTED; }
+    };
+
+    // Ends the drag on release; before the drop goes ahead, waits for the files (wait_ready).
+    struct OutDropSource : IDropSource {
+        LONG refs = 1;
+        std::function<bool()> wait_ready;
+        explicit OutDropSource(std::function<bool()> w) : wait_ready(std::move(w)) {}
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+            if (id == IID_IUnknown || id == IID_IDropSource) { *out = static_cast<IDropSource*>(this); AddRef(); return S_OK; }
+            *out = nullptr; return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs)); }
+        ULONG STDMETHODCALLTYPE Release() override { const LONG r = InterlockedDecrement(&refs); if (!r) delete this; return static_cast<ULONG>(r); }
+        HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL escape, DWORD keys) override {
+            if (escape) return DRAGDROP_S_CANCEL;
+            if (keys & MK_LBUTTON) return S_OK;
+            bool ok = true;
+            if (wait_ready) {
+                HCURSOR old = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+                ok = wait_ready();
+                SetCursor(old);
+            }
+            return ok ? DRAGDROP_S_DROP : DRAGDROP_S_CANCEL;
+        }
+        HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
+    };
+
+    // The pointer (client coordinates of hwnd) is outside every app window.
+    bool outside_app_windows(HWND hwnd, LPARAM lParam) {
+        POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        if (PtInRect(&rc, pt)) return false;
+        ClientToScreen(hwnd, &pt);
+        HWND under = WindowFromPoint(pt);
+        HWND top = under ? GetAncestor(under, GA_ROOT) : nullptr;
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        return !top || hwnd_to_id.count(top) == 0;
+    }
+
+    void run_drag_out(OutgoingDrag d) {
+        ReleaseCapture();
+        dragging_out = true;
+        auto* obj = new OutDataObject(d.paths);
+        auto* src = new OutDropSource(d.wait_ready);
+        DWORD effect = DROPEFFECT_NONE;
+        const HRESULT hr = DoDragDrop(obj, src, DROPEFFECT_COPY, &effect);
+        obj->Release();
+        src->Release();
+        dragging_out = false;
+        if (d.done) d.done(hr == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE);
+    }
+
     void register_drop_target(WindowEntry& e, uint64_t wid) {
         auto* t = new DropTarget(this, wid, e.hwnd);
         const HRESULT rhr = RegisterDragDrop(e.hwnd, t);
@@ -1163,6 +1285,11 @@ struct RootlessCompositor::Impl {
                 return 0;
             }
             case WM_MOUSEMOVE:
+                // A drag from this Mac window reached Windows (docs/drag-out.md): Windows takes it over.
+                if ((wParam & MK_LBUTTON) && !self->dragging_out && self->callbacks.drag_out && GetCapture() == hwnd &&
+                    self->outside_app_windows(hwnd, lParam)) {
+                    if (auto d = self->callbacks.drag_out(wid)) { self->run_drag_out(std::move(*d)); return 0; }
+                }
                 if (self->callbacks.on_mouse_move) {
                     proto::InputMouseMoveEvent ev{};
                     ev.window_id = wid;

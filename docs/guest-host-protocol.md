@@ -42,7 +42,7 @@ host watch loop <── reporter stdout <── kWindowScript (runs pump, passes
 `kWindowScript` runs `~/bin/wsm-guest-agent pump` (else `/usr/local/bin/wsm-guest-agent`) with
 `NSTask`. It runs about once a second while `outbox/` holds `*.line` files or the size of
 `host-commands` changed, and every 10 s otherwise. The reporter prints only lines that match
-`^[NUAMLB] [A-Za-z0-9+/=]{4,}$`. If the agent is not installed, the reporter behaves as it did before.
+`^[NUAMLBD] [A-Za-z0-9+/=]{4,}$`. If the agent is not installed, the reporter behaves as it did before.
 
 **`A` is shared.** The reporter's own Setup Assistant flag is `A 0` / `A 1`, three characters long. The
 running-apps snapshot is `A <base64>`, at least six characters long. The watch loop keeps parsing `A 0` /
@@ -101,6 +101,7 @@ The host does not use these today. They run the same code as `pump`.
 | `M <base64(json)>` | The frontmost app's menu bar (Accessibility), or only its name without the grant. [mac-apps-mirroring.md](mac-apps-mirroring.md) |
 | `L <base64(json)>` | WSM Companion asks Windows to open something: `{"v":1,"kind":"app\|window\|file\|folder\|url","target"}`. The host's allowlist decides. [companion.md](companion.md) |
 | `B <base64(json)>` | A clipboard image or rich text offer: `{"v":1,"id","items":[{"type":"txt\|html\|rtf\|png\|dib","bytes"}]}`. The host copies `~/Library/Caches/WSM/clip/<id>.<type>`. Lives 30 s; only the newest waits. [clipboard.md](clipboard.md) |
+| `D <base64(json)>` | Files being dragged on the Mac: `{"v":1,"id","files":[{"path","bytes","dir"}]}` (up to 64, absolute NFC paths). The host takes the drag over when the pointer leaves the Mac window. Lives 30 s; only the newest waits. [drag-out.md](drag-out.md) |
 | `PONG` | Only as the answer to the host's `PING`. |
 
 `A` and `M` are snapshots: queueing one deletes any older pending line of the same kind, so only the
