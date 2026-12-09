@@ -3,7 +3,7 @@
 WSM can save the Mac exactly as it is (a **restore point**), go back to it later, and copy the Mac to a second
 Mac (a **clone**) for experiments. All of it works on the Mac's disk image while the Mac is **shut down**.
 
-Settings > **Snapshots & backups** in the Manager, `wsm snapshot ...` / `wsm clone ...` on the command line, and
+The **Snapshots** page of the Manager, `wsm snapshot ...` / `wsm clone ...` on the command line, and
 `/api/snapshots` on the daemon (`127.0.0.1:17421`) all drive the same code (`SnapshotManager`,
 `src/wsm-runtime/src/restore_manager.cpp`; pure logic in `include/wsm/restore_points.hpp`).
 

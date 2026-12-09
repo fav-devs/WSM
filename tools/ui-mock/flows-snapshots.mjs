@@ -25,7 +25,7 @@ const clickBtn = (t) => ev(`[...document.querySelectorAll("button")].find(e=>e.t
 
 await nav("/?scenario=ready");
 // Snapshots & backups: create, restore (confirm + progress), delete, space block, running Mac asks to shut down, clone
-await nav("/?scenario=snapshots#settings");
+await nav("/?scenario=snapshots#snapshots");
 await until(`document.querySelectorAll("#snap-list .snap-item").length === 3`);
 check("restore point list shows name, kind and size", (await ev(`document.querySelectorAll("#snap-list .snap-item").length`)) === 3 && /Xcode installed/.test(await txt("#snap-list")) && /Before WSM update/.test(await txt("#snap-list")) && /since/.test(await txt("#snap-list")));
 check("space meter and note render", /48\.1 GB/.test(await txt("#snap-space-note")) && /25\.0 GB is free/.test(await txt("#snap-space-note")));
@@ -53,10 +53,10 @@ await until(`/Cloning/.test(document.getElementById("snap-job-title").textConten
 check("clone shows a progress percent", /%/.test(await txt("#snap-job-text")));
 await until(`/Beta test/.test(document.getElementById("snap-vms").textContent)`, 20000);
 check("clone appears in the Macs list", /Beta test/.test(await txt("#snap-vms")));
-await nav("/?scenario=snapshots-lowspace#settings");
+await nav("/?scenario=snapshots-lowspace#snapshots");
 await until(`!document.getElementById("snap-blocked-row").hidden`);
 check("low space blocks create and clone with the reason", (await ev(`document.getElementById("snap-create").disabled && document.getElementById("snap-clone").disabled`)) === true && /Only 7168 MB is free/.test(await txt("#snap-blocked-text")));
-await nav("/?scenario=snapshots-running#settings");
+await nav("/?scenario=snapshots-running#snapshots");
 await until(`document.querySelectorAll("#snap-list .snap-item").length === 3`);
 await clickBtn("Create restore point"); await until(`document.getElementById("confirm").open`);
 check("running Mac: the confirm says it is shut down first", /shuts it down cleanly/.test(await txt("#confirm-text")));

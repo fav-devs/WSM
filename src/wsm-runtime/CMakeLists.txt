@@ -5,6 +5,7 @@ add_library(wsm-appman STATIC
     src/icon_builder.cpp
     src/provisioner.cpp
     src/runtime_host.cpp
+    src/network_service.cpp
     src/window_streamer.cpp
     src/winshot_client.cpp
     src/desktop_window.cpp
@@ -19,6 +20,7 @@ target_include_directories(wsm-appman PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
 target_link_libraries(wsm-appman PUBLIC
+    iphlpapi
     wsm-core
     wsm-compositor
     wsm-services
@@ -38,6 +40,11 @@ target_link_libraries(wsm-appman PUBLIC
 
 add_executable(wsm_icon_regen src/wsm_icon_regen.cpp)
 target_link_libraries(wsm_icon_regen PRIVATE wsm-appman)
+
+# Optional LAN card for the Mac (Settings > Network > Bridged). Npcap is loaded at run time.
+add_executable(wsm-netbridge src/wsm_netbridge.cpp)
+target_include_directories(wsm-netbridge PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(wsm-netbridge PRIVATE ws2_32 iphlpapi)
 
 add_executable(wsm src/wsm_cli.cpp)
 target_link_libraries(wsm PRIVATE
