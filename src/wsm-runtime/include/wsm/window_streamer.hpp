@@ -140,6 +140,10 @@ public:
     void set_window_badge(uint64_t wid, const std::string& text, const std::string& description) {
         compositor_.set_window_badge(kIdBase | wid, text, description);
     }
+    // A Mac download's progress on this window's taskbar button (macprogress::Tracker decides).
+    void set_window_progress(uint64_t wid, int state, int permille) {
+        compositor_.set_window_progress(kIdBase | wid, state, permille);
+    }
     std::string debug_json() const;   // runtime windows as the streamer sees them (diagnostics)
     bool debug_dump_frame(uint32_t wid, const std::string& path);  // last presented frame, .bmp
     uint64_t frames_presented() const noexcept { return frames_.load(); }

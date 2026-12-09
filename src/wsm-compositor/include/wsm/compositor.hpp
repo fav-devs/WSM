@@ -118,6 +118,10 @@ public:
     // `text` up to 3 characters (macapps::badge_overlay_text), "" removes it; `description` is read by screen
     // readers. Any thread; kept and put back when Explorer recreates the button.
     void set_window_badge(uint64_t window_id, const std::string& text, const std::string& description);
+    // A progress bar on the window's taskbar button (Mac downloads, docs/taskbar-progress.md): state 0 none,
+    // 1 indeterminate, 2 normal with permille 0..1000. Any thread; kept and put back when Explorer
+    // recreates the button.
+    void set_window_progress(uint64_t window_id, int state, int permille);
 
     // Size of macOS windows on Windows: runtime points x scale = Windows pixels (1.0 to 3.0).
     // Without it a 150 % / 200 % Windows display showed Mac apps at their 100 % size, with text

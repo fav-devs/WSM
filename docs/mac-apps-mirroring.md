@@ -118,6 +118,8 @@ app activates it, "Background (N)" is a submenu of per-app submenus, and the rig
 Hide, Quit) of the visible apps are collected in a "Hide or quit a Mac app" submenu (a Win32 popup menu
 has no per-item right click).
 
+A Mac app's downloads show as a progress bar on its windows' taskbar buttons: [taskbar-progress.md](taskbar-progress.md).
+
 ### Taskbar: one "Mac apps" button with a jump list
 
 Mac apps that have windows on Windows already get their own taskbar buttons (per-window AppUserModelID,

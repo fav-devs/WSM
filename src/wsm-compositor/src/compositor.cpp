@@ -48,6 +48,7 @@ constexpr UINT WM_WSM_RESCALE          = WM_APP + 4;   // UI scale changed: re-p
 constexpr UINT WM_WSM_FULLSCREEN       = WM_APP + 5;   // wParam window id, lParam 1 = on (set_fullscreen)
 constexpr UINT WM_WSM_ICONIC           = WM_APP + 7;   // wParam window id: tell DWM the thumbnail bitmaps are stale
 constexpr UINT WM_WSM_BADGE            = WM_APP + 8;   // lParam BadgePayload*: the taskbar overlay (set_window_badge)
+constexpr UINT WM_WSM_PROGRESS         = WM_APP + 9;   // wParam window id, lParam state << 16 | permille (set_window_progress)
 constexpr UINT WM_DWMSENDICONICTHUMBNAIL_ = 0x0323;
 constexpr UINT WM_DWMSENDICONICLIVEPREVIEWBITMAP_ = 0x0326;
 constexpr UINT WM_WSM_PARK             = WM_APP + 6;   // lParam 1 = hide every app window (desktop mode)
@@ -225,6 +226,7 @@ struct WindowEntry {
     ComPtr<IDCompositionTarget> dcomp_target;
     ComPtr<IDCompositionVisual> dcomp_visual;
     std::wstring badge, badge_description;   // taskbar overlay (set_window_badge), "" = none
+    int progress_state = 0, progress_permille = 0;   // taskbar progress (set_window_progress), 0 = none
     ComPtr<IDCompositionVisual> root_visual;
     ComPtr<IDCompositionVisual> background_visual;
     ComPtr<IDCompositionSurface> background_surface;
@@ -322,14 +324,23 @@ struct RootlessCompositor::Impl {
 
     // Puts the window's badge on its taskbar button (pump thread). Called again on TaskbarButtonCreated.
     void apply_badge(WindowEntry& e) {
-        if (!e.hwnd || e.menu) return;
-        if (!taskbar) {
-            if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&taskbar)))) return;
-            if (FAILED(taskbar->HrInit())) { taskbar.Reset(); return; }
-        }
+        if (!e.hwnd || e.menu || !ensure_taskbar()) return;
         HICON icon = e.badge.empty() ? nullptr : make_badge_icon(e.badge, std::max<UINT>(GetDpiForWindow(e.hwnd), 96));
         taskbar->SetOverlayIcon(e.hwnd, icon, e.badge.empty() ? nullptr : e.badge_description.c_str());
         if (icon) DestroyIcon(icon);   // the taskbar keeps its own copy
+    }
+    bool ensure_taskbar() {
+        if (taskbar) return true;
+        if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&taskbar)))) return false;
+        if (FAILED(taskbar->HrInit())) { taskbar.Reset(); return false; }
+        return true;
+    }
+    // Puts the window's progress bar on its taskbar button (pump thread). Called again on TaskbarButtonCreated.
+    void apply_progress(WindowEntry& e) {
+        if (!e.hwnd || e.menu || !ensure_taskbar()) return;
+        const TBPFLAG flag = e.progress_state == 1 ? TBPF_INDETERMINATE : e.progress_state == 2 ? TBPF_NORMAL : TBPF_NOPROGRESS;
+        if (flag == TBPF_NORMAL) taskbar->SetProgressValue(e.hwnd, static_cast<ULONGLONG>(e.progress_permille), 1000);
+        taskbar->SetProgressState(e.hwnd, flag);
     }
 
     // A 32-bit top-down DIB for DWM from the last frame, scaled to fit max_w x max_h (exactly that size
@@ -958,6 +969,16 @@ struct RootlessCompositor::Impl {
                     self->apply_badge(*it->second);
                 }
                 return 0;
+            } else if (msg == WM_WSM_PROGRESS) {
+                const int state = static_cast<int>((lParam >> 16) & 0xff), permille = static_cast<int>(lParam & 0xffff);
+                std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                auto it = self->windows.find(static_cast<uint64_t>(wParam));
+                if (it != self->windows.end() && (it->second->progress_state != state || it->second->progress_permille != permille)) {
+                    it->second->progress_state = state;
+                    it->second->progress_permille = permille;
+                    self->apply_progress(*it->second);
+                }
+                return 0;
             } else if (msg == WM_WSM_ICONIC) {
                 HWND target = nullptr;
                 { std::lock_guard<std::recursive_mutex> lock(self->mutex); auto it = self->windows.find(static_cast<uint64_t>(wParam)); if (it != self->windows.end()) target = it->second->hwnd; }
@@ -1007,10 +1028,11 @@ struct RootlessCompositor::Impl {
         }
         if (wid == 0) return DefWindowProcW(hwnd, msg, wParam, lParam);
 
-        if (self->taskbar_created_msg && msg == self->taskbar_created_msg) {   // a new button: put the badge back
+        if (self->taskbar_created_msg && msg == self->taskbar_created_msg) {   // a new button: put the badge and bar back
             std::lock_guard<std::recursive_mutex> lock(self->mutex);
             auto it = self->windows.find(wid);
             if (it != self->windows.end() && !it->second->badge.empty()) self->apply_badge(*it->second);
+            if (it != self->windows.end() && it->second->progress_state) self->apply_progress(*it->second);
             return 0;
         }
 
@@ -1839,6 +1861,13 @@ void RootlessCompositor::set_window_badge(uint64_t window_id, const std::string&
     if (!impl_->control_hwnd) return;
     auto* p = new BadgePayload{window_id, utf8_to_wide(text), utf8_to_wide(description)};
     if (!PostMessageW(impl_->control_hwnd, WM_WSM_BADGE, 0, reinterpret_cast<LPARAM>(p))) delete p;
+}
+
+void RootlessCompositor::set_window_progress(uint64_t window_id, int state, int permille) {
+    if (!impl_->control_hwnd) return;
+    state = state == 1 || state == 2 ? state : 0;
+    permille = state == 2 ? std::clamp(permille, 0, 1000) : 0;
+    PostMessageW(impl_->control_hwnd, WM_WSM_PROGRESS, static_cast<WPARAM>(window_id), static_cast<LPARAM>((state << 16) | permille));
 }
 
 bool RootlessCompositor::set_window_identity(uint64_t window_id, const std::string& app_user_model_id,

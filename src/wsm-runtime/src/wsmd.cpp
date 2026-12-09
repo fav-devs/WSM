@@ -1552,6 +1552,8 @@ int main(int argc, char** argv) {
             for (const auto& [bundle, wid] : streamer.window_bundles()) hw.push_back({bundle, wid});
             integ.set_host_windows(hw);
             for (const auto& b : integ.badge_changes(now)) streamer.set_window_badge(b.wid, b.text, b.description);
+            for (const auto& c : integ.progress_changes(now))
+                streamer.set_window_progress(c.wid, c.bar.state == wsm::runtime::macprogress::State::Normal ? 2 : c.bar.state == wsm::runtime::macprogress::State::Indeterminate ? 1 : 0, c.bar.permille);
             tray.set_mac_apps(integ.tray_section(now));
             mac_taskbar.update(integ.taskbar_entries(now));
 

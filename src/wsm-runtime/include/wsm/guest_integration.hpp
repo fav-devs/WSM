@@ -20,6 +20,7 @@
 
 #include "wsm/companion_model.hpp"
 #include "wsm/mac_apps_model.hpp"
+#include "wsm/progress_model.hpp"
 
 namespace wsm::runtime::guestint {
 
@@ -47,6 +48,7 @@ public:
         connected_ = connected;
         if (!connected) {
             model_.clear();
+            progress_.clear();
             queue_.clear();                    // nothing can be delivered; a reconnect resends what matters
             return;
         }
@@ -63,6 +65,11 @@ public:
         if (kind == 'A' || kind == 'M') {
             std::string err;
             if (!model_.on_line(kind, payload, now_ms, err)) ++bad_lines_;
+            return std::nullopt;
+        }
+        if (kind == 'P') {
+            if (auto r = macprogress::parse(payload)) progress_.on_report(std::move(*r), now_ms);
+            else ++bad_lines_;
             return std::nullopt;
         }
         if (kind == 'L') {
@@ -84,6 +91,11 @@ public:
     std::vector<macapps::BadgeTracker::Change> badge_changes(int64_t now_ms) {
         std::lock_guard<std::mutex> lk(mu_);
         return badges_.changes(model_, host_windows_, now_ms);
+    }
+    // Taskbar progress bars to change on those windows (Mac downloads, docs/taskbar-progress.md).
+    std::vector<macprogress::Tracker::Change> progress_changes(int64_t now_ms) {
+        std::lock_guard<std::mutex> lk(mu_);
+        return progress_.changes(host_windows_, now_ms);
     }
     // A fresh Windows snapshot (apps, windows, folders, status). Queues W when it changed (or after a
     // reconnect) and the guest is connected. Returns whether W was queued.
@@ -177,6 +189,7 @@ private:
     std::deque<Outgoing> queue_;
     std::vector<macapps::HostWindow> host_windows_;
     macapps::BadgeTracker badges_;
+    macprogress::Tracker progress_;
     macapps::Model model_;
     companion::Hub hub_;
     bool companion_on_ = true;
