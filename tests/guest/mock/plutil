@@ -3,7 +3,7 @@
   plutil -lint FILE
   plutil -extract KEYPATH raw|json|xml1 -o - FILE
   plutil -replace|-insert KEYPATH -data B64|-string S|-bool B|-integer N|-dictionary|-array [-append] FILE
-Key paths use '.', array indexes are numbers (like the real tool). Writes keep the input format."""
+Reads XML, binary and JSON files. Key paths use '.', array indexes are numbers (like the real tool). Writes keep the input format."""
 import base64
 import json
 import plistlib
@@ -13,6 +13,8 @@ import sys
 def load(path):
     with open(path, "rb") as f:
         raw = f.read()
+    if raw.lstrip()[:1] in (b"{", b"["):        # plutil reads JSON too (link-handlers.json)
+        return json.loads(raw), "json"
     fmt = plistlib.FMT_BINARY if raw.startswith(b"bplist") else plistlib.FMT_XML
     return plistlib.loads(raw), fmt
 
@@ -90,7 +92,7 @@ def main(a):
         except (KeyError, IndexError, ValueError, TypeError):
             print("Could not modify plist, error: No value at that key path", file=sys.stderr); return 1
         with open(path, "wb") as f:
-            f.write(plistlib.dumps(root, fmt=fmt))
+            f.write(json.dumps(root).encode() if fmt == "json" else plistlib.dumps(root, fmt=fmt))
         return 0
     print("unsupported plutil call: " + " ".join(a), file=sys.stderr)
     return 2
