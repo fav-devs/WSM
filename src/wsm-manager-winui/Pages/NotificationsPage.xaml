@@ -3,30 +3,29 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:tk="using:CommunityToolkit.WinUI.Controls"
       xmlns:local="using:WsmManager">
-  <local:PageShell Title="Notifications" Glyph="&#xEA8F;"
-                   Description="Notifications from Mac apps appear as Windows notifications with the app's icon. Clicking one brings that app forward.">
+  <local:PageShell Title="Notifications" Glyph="&#xEA8F;">
     <StackPanel Style="{StaticResource CardStack}">
-      <tk:SettingsCard x:Name="NotifyCard" Header="Show Mac notifications" Description="Off by default.">
+      <tk:SettingsCard x:Name="NotifyCard" Header="Show Mac notifications">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEA8F;"/></tk:SettingsCard.HeaderIcon>
         <ToggleSwitch x:Name="NotifySwitch" Toggled="Notify_Toggled" Tag="enabled" AutomationProperties.Name="Show Mac notifications"/>
       </tk:SettingsCard>
 
       <TextBlock Text="Behavior" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard x:Name="DndCard" Header="Respect Do Not Disturb" Description="No notification while Focus Assist is on or a full-screen app runs.">
+      <tk:SettingsCard x:Name="DndCard" Header="Respect Do Not Disturb">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE708;"/></tk:SettingsCard.HeaderIcon>
         <ToggleSwitch x:Name="NotifyDndSwitch" Toggled="Notify_Toggled" Tag="respect_focus_assist"/>
       </tk:SettingsCard>
-      <tk:SettingsCard x:Name="BodyCard" Header="Show the message text" Description="Off shows only &quot;New notification&quot;, for shared screens.">
+      <tk:SettingsCard x:Name="BodyCard" Header="Show the message text">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8BD;"/></tk:SettingsCard.HeaderIcon>
         <ToggleSwitch x:Name="NotifyBodySwitch" Toggled="Notify_Toggled" Tag="show_body"/>
       </tk:SettingsCard>
-      <tk:SettingsCard x:Name="NotifyTestCard" Header="Test notification" Description="Sends a sample notification without needing the Mac.">
+      <tk:SettingsCard x:Name="NotifyTestCard" Header="Test notification">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE724;"/></tk:SettingsCard.HeaderIcon>
         <Button x:Name="NotifyTest" Content="Send" Click="NotifyTest_Click"/>
       </tk:SettingsCard>
 
       <TextBlock Text="Apps" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsExpander x:Name="NotifyAppsCard" Header="Per-app rules" Description="Mute an app, or let it show without sound." IsExpanded="True">
+      <tk:SettingsExpander x:Name="NotifyAppsCard" Header="Per-app rules" IsExpanded="True">
         <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE71D;"/></tk:SettingsExpander.HeaderIcon>
         <tk:SettingsExpander.ItemsHeader>
           <TextBlock x:Name="NotifyAppsEmpty" Margin="58,12,16,12" Style="{StaticResource Note}" Text="Apps you install appear here." Visibility="Collapsed"/>

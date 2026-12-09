@@ -86,6 +86,7 @@ public sealed partial class MainWindow : Window
     }
 
     // The title bar drags the window, except the search box: tell Windows where clicks must reach XAML.
+    async void PaletteBtn_Click(object s, RoutedEventArgs e) => await Palette.ShowAsync();
     void Search_SizeChanged(object s, SizeChangedEventArgs e) => UpdateDragRegions();
     void UpdateDragRegions()
     {
@@ -98,6 +99,12 @@ public sealed partial class MainWindow : Window
             rects.Add(new Windows.Graphics.RectInt32((int)Math.Round(at.X * scale), (int)Math.Round(at.Y * scale),
                 (int)Math.Round(Search.ActualWidth * scale), (int)Math.Round(Search.ActualHeight * scale)));
         }
+        if (PaletteBtn.Visibility == Visibility.Visible && PaletteBtn.ActualWidth > 0)
+        {
+            var at = PaletteBtn.TransformToVisual(null).TransformPoint(new Windows.Foundation.Point(0, 0));
+            rects.Add(new Windows.Graphics.RectInt32((int)Math.Round(at.X * scale), (int)Math.Round(at.Y * scale),
+                (int)Math.Round(PaletteBtn.ActualWidth * scale), (int)Math.Round(PaletteBtn.ActualHeight * scale)));
+        }
         try { InputNonClientPointerSource.GetForWindowId(AppWindow.Id).SetRegionRects(NonClientRegionKind.Passthrough, rects.ToArray()); } catch { }
     }
 
@@ -105,7 +112,7 @@ public sealed partial class MainWindow : Window
     public void ShowSetup()
     {
         runtimeTimer.Stop(); hostTimer.Stop(); appsTimer.Stop();
-        Nav.Visibility = Visibility.Collapsed; Search.Visibility = Visibility.Collapsed;
+        Nav.Visibility = Visibility.Collapsed; Search.Visibility = Visibility.Collapsed; PaletteBtn.Visibility = Visibility.Collapsed;
         SetupFrame.Visibility = Visibility.Visible;
         TitleText.Text = "Set up WSM";
         UpdateDragRegions();
@@ -114,7 +121,7 @@ public sealed partial class MainWindow : Window
     public void ShowShell(string tag = "Library")
     {
         SetupFrame.Visibility = Visibility.Collapsed; SetupFrame.Content = null;
-        Nav.Visibility = Visibility.Visible; Search.Visibility = Visibility.Visible;
+        Nav.Visibility = Visibility.Visible; Search.Visibility = Visibility.Visible; PaletteBtn.Visibility = Visibility.Visible;
         TitleText.Text = "WSM";
         UpdateDragRegions();
         Navigate(tag);

@@ -14,7 +14,7 @@
     </Style>
     <Style x:Key="StatValue" TargetType="TextBlock" BasedOn="{StaticResource SubtitleTextBlockStyle}"/>
   </Page.Resources>
-  <local:PageShell Title="Performance" Description="How much memory and CPU macOS may use, and when it rests to give memory back to Windows." Glyph="&#xEC4A;">
+  <local:PageShell Title="Performance" Glyph="&#xEC4A;">
     <StackPanel Style="{StaticResource CardStack}">
 
       <Grid ColumnSpacing="8" RowSpacing="8" AutomationProperties.Name="Live usage">
@@ -68,7 +68,7 @@
           <Button x:Name="ApplyButton" Content="Apply" IsEnabled="False" VerticalAlignment="Bottom" Click="Apply_Click"/>
         </StackPanel>
       </tk:SettingsCard>
-      <tk:SettingsCard x:Name="IdleCard" Header="Sleep when idle" Description="Shut macOS down after the last app closes.">
+      <tk:SettingsCard x:Name="IdleCard" Header="Sleep when idle">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE708;"/></tk:SettingsCard.HeaderIcon>
         <ToggleSwitch x:Name="IdleSwitch" Toggled="Idle_Toggled"/>
       </tk:SettingsCard>
@@ -85,7 +85,7 @@
 
       <StackPanel x:Name="ProfilesSection" Visibility="Collapsed" Spacing="4">
         <TextBlock Text="Resource profiles" Style="{StaticResource SectionHeader}"/>
-        <tk:SettingsExpander x:Name="ProfilesCard" Header="Use resource profiles" Description="macOS starts small and gets more only when you open the Mac desktop." IsExpanded="True">
+        <tk:SettingsExpander x:Name="ProfilesCard" Header="Use resource profiles" IsExpanded="True">
           <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE9F5;"/></tk:SettingsExpander.HeaderIcon>
           <ToggleSwitch x:Name="ProfilesSwitch" Toggled="Profiles_Toggled"/>
           <tk:SettingsExpander.Items>

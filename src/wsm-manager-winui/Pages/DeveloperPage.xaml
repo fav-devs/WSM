@@ -3,7 +3,7 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:tk="using:CommunityToolkit.WinUI.Controls"
       xmlns:local="using:WsmManager">
-  <local:PageShell Title="Developer" Description="Terminal access and Apple developer tools. Most of this page is coming soon." Glyph="&#xE756;">
+  <local:PageShell Title="Developer" Glyph="&#xE756;">
     <StackPanel Style="{StaticResource CardStack}">
 
       <TextBlock Text="Terminal" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>

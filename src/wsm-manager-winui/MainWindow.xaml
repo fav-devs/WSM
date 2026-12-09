@@ -17,6 +17,8 @@
         <Image Source="ms-appx:///Assets/wsm.png" Width="16" Height="16" VerticalAlignment="Center"/>
         <TextBlock x:Name="TitleText" Text="WSM" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}"/>
       </StackPanel>
+      <Button x:Name="PaletteBtn" Grid.Column="2" HorizontalAlignment="Left" Margin="8,0,0,0" VerticalAlignment="Center" Padding="8,6" Click="PaletteBtn_Click"
+              AutomationProperties.Name="Command palette" ToolTipService.ToolTip="Command palette (Ctrl+K)"><FontIcon Glyph="&#xE945;" FontSize="16"/></Button>
       <AutoSuggestBox x:Name="Search" Grid.Column="1" Width="420" PlaceholderText="Search for settings" VerticalAlignment="Center"
                       QueryIcon="Find" AutomationProperties.Name="Search for settings" SizeChanged="Search_SizeChanged"
                       TextChanged="Search_TextChanged" SuggestionChosen="Search_SuggestionChosen" QuerySubmitted="Search_QuerySubmitted"/>
@@ -53,13 +55,6 @@
         </NavigationViewItem>
         <NavigationViewItem Content="Developer" Tag="Developer"><NavigationViewItem.Icon><FontIcon Glyph="&#xE756;"/></NavigationViewItem.Icon></NavigationViewItem>
       </NavigationView.MenuItems>
-      <!-- Pinned at the bottom. These run an action instead of opening a page. -->
-      <NavigationView.FooterMenuItems>
-        <NavigationViewItem Content="Set up and repair" Tag="action:setup" SelectsOnInvoked="False"><NavigationViewItem.Icon><FontIcon Glyph="&#xE90F;"/></NavigationViewItem.Icon></NavigationViewItem>
-        <NavigationViewItem Content="Command palette" Tag="action:palette" SelectsOnInvoked="False"
-                            ToolTipService.ToolTip="Ctrl+K"><NavigationViewItem.Icon><FontIcon Glyph="&#xE945;"/></NavigationViewItem.Icon></NavigationViewItem>
-        <NavigationViewItem Content="Copy bug report details" Tag="action:report" SelectsOnInvoked="False"><NavigationViewItem.Icon><FontIcon Glyph="&#xED15;"/></NavigationViewItem.Icon></NavigationViewItem>
-      </NavigationView.FooterMenuItems>
 
       <!-- The macOS runtime at a glance, like the web Manager's side panel. Hidden while the pane is compact. -->
       <NavigationView.PaneFooter>

@@ -3,8 +3,7 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:tk="using:CommunityToolkit.WinUI.Controls"
       xmlns:local="using:WsmManager">
-  <local:PageShell Title="Devices" Glyph="&#xE88E;"
-                   Description="A second Mac display, and iPhone, iPad or Bluetooth hardware handed to macOS. Windows can't use a device while macOS has it.">
+  <local:PageShell Title="Devices" Glyph="&#xE88E;">
     <StackPanel Style="{StaticResource CardStack}">
       <TextBlock Text="Displays" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
       <tk:SettingsCard x:Name="SecondCard" Description="Its own window on another monitor. Applies the next time macOS starts.">
@@ -19,7 +18,7 @@
       </tk:SettingsCard>
 
       <TextBlock Text="USB" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsExpander x:Name="UsbCard" Description="Connect one to macOS. Disconnect it to give it back to Windows.">
+      <tk:SettingsExpander x:Name="UsbCard">
         <tk:SettingsExpander.Header>
           <StackPanel Orientation="Horizontal" Spacing="8">
             <TextBlock Text="iPhone, iPad and Bluetooth"/>
@@ -34,8 +33,7 @@
       </tk:SettingsExpander>
 
       <TextBlock Text="Camera and microphone" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard Header="Webcam and microphone in macOS" IsEnabled="False"
-                       Description="macOS gets no camera or microphone from Windows yet. A USB webcam can be connected above.">
+      <tk:SettingsCard Header="Webcam and microphone in macOS" IsEnabled="False">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE714;"/></tk:SettingsCard.HeaderIcon>
         <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
       </tk:SettingsCard>

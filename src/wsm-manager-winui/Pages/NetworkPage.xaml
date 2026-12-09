@@ -3,7 +3,7 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:tk="using:CommunityToolkit.WinUI.Controls"
       xmlns:local="using:WsmManager">
-  <local:PageShell Title="Network" Glyph="&#xE968;" Description="How macOS connects, and which ports reach it.">
+  <local:PageShell Title="Network" Glyph="&#xE968;">
     <StackPanel Style="{StaticResource CardStack}">
       <InfoBar x:Name="Unavailable" IsOpen="False" IsClosable="False" Severity="Warning" Title="Not available"
                Message="This version of WSM's background service has no network settings. Update WSM."/>
@@ -34,8 +34,7 @@
         </tk:SettingsExpander>
 
         <TextBlock Text="Port forwards" Style="{StaticResource SectionHeader}"/>
-        <tk:SettingsExpander x:Name="FwdCard" Header="Active forwards" IsExpanded="True"
-                             Description="Reach a server in macOS from this PC or your network. Applies at once.">
+        <tk:SettingsExpander x:Name="FwdCard" Header="Active forwards" IsExpanded="True">
           <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8AB;"/></tk:SettingsExpander.HeaderIcon>
           <tk:SettingsExpander.ItemsHeader>
             <StackPanel Margin="58,12,16,12" Spacing="8">
@@ -61,7 +60,7 @@
         </tk:SettingsExpander>
 
         <TextBlock Text="Troubleshooting" Style="{StaticResource SectionHeader}"/>
-        <tk:SettingsExpander x:Name="TestCard" Header="Test connection" Description="Checks the router, the internet, name lookup and a web page from inside macOS.">
+        <tk:SettingsExpander x:Name="TestCard" Header="Test connection">
           <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE9D9;"/></tk:SettingsExpander.HeaderIcon>
           <Button x:Name="TestButton" Content="Test connection" Click="Test_Click"/>
         </tk:SettingsExpander>

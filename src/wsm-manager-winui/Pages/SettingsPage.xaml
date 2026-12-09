@@ -7,7 +7,7 @@
   <local:PageShell Title="General">
     <StackPanel Style="{StaticResource CardStack}">
       <TextBlock Text="Version" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
-      <tk:SettingsExpander x:Name="UpdateCard" Header="WSM" Description="Checks once a day." IsExpanded="True">
+      <tk:SettingsExpander x:Name="UpdateCard" Header="WSM" IsExpanded="True">
         <tk:SettingsExpander.HeaderIcon><BitmapIcon UriSource="ms-appx:///Assets/wsm.png" ShowAsMonochrome="False"/></tk:SettingsExpander.HeaderIcon>
         <Button x:Name="UpdateButton" Content="Check for updates" Click="Update_Click"/>
         <tk:SettingsExpander.Items>
@@ -22,7 +22,7 @@
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7F8;"/></tk:SettingsCard.HeaderIcon>
         <TextBlock x:Name="RuntimeMem" Style="{StaticResource Note}"/>
       </tk:SettingsCard>
-      <tk:SettingsCard Header="Start with Windows" Description="Start WSM when you sign in.">
+      <tk:SettingsCard Header="Start with Windows">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7E8;"/></tk:SettingsCard.HeaderIcon>
         <ToggleSwitch x:Name="AutoStartSwitch" Toggled="AutoStart_Toggled"/>
       </tk:SettingsCard>
@@ -58,7 +58,7 @@
 
       <StackPanel x:Name="AccountSection" Visibility="Collapsed" Style="{StaticResource CardStack}">
         <TextBlock Text="macOS account" Style="{StaticResource SectionHeader}"/>
-        <tk:SettingsExpander x:Name="PasswordCard" Header="Runtime password" Description="Mac apps ask for it to authorize changes.">
+        <tk:SettingsExpander x:Name="PasswordCard" Header="Runtime password">
           <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8D7;"/></tk:SettingsExpander.HeaderIcon>
           <StackPanel Orientation="Horizontal" Spacing="8">
             <TextBlock x:Name="PasswordText" Text="Hidden" VerticalAlignment="Center" IsTextSelectionEnabled="True" FontFamily="Cascadia Mono, Consolas"
@@ -80,17 +80,17 @@
       </StackPanel>
 
       <TextBlock Text="Diagnostics" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard Header="Collect logs" Description="A zip with your user name and paths removed.">
+      <tk:SettingsCard Header="Collect logs">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE9D9;"/></tk:SettingsCard.HeaderIcon>
         <Button Content="Save logs" Click="SaveLogs_Click"/>
       </tk:SettingsCard>
-      <tk:SettingsCard Header="Bug report details" Description="Versions, runtime state and hardware. No paths or user names.">
+      <tk:SettingsCard Header="Bug report details">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEBE8;"/></tk:SettingsCard.HeaderIcon>
         <Button Click="CopyReport_Click">
           <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE8C8;" FontSize="14"/><TextBlock Text="Copy details"/></StackPanel>
         </Button>
       </tk:SettingsCard>
-      <tk:SettingsCard Header="Repair the runtime" Description="Reinstalls the runtime. Shared files are kept.">
+      <tk:SettingsCard Header="Repair the runtime">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE90F;"/></tk:SettingsCard.HeaderIcon>
         <Button Content="Repair" Click="Repair_Click"/>
       </tk:SettingsCard>
