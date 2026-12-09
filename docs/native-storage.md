@@ -139,3 +139,25 @@ What would make it fast (not done): cut the per-request latency (move the FUSE s
 TCP and the QEMU main loop), find whether the Apple client uses bigger requests when the device offers other flags (`max_pages`, writeback cache),
 and add `FUSE_NOTIFY_INVAL_*`-style invalidation for coherence. Until then the share is suited to browsing and editing, and design E stays the
 answer for builds.
+
+### Latency work (second live test, same day)
+
+Hypothesis: the ~0.33 ms per request was the loopback TCP hop plus QEMU's main loop. I moved the FUSE server into QEMU
+(`wsmfuse.dll`, loaded by `virtio-fs-wsm-pci,dll=...,root=...`: a request is one function call on the vCPU thread, no socket, no
+thread hop) and re-ran the same benchmark on the live Mac:
+
+| | seq read | seq write | stat/s | creates/s |
+|---|---|---|---|---|
+| daemon over loopback TCP | 9-15 MB/s | 8-16 MB/s | 2,500 | 175-230 |
+| in-process DLL | 9-18 MB/s | 8-15 MB/s | 3,000-3,600 | 95-130 |
+
+No real change, so the host was never the bottleneck: its time per request is ~0.04 ms. The floor, ~0.25-0.3 ms per request, is on the
+Mac side (AppleVirtIOFS and the VFS path in a WHPX guest), and the Apple client sends one 4 KiB request at a time and offers no
+async-read or large-I/O flags (`INIT` flags 0x60000000, max_readahead 16 KiB). Keeping five vCPUs busy did not help (it hurt).
+Conclusion: **a virtio-fs share on this stack tops out near 15 MB/s cold and ~3,000 metadata operations/s**, whatever the host does.
+Warm data comes from macOS's page cache. The only ways to do better are fewer requests (longer attribute/entry timeouts, at the cost of
+slower visibility of Windows-side edits; change notifications if the Apple client honours virtio-fs notifications, untested) or not
+using the share for the hot path, which is design E.
+
+So the ranking stands, with F now proven rather than theoretical: **E for building, F as the single-copy folder for browsing and editing.**
+The in-process mode is optional and not faster; it also runs file I/O on the vCPU thread, so the daemon mode is the safer default.

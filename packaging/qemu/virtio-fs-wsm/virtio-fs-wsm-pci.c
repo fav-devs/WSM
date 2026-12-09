@@ -47,6 +47,12 @@ struct VirtIOFsWsm {
     uint32_t next_tag;
     uint8_t *rx;                /* reply reassembly */
     size_t rx_len, rx_cap;
+    /* In-process mode (dll= and root= set): the FUSE server is wsmfuse.dll, called directly. */
+    char *dll, *root;
+    void *srv;
+    void *(*fn_open)(const wchar_t *root, int read_only, double attr_timeout_s);
+    size_t (*fn_handle)(void *srv, const uint8_t *req, size_t len, uint8_t *out, size_t cap);
+    void (*fn_close)(void *srv);
 };
 
 typedef struct { VirtIOFsWsm *fs; VirtQueue *vq; VirtQueueElement *elem; } PendingReq;
@@ -70,10 +76,42 @@ static void wsm_fs_fail(PendingReq *p, uint64_t unique, int err)
     wsm_fs_complete(p, &h, sizeof(h));
 }
 
+static void wsm_fs_handle_inproc(VirtIOFsWsm *s, VirtQueue *vq)
+{
+    VirtQueueElement *elem;
+
+    while ((elem = virtqueue_pop(vq, sizeof(VirtQueueElement)))) {
+        size_t n = iov_size(elem->out_sg, elem->out_num);
+        size_t cap = iov_size(elem->in_sg, elem->in_num);
+        uint8_t *req = g_malloc(n + 1);
+        uint8_t *rep = g_malloc(cap + 1);
+        size_t got;
+
+        iov_to_buf(elem->out_sg, elem->out_num, 0, req, n);
+        got = s->fn_handle(s->srv, req, n, rep, cap);
+        if (got == (size_t)-1) {
+            struct { uint32_t len; int32_t error; uint64_t unique; } h = { sizeof(h), -5, n >= 16 ? ldq_le_p(req + 8) : 0 };
+            memcpy(rep, &h, sizeof(h));
+            got = MIN(cap, sizeof(h));
+        }
+        if (got) {
+            iov_from_buf(elem->in_sg, elem->in_num, 0, rep, got);
+        }
+        virtqueue_push(vq, elem, got);
+        virtio_notify(VIRTIO_DEVICE(s), vq);
+        g_free(elem); g_free(req); g_free(rep);
+    }
+}
+
 static void wsm_fs_handle_queue(VirtIODevice *vdev, VirtQueue *vq)
 {
     VirtIOFsWsm *s = VIRTIO_FS_WSM(vdev);
     VirtQueueElement *elem;
+
+    if (s->srv) {
+        wsm_fs_handle_inproc(s, vq);
+        return;
+    }
 
     while ((elem = virtqueue_pop(vq, sizeof(VirtQueueElement)))) {
         size_t n = iov_size(elem->out_sg, elem->out_num);
@@ -181,8 +219,24 @@ static void wsm_fs_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "virtio-fs-wsm: tag must be 1..35 bytes");
         return;
     }
-    if (!qemu_chr_fe_backend_connected(&s->chr)) {
-        error_setg(errp, "virtio-fs-wsm: a chardev= is required");
+    if (s->dll && s->root) {
+        HMODULE mod = LoadLibraryA(s->dll);
+        wchar_t wroot[MAX_PATH];
+        if (!mod) {
+            error_setg(errp, "virtio-fs-wsm: cannot load %s", s->dll);
+            return;
+        }
+        s->fn_open = (void *)GetProcAddress(mod, "wsmfuse_open");
+        s->fn_handle = (void *)GetProcAddress(mod, "wsmfuse_handle");
+        s->fn_close = (void *)GetProcAddress(mod, "wsmfuse_close");
+        if (!s->fn_open || !s->fn_handle || !s->fn_close ||
+            !MultiByteToWideChar(CP_UTF8, 0, s->root, -1, wroot, MAX_PATH) ||
+            !(s->srv = s->fn_open(wroot, 0, 1.0))) {
+            error_setg(errp, "virtio-fs-wsm: %s did not open %s", s->dll, s->root);
+            return;
+        }
+    } else if (!qemu_chr_fe_backend_connected(&s->chr)) {
+        error_setg(errp, "virtio-fs-wsm: a chardev= or dll=+root= is required");
         return;
     }
     if (!s->num_request_queues) {
@@ -195,7 +249,9 @@ static void wsm_fs_realize(DeviceState *dev, Error **errp)
         s->req[i] = virtio_add_queue(vdev, s->queue_size, wsm_fs_handle_queue);
     }
     s->pending = g_hash_table_new(g_direct_hash, g_direct_equal);
-    qemu_chr_fe_set_handlers(&s->chr, wsm_fs_can_read, wsm_fs_read, wsm_fs_event, NULL, s, NULL, true);
+    if (!s->srv) {
+        qemu_chr_fe_set_handlers(&s->chr, wsm_fs_can_read, wsm_fs_read, wsm_fs_event, NULL, s, NULL, true);
+    }
 }
 
 static void wsm_fs_unrealize(DeviceState *dev)
@@ -203,7 +259,12 @@ static void wsm_fs_unrealize(DeviceState *dev)
     VirtIODevice *vdev = VIRTIO_DEVICE(dev);
     VirtIOFsWsm *s = VIRTIO_FS_WSM(dev);
 
-    qemu_chr_fe_set_handlers(&s->chr, NULL, NULL, NULL, NULL, NULL, NULL, false);
+    if (!s->srv) {
+        qemu_chr_fe_set_handlers(&s->chr, NULL, NULL, NULL, NULL, NULL, NULL, false);
+    } else {
+        s->fn_close(s->srv);
+        s->srv = NULL;
+    }
     wsm_fs_drain_pending_io(s);
     g_hash_table_destroy(s->pending);
     for (int i = 0; i < s->num_request_queues; i++) {
@@ -220,6 +281,8 @@ static const Property wsm_fs_properties[] = {
     DEFINE_PROP_UINT16("num-request-queues", VirtIOFsWsm, num_request_queues, 1),
     DEFINE_PROP_UINT16("queue-size", VirtIOFsWsm, queue_size, 128),
     DEFINE_PROP_CHR("chardev", VirtIOFsWsm, chr),
+    DEFINE_PROP_STRING("dll", VirtIOFsWsm, dll),
+    DEFINE_PROP_STRING("root", VirtIOFsWsm, root),
 };
 
 static const VMStateDescription wsm_fs_vmstate = { .name = "virtio-fs-wsm", .unmigratable = 1 };
