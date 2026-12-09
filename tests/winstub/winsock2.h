@@ -19,3 +19,6 @@ inline int closesocket(SOCKET) { return 0; }
 inline int shutdown(SOCKET, int) { return 0; }
 inline int setsockopt(SOCKET, int, int, const char*, int) { return 0; }
 inline unsigned short htons(unsigned short v) { return v; }
+struct WSADATA { WORD wVersion; };
+inline int WSAStartup(WORD, WSADATA*) { return 0; }
+inline int WSACleanup() { return 0; }

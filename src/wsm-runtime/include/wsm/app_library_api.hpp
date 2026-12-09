@@ -53,9 +53,15 @@ public:
 
 // Where the helpers live in macOS, and a command line that runs one with quoted arguments.
 inline const char* kLib = "~/Library/Caches/WSM/lib";
+// An argument for the guest shell: quoted, except that a leading ~/ or $HOME/ still means the Mac user's home.
+inline std::string guest_arg(const std::string& a) {
+    if (a.rfind("~/", 0) == 0) return "\"$HOME\"/" + wsm::runtime::guest_shell_quote(a.substr(2));
+    if (a.rfind("$HOME/", 0) == 0) return "\"$HOME\"/" + wsm::runtime::guest_shell_quote(a.substr(6));
+    return wsm::runtime::guest_shell_quote(a);
+}
 inline std::string helper(const std::string& script, const std::vector<std::string>& args) {
     std::string c = std::string("sh ") + kLib + "/" + script;
-    for (auto& a : args) c += " " + wsm::runtime::guest_shell_quote(a);
+    for (auto& a : args) c += " " + guest_arg(a);
     return c;
 }
 

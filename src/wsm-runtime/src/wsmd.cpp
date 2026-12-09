@@ -21,6 +21,7 @@
 #include "wsm/window_streamer.hpp"
 #include "wsm/notify_api.hpp"
 #include "wsmfile_service.hpp"
+#include "app_library_wiring.hpp"
 #include "wsm/notify_service.hpp"
 #include "wsm/desktop_api.hpp"
 #include "wsm/resource_profiles.hpp"
@@ -888,6 +889,9 @@ int main(int argc, char** argv) {
         wsm::runtime::register_windows_shell_associations(launcher, assoc_err);
         configure_startup(std::filesystem::exists(auto_start_file));
     }
+    // App library (docs/app-library.md): the "Mac Apps" Start menu folder, Explorer's "Add to WSM", updates of Mac apps.
+    wsm::runtime::AppLibraryService library(wsm_root, wsm::runtime::library_deps(wsm_root, runtime, streamer, apps, apps_mu, installer, notify_svc, share_off_file));
+    library.start();
 
     std::atomic<bool> app_scan_busy{false};
     std::atomic<uint64_t> foreground_requests{0};
@@ -1632,6 +1636,7 @@ int main(int argc, char** argv) {
         iss >> method >> path;
         // wsm.toml requests call this daemon's own endpoints: served on their own thread (docs/wsmfile.md).
         if (wsm::runtime::wsmfile_service::take(client, req, method, path.substr(0, path.find('?')), wsm_root)) continue;
+        if (library.take(client, req, method, path)) continue;   // /api/library/*, /api/guest/config: their own threads too
         std::unique_lock<std::mutex> apps_lock(apps_mu);
         if (auto q = path.find('?'); q != std::string::npos) { query = path.substr(q + 1); path = path.substr(0, q); }
 

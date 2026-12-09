@@ -74,3 +74,44 @@ struct SYSTEM_INFO { DWORD dwNumberOfProcessors; DWORD dwPageSize; };
 inline void GetSystemInfo(SYSTEM_INFO* s) { s->dwNumberOfProcessors = 8; s->dwPageSize = 4096; }
 struct MEMORYSTATUSEX { DWORD dwLength; DWORD dwMemoryLoad; ULONGLONG ullTotalPhys; ULONGLONG ullAvailPhys; };
 inline BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX* m) { m->ullTotalPhys = 16ull << 30; m->ullAvailPhys = 8ull << 30; return TRUE; }
+// app_library_service.cpp
+#define KEY_QUERY_VALUE 0x0001
+#define KEY_SET_VALUE 0x0002
+#define CP_ACP 0
+struct SYSTEMTIME { WORD wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds; };
+inline void GetLocalTime(SYSTEMTIME* t) { *t = SYSTEMTIME{}; }
+inline LONG RegDeleteKeyW(HKEY, LPCWSTR) { return 0; }
+inline LONG RegDeleteValueW(HKEY, LPCWSTR) { return 0; }
+inline BOOL CreateHardLinkW(LPCWSTR, LPCWSTR, void*) { return FALSE; }
+inline BOOL CopyFileExW(LPCWSTR, LPCWSTR, void*, void*, BOOL*, DWORD) { return FALSE; }
+inline int _wcsicmp(const wchar_t* a, const wchar_t* b) { return std::wcscmp(a, b); }
+// wsm_app_launcher.cpp
+typedef void* HINSTANCE;
+typedef intptr_t LONG_PTR;
+typedef intptr_t LRESULT;
+typedef void* FARPROC;
+typedef wchar_t* PWSTR;
+#define CALLBACK
+#define MAKEWORD(a, b) ((WORD)(((BYTE)(a)) | ((WORD)((BYTE)(b))) << 8))
+#define MAKELPARAM(l, h) ((LPARAM)(((WORD)(l)) | ((DWORD)((WORD)(h))) << 16))
+#define DETACHED_PROCESS 0x8
+#define MB_OK 0
+#define MB_YESNO 4
+#define MB_ICONWARNING 0x30
+#define MB_ICONQUESTION 0x20
+#define MB_SETFOREGROUND 0x10000
+#define MB_TOPMOST 0x40000
+#define IDOK 1
+#define IDYES 6
+#define ASFW_ANY ((DWORD)-1)
+#define IMAGE_ICON 1
+#define LR_LOADFROMFILE 0x10
+inline int MessageBoxW(HWND, LPCWSTR, LPCWSTR, UINT) { return 0; }
+inline LRESULT SendMessageW(HWND, UINT, WPARAM, LPARAM) { return 0; }
+inline HMODULE LoadLibraryW(LPCWSTR) { return nullptr; }
+inline FARPROC GetProcAddress(HMODULE, LPCSTR) { return nullptr; }
+inline HANDLE LoadImageW(HINSTANCE, LPCWSTR, UINT, int, int, UINT) { return nullptr; }
+inline BOOL DestroyIcon(HICON) { return TRUE; }
+inline BOOL AllowSetForegroundWindow(DWORD) { return TRUE; }
+inline DWORD GetPrivateProfileStringW(LPCWSTR, LPCWSTR, LPCWSTR, LPWSTR, DWORD, LPCWSTR) { return 0; }
+inline LPWSTR GetCommandLineW() { return nullptr; }

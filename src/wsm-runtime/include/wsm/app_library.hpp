@@ -256,6 +256,45 @@ inline std::vector<MetaOut> parse_meta(const std::string& text) {
     return out;
 }
 
+// ---------------------------------------------------------------- "Open with WSM": the confirmation
+
+struct Installed { std::string id, version; };
+struct ConfirmView {
+    std::string heading;              // "Install Example?" / "Install 2 apps from Tools.dmg?"
+    std::vector<std::string> lines;   // one per item: "Example 1.2", "Example 1.2 (replaces 1.1)", "Tools (installer package)"
+    std::string icon;                 // the first app's icon (PNG on Windows), "" for none
+    bool already = false;             // every app in it is installed at this version: "Open" is offered first
+    std::string open_id;              // the app "Open" starts
+    bool runs_package = false;        // a .pkg runs Apple's installer (it may need the Mac password set up for sudo)
+};
+inline ConfirmView confirm_view(const InspectResult& r, const std::vector<Installed>& have, const std::string& file_name) {
+    ConfirmView v;
+    int apps = 0, same = 0;
+    for (auto& it : r.items) {
+        std::string line = it.name.empty() ? (it.id.empty() ? it.path : it.id) : it.name;
+        if (!it.version.empty()) line += " " + it.version;
+        if (it.kind == "pkg") { v.runs_package = true; line += " (installer package)"; v.lines.push_back(line); continue; }
+        ++apps;
+        if (v.icon.empty()) v.icon = it.icon;
+        const Installed* cur = nullptr;
+        for (auto& h : have) if (!it.id.empty() && h.id == it.id) cur = &h;
+        if (cur && vercmp(cur->version, it.version) == 0) { ++same; line += " (installed)"; if (v.open_id.empty()) v.open_id = it.id; }
+        else if (cur) line += vercmp(it.version, cur->version) > 0 ? " (updates " + cur->version + ")" : " (replaces " + cur->version + ")";
+        v.lines.push_back(line);
+    }
+    v.already = apps > 0 && same == apps && !v.runs_package;
+    if (!v.already) v.open_id.clear();
+    if (r.items.size() == 1) {
+        const auto& it = r.items[0];
+        const std::string name = it.name.empty() ? file_name : it.name;
+        v.heading = v.already ? name + " is already installed" : "Install " + name + "?";
+    } else {
+        v.heading = v.already ? "Everything in " + file_name + " is already installed"
+                              : "Install " + std::to_string(r.items.size()) + " items from " + file_name + "?";
+    }
+    return v;
+}
+
 // ---------------------------------------------------------------- the Start menu folder
 
 // One installed app as the shortcuts show it.

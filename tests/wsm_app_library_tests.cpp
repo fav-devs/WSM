@@ -28,6 +28,7 @@ static void version_tests() {
     CHECK(vercmp("010", "9") > 0);
     CHECK(vercmp("", "") == 0);
     CHECK(vercmp("1.0.1", "1.0") > 0);
+    CHECK(guest_arg("~/a b") == "\"$HOME\"/'a b'" && guest_arg("$HOME/x'y") == "\"$HOME\"/'x'\\''y'" && guest_arg("/a~/") == "'/a~/'");
     CHECK(version_ok("1.2.3-beta+4") && !version_ok("1 2") && !version_ok(std::string(41, '1')));
     CHECK(bundle_id_ok("com.example.App_2") && !bundle_id_ok("-x") && !bundle_id_ok("a b") && !bundle_id_ok(""));
     CHECK(folder_name_ok("Mac Apps") && folder_name_ok("") && !folder_name_ok("a/b") && !folder_name_ok("x.") && !folder_name_ok(".."));
@@ -146,6 +147,21 @@ static void shortcut_tests() {
     CHECK(find(plan, "remove", "folder", "Alpha.lnk") && find(plan, "create", "top", "Alpha.lnk") && find(plan, "remove", "desktop", "Alpha.lnk"));
 }
 
+static void confirm_tests() {
+    InspectResult r = parse_inspect("SHA256 x\nKIND dmg\nITEM\tapp\tcom.e.A\tAlpha\t2.0\t/V/Alpha.app\tC:\\i\\a.png\n");
+    ConfirmView v = confirm_view(r, {}, "Alpha.dmg");
+    CHECK(v.heading == "Install Alpha?" && v.lines.size() == 1 && v.lines[0] == "Alpha 2.0" && v.icon == "C:\\i\\a.png" && !v.already && v.open_id.empty());
+    v = confirm_view(r, {{"com.e.A", "2.0"}}, "Alpha.dmg");
+    CHECK(v.already && v.open_id == "com.e.A" && v.heading == "Alpha is already installed" && v.lines[0] == "Alpha 2.0 (installed)");
+    v = confirm_view(r, {{"com.e.A", "1.9"}}, "Alpha.dmg");
+    CHECK(!v.already && v.lines[0] == "Alpha 2.0 (updates 1.9)");
+    v = confirm_view(r, {{"com.e.A", "2.1"}}, "Alpha.dmg");
+    CHECK(v.lines[0] == "Alpha 2.0 (replaces 2.1)");
+    r = parse_inspect("KIND dmg\nITEM\tapp\tcom.e.A\tAlpha\t2.0\t/V/Alpha.app\t-\nITEM\tpkg\t-\tAlpha Helper\t-\t/V/Helper.pkg\t-\n");
+    v = confirm_view(r, {{"com.e.A", "2.0"}}, "Alpha.dmg");
+    CHECK(!v.already && v.runs_package && v.heading == "Install 2 items from Alpha.dmg?" && v.lines[1] == "Alpha Helper (installer package)" && v.icon.empty());
+}
+
 static void registry_tests() {
     Integration in;
     auto ops = plan_registry(in, "C:\\WSM\\wsmlaunch.exe");
@@ -232,7 +248,11 @@ struct FakeHost : Host {
         while (p < out.size()) { size_t e = out.find('\n', p); if (e == std::string::npos) e = out.size(); on_line(out.substr(p, e - p)); p = e + 1; }
         return code;
     }
-    bool stage_file(const std::string& w, std::string& g, std::string&) override { g = "~/Windows/c/" + w.substr(3); return true; }
+    bool stage_file(const std::string& w, std::string& g, std::string&) override {
+        g = "$HOME/Windows/" + w.substr(0, 1) + "/" + w.substr(3);
+        for (auto& c : g) if (c == '\\') c = '/';
+        return true;
+    }
     bool fetch_icon(const std::string&, const std::string&) override { return true; }
     std::string icon_cache_path(const std::string& s, size_t i) override { return "C:\\icons\\" + s.substr(0, 8) + "-" + std::to_string(i) + ".png"; }
     std::string sha256_file(const std::string& w) override { return sha.count(w) ? sha[w] : ""; }
@@ -385,7 +405,7 @@ static void api_tests() {
     j = finish(lib, r, "/api/library/inspect/job");
     CHECK_MSG(j.v.boolean("ok", false) && j.v.get("items") && j.v.get("items")->a.size() == 1, j.body);
     CHECK(j.v.get("items")->a[0].str("icon") == "C:\\icons\\cccccccc-0.png" && !j.v.boolean("cached", true));
-    CHECK(h.all_commands().find("'~/Windows/c/Users\\me\\Downloads\\Gamma.dmg'") != std::string::npos);
+    CHECK(h.all_commands().find("\"$HOME\"/'Windows/C/Users/me/Downloads/Gamma.dmg' \"$HOME\"/'Library/Caches/WSM/icons/inspect'") != std::string::npos);
     h.running = false;
     r = call(lib, "POST", "/api/library/inspect", "{\"path\":" + mj::quote(dmg) + "}");
     CHECK(r.code == 200 && r.v.boolean("cached", false) && r.v.boolean("done", false) && r.v.get("items")->a[0].str("name") == "Gamma");
@@ -450,6 +470,7 @@ int main() {
     parser_tests();
     shortcut_tests();
     registry_tests();
+    confirm_tests();
     store_tests();
     api_tests();
     std::cout << (checks - failures) << "/" << checks << " checks passed\n";
