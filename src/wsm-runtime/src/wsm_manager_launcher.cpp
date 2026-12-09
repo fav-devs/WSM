@@ -16,6 +16,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 
@@ -152,6 +153,53 @@ void wsmd_watchdog_tick() {
     ensure_wsmd_running();
 }
 
+// ---------- WinUI Manager (src/wsm-manager-winui) ----------
+// Opt-in for now: "--winui" on the command line, WSM_MANAGER_UI=winui, or "winui" in <root>\runtime\config\manager-ui.
+// "--webview" always keeps the WebView2 window. The WinUI app is published to <bin>\winui\ (scripts/build-manager-winui.ps1
+// or the WSM_BUILD_WINUI_MANAGER CMake option). Without it, or if it fails to start, the WebView2 window opens as before.
+bool want_winui() {
+    const wchar_t* cmd = GetCommandLineW();
+    if (wcsstr(cmd, L"--webview")) return false;
+    if (wcsstr(cmd, L"--winui")) return true;
+    wchar_t env[16] = {};
+    if (GetEnvironmentVariableW(L"WSM_MANAGER_UI", env, 16) > 0) return _wcsicmp(env, L"winui") == 0;
+    std::ifstream f(wsm::core::resolve_wsm_root() + "\\runtime\\config\\manager-ui");
+    std::string line;
+    if (!std::getline(f, line)) return false;
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    return line == "winui";
+}
+
+// Starts the WinUI Manager and stays alive as its wsmd watchdog until it exits. Returns false (and starts nothing
+// lasting) when the app is missing or dies at once, so the caller falls back to the WebView2 window.
+bool run_winui_manager(int& exit_code) {
+    const std::wstring exe = exe_dir() + L"\\winui\\WsmManagerWinUI.exe";
+    if (!std::filesystem::exists(exe)) return false;
+    // The WinUI app resolves the WSM root like wsm::core::resolve_wsm_root; pass ours so both agree.
+    SetEnvironmentVariableW(L"WSM_ROOT", utf8_to_wide(wsm::core::resolve_wsm_root()).c_str());
+    std::wstring cmd = L"\"" + exe + L"\"";
+    if (wcsstr(GetCommandLineW(), L"--settings")) cmd += L" --settings";
+    if (wcsstr(GetCommandLineW(), L"--setup")) cmd += L" --setup";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    const std::wstring dir = exe_dir() + L"\\winui";
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) return false;
+    CloseHandle(pi.hThread);
+    AllowSetForegroundWindow(pi.dwProcessId);
+    const ULONGLONG started = GetTickCount64();
+    for (;;) {
+        if (WaitForSingleObject(pi.hProcess, 5000) != WAIT_TIMEOUT) break;
+        wsmd_watchdog_tick();
+    }
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    if (code != 0 && GetTickCount64() - started < 4000) return false;   // crashed while starting: use the WebView2 window
+    exit_code = static_cast<int>(code);
+    return true;
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_TIMER:
@@ -191,6 +239,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     ensure_wsmd_running();
+
+    if (want_winui()) {
+        int code = 0;
+        if (run_winui_manager(code)) { CoUninitialize(); return code; }
+    }
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);

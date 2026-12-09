@@ -89,6 +89,27 @@ target_link_libraries(WsmManager PRIVATE
     crypt32
 )
 
+# Native half of the WinUI Manager (src/wsm-manager-winui): the password calls that must not go over wsmd's HTTP API.
+# Lands in bin/ next to WsmManager.exe; the WinUI app looks for it there and in its own folder.
+add_library(wsm_manager_bridge SHARED src/wsm_manager_bridge.cpp src/runtime_password.cpp src/session_secret.cpp)
+target_include_directories(wsm_manager_bridge PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(wsm_manager_bridge PRIVATE wsm-core ole32 ws2_32 shell32 advapi32 bcrypt crypt32)
+
+# The WinUI 3 Manager itself is a .NET project. Off by default so a C++-only build (and CI) doesn't need the .NET SDK;
+# scripts/build-manager-winui.ps1 builds it on its own. With the option on, "cmake --build" also publishes it to bin/winui.
+option(WSM_BUILD_WINUI_MANAGER "Build the WinUI 3 Manager (needs the .NET 9 SDK)" OFF)
+if(WSM_BUILD_WINUI_MANAGER)
+    find_program(WSM_DOTNET dotnet REQUIRED)
+    set(WSM_WINUI_PROJECT "${PROJECT_SOURCE_DIR}/src/wsm-manager-winui/WsmManager.csproj")
+    add_custom_target(wsm_manager_winui ALL
+        COMMAND "${WSM_DOTNET}" publish "${WSM_WINUI_PROJECT}" -c Release -p:Platform=x64 -r win-x64 --self-contained true
+                -o "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/winui"
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/src/wsm-manager-winui"
+        COMMENT "Building the WinUI Manager"
+        VERBATIM)
+    add_dependencies(wsm_manager_winui wsm_manager_bridge)
+endif()
+
 # Target of every Mac app's Start menu / Desktop shortcut (GUI subsystem: no console flash).
 add_executable(wsmlaunch WIN32 src/wsm_app_launcher.cpp)
 target_link_libraries(wsmlaunch PRIVATE ws2_32 shell32)
