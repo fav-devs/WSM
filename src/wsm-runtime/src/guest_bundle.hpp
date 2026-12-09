@@ -13,11 +13,18 @@
 // Everything in this file except the Io callbacks is pure and portable: std::filesystem, no Windows or
 // ssh calls. tests/wsm_guest_bundle_tests.cpp runs it on Linux and on Windows.
 //
-// Daemon endpoints (handle_api):
-//   GET  /api/guest/status   {"host_version","bundle":{...}|null,"guest":{...},"action","reason","last":{...}|null}
-//   POST /api/guest/update   body {"force":bool}? -> runs decide() and installs when needed -> the same document
+// Daemon endpoints: AsyncUpdater::handle_api (wsmd; an install can compile for minutes, so it runs on
+// a worker thread and the HTTP loop only reads the last result):
+//   GET  /api/guest/status   {"host_version","bundle":{...}|null,"guest":{...},"action","reason","last":{...}|null,
+//                             "busy":bool,"checked_ms":<ms>|0}
+//   POST /api/guest/check    look at the guest again (no install)             -> 202 {"ok":true,"started":true} | 409 busy
+//   POST /api/guest/update   body {"force":bool}? -> install when needed      -> 202 | 409 busy
+// Updater::handle_api is the synchronous form (tests, tools).
 #include <cstdint>
+#include <atomic>
 #include <functional>
+#include <mutex>
+#include <thread>
 #include <optional>
 #include <string>
 #include <vector>
@@ -132,10 +139,39 @@ public:
     std::optional<ApiResponse> handle_api(const std::string& method, const std::string& path, const std::string& body,
                                           const Io& io);
     const std::optional<Result>& last() const { return last_; }
-private:
+    // The status document for a guest state and plan (the GET /api/guest/status body).
     std::string doc(const std::optional<Index>& idx, const GuestStatus& g, const Plan& p) const;
+    const std::string& host_version() const { return host_; }
+private:
     std::string dir_, host_;
     std::optional<Result> last_;
+};
+
+// Runs Updater jobs on one worker thread at a time and keeps the last status document, so callers
+// (the HTTP loop, the tray thread) never wait for ssh or a build. Thread safe.
+class AsyncUpdater {
+public:
+    enum class Job { Check, Update, ForceUpdate };
+    AsyncUpdater(std::string dir, std::string host_version) : up_(std::move(dir), std::move(host_version)) {}
+    ~AsyncUpdater();
+    AsyncUpdater(const AsyncUpdater&) = delete;
+    AsyncUpdater& operator=(const AsyncUpdater&) = delete;
+    // false when a job is already running. io must stay valid until the job ends (the destructor waits).
+    bool start(const Io& io, Job job, int64_t now_ms);
+    bool busy() const { return busy_.load(); }
+    void wait();                                    // until the current job (if any) ends
+    std::string status_json() const;                // the last document + "busy" + "checked_ms"
+    std::optional<Result> last_result() const;
+    std::optional<ApiResponse> handle_api(const std::string& method, const std::string& path, const std::string& body,
+                                          const Io& io, int64_t now_ms);
+private:
+    Updater up_;
+    mutable std::mutex mu_;                         // doc_, checked_ms_, last_, worker_
+    std::string doc_;
+    int64_t checked_ms_ = 0;
+    std::optional<Result> last_;
+    std::atomic<bool> busy_{false};
+    std::thread worker_;
 };
 
 }  // namespace wsm::runtime::guestbundle

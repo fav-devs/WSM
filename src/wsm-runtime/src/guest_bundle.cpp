@@ -480,4 +480,92 @@ std::optional<ApiResponse> Updater::handle_api(const std::string& method, const 
     return std::nullopt;
 }
 
+// ---------------------------------------------------------------- async
+AsyncUpdater::~AsyncUpdater() { wait(); }
+
+void AsyncUpdater::wait() {
+    std::thread t;
+    { std::lock_guard<std::mutex> lk(mu_); t = std::move(worker_); }
+    if (t.joinable()) t.join();
+}
+
+bool AsyncUpdater::start(const Io& io, Job job, int64_t now_ms) {
+    bool expected = false;
+    if (!busy_.compare_exchange_strong(expected, true)) return false;
+    std::thread old;
+    { std::lock_guard<std::mutex> lk(mu_); old = std::move(worker_); }
+    if (old.joinable()) old.join();                 // finished already (busy_ was false)
+    std::thread t([this, io, job, now_ms] {
+        std::string d;
+        std::optional<Result> res;
+        if (job == Job::Check) {
+            std::string ierr;
+            std::optional<Index> idx = up_.load_index(&ierr);
+            GuestStatus g = up_.query(io);
+            Plan p = decide(idx, g, up_.host_version(), false);
+            if (!idx && !ierr.empty()) p.reason = ierr;
+            d = up_.doc(idx, g, p);
+        } else {
+            Plan p;
+            GuestStatus g;
+            Result r = up_.update(io, job == Job::ForceUpdate, &p, &g);
+            if (r.ran) res = r;
+            if (r.ran && r.exit_code == 0) { g = up_.query(io); p = decide(up_.load_index(), g, up_.host_version(), false); }
+            else if (!r.ran && p.action == Action::Install) p.reason = r.message;   // the bundle failed its check
+            d = up_.doc(up_.load_index(), g, p);
+        }
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            doc_ = std::move(d);
+            checked_ms_ = now_ms;
+            if (res) last_ = res;
+        }
+        busy_.store(false);
+    });
+    std::lock_guard<std::mutex> lk(mu_);
+    worker_ = std::move(t);
+    return true;
+}
+
+std::optional<Result> AsyncUpdater::last_result() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return last_;
+}
+
+std::string AsyncUpdater::status_json() const {
+    std::string d;
+    int64_t at = 0;
+    { std::lock_guard<std::mutex> lk(mu_); d = doc_; at = checked_ms_; }
+    if (d.empty()) {
+        d = "{\"host_version\":" + mj::quote(up_.host_version()) +
+            ",\"bundle\":null,\"guest\":{\"reachable\":false,\"installed\":false},\"action\":\"unknown\",\"reason\":\"not checked yet\",\"last\":null}";
+    }
+    d.pop_back();   // the closing brace
+    return d + ",\"busy\":" + jbool(busy_.load()) + ",\"checked_ms\":" + std::to_string(at) + "}";
+}
+
+std::optional<ApiResponse> AsyncUpdater::handle_api(const std::string& method, const std::string& path, const std::string& body,
+                                                    const Io& io, int64_t now_ms) {
+    if (path == "/api/guest/status") {
+        if (method != "GET") return ApiResponse{405, "{\"ok\":false,\"error\":\"method\"}"};
+        return ApiResponse{200, status_json()};
+    }
+    if (path == "/api/guest/check" || path == "/api/guest/update") {
+        if (method != "POST") return ApiResponse{405, "{\"ok\":false,\"error\":\"method\"}"};
+        Job job = Job::Check;
+        if (path == "/api/guest/update") {
+            bool force = false;
+            if (!body.empty()) {
+                mj::Value v;
+                if (!mj::parse(body, v) || !v.is_obj()) return ApiResponse{400, "{\"ok\":false,\"error\":\"bad json\"}"};
+                force = v.boolean("force", false);
+            }
+            job = force ? Job::ForceUpdate : Job::Update;
+        }
+        if (!start(io, job, now_ms)) return ApiResponse{409, "{\"ok\":false,\"error\":\"busy\"}"};
+        return ApiResponse{202, "{\"ok\":true,\"started\":true}"};
+    }
+    return std::nullopt;
+}
+
 }  // namespace wsm::runtime::guestbundle

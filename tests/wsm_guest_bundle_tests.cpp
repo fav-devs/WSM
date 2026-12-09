@@ -7,7 +7,11 @@
 // generated install script runs the real wsmg with the tests/guest mocks (clang, launchctl, codesign).
 #include "../src/wsm-runtime/src/guest_bundle.hpp"
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
+#include <mutex>
+#include <thread>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -250,6 +254,74 @@ static void updater_tests(const fs::path& tmp) {
     CHECK(old.handle_api("POST", "/api/guest/update", "", io)->status == 409);
 }
 
+// AsyncUpdater: jobs on a worker, one at a time; the HTTP side only reads the cached document.
+static void async_tests(const fs::path& tmp) {
+    fs::path dir = tmp / "async-guest";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    std::string zipdata(500, 'q');
+    spit(dir / "wsm-guest.json", "{\"version\":\"0.3.0\",\"content_id\":\"" + H1 + "\",\"min_host_version\":\"0.2.6\",\"zip\":\"wsm-guest-0.3.0.zip\","
+                                 "\"zip_sha256\":\"" + sha256_hex(zipdata) + "\",\"zip_size\":500}");
+    spit(dir / "wsm-guest-0.3.0.zip", zipdata);
+    std::mutex m;
+    std::condition_variable cv;
+    bool gate_open = true, installed = false;
+    int installs = 0;
+    Io io;
+    io.exec = [&](const std::string& script, std::string* out) -> int {
+        std::unique_lock<std::mutex> lk(m);
+        cv.wait(lk, [&] { return gate_open; });
+        if (script.find("status --json") != std::string::npos) {
+            *out = installed ? "{\"installed\":true,\"version\":\"0.3.0\",\"content_id\":\"" + H1 + "\",\"built\":true,\"agents\":[]}\n" : "{\"installed\":false}\n";
+            return 0;
+        }
+        ++installs;
+        installed = true;
+        *out = "wsmg: installed 0.3.0\n";
+        return 0;
+    };
+    io.copy = [&](const std::string&, const std::string&) { return true; };
+    mj::Value v;
+    std::thread opener;
+    {
+        AsyncUpdater a(dir.string(), "0.2.6");
+        CHECK(mj::parse(a.status_json(), v) && v.str("action") == "unknown" && !v.boolean("busy", true) && v.num("checked_ms", -1) == 0);
+        // A check: no install.
+        auto r = a.handle_api("POST", "/api/guest/check", "", io, 1000);
+        CHECK(r && r->status == 202);
+        a.wait();
+        CHECK(mj::parse(a.status_json(), v) && v.str("action") == "install" && v.num("checked_ms", 0) == 1000 && installs == 0);
+        // An update while another job runs: 409, and the first one finishes normally.
+        { std::lock_guard<std::mutex> lk(m); gate_open = false; }
+        CHECK(a.handle_api("POST", "/api/guest/update", "", io, 2000)->status == 202);
+        CHECK(a.busy());
+        CHECK(a.handle_api("POST", "/api/guest/update", "", io, 2001)->status == 409);
+        CHECK(mj::parse(a.handle_api("GET", "/api/guest/status", "", io, 2002)->json, v) && v.boolean("busy", false));
+        { std::lock_guard<std::mutex> lk(m); gate_open = true; }
+        cv.notify_all();
+        a.wait();
+        CHECK(!a.busy() && installs == 1);
+        CHECK(mj::parse(a.status_json(), v) && v.str("action") == "none" && v.get("guest")->str("version") == "0.3.0");
+        CHECK(a.last_result() && a.last_result()->exit_code == 0);
+        CHECK(a.handle_api("POST", "/api/guest/update", "{\"force\":true}", io, 3000)->status == 202);
+        a.wait();
+        CHECK(installs == 2);
+        CHECK(a.handle_api("POST", "/api/guest/update", "[", io, 3001)->status == 400);
+        CHECK(a.handle_api("GET", "/api/guest/update", "", io, 3002)->status == 405);
+        CHECK(!a.handle_api("GET", "/api/mac/apps", "", io, 3003));
+        // Destroyed while a job runs: the destructor waits for it.
+        { std::lock_guard<std::mutex> lk(m); gate_open = false; }
+        CHECK(a.start(io, AsyncUpdater::Job::Check, 4000));
+        opener = std::thread([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            { std::lock_guard<std::mutex> lk(m); gate_open = true; }
+            cv.notify_all();
+        });
+    }   // ~AsyncUpdater waits here until the opener lets the job finish
+    opener.join();
+    CHECK(mj::parse("{}", v));
+}
+
 #if !defined(_WIN32)
 static int sh(const std::string& cmd) {
     int rc = std::system(cmd.c_str());
@@ -342,6 +414,7 @@ int main(int argc, char** argv) {
         ));
     fs::create_directories(tmp);
     updater_tests(tmp);
+    async_tests(tmp);
 #if !defined(_WIN32)
     if (argc > 1) end_to_end(fs::path(argv[1]), tmp);
 #else
