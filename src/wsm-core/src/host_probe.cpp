@@ -5,7 +5,10 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <string>
 #include <sstream>
 #include <vector>
 
@@ -239,35 +242,32 @@ std::string whpx_unavailable_message(const WhpxCapabilities& caps) {
            "or close other virtualization software (older VirtualBox or VMware, Android emulators).";
 }
 
-GpuAdapterInfo probe_primary_gpu() {
-    GpuAdapterInfo info{};
 
-    // 1. DXGI probe for discrete GPU + VRAM
-    Microsoft::WRL::ComPtr<IDXGIFactory6> factory;
-    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
-        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-        for (UINT idx = 0;
-             factory->EnumAdapterByGpuPreference(idx, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
-                                                 IID_PPV_ARGS(&adapter)) != DXGI_ERROR_NOT_FOUND;
-             ++idx) {
-            DXGI_ADAPTER_DESC1 desc{};
-            if (SUCCEEDED(adapter->GetDesc1(&desc))) {
-                if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
-                    adapter.Reset();
-                    continue;
-                }
-                info.name = wide_to_utf8(desc.Description);
-                info.vendor_id = desc.VendorId;
-                info.device_id = desc.DeviceId;
-                info.dedicated_vram_bytes = static_cast<uint64_t>(desc.DedicatedVideoMemory);
-                info.is_discrete = (desc.DedicatedVideoMemory >= 1024ULL * 1024ULL * 1024ULL);
-                break;
-            }
-            adapter.Reset();
-        }
-    }
+std::string format_vulkan_probe_line(const GpuAdapterInfo& i) {
+    std::ostringstream o;
+    o << "WSMVK1 " << i.vulkan_api_major << ' ' << i.vulkan_api_minor << ' ' << i.vulkan_api_patch << ' ' << i.vendor_id << ' '
+      << i.device_id << ' ' << (i.ext_external_memory_win32 ? 1 : 0) << ' ' << (i.ext_external_semaphore_win32 ? 1 : 0) << ' ' << i.name;
+    return o.str();
+}
 
-    // 2. Vulkan dynamic probe (vulkan-1.dll) for API version and Win32 external memory extensions
+bool parse_vulkan_probe_line(const std::string& line, GpuAdapterInfo& info) {
+    std::istringstream in(line);
+    std::string tag;
+    uint32_t maj = 0, min = 0, pat = 0, ven = 0, dev = 0, em = 0, es = 0;
+    if (!(in >> tag >> maj >> min >> pat >> ven >> dev >> em >> es) || tag != "WSMVK1" || maj == 0) return false;
+    std::string name;
+    std::getline(in, name);
+    if (!name.empty() && name.front() == ' ') name.erase(0, 1);
+    info.vulkan_supported = true;
+    info.vulkan_api_major = maj; info.vulkan_api_minor = min; info.vulkan_api_patch = pat;
+    info.ext_external_memory_win32 = em != 0; info.ext_external_semaphore_win32 = es != 0;
+    if (info.name.empty()) { info.name = name; info.vendor_id = ven; info.device_id = dev; }
+    return true;
+}
+
+
+// In-process Vulkan probe. ONLY run by the --wsm-vk-probe child (see run_vulkan_probe_child).
+void vulkan_probe_in_process(GpuAdapterInfo& info) {
     HMODULE hVk = LoadLibraryW(L"vulkan-1.dll");
     if (hVk) {
         auto fnCreateInstance = reinterpret_cast<PFN_vkCreateInstance>(GetProcAddress(hVk, "vkCreateInstance"));
@@ -337,6 +337,98 @@ GpuAdapterInfo probe_primary_gpu() {
         }
         FreeLibrary(hVk);
     }
+
+}
+
+// Parent side: run this executable as "--wsm-vk-probe <result file>", wait at most 8 s, kill it on
+// timeout. A driver crash or hang costs one failed probe, not the daemon.
+void probe_vulkan_isolated(GpuAdapterInfo& info) {
+    wchar_t self[MAX_PATH]{};
+    if (!GetModuleFileNameW(nullptr, self, MAX_PATH)) return;
+    wchar_t tmp[MAX_PATH]{};
+    if (!GetTempPathW(MAX_PATH, tmp)) return;
+    const std::wstring out = std::wstring(tmp) + L"wsm-vkprobe-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                             std::to_wstring(GetTickCount64()) + L".txt";
+    std::wstring cmd = L"\"" + std::wstring(self) + L"\" --wsm-vk-probe \"" + out + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    // No handle inheritance at all: the result travels in a file.
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return;
+    if (WaitForSingleObject(pi.hProcess, 8000) == WAIT_TIMEOUT) TerminateProcess(pi.hProcess, 1);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (code == 0) {
+        std::ifstream f(out);
+        std::string line;
+        std::getline(f, line);
+        parse_vulkan_probe_line(line, info);
+    }
+    DeleteFileW(out.c_str());
+}
+
+std::vector<GpuAdapterInfo> list_gpu_adapters() {
+    std::vector<GpuAdapterInfo> out;
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return out;
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i, adapter.Reset()) {
+        DXGI_ADAPTER_DESC1 d{};
+        if (FAILED(adapter->GetDesc1(&d)) || (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
+        GpuAdapterInfo g{};
+        g.name = wide_to_utf8(d.Description);
+        g.vendor_id = d.VendorId; g.device_id = d.DeviceId;
+        g.dedicated_vram_bytes = static_cast<uint64_t>(d.DedicatedVideoMemory);
+        g.is_discrete = d.DedicatedVideoMemory >= 1024ULL * 1024ULL * 1024ULL;
+        out.push_back(std::move(g));
+    }
+    return out;
+}
+
+bool run_vulkan_probe_child(int argc, char** argv, int& exit_code) {
+    if (argc < 3 || std::strcmp(argv[1], "--wsm-vk-probe") != 0) return false;
+    if (GetEnvironmentVariableA("WSM_TEST_VK_PROBE_CRASH", nullptr, 0) > 0) std::abort();   // test hook: a driver crash in the child
+    GpuAdapterInfo info{};
+    vulkan_probe_in_process(info);
+    std::ofstream f(argv[2], std::ios::trunc);
+    if (info.vulkan_supported) f << format_vulkan_probe_line(info) << std::endl;
+    exit_code = info.vulkan_supported && f ? 0 : 2;
+    return true;
+}
+
+GpuAdapterInfo probe_primary_gpu() {
+    GpuAdapterInfo info{};
+
+    // 1. DXGI probe for discrete GPU + VRAM
+    Microsoft::WRL::ComPtr<IDXGIFactory6> factory;
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+        for (UINT idx = 0;
+             factory->EnumAdapterByGpuPreference(idx, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                                                 IID_PPV_ARGS(&adapter)) != DXGI_ERROR_NOT_FOUND;
+             ++idx) {
+            DXGI_ADAPTER_DESC1 desc{};
+            if (SUCCEEDED(adapter->GetDesc1(&desc))) {
+                if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
+                    adapter.Reset();
+                    continue;
+                }
+                info.name = wide_to_utf8(desc.Description);
+                info.vendor_id = desc.VendorId;
+                info.device_id = desc.DeviceId;
+                info.dedicated_vram_bytes = static_cast<uint64_t>(desc.DedicatedVideoMemory);
+                info.is_discrete = (desc.DedicatedVideoMemory >= 1024ULL * 1024ULL * 1024ULL);
+                break;
+            }
+            adapter.Reset();
+        }
+    }
+
+    // 2. Vulkan probe in a short-lived child process: a vendor Vulkan driver (AMD's amdvlk64.dll crashed
+    // wsmd with c0000409 here) must never be loaded into the daemon itself.
+    probe_vulkan_isolated(info);
 
     return info;
 }

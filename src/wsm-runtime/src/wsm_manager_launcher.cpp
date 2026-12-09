@@ -12,6 +12,7 @@
 
 #include "wsm/paths.hpp"
 #include "wsm/runtime_password.hpp"
+#include "wsm/session_secret.hpp"
 
 #include <atomic>
 #include <filesystem>
@@ -60,6 +61,14 @@ void send_password_result(const wchar_t* action, bool ok, const std::string& val
     std::wstring json = L"{\"type\":\"runtimePassword\",\"action\":" + json_string(action) +
         L",\"ok\":" + (ok ? L"true" : L"false") + (ok && wcscmp(action, L"get") == 0 ? L",\"password\":" : L",\"message\":") +
         json_string(utf8_to_wide(value)) + L"}";
+    g_webview->PostWebMessageAsJson(json.c_str());
+}
+
+// Full session password (docs/full-session.md): read natively from the DPAPI file, handed to the page only on "Reveal".
+void send_full_session_password(bool ok, const std::string& value) {
+    if (!g_webview) return;
+    std::wstring json = std::wstring(L"{\"type\":\"fullSessionPassword\",\"ok\":") + (ok ? L"true" : L"false") +
+        (ok ? L",\"password\":" : L",\"message\":") + json_string(utf8_to_wide(value)) + L"}";
     g_webview->PostWebMessageAsJson(json.c_str());
 }
 
@@ -127,8 +136,27 @@ void ensure_wsmd_running() {
     }
 }
 
+// Watchdog: while the Manager is open, a wsmd that was up and then vanished (a crash, e.g. inside a
+// vendor graphics driver) is started again, at most 3 times per minute. The macOS runtime (QEMU) keeps
+// running without wsmd, but the windows and input bridge are wsmd's.
+constexpr UINT_PTR kWsmdWatchdogTimer = 0x57D;
+void wsmd_watchdog_tick() {
+    static bool was_up = false;
+    static ULONGLONG recent[3] = {0, 0, 0};
+    static int next = 0;
+    if (is_wsmd_listening()) { was_up = true; return; }
+    if (!was_up) return;
+    const ULONGLONG now = GetTickCount64();
+    if (recent[next] != 0 && now - recent[next] < 60000) return;   // 3 restarts already within a minute
+    recent[next] = now; next = (next + 1) % 3;
+    ensure_wsmd_running();
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+        case WM_TIMER:
+            if (wParam == kWsmdWatchdogTimer) { wsmd_watchdog_tick(); return 0; }
+            return DefWindowProcW(hwnd, msg, wParam, lParam);
         case kPasswordResult: {
             auto* result = reinterpret_cast<PasswordResult*>(lParam);
             g_password_busy = false;
@@ -199,6 +227,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     DWORD backdrop = 2; /* DWMSBT_MAINWINDOW (Mica) */
     DwmSetWindowAttribute(hwnd, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &backdrop, sizeof(backdrop));
 
+    SetTimer(hwnd, kWsmdWatchdogTimer, 5000, nullptr);
     ShowWindow(hwnd, nCmdShow);
     UpdateWindow(hwnd);
 
@@ -249,6 +278,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
                                         LPWSTR raw_message = nullptr;
                                         if (trusted && SUCCEEDED(args->TryGetWebMessageAsString(&raw_message)) && raw_message) {
                                             std::wstring message(raw_message); CoTaskMemFree(raw_message);
+                                            if (message == L"full-session-password:get") {
+                                                std::string pw, error;
+                                                const bool ok = wsm::runtime::fullsession::load_password(wsm::core::resolve_wsm_root(), pw, error);
+                                                send_full_session_password(ok, ok ? pw : error);
+                                                pw.assign(pw.size(), '\0');
+                                                return S_OK;
+                                            }
                                             if (message == L"runtime-password:capabilities") {
                                                 send_password_result(L"capabilities", true, "");
                                                 return S_OK;

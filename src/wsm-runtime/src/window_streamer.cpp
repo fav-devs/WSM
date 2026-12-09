@@ -8,6 +8,7 @@
 #include "wsm/ssh_private_key.hpp"
 #include "wsm/ssh_tools.hpp"
 #include "wsm/qmp_unix.hpp"
+#include "wsm/window_sync.hpp"
 #include "wsm/runtime_desktop.hpp"
 #include "wsm/window_pixels.hpp"
 #include "wsm/input_batches.hpp"
@@ -35,6 +36,7 @@
 #include <cstdlib>
 #include <cctype>
 #include <set>
+#include <optional>
 
 namespace wsm::runtime {
 
@@ -757,6 +759,14 @@ void WindowStreamer::watch_loop() {
         if (std::filesystem::exists(root_ + "\\runtime\\config\\setup-running", ec) ||
             !std::filesystem::exists(root_ + "\\runtime\\config\\runtime-ready.json", ec)) {
             Sleep(2000);
+            continue;
+        }
+        // Full session: the console is another account's. No reporter, no probes, no restart at the login window;
+        // "watching" stays true (the guest answers ssh), which keeps clean shutdown and the desktop picture working.
+        if (full_session_.load()) {
+            if (auto wp = watch_proc_) TerminateProcess(static_cast<HANDLE>(wp), 0);
+            watching_.store(true); setup_detection_known_.store(true); setup_active_.store(false);
+            Sleep(500);
             continue;
         }
         setup_detection_known_.store(false);
@@ -1791,7 +1801,7 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
         return true;
     }
     if (!running_.load()) { err = "the window streamer is not running"; return false; }
-    if (!watching_.load()) { err = "macOS is not running yet (no desktop to show)"; return false; }
+    if (!watching_.load() && !o.full_session) { err = "macOS is not running yet (no desktop to show)"; return false; }
     mod_mode_ = mm;
     desktop_opts_ = o;
     DesktopWindow::Callbacks cb;
@@ -1855,7 +1865,7 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
     cap_cv_.notify_one();
     std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
         << "desktop mode: opened (monitor " << o.monitor << ", " << o.scale << (o.borderless ? ", fullscreen" : ", windowed") << ")\n";
-    std::thread([this, mr = o.match_resolution] { desktop_prepare_guest(true, mr); }).detach();
+    if (!o.full_session) std::thread([this, mr = o.match_resolution] { desktop_prepare_guest(true, mr); }).detach();
     return true;
 }
 
@@ -1874,7 +1884,7 @@ void WindowStreamer::desktop_close() {
     cap_kick_.store(true);
     cap_cv_.notify_one();
     std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: closed\n";
-    if (running_.load()) std::thread([this] { desktop_prepare_guest(false, false); }).detach();
+    if (running_.load() && !full_session_.load()) std::thread([this] { desktop_prepare_guest(false, false); }).detach();
 }
 
 std::string WindowStreamer::desktop_state_json() const {
@@ -2624,16 +2634,6 @@ void WindowStreamer::drag_place(const Place& p) {
         out = it->second;
         return true;
     };
-    auto wait_for = [&](auto done) {
-        for (int i = 0; i < 30; ++i) {
-            Sleep(50);
-            GuestWin c;
-            if (!current(c)) return false;
-            g = c;
-            if (done(c)) return true;
-        }
-        return true;
-    };
     const std::string down = "E{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}";
     const std::string up = "E{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}";
     constexpr int kSteps = 8;
@@ -2691,34 +2691,54 @@ void WindowStreamer::drag_place(const Place& p) {
             }
         return std::nullopt;
     };
-    // Edges that grow the window first, then those that shrink it: the app's minimum size is
-    // never hit on the way, and the target lies on the screen.
-    for (int pass = 0; pass < 2; ++pass) {
-        const bool grow = pass == 0;
-        if (g.x != p.x && (p.x < g.x) == grow) {
-            if (auto y = free_on_edge(g.x, -1, g.y, g.y + g.h)) {
-                edge_drag(g.x, *y, p.x, *y);
-                wait_for([&](const GuestWin& c) { return std::abs(c.x - p.x) <= 2; });
-            }
+    // Closed loop (window_sync.hpp): drag one edge, wait until the window has stopped moving, measure
+    // it again and plan the next drag from what is really there. The old one-shot sequence trusted
+    // its first reading: one stolen press, an animation or a half-finished drag left the window at
+    // a size nobody asked for (green button: black bars; restore: a 220 pt tall Safari).
+    // An edge that stops moving is at the app's minimum/maximum (or the screen's edge): not retried.
+    auto settle = [&](GuestWin& out) {
+        GuestWin prev{};
+        int stable = 0;
+        for (int i = 0; i < 30; ++i) {
+            Sleep(60);
+            GuestWin c;
+            if (!current(c)) return false;
+            stable = (i > 0 && c.x == prev.x && c.y == prev.y && c.w == prev.w && c.h == prev.h) ? stable + 1 : 0;
+            prev = c;
+            if (stable >= 2) break;
         }
-        if (g.y != p.y && (p.y < g.y) == grow) {
-            if (auto x = free_on_edge(-1, g.y, g.x, g.x + g.w)) {
-                edge_drag(*x, g.y, *x, p.y);
-                wait_for([&](const GuestWin& c) { return std::abs(c.y - p.y) <= 2; });
-            }
+        out = prev;
+        return true;
+    };
+    const sync::Rect target{p.x, p.y, tr - p.x, tb - p.y};
+    sync::EdgePlanner planner(target, 2, 12);
+    for (;;) {
+        if (!settle(g)) return;
+        const auto move = planner.next({g.x, g.y, g.w, g.h});
+        if (!move) break;
+        std::optional<int> along;
+        switch (move->edge) {
+            case sync::Edge::Left:
+                if ((along = free_on_edge(g.x, -1, g.y, g.y + g.h))) edge_drag(g.x, *along, move->to, *along);
+                break;
+            case sync::Edge::Top:
+                if ((along = free_on_edge(-1, g.y, g.x, g.x + g.w))) edge_drag(*along, g.y, *along, move->to);
+                break;
+            case sync::Edge::Right:
+                if ((along = free_on_edge(g.x + g.w - 1, -1, g.y, g.y + g.h))) edge_drag(g.x + g.w - 1, *along, move->to - 1, *along);
+                break;
+            case sync::Edge::Bottom:
+                if ((along = free_on_edge(-1, g.y + g.h - 1, g.x, g.x + g.w))) edge_drag(*along, g.y + g.h - 1, *along, move->to - 1);
+                break;
         }
-        if (std::abs(g.x + g.w - tr) > 2 && (tr > g.x + g.w) == grow) {
-            if (auto y = free_on_edge(g.x + g.w - 1, -1, g.y, g.y + g.h)) {
-                edge_drag(g.x + g.w - 1, *y, tr - 1, *y);
-                wait_for([&](const GuestWin& c) { return std::abs(c.x + c.w - tr) <= 2; });
-            }
-        }
-        if (std::abs(g.y + g.h - tb) > 2 && (tb > g.y + g.h) == grow) {
-            if (auto x = free_on_edge(-1, g.y + g.h - 1, g.x, g.x + g.w)) {
-                edge_drag(*x, g.y + g.h - 1, *x, tb - 1);
-                wait_for([&](const GuestWin& c) { return std::abs(c.y + c.h - tb) <= 2; });
-            }
-        }
+    }
+    {
+        sync::SizeLimits learned;
+        planner.learn_limits({g.x, g.y, g.w, g.h}, learned);
+        std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+            << "place " << p.wid << ": want " << target.x << "," << target.y << " " << target.w << "x" << target.h
+            << ", got " << g.x << "," << g.y << " " << g.w << "x" << g.h << " after " << planner.rounds() << " drags"
+            << (learned.any() ? " (app limit reached)" : "") << "\n";
     }
     last_press_ms_ = now_ms();   // fast frames while the app redraws
     std::lock_guard<std::mutex> lk(mu_);
@@ -2773,6 +2793,30 @@ void WindowStreamer::leave_native_fullscreen() {
             }
             compositor_.set_fullscreen(id, true);
         }).detach();
+    }
+}
+
+} // namespace wsm::runtime
+
+namespace wsm::runtime {
+// ===================================================================================================
+// Full session (docs/full-session.md)
+// ===================================================================================================
+
+void WindowStreamer::set_full_session(bool on) {
+    if (full_session_.exchange(on) == on) return;
+    std::ofstream(root_ + "\logs\window-stream.log", std::ios::app) << "full session: rootless machinery " << (on ? "stopped" : "restored") << "\n";
+    if (on) {
+        if (auto wp = watch_proc_) TerminateProcess(static_cast<HANDLE>(wp), 0);     // the JXA window reporter
+        if (winshot_) { winshot_->set_windows({}); winshot_->stop(); }              // no tunnel, no helper traffic
+        apply_window_list(std::string());                                          // the rootless windows close properly: the console is no longer theirs
+        compositor_.set_parked(true);                                              // nothing of them shows meanwhile
+    } else {
+        if (winshot_) winshot_->start();
+        if (!desktop_active_.load()) compositor_.set_parked(false);
+        watching_.store(false);                                                    // the watch loop re-detects the session, runs trim, prewarm, share
+        setup_detection_known_.store(false);
+        kick();
     }
 }
 

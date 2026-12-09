@@ -24,6 +24,8 @@ Open `http://127.0.0.1:17500/mock` for the scenario list. A scenario is selected
 | `setup-failed`, `setup-done` | wizard end states |
 | `offline` | every API call drops the connection |
 
+Network (Settings > Network): `&net=bridged` (LAN address chosen, Wi-Fi), `&npcap=1` (Npcap present), `&adapter=none`, `&applied=nat` (running Mac still on NAT: shows the restart notice), `&fwd=1` (sample forwards), `&netfail=1` (connection test fails). The mock's adapters are this PC's.
+
 Extras: `&plan=hdd,lowspace,whpx,arm,reuse` varies the Review step; `&pwfail=1` makes the
 password bridge fail. Settings changes (toggles, resources, password) persist in memory
 until the server restarts.
@@ -36,6 +38,7 @@ AUDIT=only node tools/ui-mock/shots.mjs x            # contrast, overflow, names
 SIZES=900x600 SCHEMES=dark node tools/ui-mock/shots.mjs out library-ready
 EMU='[{"name":"forced-colors","value":"active"}]' node tools/ui-mock/shots.mjs out
 node tools/ui-mock/flows.mjs                         # behaviour checks: wizard, outage recovery, settings, bridge
+node tools/ui-mock/flows-snapshots.mjs               # Snapshots & backups: create, restore, delete, clone, low space, running Mac
 ```
 
 Restart the server before `flows.mjs` so persisted toggles start clean.

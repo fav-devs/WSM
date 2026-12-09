@@ -1,10 +1,13 @@
+#include "wsm/gpu_select.hpp"
 #include "wsm/child_processes.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/qmp_unix.hpp"
 #include "wsm/qemu_extra_args.hpp"
+#include "wsm/net_config.hpp"
 #include "wsm/process_identity.hpp"
 #include "wsm/vm_health.hpp"
 #include "wsm/ssh_port.hpp"
+#include "wsm/restore_manager.hpp"
 
 #include <windows.h>
 #include <psapi.h>
@@ -172,11 +175,16 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
                 std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "resource profile not applied: " << set_err << "\n";
         }
     }
+    // A restore point / clone / Mac switch is changing the disk (docs/snapshots.md): never start over it.
+    if (fs::exists(root_ + "\\runtime\\config\\restore-journal.json")) {
+        err = "WSM is finishing a restore point operation; try again in a moment."; return false;
+    }
     apply_profile();
     ensure_free_ssh_port();
     std::string out;
     if (reims("start " + vm_, &out) != 0) { err = "The macOS runtime didn't start."; return false; }
     if (started_cb_) { int c = 0; uint64_t m = 0; resources(c, m); started_cb_(c, m); }
+    if (after_start_) after_start_();
     return done();
 }
 
@@ -205,6 +213,29 @@ bool RuntimeHost::set_resources_locked(int cpus, uint64_t memory_mib, std::strin
     if (fs::exists(root_ + "\\runtime\\config\\setup-running")) { err = "macOS is still being set up."; return false; }
     if (reims("set " + vm_ + " --cpus " + std::to_string(cpus) + " --memory " + std::to_string(memory_mib) + "M") != 0) {
         err = "WSM couldn't save the runtime's resources."; return false;
+    }
+    return true;
+}
+
+std::string RuntimeHost::gpu_select() const {
+    std::ifstream toml(vm_dir_ + "\vm.toml");
+    std::string line;
+    while (std::getline(toml, line)) {
+        if (line.rfind("MESA_VK_DEVICE_SELECT", 0) != 0) continue;
+        const auto q1 = line.find('"'), q2 = line.rfind('"');
+        if (q1 != std::string::npos && q2 > q1) return line.substr(q1 + 1, q2 - q1 - 1);
+    }
+    return "";
+}
+
+bool RuntimeHost::set_gpu_select(const std::string& setting, std::string& err) {
+    std::lock_guard<std::mutex> l(mu_);
+    if (!fs::exists(vm_dir_ + "\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
+    bool ok = false;
+    const auto v = wsm::runtime::gpu::env_value_for(setting, ok);
+    if (!ok) { err = "Use Auto or a vendor:device id such as 10de:2503."; return false; }
+    if (reims("set " + vm_ + " --env MESA_VK_DEVICE_SELECT=" + (v ? *v : std::string())) != 0) {
+        err = "WSM couldn't save the graphics adapter."; return false;
     }
     return true;
 }
@@ -245,11 +276,16 @@ void RuntimeHost::apply_profile() {
     // held open for input and frame capture (QEMU serves one client per QMP socket).
     std::string d = vm_dir_;
     for (auto& c : d) if (c == '\\') c = '/';
+    // The LAN card (Settings > Network > Bridged) rides on the same extra-args string, so the two
+    // checks below keep it in step with the setting: NAT leaves no trace of it in vm.toml.
+    const std::string lan = net_args_ ? net_args_() : std::string();
     if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos ||
-        all.find("l2-cache-size=32M") == std::string::npos) {
+        all.find("l2-cache-size=32M") == std::string::npos ||
+        net::has_lan_card(all) != !lan.empty()) {
         reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
-              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") + "\"");
+              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") +
+              (lan.empty() ? "" : " " + lan) + "\"");
     }
     std::string v = profile_state();
     if (v.empty() || v == "0") {
@@ -289,6 +325,8 @@ bool RuntimeHost::compact(std::string& err, uint64_t* before_bytes, uint64_t* af
     namespace fs = std::filesystem;
     std::lock_guard<std::mutex> l(mu_);
     if (pid()) { err = "The runtime must be stopped first."; return false; }
+    // Rewriting the image drops its internal snapshots: never silently throw restore points away.
+    if (SnapshotManager(root_).image_has_points()) { err = "Delete the restore points first: freeing up space rewrites the disk and would discard them."; return false; }
     const std::string bin = root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-img.exe";
     const std::string disk = vm_dir_ + "\\disk.qcow2", tmp = vm_dir_ + "\\disk.compact.qcow2", old = vm_dir_ + "\\disk.old.qcow2";
     std::error_code ec;
