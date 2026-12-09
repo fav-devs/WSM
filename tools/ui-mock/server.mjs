@@ -30,8 +30,13 @@ export const SCENARIOS = {
   "offline":        "Daemon unreachable: every API call fails.",
 };
 
-const DESK = { active: false, monitor: 1, scale: "fit", borderless: true, guest: { width: 2560, height: 1440 }, ctrl_as_cmd: true, hotkeys: { toggle: "Ctrl+Alt+M", release: "Ctrl+Alt+G" },
-  monitors: [{ id: 0, name: "Monitor 1", width: 1920, height: 1080, dpi: 96, primary: true }, { id: 1, name: "Monitor 2", width: 3440, height: 1440, dpi: 120, primary: false }] };
+// Mirrors the real handlers: GET /api/desktop = window_streamer desktop_state_json() plus hotkey fields; POST fields that are
+// left out reset to their defaults (desktop_api.hpp Request); the answer is {ok, state}.
+const DESK = { active: false, monitors: 2, monitor: 0, scale: "fit", fullscreen: true, keys_captured: true, focused: true, modifiers: "windows",
+  source: "2560x1440", client: "3440x1440", frames_rendered: 0, uploads: 0, gpu: "NVIDIA GeForce RTX 3060", vnc: true, guest_resolution_changed: false };
+const HK = { text: "Ctrl+Alt+M" };
+const deskState = () => (DESK.active ? { ...DESK } : { ...DESK, monitor: 0, source: "0x0", client: "0x0", keys_captured: false, focused: false });
+const deskGet = () => ({ ...deskState(), hotkey: HK.text, hotkey_status: HK.text ? "ok" : "off" });
 const now = () => Date.now();
 const S = { scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
   res: { cpus: 4, memory_mib: 5120 }, scale: "auto", password: "correct horse", failInstall: false, jobs: 0, appJob: null, update: { available: false, checking: false, checked_at: Math.floor(now() / 1000) - 7200 } };
@@ -73,7 +78,7 @@ const vmStatus = () => {
   const st = map[sc] || "stopped";
   const live = ["ready", "booting", "setup_attention"].includes(st);
   return { state: st, working_set_mb: st === "ready" ? 3180 : st === "paused" ? 2650 : 0, pid: live ? 4120 : 0, uptime_ms: live ? 1000 * 60 * 94 + 12000 : 0, guest_connected: live,
-    open_windows: openWindows().length, last_error: sc === "crashed" ? "qemu exited with code 3" : "", vcpus: S.res.cpus, ram_mb: S.res.memory_mib, headless: true };
+    open_windows: openWindows().length, last_error: sc === "crashed" ? "qemu exited with code 3" : "", vcpus: S.res.cpus, ram_mb: S.res.memory_mib, headless: true, compositor_gpu: "NVIDIA GeForce RTX 3060" };
 };
 const plan = () => {
   const base = { reuse_installer: false, whpx_ready: true, whpx_problem: "", emulated: false, macos_name: "macOS Tahoe 26", download_bytes: 13100000000,
@@ -108,12 +113,23 @@ function api(req, res, url, body) {
   }
   if (p === "/api/desktop") {
     if (state() === "no-desktop") return json(res, { error: "not_found" }, 404);
-    if (m === "POST") { let b = {}; try { b = JSON.parse(body); } catch {}
-      if (b.action === "open") DESK.active = true; if (b.action === "close") DESK.active = false; if (b.action === "toggle") DESK.active = !DESK.active;
-      for (const k of ["monitor", "scale", "borderless", "ctrl_as_cmd"]) if (b[k] !== undefined) DESK[k] = b[k];
-      if (b.hotkeys) Object.assign(DESK.hotkeys, b.hotkeys); }
-    return json(res, DESK);
+    if (m === "POST") {
+      let b = {}; try { b = JSON.parse(body); } catch { return json(res, { ok: false, error: "body must be a JSON object" }, 400); }
+      const action = b.action || "open";
+      if (!["open", "close", "toggle"].includes(action)) return json(res, { ok: false, error: "action must be open, close or toggle" }, 400);
+      if (b.scale !== undefined && !["fit", "fill", "integer", "native"].includes(b.scale)) return json(res, { ok: false, error: "scale must be fit, fill, integer or native" }, 400);
+      if (action === "close" || (action === "toggle" && DESK.active)) DESK.active = false;
+      else { DESK.active = true; DESK.scale = b.scale || "fit"; DESK.fullscreen = b.borderless !== false; DESK.modifiers = b.modifiers || "windows"; DESK.monitor = b.monitor == null ? 0 : b.monitor; DESK.keys_captured = b.capture_keys !== false; }
+      return json(res, { ok: true, state: deskState() });
+    }
+    return json(res, deskGet());
   }
+  if (p === "/api/settings/desktop-hotkey") {
+    if (m === "POST") { const v = body.trim(); if (v && !/^((ctrl|alt|shift|win)\+)+[a-z0-9]$|^((ctrl|alt|shift|win)\+)+f\d+$/i.test(v)) return json(res, { ok: false, error: "not a hotkey (use for example Ctrl+Alt+M)" }, 400); HK.text = v; return json(res, { ok: true }); }
+    return json(res, { hotkey: HK.text, status: HK.text ? "ok" : "off" });
+  }
+  if (p === "/api/share") { if (m === "POST") { S.toggles.share = body.includes("on"); return json(res, { ok: true, enabled: S.toggles.share }); } return json(res, { enabled: S.toggles.share, mac_path: "~/Windows" }); }
+  if (p === "/api/system") return json(res, { cpu_name: "AMD Ryzen 7 5800X", logical_cpus: 16, total_ram_mb: 32768, avail_ram_mb: state() === "ready" ? 17400 : 24000, gpu: "NVIDIA GeForce RTX 3060", storage_free_gb: 412 });
   if (p === "/api/vm/status") return json(res, vmStatus());
   if (p === "/api/provision/status") return json(res, { ...setupProgress(), vm_exists: !["fresh", "installing"].includes(state()) });
   if (p === "/api/windows") return json(res, openWindows());
@@ -171,7 +187,7 @@ http.createServer((req, res) => {
   let chunks = []; req.on("data", (c) => chunks.push(c)); req.on("end", () => {
     const body = Buffer.concat(chunks).toString();
     const q = url.searchParams;
-    if (q.get("scenario")) { DESK.active = q.get("scenario") === "desktop"; S.scenario = q.get("scenario"); S.started = now(); S.pin = q.get("p") != null ? Number(q.get("p")) : null; S.speed = Number(q.get("speed") || 1); S.plan = q.get("plan") || ""; S.appJob = null; }
+    if (q.get("scenario")) { DESK.active = q.get("scenario") === "desktop"; HK.text = "Ctrl+Alt+M"; S.scenario = q.get("scenario"); S.started = now(); S.pin = q.get("p") != null ? Number(q.get("p")) : null; S.speed = Number(q.get("speed") || 1); S.plan = q.get("plan") || ""; S.appJob = null; }
     if (url.pathname.startsWith("/api/")) return api(req, res, url, body);
     if (url.pathname === "/mock") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });

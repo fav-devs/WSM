@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const BASE = process.env.MOCK || "http://127.0.0.1:17500";
+const BASE = process.env.MOCK || "http://127.0.0.1:17501";
 const BROWSER = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe"].find((p) => fs.existsSync(p));
 const port = 9800 + Math.floor(Math.random() * 100);
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wsm-flows-"));
@@ -59,11 +59,11 @@ await ev(`document.getElementById("show-runtime-password").click()`); await wait
 check("password shown via bridge", (await ev(`document.getElementById("runtime-password").value`)) === "correct horse");
 await ev(`document.getElementById("change-runtime-password").click(); document.getElementById("new-runtime-password").value="abcdefgh1"; document.getElementById("confirm-runtime-password").value="abcdefgh1"; document.getElementById("save-runtime-password").click()`); await wait(600);
 check("password change completes", (await txt("#password-message")) === "Password updated.");
+await nav("/?scenario=ready#performance");
 await ev(`document.getElementById("res-memory").value="6144"; document.getElementById("res-memory").dispatchEvent(new Event("change")); document.getElementById("res-apply").click()`); await wait(700);
 check("resources apply asks to restart in-page", (await ev(`document.getElementById("confirm").open`)) === true);
 await ev(`document.getElementById("confirm-cancel").click()`); await wait(300);
-await ev(`document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}))`); await wait(200);
-check("Escape returns to library", (await ev(`document.getElementById("settings").hidden`)) === true);
+check("performance shows live memory, host memory and the profiles slot", /GB/.test(await txt("#perf-mem")) && /GB/.test(await txt("#perf-host")) && (await ev(`!!document.getElementById("slot-resource-profiles")`)) === true);
 
 // Library: install app, offline banner keeps last list
 await nav("/?scenario=ready");
@@ -73,22 +73,50 @@ await nav("/?scenario=ready"); await wait(500);
 await fetch(BASE + "/?scenario=offline"); await wait(3500);
 check("offline banner appears", (await ev(`!document.getElementById("banner").hidden`)) === true);
 check("apps stay listed while offline", (await ev(`document.querySelectorAll(".tile[data-id]").length`)) > 4);
-// Mac desktop mode
+// Mac desktop mode (real /api/desktop shape: full config on every POST, answer {ok, state})
 await fetch(BASE + "/?scenario=ready"); await nav("/?scenario=ready");
 check("Open Mac desktop is enabled", (await ev(`!document.getElementById("open-desktop").disabled`)) === true);
 await ev(`document.getElementById("open-desktop").click()`); await wait(800);
-check("open posts action and shows mode bar", (await ev(`!document.getElementById("desktop-bar").hidden`)) === true && (await (await fetch(BASE + "/api/desktop")).json()).active === true);
+let g = await (await fetch(BASE + "/api/desktop")).json();
+check("open posts and shows mode bar", (await ev(`!document.getElementById("desktop-bar").hidden`)) === true && g.active === true);
 check("button becomes way back", (await txt("#open-desktop-label")) === "Back to app windows");
 await ev(`document.getElementById("desk-close").click()`); await wait(600);
 check("back to app windows closes desktop", (await (await fetch(BASE + "/api/desktop")).json()).active === false);
-await nav("/?scenario=ready#settings");
-await ev(`document.querySelector('#desk-scale [data-v="integer"]').click()`); await wait(500);
-check("scaling choice saved and explained", (await (await fetch(BASE + "/api/desktop")).json()).scale === "integer" && /Integer/.test(await txt("#desk-scale-note")));
+await nav("/?scenario=ready#desktop");
+await ev(`document.querySelector('#desk-scale [data-v="integer"]').click()`); await wait(300);
+check("closed: choice kept, nothing sent, hint shown", (await (await fetch(BASE + "/api/desktop")).json()).scale === "fit" && (await ev(`!document.getElementById("desk-pending").hidden`)) === true && /Integer/.test(await txt("#desk-scale-note")));
+await ev(`document.getElementById("desk-toggle").click()`); await wait(700);
+g = await (await fetch(BASE + "/api/desktop")).json();
+check("open sends the whole saved config", g.active && g.scale === "integer" && g.modifiers === "windows");
+await ev(`document.getElementById("desk-cmd").click()`); await wait(700);
+check("open: changing a switch re-sends with the others intact", (await (await fetch(BASE + "/api/desktop")).json()).modifiers === "mac" && (await (await fetch(BASE + "/api/desktop")).json()).scale === "integer");
 await ev(`document.getElementById("hk-toggle").click()`); await wait(100);
-await ev(`document.dispatchEvent(new KeyboardEvent("keydown",{key:"k",ctrlKey:true,altKey:true,bubbles:true}))`); await wait(600);
-check("hotkey rebinds", (await (await fetch(BASE + "/api/desktop")).json()).hotkeys.toggle === "Ctrl+Alt+K");
-await nav("/?scenario=no-desktop#settings");
+await ev(`document.dispatchEvent(new KeyboardEvent("keydown",{key:"k",ctrlKey:true,altKey:true,bubbles:true}))`); await wait(700);
+check("hotkey rebinds via /api/settings/desktop-hotkey", (await (await fetch(BASE + "/api/desktop")).json()).hotkey === "Ctrl+Alt+K");
+await ev(`document.getElementById("hk-off").click()`); await wait(600);
+check("hotkey can be turned off", (await (await fetch(BASE + "/api/desktop")).json()).hotkey_status === "off");
+await nav("/?scenario=no-desktop#desktop");
 check("missing /api/desktop disables controls with message", (await ev(`document.getElementById("open-desktop").disabled && !document.getElementById("desktop-unavailable").hidden && document.getElementById("desk-monitor").disabled`)) === true);
+
+// Navigation, palette, new pages
+await nav("/?scenario=ready");
+await ev(`document.querySelector('.nav button[data-view="files"]').click()`); await wait(500);
+check("sidebar navigates and updates the hash", (await ev(`!document.getElementById("view-files").hidden && location.hash === "#files" && document.querySelector('.nav button[aria-current="page"]').dataset.view === "files"`)) === true);
+check("Files: Explorer and provider controls are disabled (coming soon)", (await ev(`document.getElementById("files-open").disabled && document.getElementById("files-start").disabled`)) === true);
+await ev(`document.getElementById("share-toggle").click()`); await wait(600);
+check("Windows drives in macOS toggles via /api/share", (await (await fetch(BASE + "/api/share")).json()).enabled === false);
+await ev(`document.dispatchEvent(new KeyboardEvent("keydown",{key:"k",ctrlKey:true,bubbles:true}))`); await wait(300);
+check("Ctrl+K opens the palette", (await ev(`document.getElementById("palette").open`)) === true);
+await ev(`(()=>{const i=document.getElementById("pal-input");i.value="perf";i.dispatchEvent(new Event("input"))})()`); await wait(200);
+await ev(`document.getElementById("pal-input").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}))`); await wait(500);
+check("palette runs the selected item", (await ev(`!document.getElementById("view-performance").hidden && !document.getElementById("palette").open`)) === true);
+await ev(`document.querySelector('.nav button[data-view="developer"]').click()`); await wait(300);
+await ev(`document.getElementById("ssh-copy").click()`); await wait(500);
+check("Developer: copy SSH command gives feedback", /copied|Couldn't copy/i.test(await txt("#toast")));
+await nav("/?scenario=ready#settings");
+await ev(`document.getElementById("copy-report").click()`); await wait(4500); console.log("toast:", JSON.stringify(await txt("#toast")), "hidden:", await ev(`document.getElementById("toast").hidden`));
+check("Diagnostics: bug report details copy gives feedback", /copied|Couldn.t copy/i.test(await txt("#toast")));
+check("Notifications toggle is disabled (spec only)", (await ev(`document.getElementById("notify-toggle").disabled`)) === true);
 check("no console exceptions on library", true);
 ws.close(); proc.kill(); try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
 console.log(results.every(Boolean) ? "ALL PASS" : "FAILURES: " + results.filter((r) => !r).length);
