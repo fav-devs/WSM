@@ -39,25 +39,25 @@
           </Grid>
         </Border>
 
-        <!-- Restore points as a timeline: now on top, older points below. -->
+        <!-- Restore points as a horizontal timeline: oldest on the left, now on the right. -->
         <TextBlock Text="Restore points" Style="{StaticResource SectionHeader}"/>
-        <Grid>
-          <Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition/></Grid.ColumnDefinitions>
-          <Rectangle x:Name="NowLine" Width="2" HorizontalAlignment="Center" Margin="0,40,0,0" Fill="{ThemeResource ControlStrongStrokeColorDefaultBrush}"/>
-          <Border Width="30" Height="30" CornerRadius="15" VerticalAlignment="Top" Margin="0,18,0,0" Background="{ThemeResource AccentFillColorDefaultBrush}">
-            <FontIcon Glyph="&#xE7F8;" FontSize="14" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"/>
-          </Border>
-          <tk:SettingsExpander Grid.Column="1" Header="Now" IsExpanded="False" Margin="0,0,0,4">
-            <Button x:Name="CreateButton" Content="Create restore point" IsEnabled="False" Click="Create_Click"/>
-            <tk:SettingsExpander.ItemsHeader>
-              <StackPanel Orientation="Horizontal" Spacing="8" Margin="16,12,16,12">
-                <TextBox x:Name="SnapName" Header="Name" PlaceholderText="Before Xcode update" MaxLength="60" Width="240"/>
-                <TextBox x:Name="SnapNotes" Header="Notes (optional)" MaxLength="200" Width="280"/>
-              </StackPanel>
-            </tk:SettingsExpander.ItemsHeader>
-          </tk:SettingsExpander>
-        </Grid>
-        <StackPanel x:Name="PointList" AutomationProperties.Name="Restore points"/>
+        <ScrollViewer x:Name="TimelineScroll" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                      VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Padding="0,0,0,12">
+          <Grid>
+            <Rectangle Height="2" VerticalAlignment="Top" Margin="108,15,20,0" Fill="{ThemeResource ControlStrongStrokeColorDefaultBrush}"/>
+            <StackPanel x:Name="PointList" Orientation="Horizontal" Spacing="12" AutomationProperties.Name="Restore points"/>
+          </Grid>
+        </ScrollViewer>
+        <tk:SettingsExpander Header="New restore point" IsExpanded="False">
+          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE722;"/></tk:SettingsExpander.HeaderIcon>
+          <Button x:Name="CreateButton" Content="Create" IsEnabled="False" Click="Create_Click"/>
+          <tk:SettingsExpander.ItemsHeader>
+            <StackPanel Orientation="Horizontal" Spacing="8" Margin="16,12,16,12">
+              <TextBox x:Name="SnapName" Header="Name" PlaceholderText="Before Xcode update" MaxLength="60" Width="240"/>
+              <TextBox x:Name="SnapNotes" Header="Notes (optional)" MaxLength="200" Width="280"/>
+            </StackPanel>
+          </tk:SettingsExpander.ItemsHeader>
+        </tk:SettingsExpander>
 
         <TextBlock Text="Automatic restore points" Style="{StaticResource SectionHeader}"/>
         <tk:SettingsCard Header="Automatic restore points to keep" Description="Yours are never deleted.">

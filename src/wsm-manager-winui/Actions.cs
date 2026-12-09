@@ -250,6 +250,11 @@ public static class Palette
         items.Add(new("Copy bug report details", "Action", Diagnostics.CopyBugReport));
         items.Add(new("Save logs", "Action", Diagnostics.SaveLogs));
         items.Add(new("Free up space", "Action", Diagnostics.FreeUpSpace));
+        items.Add(new("Open Mac files folder", "Action", () => MacTools.Files("open")));
+        items.Add(new("Start Mac file provider", "Action", async () => { await MacTools.Files("start"); main.Navigate("Files"); }));
+        items.Add(new("Stop Mac file provider", "Action", async () => { await MacTools.Files("stop"); main.Navigate("Files"); }));
+        items.Add(new("Open Windows Terminal (ssh wsm)", "Action", MacTools.OpenTerminal));
+        items.Add(new("Check developer tools", "Action", async () => { await MacTools.CheckDevTools(); main.Navigate("Developer"); }));
         items.Add(new("Copy Mac Files path", "Action", () => { Ui.Copy(Diagnostics.MacFilesPath, "Path copied."); return Task.CompletedTask; }));
         foreach (var a in Wsm.Apps)
         {

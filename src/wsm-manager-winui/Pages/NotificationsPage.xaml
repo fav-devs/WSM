@@ -7,7 +7,10 @@
     <StackPanel Style="{StaticResource CardStack}">
       <tk:SettingsCard x:Name="NotifyCard" Header="Show Mac notifications">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEA8F;"/></tk:SettingsCard.HeaderIcon>
-        <ToggleSwitch x:Name="NotifySwitch" Toggled="Notify_Toggled" Tag="enabled" AutomationProperties.Name="Show Mac notifications"/>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="NotifyBadge" Visibility="Collapsed"/>
+          <ToggleSwitch x:Name="NotifySwitch" Toggled="Notify_Toggled" Tag="enabled" AutomationProperties.Name="Show Mac notifications"/>
+        </StackPanel>
       </tk:SettingsCard>
 
       <TextBlock Text="Behavior" Style="{StaticResource SectionHeader}"/>

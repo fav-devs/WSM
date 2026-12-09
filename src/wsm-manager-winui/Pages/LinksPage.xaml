@@ -7,7 +7,10 @@
     <StackPanel Style="{StaticResource CardStack}">
       <tk:SettingsCard x:Name="LinksCard" Header="Open Mac links in Windows">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE71B;"/></tk:SettingsCard.HeaderIcon>
-        <ToggleSwitch x:Name="LinksSwitch" Toggled="Links_Toggled" AutomationProperties.Name="Open Mac links in Windows"/>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="LinksBadge" Visibility="Collapsed"/>
+          <ToggleSwitch x:Name="LinksSwitch" Toggled="Links_Toggled" AutomationProperties.Name="Open Mac links in Windows"/>
+        </StackPanel>
       </tk:SettingsCard>
 
       <TextBlock Text="Rules" Style="{StaticResource SectionHeader}"/>

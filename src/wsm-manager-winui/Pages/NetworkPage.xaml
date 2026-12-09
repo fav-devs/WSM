@@ -11,7 +11,11 @@
         <!-- Mac, then NAT or LAN, then this PC: lit when connected, dashed while macOS is off. -->
         <Border Style="{StaticResource Tile}" Padding="24,18,24,20">
           <StackPanel Spacing="14">
-            <local:Badge x:Name="NetBadge" Text="Checking"/>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <local:Badge x:Name="NetBadge" Text="Checking"/>
+              <local:Badge x:Name="ModeBadge" Tone="accent" Visibility="Collapsed"/>
+              <local:Badge x:Name="AdapterBadge" Visibility="Collapsed"/>
+            </StackPanel>
             <Grid x:Name="Diagram" ColumnSpacing="4" AutomationProperties.Name="Network diagram"/>
           </StackPanel>
         </Border>

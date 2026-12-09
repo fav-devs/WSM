@@ -121,7 +121,7 @@ public sealed partial class LibraryPage : Page
         }
         if (installing)
         {
-            var t = Find(tiles, "installing") ?? new Tile { Key = "installing", Kind = TileKind.Installing, Glyph = "" };
+            var t = Find(tiles, "installing") ?? new Tile { Key = "installing", Kind = TileKind.Installing, Glyph = "\uE8E5" };
             var file = install.S("file") ?? "App";
             var nm = System.Text.RegularExpressions.Regex.Replace(file, @"\.(dmg|pkg|mpkg|zip|tgz|tar|gz|app)$", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             t.Name = nm; t.Progress = Math.Round(install.D("percent")); t.Note = install.S("stage") is { Length: > 0 } st ? st : "Installing";
@@ -143,7 +143,7 @@ public sealed partial class LibraryPage : Page
             folder.Mini0 = minis[0]; folder.Mini1 = minis[1]; folder.Mini2 = minis[2]; folder.Mini3 = minis[3];
         }
         want.Add(folder);
-        want.Add(Find(tiles, "add") ?? new Tile { Key = "add", Kind = TileKind.Add, Name = "Install app", Note = "or drop a file", Label = "Install app", Glyph = "" });
+        want.Add(Find(tiles, "add") ?? new Tile { Key = "add", Kind = TileKind.Add, Name = "Install app", Note = "or drop a file", Label = "Install app", Glyph = "\uE710" });
 
         // Keyed reconcile: remove what's gone, then put each wanted tile at its index.
         for (int i = tiles.Count - 1; i >= 0; --i) if (!want.Contains(tiles[i])) tiles.RemoveAt(i);
@@ -221,9 +221,9 @@ public sealed partial class LibraryPage : Page
         var t = (e.OriginalSource as FrameworkElement)?.DataContext as Tile ?? (e.OriginalSource as GridViewItem)?.Content as Tile;
         if (t is not { Kind: TileKind.App, Builtin: false }) return;
         var menu = new MenuFlyout();
-        var open = new MenuFlyoutItem { Text = "Open", Icon = new FontIcon { Glyph = "" } };
+        var open = new MenuFlyoutItem { Text = "Open", Icon = new FontIcon { Glyph = "\uE8A7" } };
         open.Click += async (_, _) => await AppActions.Open(t.Id, t.Name);
-        var remove = new MenuFlyoutItem { Text = "Uninstall", Icon = new FontIcon { Glyph = "" } };
+        var remove = new MenuFlyoutItem { Text = "Uninstall", Icon = new FontIcon { Glyph = "\uE74D" } };
         remove.Click += async (_, _) => await AppActions.Remove(t.Id, t.Name);
         menu.Items.Add(open); menu.Items.Add(remove);
         var target = (FrameworkElement)e.OriginalSource;

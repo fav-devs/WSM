@@ -21,7 +21,9 @@ public sealed partial class LinksPage : Page
         if (r.Json.A("rules") is not JsonArray rules)
         {
             LinksCard.IsEnabled = DefaultCard.IsEnabled = LinkRulesCard.IsEnabled = false;
-            LinksCard.Note(r.Offline ? Wsm.NoService : "This version of WSM can't route links.");
+            LinksBadge.Set(r.Offline ? "No connection" : "Not in this version", "bad");
+            LinksBadge.Visibility = Visibility.Visible;
+            ToolTipService.SetToolTip(LinksBadge, r.Offline ? Wsm.NoService : "This version of WSM can't route links.");
             return;
         }
         links = r.Json;
@@ -29,12 +31,12 @@ public sealed partial class LinksPage : Page
         try
         {
             LinksCard.IsEnabled = DefaultCard.IsEnabled = LinkRulesCard.IsEnabled = true;
-            LinksCard.Note(null);
+            LinksBadge.Visibility = Visibility.Collapsed;
             LinksSwitch.IsOn = links.B("mac_to_windows");
             var def = links.S("default") ?? "windows";
             LinksDefault.SelectedItem = LinksDefault.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == def);
             LinkRulesCard.Items.Clear();
-            if (rules.Count == 0) LinkRulesCard.Items.Add(new SettingsCard { Header = "No rules. Every link follows the default above." });
+            if (rules.Count == 0) LinkRulesCard.Items.Add(new SettingsCard { Header = "No rules yet" });
             int i = 0;
             foreach (var rule in rules.Items())
             {
@@ -49,7 +51,14 @@ public sealed partial class LinksPage : Page
                     foreach (var x in links.A("rules").Items()) if (j++ != index) next.Add(x.DeepClone());
                     await Save(new JsonObject { ["rules"] = next });
                 };
-                LinkRulesCard.Items.Add(new SettingsCard { Header = match, Description = $"Opens in {(rule.S("target") == "mac" ? "macOS" : "Windows")}", Content = remove });
+                bool toMac = rule.S("target") == "mac";
+                var where = new Badge { Text = toMac ? "macOS" : "Windows", Tone = toMac ? "accent" : "neutral", Glyph = toMac ? "\uE7F8" : "\uE977" };
+                ToolTipService.SetToolTip(where, $"Opens in {where.Text}");
+                LinkRulesCard.Items.Add(new SettingsCard
+                {
+                    Header = match, HeaderIcon = new FontIcon { Glyph = "\uE774" },
+                    Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { where, remove } },
+                });
             }
         }
         finally { rendering = false; }

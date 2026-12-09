@@ -134,17 +134,24 @@ public sealed partial class NetworkPage : Page
         NetBadge.Set(label, tone, glyph);
         if (running && bridged && lanUp && bridge.B("running")) ToolTipService.SetToolTip(NetBadge, $"{bridge.I("to_wire")} frames out, {bridge.I("to_guest")} in");
 
+        ModeBadge.Set(bridged ? "LAN address" : "NAT", "accent", bridged ? "\uE839" : "\uE72E");
+        ModeBadge.Visibility = Visibility.Visible;
+
         Diagram.Children.Clear(); Diagram.ColumnDefinitions.Clear();
         foreach (var w in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto })
             Diagram.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
         var adapter = n.A("adapters").Items().FirstOrDefault(a => a.S("id") == n.S("adapter"));
+        bool wifi = adapter.S("kind") == "wifi";
+        AdapterBadge.Visibility = bridged && adapter != null ? Visibility.Visible : Visibility.Collapsed;
+        if (adapter != null) AdapterBadge.Set(adapter.S("name") ?? "Adapter", adapter.B("up") ? "neutral" : "bad", wifi ? "\uE701" : "\uE839");
+        var linkTone = !running ? "off" : tone;
         var parts = new FrameworkElement[]
         {
             Vis.Node("\uE7F8", "Mac", bridged ? lan ?? nat : nat, running, out _),
-            Vis.Link(running && (!bridged || lanUp)),
+            Vis.Link(linkTone),
             bridged ? Vis.Node("\uE839", "LAN address", adapter?.S("name"), lanUp, out _)
                     : Vis.Node("\uE72E", "NAT", "private", running, out _),
-            Vis.Link(running && (!bridged || lanUp)),
+            Vis.Link(linkTone),
             Vis.Node("\uE977", "This PC", null, true, out _),
         };
         for (int i = 0; i < parts.Length; ++i) { Grid.SetColumn(parts[i], i); Diagram.Children.Add(parts[i]); }
@@ -207,11 +214,11 @@ public sealed partial class NetworkPage : Page
         var r = await Api.Post("/api/net/test", "", Api.Slow);
         TestButton.IsEnabled = true; TestButton.Content = "Test connection";
         SettingsCard Line(bool ok, string text, string? glyph = null) =>
-            new() { Header = text, HeaderIcon = new FontIcon { Glyph = glyph ?? (ok ? "" : "") } };
+            new() { Header = text, HeaderIcon = new FontIcon { Glyph = glyph ?? (ok ? "\uE73E" : "\uE711") } };
         if (r.Json.Bn("ok") != true) { TestCard.Items.Add(Line(false, r.Offline ? Wsm.NoService : r.Error ?? "The test couldn't run.")); return; }
         var checks = r.Json.A("checks").Items().ToList();
         foreach (var c in checks) TestCard.Items.Add(Line(c.B("ok"), (c.S("label") ?? "") + (c.B("ok") ? "" : ": failed")));
-        if (r.Json.S("lan_ip") is { Length: > 0 } ip) TestCard.Items.Add(Line(true, "LAN address: " + ip, ""));
+        if (r.Json.S("lan_ip") is { Length: > 0 } ip) TestCard.Items.Add(Line(true, "LAN address: " + ip, "\uE946"));
         if (checks.Any(c => !c.B("ok"))) HelpCard.IsExpanded = true;
     }
 }

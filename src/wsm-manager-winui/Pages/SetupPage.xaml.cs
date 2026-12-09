@@ -91,7 +91,7 @@ public sealed partial class SetupPage : Page
                 BorderBrush = Brush(now || done ? "AccentFillColorDefaultBrush" : "ControlStrongStrokeColorDefaultBrush"),
                 Background = Brush(done ? "AccentFillColorDefaultBrush" : "ControlFillColorTransparentBrush"),
                 Child = done
-                    ? new FontIcon { Glyph = "", FontSize = 12, Foreground = Brush("TextOnAccentFillColorPrimaryBrush") }
+                    ? new FontIcon { Glyph = "\uE73E", FontSize = 12, Foreground = Brush("TextOnAccentFillColorPrimaryBrush") }
                     : new TextBlock { Text = (i + 1).ToString(), FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
             };
             var label = new TextBlock { Text = StepNames[i], VerticalAlignment = VerticalAlignment.Center, FontWeight = now ? FontWeights.SemiBold : FontWeights.Normal,
@@ -149,9 +149,9 @@ public sealed partial class SetupPage : Page
         Lede("WSM runs Mac apps inside a private macOS runtime on this PC. Each app opens in its own Windows window. This sets up that runtime once.");
         bool reuse = e.B("reuse_installer");
         Points(
-            ("", "Apps get their own windows", "No macOS desktop. Apps appear on your Windows desktop, in Start and on the taskbar."),
-            ("", "Memory only while apps are open", "macOS rests or shuts down when you are done, and Windows gets the memory back."),
-            ("", reuse ? "Nothing to download" : "Downloaded from Apple",
+            ("\uE737", "Apps get their own windows", "No macOS desktop. Apps appear on your Windows desktop, in Start and on the taskbar."),
+            ("\uE950", "Memory only while apps are open", "macOS rests or shuts down when you are done, and Windows gets the memory back."),
+            ("\uE896", reuse ? "Nothing to download" : "Downloaded from Apple",
                 (reuse ? "The macOS installer is already on this PC." : $"About {Gb(e.D("download_bytes", 13.1e9))}. WSM downloads macOS directly from Apple and never redistributes it.")
                 + $" Setup takes about {Fmt.Minutes(e.I("minutes", 45))} and about {Gb(e.D("disk_needed_bytes", 40e9))} of free space while it runs."));
         bool offline = env.Offline;
@@ -368,7 +368,7 @@ public sealed partial class SetupPage : Page
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
             g.ColumnDefinitions.Add(new ColumnDefinition());
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var mark = new FontIcon { Glyph = "", FontSize = 14, Foreground = Brush("TextFillColorTertiaryBrush") };
+            var mark = new FontIcon { Glyph = "\uEA3A", FontSize = 14, Foreground = Brush("TextFillColorTertiaryBrush") };
             var ring = new ProgressRing { Width = 16, Height = 16, IsActive = false, Visibility = Visibility.Collapsed };
             var nm = new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center };
             var when = new TextBlock { Style = (Style)Application.Current.Resources["Note"], VerticalAlignment = VerticalAlignment.Center };
@@ -410,7 +410,7 @@ public sealed partial class SetupPage : Page
             bool done = ready || i < cur, now = !ready && !failed && i == cur, bad = failed && i == cur;
             ring.IsActive = now; ring.Visibility = now ? Visibility.Visible : Visibility.Collapsed;
             mark.Visibility = now ? Visibility.Collapsed : Visibility.Visible;
-            mark.Glyph = done ? "" : bad ? "" : "";
+            mark.Glyph = done ? "\uE73E" : bad ? "\uE711" : "\uEA3A";
             mark.Foreground = Brush(done ? "SystemFillColorSuccessBrush" : bad ? "SystemFillColorCriticalBrush" : "TextFillColorTertiaryBrush");
             name.FontWeight = now ? FontWeights.SemiBold : FontWeights.Normal;
             name.Foreground = Brush(done || now || bad ? "TextFillColorPrimaryBrush" : "TextFillColorSecondaryBrush");
@@ -510,12 +510,12 @@ public sealed partial class SetupPage : Page
     void Done()
     {
         SetStart(null);
-        Pane.Children.Add(new FontIcon { Glyph = "", FontSize = 48, HorizontalAlignment = HorizontalAlignment.Left, Foreground = Brush("SystemFillColorSuccessBrush") });
+        Pane.Children.Add(new FontIcon { Glyph = "\uE930", FontSize = 48, HorizontalAlignment = HorizontalAlignment.Left, Foreground = Brush("SystemFillColorSuccessBrush") });
         H("macOS is ready");
         Lede("The runtime is installed and WSM is set up. Install your first Mac app by choosing a .dmg, .pkg or .zip file in WSM, by dropping it on the WSM window, or by double-clicking it in File Explorer.");
         Points(
-            ("", "Safari and the App Store are already listed", "Add them from the library. Apps you download in the App Store join the library by themselves."),
-            ("", "Resources and startup are in Settings", "Change memory, CPU cores and whether WSM starts with Windows at any time."));
+            ("\uE71D", "Safari and the App Store are already listed", "Add them from the library. Apps you download in the App Store join the library by themselves."),
+            ("\uE713", "Resources and startup are in Settings", "Change memory, CPU cores and whether WSM starts with Windows at any time."));
         Foot("Open WSM", () => { App.Main!.ShowShell(); return Task.CompletedTask; }, true);
     }
 }

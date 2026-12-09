@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
@@ -23,7 +24,7 @@ public sealed partial class SettingsPage : Page
         RenderRuntime();
         // The runtime password needs wsm_manager_bridge.dll (the same code the launcher ran in-process); without it the section stays hidden.
         AccountSection.Visibility = Bridge.Available ? Visibility.Visible : Visibility.Collapsed;
-        await Task.WhenAll(RefreshAutoStart(), RefreshScale(), RefreshStorage(), RefreshGpu(), RefreshUpdate());
+        await Task.WhenAll(RefreshAutoStart(), RefreshScale(), RefreshStorage(), RefreshGpu(), RefreshUpdate(), RefreshShortcuts(), RefreshShell());
     }
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
@@ -219,5 +220,73 @@ public sealed partial class SettingsPage : Page
     async void Repair_Click(object s, RoutedEventArgs e)
     {
         if (await Ui.Confirm("Repair the runtime?", "Setup opens and reinstalls the runtime. Shared files are kept.", "Open setup")) App.Main!.ShowSetup();
+    }
+
+    // ---- Windows integration: GET/POST /api/settings/native-resample and /iconic-thumbnails, body "on" or "off". Hidden on an older wsmd.
+    async Task RefreshShell()
+    {
+        var n = await Api.Get("/api/settings/native-resample");
+        var t = await Api.Get("/api/settings/iconic-thumbnails");
+        rendering = true;
+        if (n.Json.Bn("enabled") is bool nOn) { NativeCard.Visibility = Visibility.Visible; NativeSwitch.IsOn = nOn; }
+        else NativeCard.Visibility = Visibility.Collapsed;
+        if (t.Json.Bn("enabled") is bool tOn) { TaskbarSection.Visibility = Visibility.Visible; IconicSwitch.IsOn = tOn; }
+        else TaskbarSection.Visibility = Visibility.Collapsed;
+        rendering = false;
+    }
+    async Task Flip(ToggleSwitch sw, string path)
+    {
+        if (rendering) return;
+        sw.IsEnabled = false;
+        var r = await Api.Post(path, sw.IsOn ? "on" : "off");
+        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
+        sw.IsEnabled = true;
+        await RefreshShell();
+    }
+    async void Native_Toggled(object s, RoutedEventArgs e) => await Flip(NativeSwitch, "/api/settings/native-resample");
+    async void Iconic_Toggled(object s, RoutedEventArgs e) => await Flip(IconicSwitch, "/api/settings/iconic-thumbnails");
+
+    // ---- Global shortcuts: GET /api/settings/hotkeys {hotkeys:[{action,label,chord,default,status}], conflicts:[{a,b,chord}]};
+    // POST {action, chord} with "" for off and "default" to reset; 409 {error} when it can't be used.
+    async Task RefreshShortcuts()
+    {
+        var r = await Api.Get("/api/settings/hotkeys");
+        if (r.Status is < 200 or >= 300 || r.Json.A("hotkeys") is null) { ShortcutsSection.Visibility = Visibility.Collapsed; return; }
+        ShortcutsSection.Visibility = Visibility.Visible;
+        RenderShortcuts(r.Json);
+    }
+    void RenderShortcuts(JsonNode? j)
+    {
+        ShortcutList.Children.Clear();
+        var conflicts = j.A("conflicts").Items().ToList();
+        foreach (var h in j.A("hotkeys").Items())
+        {
+            string action = h.S("action") ?? "", label = h.S("label") ?? action, chord = h.S("chord") ?? "", def = h.S("default") ?? "", status = h.S("status") ?? "ok";
+            var clash = conflicts.FirstOrDefault(c => c.S("a") == action || c.S("b") == action);
+            var card = new SettingsCard { Header = label, HeaderIcon = new FontIcon { Glyph = action switch { "show-hide" => "\uE8A7", "launcher" => "\uE721", "pause-resume" => "\uE769", _ => "\uE7F4" } } };
+            card.Note(clash != null ? $"Same shortcut as another action ({clash.S("chord")})." : chord.Length > 0 && status != "ok" ? $"Not active: {status}" : null);
+            var edit = new Button { Content = new FontIcon { Glyph = "\uE70F", FontSize = 14 } };
+            ToolTipService.SetToolTip(edit, "Change"); Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(edit, $"Change {label}");
+            edit.Click += async (_, _) => await ShortcutDialog.Show(label, chord, c => SaveShortcut(action, c));
+            var more = new Button { Content = new FontIcon { Glyph = "\uE712", FontSize = 14 } };
+            ToolTipService.SetToolTip(more, "More"); Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(more, $"More options for {label}");
+            var menu = new MenuFlyout();
+            var off = new MenuFlyoutItem { Text = "Turn off", IsEnabled = chord.Length > 0 };
+            off.Click += async (_, _) => { if (await SaveShortcut(action, "") is { } why) Ui.Toast(why, InfoBarSeverity.Error); };
+            var reset = new MenuFlyoutItem { Text = $"Reset to {def}", IsEnabled = chord != def };
+            reset.Click += async (_, _) => { if (await SaveShortcut(action, "default") is { } why) Ui.Toast(why, InfoBarSeverity.Error); };
+            menu.Items.Add(off); menu.Items.Add(reset);
+            more.Flyout = menu;
+            card.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new KeyCaps { Chord = chord, Accent = clash == null && status == "ok" }, edit, more } };
+            ShortcutList.Children.Add(card);
+        }
+    }
+    async Task<string?> SaveShortcut(string action, string chord)
+    {
+        var r = await Api.Post("/api/settings/hotkeys", new JsonObject { ["action"] = action, ["chord"] = chord });
+        if (r.Offline) return Wsm.NoService;
+        if (!r.Ok || r.Json.A("hotkeys") is null) return r.Error ?? "That shortcut can't be used.";
+        RenderShortcuts(r.Json);
+        return null;
     }
 }

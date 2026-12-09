@@ -43,6 +43,8 @@ WebView2 window opens as before.
 - `Visuals.cs`: `Badge` (colored status pill with a glyph), `MonitorPreview` (drawn monitor showing the Mac desktop's
   scaling and fullscreen state), the node and link pieces of the Network diagram, and `Note()`, which sets or clears a
   card's description.
+- `Integration.cs`: Windows Terminal, the Mac Files provider and the developer tools check (shared by pages and Ctrl+K),
+  `KeyCaps` (a shortcut drawn as keys) and the shortcut capture dialog. Key names follow wsmd's chord parser.
 - `MainWindow.xaml`: title bar with the search box and a command palette button (Ctrl+K) centered on the window
   (passthrough regions, so they take clicks inside the drag area), and the navigation pane: Apps and General; a Mac
   group (Desktop, Files, Network, Snapshots, Performance); an Integration group (Notifications, Links, Devices);
@@ -51,5 +53,5 @@ WebView2 window opens as before.
 - `Pages/`: Setup wizard, Apps, General (`SettingsPage`), Desktop (with the full session), Files, Network, Snapshots,
   Performance, Developer, Notifications, Links, Devices.
 
-Developer is coming-soon rows, as in the web Manager. Every POST body is written as plain UTF-8 JSON (`Api.Text`):
+Developer shows read-only Xcode, Command Line Tools, simulators and signing identities from inside macOS; WSM never starts macOS for it. Every POST body is written as plain UTF-8 JSON (`Api.Text`):
 wsmd's JSON readers don't decode `\uXXXX`, which .NET's default encoder uses for `'`, `&`, `+` and non-ASCII text.

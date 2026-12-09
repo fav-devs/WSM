@@ -29,6 +29,13 @@
               <Line X1="0" X2="1" Stretch="Fill" VerticalAlignment="Bottom" Stroke="{ThemeResource CardStrokeColorDefaultBrush}" StrokeThickness="1"/>
               <Polygon x:Name="SparkArea" Fill="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0.18"/>
               <Polyline x:Name="Spark" Stroke="{ThemeResource AccentFillColorDefaultBrush}" StrokeThickness="2" StrokeLineJoin="Round"/>
+              <!-- No samples yet (macOS off or just started): a flat dashed line and a sleeping Mac instead of an empty box. -->
+              <Grid x:Name="SparkEmpty" Visibility="Collapsed">
+                <Line X1="0" X2="1" Stretch="Fill" VerticalAlignment="Center" Stroke="{ThemeResource ControlStrongStrokeColorDefaultBrush}" StrokeThickness="2" StrokeDashArray="3,3"/>
+                <Border HorizontalAlignment="Center" VerticalAlignment="Center" Padding="10,0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                  <FontIcon Glyph="&#xE708;" FontSize="28" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                </Border>
+              </Grid>
             </Grid>
           </Grid>
         </Border>
@@ -61,17 +68,21 @@
               <TextBlock x:Name="CpusText" Text="–" Style="{StaticResource TileValue}"/>
               <TextBlock x:Name="CpusSub" Style="{StaticResource TileLabel}" VerticalAlignment="Bottom" Margin="0,0,0,6"/>
             </StackPanel>
-            <VariableSizedWrapGrid x:Name="CoreGrid" Orientation="Horizontal" ItemWidth="18" ItemHeight="18" MaximumRowsOrColumns="12" Margin="0,10,0,0"
+            <VariableSizedWrapGrid x:Name="CoreGrid" Orientation="Horizontal" ItemWidth="18" ItemHeight="18" MaximumRowsOrColumns="10" Margin="0,10,0,0"
                                    AutomationProperties.Name="CPU cores given to macOS"/>
           </StackPanel>
         </Border>
         <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource Tile}">
           <Grid ColumnSpacing="14">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <FontIcon Glyph="&#xE823;" FontSize="32" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center"/>
+            <FontIcon x:Name="OpenGlyph" Glyph="&#xE71D;" FontSize="32" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center"/>
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-              <TextBlock Text="Uptime" Style="{StaticResource TileLabel}"/>
-              <TextBlock x:Name="UptimeText" Text="–" Style="{StaticResource SubtitleTextBlockStyle}"/>
+              <TextBlock x:Name="OpenLabel" Text="Open apps" Style="{StaticResource TileLabel}"/>
+              <TextBlock x:Name="OpenText" Text="–" Style="{StaticResource TileValue}"/>
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <FontIcon Glyph="&#xE823;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <TextBlock x:Name="UptimeText" Text="–" Style="{StaticResource TileLabel}" AutomationProperties.Name="Uptime"/>
+              </StackPanel>
             </StackPanel>
           </Grid>
         </Border>
@@ -94,6 +105,17 @@
           <ComboBox x:Name="MemBox" MinWidth="130" Header="Memory" SelectionChanged="Res_Changed"/>
           <ComboBox x:Name="CpuBox" MinWidth="110" Header="CPU cores" SelectionChanged="Res_Changed"/>
           <Button x:Name="ApplyButton" Content="Apply" IsEnabled="False" VerticalAlignment="Bottom" Click="Apply_Click"/>
+        </StackPanel>
+      </tk:SettingsCard>
+      <tk:SettingsCard x:Name="HostUseCard" Header="Share of this PC" Visibility="Collapsed">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE9D9;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="HostUseBadge" Visibility="Collapsed"/>
+          <ComboBox x:Name="HostUseBox" MinWidth="140" SelectionChanged="HostUse_Changed" AutomationProperties.Name="Share of this PC">
+            <ComboBoxItem Content="Balanced" Tag="balanced" ToolTipService.ToolTip="Full speed while you use a Mac window, gentler in the background."/>
+            <ComboBoxItem Content="Low" Tag="low" ToolTipService.ToolTip="At most half of macOS's cores, a quarter in the background."/>
+            <ComboBoxItem Content="Unlimited" Tag="unlimited" ToolTipService.ToolTip="macOS may use all its cores at any time."/>
+          </ComboBox>
         </StackPanel>
       </tk:SettingsCard>
       <tk:SettingsCard x:Name="IdleCard" Header="Sleep when idle" Description="Shuts macOS down after the last app closes.">

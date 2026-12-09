@@ -11,7 +11,27 @@ public sealed partial class DevicesPage : Page
     bool rendering;
 
     public DevicesPage() => InitializeComponent();
-    protected override async void OnNavigatedTo(NavigationEventArgs e) => await RefreshSecond();
+    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Task.WhenAll(RefreshSecond(), RefreshMic());
+
+    // ---------- microphone: GET/POST /api/settings/audio-input (body on/off) {enabled, windows_consent}. Hidden on an older wsmd. ----------
+    async Task RefreshMic()
+    {
+        var r = await Api.Get("/api/settings/audio-input");
+        if (r.Json.Bn("enabled") is not bool on) { MicCard.Visibility = Visibility.Collapsed; return; }
+        MicCard.Visibility = Visibility.Visible;
+        rendering = true; MicSwitch.IsOn = on; rendering = false;
+        MicBadge.Visibility = r.Json.S("windows_consent") == "denied" ? Visibility.Visible : Visibility.Collapsed;
+    }
+    async void Mic_Toggled(object s, RoutedEventArgs e)
+    {
+        if (rendering) return;
+        MicSwitch.IsEnabled = false;
+        var r = await Api.Post("/api/settings/audio-input", MicSwitch.IsOn ? "on" : "off");
+        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
+        else Ui.Toast(MicSwitch.IsOn ? "Microphone on. Restart macOS to use it." : "Microphone off after macOS restarts.", InfoBarSeverity.Success);
+        MicSwitch.IsEnabled = true;
+        await RefreshMic();
+    }
 
     // ---------- second Mac display ----------
     async Task RefreshSecond()
@@ -27,7 +47,7 @@ public sealed partial class DevicesPage : Page
         SecondSwitch.IsEnabled = false;
         var r = await Api.Post("/api/settings/second-display", new JsonObject { ["enabled"] = SecondSwitch.IsOn });
         if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
-        else SecondCard.Note("Saved. Applies after macOS shuts down and starts again.");
+        else SecondBadge.Visibility = Visibility.Visible;
         SecondSwitch.IsEnabled = true;
         await RefreshSecond();
     }
@@ -39,14 +59,18 @@ public sealed partial class DevicesPage : Page
         UsbRefresh.IsEnabled = false;
         UsbCard.IsExpanded = true;
         UsbCard.Items.Clear();
-        UsbMessage.Text = "Looking for Apple USB devices.";
+        UsbMessage.Text = "Looking for Apple USB devices."; UsbMessage.Visibility = Visibility.Visible;
         try
         {
             var r = await Api.Get("/api/usb/devices", Api.Slow);
-            if (r.Offline) { UsbMessage.Text = "Couldn't list USB devices."; return; }
-            if (!r.Ok) { UsbMessage.Text = r.Error ?? "USB support is unavailable."; return; }
+            if (r.Offline) { UsbMessage.Text = "Couldn't list USB devices."; UsbBadge.Set("No connection", "bad"); UsbBadge.Visibility = Visibility.Visible; return; }
+            if (!r.Ok) { UsbMessage.Text = r.Error ?? "USB support is unavailable."; UsbBadge.Set("Unavailable", "bad"); UsbBadge.Visibility = Visibility.Visible; return; }
             var devices = r.Json.A("devices").Items().ToList();
+            int inMac = devices.Count(d => d.B("attached"));
+            UsbBadge.Set(devices.Count == 0 ? "None found" : inMac > 0 ? $"{inMac} in macOS" : $"{devices.Count} found", inMac > 0 ? "good" : "neutral", inMac > 0 ? "\uE7F8" : "\uE88E");
+            UsbBadge.Visibility = Visibility.Visible;
             UsbMessage.Text = devices.Count == 0 ? "No iPhone, iPad or USB Bluetooth adapter found." : "";
+            UsbMessage.Visibility = UsbMessage.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
             foreach (var d in devices)
             {
                 static string Hex(int n) => n.ToString("x4");
@@ -63,12 +87,18 @@ public sealed partial class DevicesPage : Page
                     if (!res.Ok) Ui.Toast(res.Offline ? Wsm.NoService : res.Error ?? "Couldn't change the USB connection.", InfoBarSeverity.Error);
                     await RefreshUsb();
                 };
-                UsbCard.Items.Add(new SettingsCard
+                var card = new SettingsCard
                 {
                     Header = kind,
-                    Description = $"{Hex(vendor)}:{Hex(product)} · {bus}:{address}" + (attached ? " · connected to macOS" : ""),
-                    Content = button,
-                });
+                    HeaderIcon = new FontIcon { Glyph = d.S("kind") switch { "bluetooth" => "\uE702", "camera" => "\uE714", _ => "\uE8EA" } },
+                    Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children =
+                    {
+                        new Badge { Text = attached ? "In macOS" : "In Windows", Tone = attached ? "good" : "neutral", Glyph = attached ? "\uE7F8" : "\uE977" },
+                        button,
+                    } },
+                };
+                ToolTipService.SetToolTip(card, $"{Hex(vendor)}:{Hex(product)} · bus {bus}, address {address}");
+                UsbCard.Items.Add(card);
             }
         }
         finally { UsbRefresh.IsEnabled = true; }

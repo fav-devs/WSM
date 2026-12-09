@@ -22,7 +22,7 @@ public sealed partial class PerformancePage : Page
     {
         Wsm.Changed += Render; Wsm.AppsChanged += Render; Profiles.Changed += RenderProfiles; Desk.Changed += Render;
         Render(); RenderProfiles();
-        await RefreshResources(); await RefreshIdle();
+        await RefreshResources(); await RefreshHostUse(); await RefreshIdle();
     }
     protected override async void OnNavigatedFrom(NavigationEventArgs e)
     {
@@ -39,11 +39,12 @@ public sealed partial class PerformancePage : Page
         MemSub.Text = ram > 0 ? (used > 0 ? $"of {Fmt.Gb(ram)}" : $"up to {Fmt.Gb(ram)}") : "";
         StateBadge.Set(Wsm.StateLabel, Badge.ToneOf(Wsm.Status.Tone));
         var open = Wsm.Runtime == "ready" ? Wsm.Running.Count : 0;
-        AppsBadge.Text = Desk.Active ? "Mac desktop" : $"{open} {(open == 1 ? "app" : "apps")}";
-        AppsBadge.Glyph = Desk.Active ? "\uE7F4" : "\uE71D";
-        AppsBadge.Visibility = Desk.Active || open > 0 ? Visibility.Visible : Visibility.Collapsed;
+        AppsBadge.Visibility = Desk.Active ? Visibility.Visible : Visibility.Collapsed;
+        AppsBadge.Text = "Mac desktop"; AppsBadge.Glyph = "\uE7F4";
+        OpenText.Text = Wsm.Runtime == "ready" ? open.ToString() : "–";
+        OpenLabel.Text = open == 1 ? "Open app" : "Open apps";
         DrawSpark();
-        UptimeText.Text = vm.D("uptime_ms") > 0 && Wsm.Runtime != "stopped" ? Fmt.Uptime(vm.D("uptime_ms")) : "–";
+        UptimeText.Text = vm.D("uptime_ms") > 0 && Wsm.Runtime != "stopped" ? "Up " + Fmt.Uptime(vm.D("uptime_ms")).Replace("Under", "under") : "Not running";
         GpuText.Text = vm.S("compositor_gpu") is { Length: > 0 } g ? g : "–";
         DrawCores();
         if (host.D("total_ram_mb") is var total && total > 0)
@@ -97,6 +98,7 @@ public sealed partial class PerformancePage : Page
             area.Add(new Point(pts[^1].X, h));
         }
         Spark.Points = pts;
+        SparkEmpty.Visibility = hist.Count > 1 ? Visibility.Collapsed : Visibility.Visible;
         SparkArea.Points = area;
     }
 
@@ -145,6 +147,35 @@ public sealed partial class PerformancePage : Page
     }
 
     // ---------- sleep when idle ----------
+    // GET/POST /api/settings/host-usage (body: balanced, low or unlimited), applied live to the macOS process.
+    // A daemon without it keeps the card hidden.
+    async Task RefreshHostUse()
+    {
+        var r = await Api.Get("/api/settings/host-usage");
+        if (r.Offline || r.Json.S("mode") is not { } mode) { HostUseCard.Visibility = Visibility.Collapsed; return; }
+        HostUseCard.Visibility = Visibility.Visible;
+        rendering = true;
+        HostUseBox.SelectedItem = HostUseBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == mode);
+        rendering = false;
+        var j = r.Json;
+        bool attached = j.B("attached"), limited = mode != "unlimited";
+        HostUseBadge.Visibility = attached && limited ? Visibility.Visible : Visibility.Collapsed;
+        if (attached && limited)
+        {
+            int cap = j.I("cap_pct_of_vcpus");
+            if (j.B("background")) HostUseBadge.Set(cap > 0 ? $"Background · {cap}% of cores" : "Background", "neutral", "\uE708");
+            else HostUseBadge.Set("Full speed", "good", "\uE945");
+        }
+        HostUseCard.Note(attached && limited && !j.B("cpu_cap_supported") ? "Windows doesn't allow a CPU cap here: only the priority is lowered." : null);
+    }
+    async void HostUse_Changed(object s, SelectionChangedEventArgs e)
+    {
+        if (rendering || HostUseBox.SelectedItem is not ComboBoxItem { Tag: string v }) return;
+        var r = await Api.Post("/api/settings/host-usage", v);
+        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't change the setting.", InfoBarSeverity.Error);
+        await RefreshHostUse();
+    }
+
     async Task RefreshIdle()
     {
         var r = await Api.Get("/api/settings/idle-shutdown");

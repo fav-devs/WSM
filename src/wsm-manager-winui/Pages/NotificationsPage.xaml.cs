@@ -25,7 +25,9 @@ public sealed partial class NotificationsPage : Page
         if (r.Json.Bn("enabled") is not bool enabled)
         {
             NotifyCard.IsEnabled = DndCard.IsEnabled = BodyCard.IsEnabled = NotifyAppsCard.IsEnabled = false;
-            NotifyCard.Note(r.Offline ? Wsm.NoService : "This version of WSM can't show Mac notifications.");
+            NotifyBadge.Set(r.Offline ? "No connection" : "Not in this version", "bad");
+            NotifyBadge.Visibility = Visibility.Visible;
+            ToolTipService.SetToolTip(NotifyBadge, r.Offline ? Wsm.NoService : "This version of WSM can't show Mac notifications.");
             return;
         }
         notify = r.Json;
@@ -33,7 +35,7 @@ public sealed partial class NotificationsPage : Page
         try
         {
             NotifyCard.IsEnabled = true;
-            NotifyCard.Note(null);
+            NotifyBadge.Visibility = Visibility.Collapsed;
             NotifySwitch.IsOn = enabled;
             // Like PowerToys, the rows under the switch are greyed while it is off.
             DndCard.IsEnabled = BodyCard.IsEnabled = NotifyAppsCard.IsEnabled = enabled;
@@ -62,7 +64,14 @@ public sealed partial class NotificationsPage : Page
                     if (mode != "default") next.Add(new JsonObject { ["bundle"] = id, ["mode"] = mode });
                     await Save(new JsonObject { ["apps"] = next });
                 };
-                NotifyAppsCard.Items.Add(new SettingsCard { Header = name, Content = box });
+                var muted = new Badge { Text = current == "mute" ? "Muted" : "No sound", Tone = current == "mute" ? "neutral" : "busy", Glyph = current == "mute" ? "\uE7ED" : "\uE74F",
+                                        Visibility = current == "default" ? Visibility.Collapsed : Visibility.Visible };
+                NotifyAppsCard.Items.Add(new SettingsCard
+                {
+                    Header = name,
+                    HeaderIcon = new ImageIcon { Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Api.IconUrl(id, 32))) { DecodePixelWidth = 32 } },
+                    Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { muted, box } },
+                });
             }
         }
         finally { rendering = false; }
