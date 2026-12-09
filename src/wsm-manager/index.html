@@ -243,6 +243,25 @@
               </div>
             </div>
 
+            <h2 class="gh">Backups outside this PC</h2>
+            <div class="group">
+              <div class="row stack">
+                <div><div class="t" id="l-snap-bk">Backup folder</div>
+                  <div class="d" id="snap-bk-note">Save a restore point to a USB drive or a network folder, so a dead disk doesn't take it too. Choose "Export" on a restore point above. The backup is a compressed copy of the Mac's disk with checksums, usually 20 to 40 GB, and takes a while. macOS is shut down while it runs.</div></div>
+                <div class="pw-line">
+                  <input type="text" id="snap-bk-dir" maxlength="240" placeholder="Full path, for example E:/WSM backups" aria-labelledby="l-snap-bk" autocomplete="off" />
+                </div>
+              </div>
+              <div class="row stack">
+                <div><div class="t" id="l-snap-imp">Import a backup</div>
+                  <div class="d">Makes a new Mac from a backup folder (the one named wsm-backup-...). The checksums are verified first. Your current Mac is not changed; switch to the imported one with "Make active" below.</div></div>
+                <div class="pw-line">
+                  <input type="text" id="snap-imp-dir" maxlength="240" placeholder="Path of the wsm-backup-... folder" aria-labelledby="l-snap-imp" autocomplete="off" />
+                  <button class="btn" id="snap-imp" type="button">Import</button>
+                </div>
+              </div>
+            </div>
+
             <h2 class="gh">Clones</h2>
             <div class="group">
               <div class="row stack">
@@ -409,8 +428,41 @@
           </div>
 
           <h2 class="gh">Notifications</h2>
+          <div class="group" id="notify-group">
+            <div class="row"><div><div class="t" id="l-notify">Show Mac notifications as Windows toasts</div><div class="d" id="notify-note">Off by default. Notifications from Mac apps appear as Windows notifications with the app's icon; clicking one brings that app forward.</div></div><div class="sw"><span class="state" id="notify-state" aria-hidden="true">Off</span><button class="switch" id="notify-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="l-notify"></button></div></div>
+            <div class="row"><div><div class="t" id="l-notify-dnd">Respect Do Not Disturb</div><div class="d">No toast while Windows Focus Assist is on or a full-screen app is running.</div></div><div class="sw"><span class="state" id="notify-dnd-state" aria-hidden="true">On</span><button class="switch" id="notify-dnd-toggle" type="button" role="switch" aria-checked="true" aria-labelledby="l-notify-dnd"></button></div></div>
+            <div class="row"><div><div class="t" id="l-notify-body">Show the message text</div><div class="d">Off shows only "New notification", so private messages stay off shared screens.</div></div><div class="sw"><span class="state" id="notify-body-state" aria-hidden="true">On</span><button class="switch" id="notify-body-toggle" type="button" role="switch" aria-checked="true" aria-labelledby="l-notify-body"></button></div></div>
+            <div class="row stack" id="notify-apps-row">
+              <div><div class="t" id="l-notify-apps">Per-app rules</div><div class="d">Mute an app, or let it show without sound.</div></div>
+              <ul class="net-fwd" id="notify-apps-list" aria-labelledby="l-notify-apps"></ul>
+            </div>
+            <div class="row"><div><div class="t">Try it</div><div class="d" id="notify-test-note" role="status" aria-live="polite">Sends a sample notification without needing the Mac.</div></div><div class="ctl"><button class="btn sm" id="notify-test" type="button">Send test notification</button></div></div>
+          </div>
+
+          <h2 class="gh">Links</h2>
+          <div class="group" id="links-group">
+            <div class="row"><div><div class="t" id="l-links-m2w">Open links from Mac apps in your Windows browser</div><div class="d">A link clicked in a Mac app opens in your default Windows browser. Only web, mail and phone links cross, never files or scripts.</div></div><div class="sw"><span class="state" id="links-m2w-state" aria-hidden="true">Off</span><button class="switch" id="links-m2w-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="l-links-m2w"></button></div></div>
+            <div class="row"><div><div class="t"><label for="links-default">Links with no rule open in</label></div><div class="d">Used by "Open in macOS" and when a rule below doesn't match.</div></div><div class="ctl"><select id="links-default"><option value="windows">Windows</option><option value="mac">macOS</option></select></div></div>
+            <div class="row stack">
+              <div><div class="t" id="l-links-rules">Sites that always open in one place</div><div class="d">A site matches its subdomains too (github.com covers gist.github.com). Windows links open in macOS with the "Open in macOS" entry on a .url shortcut, or <code>wsm open-url</code>.</div></div>
+              <ul class="net-fwd" id="links-rules-list" aria-labelledby="l-links-rules"></ul>
+              <form class="net-add" id="links-form" autocomplete="off">
+                <label>Site <input type="text" id="links-host" maxlength="80" placeholder="github.com" aria-describedby="links-msg"></label>
+                <label>Opens in <select id="links-target"><option value="mac">macOS</option><option value="windows">Windows</option></select></label>
+                <button class="btn" id="links-add" type="submit">Add rule</button>
+              </form>
+              <div class="d" id="links-msg" role="status" aria-live="polite"></div>
+            </div>
+          </div>
+
+          <h2 class="gh">Second Mac display</h2>
           <div class="group">
-            <div class="row"><div><div class="t" id="l-notify">Show Mac notifications as Windows toasts <span class="tag soon">Soon</span></div><div class="d">Needs a notification bridge in macOS.</div></div><div class="sw"><span class="state" aria-hidden="true">Off</span><button class="switch" id="notify-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="l-notify" disabled></button></div></div>
+            <div class="row"><div><div class="t" id="l-second">Give macOS a second display <span class="tag soon">Experimental</span></div><div class="d" id="second-note">Shows a second Mac screen in its own window on another monitor. Takes effect the next time macOS starts. Off by default.</div></div><div class="sw"><span class="state" id="second-state" aria-hidden="true">Off</span><button class="switch" id="second-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="l-second"></button></div></div>
+          </div>
+
+          <h2 class="gh">Camera and microphone</h2>
+          <div class="group">
+            <div class="row"><div><div class="t">Webcam and microphone in macOS</div><div class="d">Not available yet. macOS has no camera or microphone input from Windows today. A USB webcam can be handed to the Mac, which takes it away from Windows meanwhile (experimental, <code>wsm usb list</code>). See docs/camera-mic.md.</div></div><div class="ctl"><span class="tag soon">Soon</span></div></div>
           </div>
 
           <h2 class="gh">Updates</h2>

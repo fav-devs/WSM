@@ -137,3 +137,24 @@ the end and print progress.
 The HTTP layer in `wsmd` and the CLI were built but not exercised against a running daemon (the installed
 daemon owns port 17421 and the only Mac). Nothing was run against the real `disk.qcow2`. First use on the real
 Mac: shut it down, `wsm snapshot create --name "test"`, `wsm snapshot list`, then delete the test point.
+
+## Export and import: backups outside the PC
+
+A restore point lives inside `disk.qcow2`, so a dead disk takes it too. **Export** writes one restore point to a folder you choose
+(a USB drive, a NAS share): `wsm snapshot export <id> <folder> [--no-compress]`, or **Export** on a restore point in the Snapshots page
+(enter the folder under "Backups outside this PC"). **Import** makes a new Mac from such a folder: `wsm snapshot import <backup folder> [--name N]`
+or the Import box. Code: `SnapshotManager::export_point` / `import_backup` (`restore_export.inc`), pure rules in `backup_export.hpp`,
+tests in `wsm_backup_export_tests` and the export/import block of `wsm_restore_manager_tests` (scratch qcow2 images only).
+
+* The result is the folder `wsm-backup-<seq>-<name>` containing `disk.qcow2` (stand-alone, `qemu-img convert -O qcow2 -c`, zstd, taken from that
+  restore point's snapshot), `OVMF_VARS.fd`, `opencore.qcow2` and `manifest.json` (SHA-256 and size of each file, the point's name and notes).
+  The manifest is written last, so a folder without one is an unfinished export and can't be imported.
+* Needs the Mac shut down, like every restore point operation (the UI offers to shut it down). The destination must be a full path, outside
+  WSM's own folder, and its drive needs the disk's allocated size plus 1 GB free (checked first; compression normally uses less).
+* Resumable by file: if the export stops, run it again. `export-state.json` records finished stages; a finished disk, with its checksum, is reused
+  (not recopied). A stopped `qemu-img convert` of the disk itself starts that one file again, because qemu-img cannot resume.
+* Import verifies size, then SHA-256 of each copy, and `qemu-img check`, before anything is put in place. Copying resumes from a partial file
+  (re-run the import); a checksum mismatch is retried once from the source, then refused and the partial is deleted. The new Mac gets its own
+  name, MAC address and SSH port (like a clone), uses this PC's current Mac configuration (so a Mac must already be set up here), and is switched
+  to with **Make active** / `wsm vm activate`. The current Mac is never touched. Needs the backup's size plus the "keep free" reserve.
+* Not covered: encrypting the backup (use an encrypted drive), restoring on a PC that has no Mac set up yet, exporting the live Mac.

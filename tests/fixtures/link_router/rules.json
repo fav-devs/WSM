@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "default": "windows",
+  "loop_guard_seconds": 20,
+  "mac_browser": "org.mozilla.firefox",
+  "mac_handlers": { "mailto": "com.microsoft.Outlook", "tel": "com.wsm.linkrouter" },
+  "rules": [
+    { "host": "*.apple.com", "action": "mac" },
+    { "scheme": "mailto", "action": "mac" },
+    { "prefix": "https://github.com/settings", "action": "app:com.google.Chrome" },
+    { "contains": "ZOOM.US/J/", "action": "windows" },
+    { "host": "example.org", "scheme": "http", "action": "app:com.wsm.linkrouter" },
+    { "hots": "typo.example", "action": "mac" },
+    { "host": "bad-action.example", "action": "linux" },
+    { "action": "mac" },
+    { "host": "*", "action": "mac" },
+    { "host": ["a", "b"], "action": "mac" },
+    "not an object"
+  ],
+  "colour": "blue"
+}

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Installed by wsm-stage-firstboot.sh into /Library/LaunchDaemons (root:wheel 0644).
+     Runs wsm-firstboot.sh once per boot until it succeeds; the script removes this file. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.wsm.firstboot</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>/Library/WSM/firstboot/wsm-firstboot.sh</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<false/>
+	<key>StandardOutPath</key>
+	<string>/Library/WSM/firstboot/launchd.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Library/WSM/firstboot/launchd.log</string>
+</dict>
+</plist>

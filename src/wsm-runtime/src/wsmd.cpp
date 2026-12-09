@@ -19,6 +19,8 @@
 #include "wsm/webdav_server.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/window_streamer.hpp"
+#include "wsm/notify_api.hpp"
+#include "wsm/notify_service.hpp"
 #include "wsm/desktop_api.hpp"
 #include "wsm/resource_profiles.hpp"
 #include "wsm/desktop_hotkey.hpp"
@@ -802,6 +804,16 @@ int main(int argc, char** argv) {
     // Shared clipboard: Windows <-> the Mac apps (text).
     clipboard.start([&](const std::string& text) { streamer.set_guest_clipboard(text); });
     streamer.set_on_guest_clipboard([&](const std::string& text) { clipboard.set_host_text(text); });
+    // Mac notifications -> Windows toasts, links between the two (docs/notifications.md, docs/link-handoff.md).
+    std::string wsm_bin_dir;
+    { wchar_t me[MAX_PATH]{}; GetModuleFileNameW(nullptr, me, MAX_PATH); wsm_bin_dir = std::filesystem::path(me).parent_path().string(); }
+    wsm::runtime::NotifyService notify_svc(wsm_root, wsm_bin_dir);
+    wsm::runtime::LinkService link_svc(wsm_root, wsm_bin_dir);
+    notify_svc.set_ack([&](const std::string& id) { streamer.send_guest_command(wsm::runtime::nt::ack_command(id)); });
+    link_svc.set_send_to_guest([&](const std::string& line) { return streamer.send_guest_command(line); });
+    streamer.set_on_guest_event([&](char kind, const std::string& payload) {
+        if (kind == 'N') notify_svc.on_line(payload); else if (kind == 'U') link_svc.on_guest_url(payload);
+    });
 
     // (The old in-guest agent bridge isn't started: windows, input and launching go through the
     // streamer, and nothing listens on the agent port, so it only spun reconnecting.)
@@ -1425,9 +1437,13 @@ int main(int argc, char** argv) {
 
         std::string resp;
         std::lock_guard<std::mutex> lock(api_mutex);
+        int na_code = 0; std::string na_json;
+        const bool na = wsm::runtime::handle_notify_api(method, path, extract_http_body(req), notify_svc, link_svc, na_code, na_json);
 
         if (method == "OPTIONS") {
             resp = http_response(204, "No Content", "");
+        } else if (na) {
+            resp = http_response(na_code, na_code == 200 ? "OK" : "Error", na_json);
         } else if (method == "GET" && (path == "/" || path == "/index.html")) {
             std::string html = read_file_text(ui_dir + "\\index.html");
             resp = html.empty() ? http_response(404, "Not Found", "UI not found", "text/plain")
@@ -1444,7 +1460,7 @@ int main(int argc, char** argv) {
             std::string pid = read_file_text(wsm_root + "\\runtime\\reims-ctl\\vms\\wsm-default\\qemu.pid");
             if (pid != usb_vm_pid) { attached_usb.clear(); usb_vm_pid = pid; }
             std::vector<wsm::runtime::UsbAppleDevice> devices;
-            if (!wsm::runtime::enumerate_apple_usb(wsm_root, devices)) {
+            if (!wsm::runtime::enumerate_apple_usb(wsm_root, devices, query.find("video=1") != std::string::npos)) {
                 resp = http_response(503, "Service Unavailable", "{\"ok\":false,\"error\":\"USB support is unavailable in this runtime.\"}");
             } else if (method == "GET") {
                 std::ostringstream out; out << "{\"ok\":true,\"devices\":[";
@@ -1453,7 +1469,7 @@ int main(int argc, char** argv) {
                     const std::string id = std::to_string(d.bus) + "-" + std::to_string(d.address) + "-" + std::to_string(d.product);
                     if (!first) out << ','; first = false;
                     out << "{\"bus\":" << d.bus << ",\"address\":" << d.address << ",\"product\":" << d.product
-                        << ",\"vendor\":" << d.vendor << ",\"kind\":\"" << (d.bluetooth ? "bluetooth" : "apple") << "\""
+                        << ",\"vendor\":" << d.vendor << ",\"kind\":\"" << (d.camera ? "camera" : d.bluetooth ? "bluetooth" : "apple") << "\""
                         << ",\"attached\":" << (attached_usb.count(id) ? "true" : "false") << '}';
                 }
                 out << "]}"; resp = http_response(200, "OK", out.str());
@@ -1771,6 +1787,13 @@ int main(int argc, char** argv) {
                     resp = begin_job("restore", sd, [&snaps, seq, skip](std::string& e) { return snaps.restore(seq, skip, e); });
                 } else if (action == "delete" && seq) {
                     resp = begin_job("delete", sd, [&snaps, seq](std::string& e) { return snaps.remove(seq, e); });
+                } else if (action == "export" && seq) {
+                    const std::string dest = rpl::json_string(body, "dest");
+                    const bool compress = jflag("compress", true);
+                    resp = begin_job("export", sd, [&snaps, seq, dest, compress](std::string& e) { return snaps.export_point(seq, dest, compress, e); });
+                } else if (action == "import") {
+                    const std::string dir = rpl::json_string(body, "dir"), label = rpl::json_string(body, "label");
+                    resp = begin_job("import", sd, [&snaps, dir, label](std::string& e) { return snaps.import_backup(dir, label, e); });
                 } else if (action == "rename" && seq) {
                     std::string e;
                     resp = snaps.rename(seq, rpl::json_string(body, "name"), rpl::json_string(body, "notes"), e) ? http_response(200, "OK", "{\"ok\":true}") : fail(500, "Internal Server Error", e);
