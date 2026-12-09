@@ -279,6 +279,8 @@
                 <div class="res-line"><label>Memory <select id="res-memory" aria-label="Memory for macOS"></select></label><label>CPU cores <select id="res-cpus" aria-label="CPU cores for macOS"></select></label></div></div>
               <div class="ctl"><button class="btn" id="res-apply" type="button" disabled>Apply</button></div>
             </div>
+            <div class="row" id="hostuse-row" hidden><div><div class="t" id="l-hostuse">Host resource usage</div><div class="d" id="hostuse-note">How much of this PC macOS may take.</div></div>
+              <div class="seg" role="radiogroup" aria-labelledby="l-hostuse" id="hostuse"><button type="button" role="radio" data-v="balanced">Balanced</button><button type="button" role="radio" data-v="low">Low</button><button type="button" role="radio" data-v="unlimited">Unlimited</button></div></div>
             <div class="row"><div><div class="t" id="l-idle">Sleep when idle</div><div class="d" id="idle-shutdown-note">Shut macOS down after the last app closes.</div></div>
               <div class="sw"><span class="state" id="idle-shutdown-state" aria-hidden="true">Off</span><button class="switch" id="idle-shutdown-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="l-idle"></button></div></div>
             <div class="row"><div><div class="t"><label for="idle-timeout">Idle time before shutting down</label> <span class="tag soon">Soon</span></div><div class="d">Fixed in this version.</div></div><div class="ctl"><select id="idle-timeout" disabled><option>Default</option></select></div></div>

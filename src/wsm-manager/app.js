@@ -522,7 +522,7 @@ function showView(v, focus = true) {
   try { history.replaceState(null, "", v === "library" ? location.pathname + location.search : "#" + v); } catch {}
   if (v === "settings") { refreshHotkeys(); refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
   if (v === "desktop") { refreshDesktop(); refreshSession(); } else if (was === "desktop") sessHidePassword();
-  if (v === "performance") { refreshProfiles(); refreshResources(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
+  if (v === "performance") { refreshProfiles(); refreshResources(); refreshHostUse(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
   if (v === "files") refreshShare();
   if (v === "snapshots") refreshSnapshots();
   if (v === "network") refreshNetwork();
@@ -938,6 +938,27 @@ $("ui-scale-select").onchange = async () => {
   sel.disabled = false;
   refreshUiScale();
 };
+
+// ---------- host resource usage (Performance) ----------
+// GET/POST /api/settings/host-usage (mode: balanced | low | unlimited), applied live to the macOS process. A daemon without it keeps the row hidden.
+const HOSTUSE_NOTES = {
+  balanced: "Full speed while you use a Mac window. Gentler on the rest of the PC when macOS sits in the background.",
+  low: "macOS never takes more than about half of its cores, and a quarter in the background. Slower, quieter.",
+  unlimited: "No limits. macOS may use all the cores it has whenever it wants.",
+};
+async function refreshHostUse() {
+  let r; try { r = await api("/api/settings/host-usage"); } catch { r = null; }
+  if (!r || !r.mode) { $("hostuse-row").hidden = true; return; }
+  $("hostuse-row").hidden = false; setSeg($("hostuse"), r.mode);
+  let note = HOSTUSE_NOTES[r.mode] || "";
+  if (r.attached && r.mode !== "unlimited") note += r.background ? " Now in the background: limited to " + (r.cap_pct_of_vcpus ? r.cap_pct_of_vcpus + "% of its cores" : "normal use") + "." : " Now at full speed.";
+  if (r.attached && !r.cpu_cap_supported && r.mode !== "unlimited") note += " Windows would not allow a CPU cap here; only the priority is lowered.";
+  $("hostuse-note").textContent = note;
+}
+$("hostuse").querySelectorAll("button").forEach((b) => (b.onclick = async () => {
+  try { await fetch(API + "/api/settings/host-usage", { method: "POST", body: b.dataset.v }); } catch { toast(NO_SERVICE, "bad"); return; }
+  await refreshHostUse();
+}));
 
 async function refreshIdleShutdown() {
   let r;

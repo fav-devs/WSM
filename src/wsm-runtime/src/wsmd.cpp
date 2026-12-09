@@ -24,6 +24,7 @@
 #include "wsm/desktop_hotkey.hpp"
 #include "wsm/tray_menu.hpp"
 #include "wsm/hotkey_manager.hpp"
+#include "wsm/host_governor.hpp"
 #include "wsm/app_installer.hpp"
 #include "wsm/diagnostic_output.hpp"
 #include "wsm/reims_registry.hpp"
@@ -1410,6 +1411,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    std::atomic<uint32_t> qemu_pid_cache{0};
     // Tray menu state: a small thread so a slow QMP answer never stalls the menu or the HTTP loop.
     std::thread([&] {
         while (g_running.load()) {
@@ -1427,10 +1429,48 @@ int main(int argc, char** argv) {
             ts.desktop_open = streamer.desktop_active();
             const auto fst = full_session.state();
             ts.session_active = fst != fs::State::Off && fst != fs::State::Failed;
+            qemu_pid_cache.store(rt.pid);
             tray.set_state(ts);
             for (int i = 0; i < 20 && g_running.load(); ++i) Sleep(100);
         }
     }).detach();
+
+    // ---- Host resource usage (docs/host-resources.md): live CPU cap / priority / EcoQoS on QEMU, no restart.
+    namespace hr = wsm::runtime::hostres;
+    const std::string host_usage_file = wsm_root + "\\runtime\\config\\host-usage";
+    struct HostUsage { std::mutex mu; hr::Mode mode = hr::Mode::Balanced; hr::Plan plan; bool background = false, cap_ok = false, attached = false; double cores = 0; int vcpus = 0; } host_usage;
+    { hr::Mode m; if (hr::parse_mode(read_file_text(host_usage_file), m)) host_usage.mode = m; }
+    std::thread([&] {
+        hr::ProcessLimiter limiter; hr::Governor governor;
+        hr::Plan last; bool have_last = false; DWORD last_pid = 0; hr::Mode last_mode = host_usage.mode;
+        while (g_running.load()) {
+            for (int i = 0; i < 20 && g_running.load(); ++i) Sleep(100);
+            const DWORD pid = qemu_pid_cache.load();
+            hr::Mode mode; { std::lock_guard<std::mutex> lk(host_usage.mu); mode = host_usage.mode; }
+            int cpus = 4; uint64_t mib = 0; runtime.resources(cpus, mib);
+            if (!pid) { std::lock_guard<std::mutex> lk(host_usage.mu); host_usage.attached = false; host_usage.cores = 0; have_last = false; last_pid = 0; limiter.apply(0, {}, cpus); continue; }
+            if (pid != last_pid) { have_last = false; last_pid = pid; }
+            DWORD fg_pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid);
+            const bool focused = fg_pid == GetCurrentProcessId();      // the compositor's (and Mac Desktop's) windows live in this process
+            const double usage = limiter.cpu_cores();
+            const double bg_cap_cores = hr::plan_for(mode, true).cap_pct_of_vcpus / 100.0 * cpus;
+            const bool bg = mode == hr::Mode::Unlimited ? false : governor.tick(focused, usage, bg_cap_cores);
+            const hr::Plan plan = hr::plan_for(mode, bg);
+            if (!have_last || !(plan == last) || mode != last_mode) { limiter.apply(pid, plan, cpus); last = plan; last_mode = mode; have_last = true; }
+            std::lock_guard<std::mutex> lk(host_usage.mu);
+            host_usage.plan = plan; host_usage.background = bg; host_usage.cap_ok = limiter.cpu_cap_ok(); host_usage.attached = limiter.attached(); host_usage.cores = usage; host_usage.vcpus = cpus;
+        }
+    }).detach();
+    auto host_usage_json = [&] {
+        std::lock_guard<std::mutex> lk(host_usage.mu);
+        char b[512];
+        snprintf(b, sizeof(b), "{\"mode\":\"%s\",\"background\":%s,\"attached\":%s,\"cpu_cap_supported\":%s,\"cap_pct_of_vcpus\":%d,\"priority\":\"%s\",\"eco_qos\":%s,"
+                 "\"qemu_cpu_cores\":%.2f,\"vcpus\":%d,\"host_logical\":%d}", hr::mode_name(host_usage.mode), host_usage.background ? "true" : "false", host_usage.attached ? "true" : "false",
+                 host_usage.cap_ok ? "true" : "false", host_usage.plan.cap_pct_of_vcpus,
+                 host_usage.plan.priority == hr::Priority::Idle ? "idle" : host_usage.plan.priority == hr::Priority::BelowNormal ? "below_normal" : "normal",
+                 host_usage.plan.eco_qos ? "true" : "false", host_usage.cores, host_usage.vcpus, hr::ProcessLimiter::host_logical());
+        return std::string(b);
+    };
 
     std::mutex api_mutex;
     while (g_running.load()) {
@@ -1751,6 +1791,17 @@ int main(int argc, char** argv) {
             if (resp.empty()) resp = http_response(200, "OK", std::string("{\"ok\":true,\"adjusted\":") + (adjusted ? "true" : "false") + ",\"status\":" + rp_status_json() + "}");
         } else if (method == "GET" && path == "/api/settings/desktop-hotkey") {
             resp = http_response(200, "OK", "{\"hotkey\":\"" + json_text(desktop_hotkey_text) + "\",\"status\":\"" + json_text(desktop_hotkey.status()) + "\"}");
+        } else if (method == "GET" && path == "/api/settings/host-usage") {
+            resp = http_response(200, "OK", host_usage_json());
+        } else if (method == "POST" && path == "/api/settings/host-usage") {
+            wsm::runtime::hostres::Mode m;
+            if (!wsm::runtime::hostres::parse_mode(extract_http_body(req), m)) {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"mode must be balanced, low or unlimited\"}");
+            } else {
+                { std::lock_guard<std::mutex> lk(host_usage.mu); host_usage.mode = m; }
+                std::ofstream(host_usage_file, std::ios::trunc) << wsm::runtime::hostres::mode_name(m) << "\n";
+                resp = http_response(200, "OK", host_usage_json());
+            }
         } else if (method == "GET" && path == "/api/settings/hotkeys") {
             resp = http_response(200, "OK", hotkeys_json());
         } else if (method == "POST" && path == "/api/settings/hotkeys") {
