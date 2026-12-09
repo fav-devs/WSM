@@ -11,7 +11,7 @@ static const l2::Mac HOST{0x00, 0x11, 0x22, 0x33, 0x44, 0x55}, GUEST{0x52, 0x54,
 static const l2::Mac ROUTER{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01}, BCAST{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, MDNS{0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb};
 static void be16(l2::Frame& f, uint16_t v) { f.push_back(v >> 8); f.push_back(v & 255); }
 static void mac(l2::Frame& f, const l2::Mac& m) { f.insert(f.end(), m.begin(), m.end()); }
-static void ip4(l2::Frame& f, uint32_t v) { f.push_back(v >> 24); f.push_back(v >> 16); f.push_back(v >> 8); f.push_back(v); }
+static void ip4(l2::Frame& f, uint32_t v) { f.push_back(uint8_t(v >> 24)); f.push_back(uint8_t(v >> 16)); f.push_back(uint8_t(v >> 8)); f.push_back(uint8_t(v)); }
 static const uint32_t G_IP = 0xc0a8010a /*192.168.1.10*/, R_IP = 0xc0a80101, PC_IP = 0xc0a80105;
 
 static l2::Frame arp(const l2::Mac& eth_dst, const l2::Mac& eth_src, uint16_t op, const l2::Mac& sha, uint32_t spa, const l2::Mac& tha, uint32_t tpa) {
@@ -26,7 +26,7 @@ static l2::Frame udp_ip(const l2::Mac& dst, const l2::Mac& src, uint32_t sip, ui
 }
 static l2::Frame dhcp(uint8_t op, uint8_t type, uint32_t yiaddr, const l2::Mac& chaddr) {
     l2::Frame p(240, 0); p[0] = op; p[1] = 1; p[2] = 6;
-    p[16] = yiaddr >> 24; p[17] = yiaddr >> 16; p[18] = yiaddr >> 8; p[19] = yiaddr;
+    p[16] = uint8_t(yiaddr >> 24); p[17] = uint8_t(yiaddr >> 16); p[18] = uint8_t(yiaddr >> 8); p[19] = uint8_t(yiaddr);
     for (int i = 0; i < 6; ++i) p[28 + i] = chaddr[i];
     p[236] = 0x63; p[237] = 0x82; p[238] = 0x53; p[239] = 0x63;
     p.push_back(53); p.push_back(1); p.push_back(type); p.push_back(255); return p;

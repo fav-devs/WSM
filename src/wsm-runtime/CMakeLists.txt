@@ -38,6 +38,11 @@ target_link_libraries(wsm-appman PUBLIC
 add_executable(wsm_icon_regen src/wsm_icon_regen.cpp)
 target_link_libraries(wsm_icon_regen PRIVATE wsm-appman)
 
+# Optional LAN card for the Mac (Settings > Network > Bridged). Npcap is loaded at run time.
+add_executable(wsm-netbridge src/wsm_netbridge.cpp)
+target_include_directories(wsm-netbridge PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(wsm-netbridge PRIVATE ws2_32 iphlpapi)
+
 add_executable(wsm src/wsm_cli.cpp)
 target_link_libraries(wsm PRIVATE
     wsm-core
