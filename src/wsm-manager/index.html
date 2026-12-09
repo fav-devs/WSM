@@ -32,6 +32,7 @@
           <div><dt>Uptime</dt><dd class="num" id="rt-uptime">&ndash;</dd></div>
           <div><dt>Open apps</dt><dd class="num" id="rt-open">&ndash;</dd></div>
           <div><dt>CPU cores</dt><dd class="num" id="rt-cpus">&ndash;</dd></div>
+          <div class="wide"><dt>Mode</dt><dd id="rt-mode">App windows</dd></div>
         </dl>
         <div class="rt-actions">
           <button class="btn sm" id="rt-toggle" type="button" title="Sleep keeps macOS in memory; waking takes a few seconds.">Sleep</button>
@@ -52,11 +53,14 @@
             </p>
           </div>
           <div class="actions">
+            <button class="btn" id="open-desktop" type="button" aria-describedby="desktop-hint"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-desktop"/></svg><span id="open-desktop-label">Open Mac desktop</span></button>
             <button class="btn primary" id="add-app" type="button"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-plus"/></svg>Install app</button>
           </div>
         </header>
+        <span class="sr-only" id="desktop-hint">Shows the whole macOS desktop in one window instead of separate app windows.</span>
 
         <div class="banner" id="banner" hidden></div>
+        <div class="banner" id="desktop-bar" hidden></div>
 
         <section class="empty" id="empty" hidden aria-labelledby="empty-title">
           <h2 id="empty-title">No Mac apps installed</h2>
@@ -122,6 +126,48 @@
               <div><div class="t">Storage</div><div class="d" id="storage-note">&ndash;</div></div>
               <div class="ctl"><button class="btn" id="free-space" type="button" title="Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open.">Free up space</button></div>
             </div>
+          </div>
+        </section>
+
+        <section class="set-group" aria-labelledby="g-desktop">
+          <h2 id="g-desktop">Mac desktop</h2>
+          <div class="set-card">
+            <div class="set-row" id="desktop-unavailable" hidden>
+              <div><div class="t">Not available</div><div class="d">This version of WSM can't show the Mac desktop. Update WSM, then check here again.</div></div>
+            </div>
+            <div class="set-row">
+              <div><div class="t"><label for="desk-monitor">Monitor</label></div><div class="d">Where the Mac desktop opens.</div></div>
+              <div class="ctl"><select id="desk-monitor"></select></div>
+            </div>
+            <div class="set-row stack">
+              <div><div class="t" id="l-scale">Scaling</div><div class="d" id="desk-scale-note"></div></div>
+              <div class="chips" role="radiogroup" aria-labelledby="l-scale" id="desk-scale">
+                <button class="chip" type="button" role="radio" data-v="fit"><b>Fit</b></button>
+                <button class="chip" type="button" role="radio" data-v="fill"><b>Fill</b></button>
+                <button class="chip" type="button" role="radio" data-v="integer"><b>Integer</b></button>
+                <button class="chip" type="button" role="radio" data-v="native"><b>1:1</b></button>
+              </div>
+            </div>
+            <div class="set-row">
+              <div><div class="t"><label for="desk-style">Window style</label></div><div class="d">Borderless full screen covers the monitor. A window can be moved and resized.</div></div>
+              <div class="ctl"><select id="desk-style"><option value="borderless">Borderless full screen</option><option value="window">Window</option></select></div>
+            </div>
+            <div class="set-row">
+              <div><div class="t" id="l-cmd">Use Ctrl as Command</div><div class="d">Windows Ctrl+C, Ctrl+V and similar shortcuts act as Command shortcuts in macOS.</div></div>
+              <div class="switch-line"><span class="state" id="desk-cmd-state" aria-hidden="true">Off</span><button class="switch" id="desk-cmd" type="button" role="switch" aria-checked="false" aria-labelledby="l-cmd"></button></div>
+            </div>
+            <div class="set-row">
+              <div><div class="t">Open or close the desktop</div><div class="d">Works from any window while WSM is running.</div></div>
+              <div class="ctl"><kbd id="hk-toggle-text">Ctrl+Alt+M</kbd><button class="btn sm" id="hk-toggle" type="button">Change</button></div>
+            </div>
+            <div class="set-row">
+              <div><div class="t">Release keyboard and mouse</div><div class="d">Gives input back to Windows without leaving the Mac desktop.</div></div>
+              <div class="ctl"><kbd id="hk-release-text">Ctrl+Alt+G</kbd><button class="btn sm" id="hk-release" type="button">Change</button></div>
+            </div>
+            <div class="set-row">
+              <div><div class="t">Mac screen size</div><div class="d" id="desk-guest">&ndash;</div></div>
+            </div>
+            <div class="set-row" id="hk-msg-row" hidden><div class="d" id="hk-msg" role="status" aria-live="polite"></div></div>
           </div>
         </section>
 

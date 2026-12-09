@@ -18,4 +18,5 @@
   <symbol id="i-window" viewBox="0 0 16 16"><rect x="1.8" y="3" width="12.4" height="10" rx="1.6"/><path d="M1.8 6h12.4"/></symbol>
   <symbol id="i-chip" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.2"/><path d="M6 1.8v2.2M10 1.8v2.2M6 12v2.2M10 12v2.2M1.8 6h2.2M1.8 10h2.2M12 6h2.2M12 10h2.2"/></symbol>
   <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 1.8h5l3.2 3.2v9.2H4V1.8zM9 1.8V5h3.2"/></symbol>
+  <symbol id="i-desktop" viewBox="0 0 16 16"><rect x="1.8" y="2.5" width="12.4" height="8.5" rx="1.4"/><path d="M5.5 14h5M8 11v3"/></symbol>
 </svg>

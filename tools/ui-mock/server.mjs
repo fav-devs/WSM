@@ -25,9 +25,13 @@ export const SCENARIOS = {
   "crashed":        "Runtime stopped unexpectedly.",
   "attention":      "macOS setup needs attention.",
   "app-installing": "Ready, with an app install in progress.",
+  "desktop":        "Ready with the Mac desktop open on monitor 2.",
+  "no-desktop":     "Ready, daemon without /api/desktop (404).",
   "offline":        "Daemon unreachable: every API call fails.",
 };
 
+const DESK = { active: false, monitor: 1, scale: "fit", borderless: true, guest: { width: 2560, height: 1440 }, ctrl_as_cmd: true, hotkeys: { toggle: "Ctrl+Alt+M", release: "Ctrl+Alt+G" },
+  monitors: [{ id: 0, name: "Monitor 1", width: 1920, height: 1080, dpi: 96, primary: true }, { id: 1, name: "Monitor 2", width: 3440, height: 1440, dpi: 120, primary: false }] };
 const now = () => Date.now();
 const S = { scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
   res: { cpus: 4, memory_mib: 5120 }, scale: "auto", password: "correct horse", failInstall: false, jobs: 0, appJob: null, update: { available: false, checking: false, checked_at: Math.floor(now() / 1000) - 7200 } };
@@ -40,10 +44,11 @@ const SYSTEM = ["Finder", "System Settings", "Console", "Disk Utility", "Message
 const SYSTEM_IDS = { Finder: "com.apple.finder", "System Settings": "com.apple.systempreferences", Console: "com.apple.Console", "Disk Utility": "com.apple.DiskUtility", Messages: "com.apple.MobileSMS", FaceTime: "com.apple.FaceTime", Terminal: "com.apple.Terminal", "Activity Monitor": "com.apple.ActivityMonitor" };
 
 const state = () => S.scenario;
+const READY_LIKE = ["ready", "desktop", "no-desktop"];
 const appList = () => state() === "ready-empty" || state() === "fresh" || state() === "installing" ? [] :
   [...APPS.map(([id, name, version]) => ({ id, name, version, min_macos: "13.0", bundle_path: "/Applications/" + name + ".app", executable_path: "", arch: name === "Nova" ? "arm64" : "x86_64", requires_arm64_translation: name === "Nova" })),
    ...SYSTEM.slice(0, 5).map((name) => ({ id: SYSTEM_IDS[name], name, version: "26.0", min_macos: "26.0", bundle_path: "/System/Applications/" + name + ".app", executable_path: "", arch: "x86_64", requires_arm64_translation: false }))];
-const openWindows = () => (["ready", "app-installing"].includes(state()) ? [{ id: 1, pid: 410, title: "Xcode", width: 1280, height: 800, frames: 9000 }, { id: 2, pid: 512, title: "Safari", width: 1100, height: 760, frames: 4000 }] : []);
+const openWindows = () => (["ready", "desktop", "no-desktop", "app-installing"].includes(state()) ? [{ id: 1, pid: 410, title: "Xcode", width: 1280, height: 800, frames: 9000 }, { id: 2, pid: 512, title: "Safari", width: 1100, height: 760, frames: 4000 }] : []);
 
 function setupProgress() {
   const sc = state();
@@ -64,7 +69,7 @@ function setupProgress() {
 }
 const vmStatus = () => {
   const sc = state();
-  const map = { ready: "ready", "ready-empty": "ready", "app-installing": "ready", paused: "paused", stopped: "stopped", waking: "booting", crashed: "crashed", attention: "setup_attention", installing: "stopped", fresh: "stopped" };
+  const map = { ready: "ready", desktop: "ready", "no-desktop": "ready", "ready-empty": "ready", "app-installing": "ready", paused: "paused", stopped: "stopped", waking: "booting", crashed: "crashed", attention: "setup_attention", installing: "stopped", fresh: "stopped" };
   const st = map[sc] || "stopped";
   const live = ["ready", "booting", "setup_attention"].includes(st);
   return { state: st, working_set_mb: st === "ready" ? 3180 : st === "paused" ? 2650 : 0, pid: live ? 4120 : 0, uptime_ms: live ? 1000 * 60 * 94 + 12000 : 0, guest_connected: live,
@@ -100,6 +105,14 @@ function api(req, res, url, body) {
     if (!a && !id.startsWith("com.apple.")) { res.writeHead(404); return res.end(); }
     const name = a ? a[1] : Object.keys(SYSTEM_IDS).find((k) => SYSTEM_IDS[k] === id) || "?";
     res.writeHead(200, { "Content-Type": "image/svg+xml" }); return res.end(ICON_SVG(a ? a[3] : "#6b7280", name[0]));
+  }
+  if (p === "/api/desktop") {
+    if (state() === "no-desktop") return json(res, { error: "not_found" }, 404);
+    if (m === "POST") { let b = {}; try { b = JSON.parse(body); } catch {}
+      if (b.action === "open") DESK.active = true; if (b.action === "close") DESK.active = false; if (b.action === "toggle") DESK.active = !DESK.active;
+      for (const k of ["monitor", "scale", "borderless", "ctrl_as_cmd"]) if (b[k] !== undefined) DESK[k] = b[k];
+      if (b.hotkeys) Object.assign(DESK.hotkeys, b.hotkeys); }
+    return json(res, DESK);
   }
   if (p === "/api/vm/status") return json(res, vmStatus());
   if (p === "/api/provision/status") return json(res, { ...setupProgress(), vm_exists: !["fresh", "installing"].includes(state()) });
@@ -158,7 +171,7 @@ http.createServer((req, res) => {
   let chunks = []; req.on("data", (c) => chunks.push(c)); req.on("end", () => {
     const body = Buffer.concat(chunks).toString();
     const q = url.searchParams;
-    if (q.get("scenario")) { S.scenario = q.get("scenario"); S.started = now(); S.pin = q.get("p") != null ? Number(q.get("p")) : null; S.speed = Number(q.get("speed") || 1); S.plan = q.get("plan") || ""; S.appJob = null; }
+    if (q.get("scenario")) { DESK.active = q.get("scenario") === "desktop"; S.scenario = q.get("scenario"); S.started = now(); S.pin = q.get("p") != null ? Number(q.get("p")) : null; S.speed = Number(q.get("speed") || 1); S.plan = q.get("plan") || ""; S.appJob = null; }
     if (url.pathname.startsWith("/api/")) return api(req, res, url, body);
     if (url.pathname === "/mock") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });

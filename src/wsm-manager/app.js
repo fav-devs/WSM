@@ -507,7 +507,7 @@ function setSettings(open) {
   $("main").scrollTop = 0;
   if (open) {
     const h = $("settings-title"); h.focus({ preventScroll: true });
-    refreshAutoStart(); refreshUsbDevices(); refreshResources(); refreshUpdate(); refreshIdleShutdown(); refreshUiScale();
+    refreshDesktop(); refreshAutoStart(); refreshUsbDevices(); refreshResources(); refreshUpdate(); refreshIdleShutdown(); refreshUiScale();
   } else {
     $("lib-title").focus({ preventScroll: true });
     $("runtime-password").value = ""; $("runtime-password").type = "password";
@@ -520,7 +520,7 @@ $("open-settings").onclick = () => setSettings(true);
 $("nav-apps").onclick = (e) => { e.preventDefault(); if (isSettingsOpen()) setSettings(false); };
 $("close-settings").onclick = () => setSettings(false);
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
+  if (e.key !== "Escape" || hkCapture) return;
   if (!$("menu").hidden) { hideMenu(true); return; }
   if ($("system-apps").open || $("confirm").open) return;     // dialogs close themselves
   if (isSettingsOpen()) setSettings(false);
@@ -756,6 +756,111 @@ $("save-runtime-password").onclick = () => {
 $("add-app").onclick = addApp;
 $("empty-add").onclick = addApp;
 
+
+// ---------- Mac desktop mode ----------
+// GET/POST /api/desktop. A missing endpoint (older daemon) leaves every desktop control disabled.
+const SCALE_NOTES = {
+  fit: "Fit: scales the whole desktop to fit the window and keeps its shape. Bars appear if the shapes differ.",
+  fill: "Fill: covers the whole window and crops the edges if the shapes differ.",
+  integer: "Integer: scales by whole numbers only, so pixels stay sharp. Leaves a border around the desktop.",
+  native: "1:1: shows each Mac pixel as one screen pixel. A desktop larger than the window is cropped.",
+};
+let desk = null, deskAvailable = null, hkCapture = null;
+async function deskCall(body) {
+  try {
+    const r = await fetch(API + "/api/desktop", body ? { method: "POST", body: JSON.stringify(body) } : {});
+    if (r.status === 404 || r.status === 405 || r.status === 501) { deskAvailable = false; return null; }
+    const j = await r.json();
+    if (!r.ok || j.ok === false) { deskAvailable = true; return { error: j.error || "The Mac desktop couldn't be changed." }; }
+    deskAvailable = true; return j;
+  } catch { return null; }        // unreachable: leave the last known state
+}
+async function refreshDesktop() {
+  const j = await deskCall();
+  if (j && !j.error) desk = j;
+  renderDesktop();
+}
+async function setDesktop(body, okMsg) {
+  const j = await deskCall(body);
+  if (!j || j.error) { toast((j && j.error) || "The Mac desktop couldn't be changed.", "bad"); await refreshDesktop(); return; }
+  desk = j; renderDesktop(); if (okMsg) toast(okMsg);
+}
+function renderDesktop() {
+  const off = deskAvailable === false, on = !!(desk && desk.active);
+  const unreachable = state.runtime === "unreachable";
+  const btn = $("open-desktop");
+  $("open-desktop-label").textContent = on ? "Back to app windows" : "Open Mac desktop";
+  btn.disabled = off || unreachable || state.runtime === "not_installed";
+  btn.title = off ? "This version of WSM can't show the Mac desktop." : "";
+  $("rt-mode").textContent = on ? "Mac desktop" : "App windows";
+  const bar = $("desktop-bar");
+  if (on) {
+    const m = (desk.monitors || []).find((x) => x.id === desk.monitor);
+    const sig = `${desk.monitor}|${desk.hotkeys?.toggle}`;
+    bar.hidden = false;
+    if (bar.dataset.sig === sig) { /* unchanged: keep the DOM so focus isn't lost on each poll */ } else {
+    bar.dataset.sig = sig;
+    bar.innerHTML = `<div class="notice" data-tone="ok">${ICON("desktop")}<div><b>Mac desktop is open${m ? ` on ${m.name}` : ""}</b>
+      Mac apps are shown inside the desktop, not in their own windows. Press <kbd>${desk.hotkeys?.toggle || "Ctrl+Alt+M"}</kbd> to switch back.
+      <div class="actions"><button class="btn sm" id="desk-close" type="button">Back to app windows</button></div></div></div>`;
+    $("desk-close").onclick = () => setDesktop({ action: "close" });
+    }
+  } else { bar.hidden = true; delete bar.dataset.sig; }
+  $("desktop-unavailable").hidden = !off;
+  const ctls = ["desk-monitor", "desk-style", "desk-cmd", "hk-toggle", "hk-release"];
+  ctls.forEach((id) => ($(id).disabled = off || !desk));
+  $("desk-scale").querySelectorAll(".chip").forEach((c) => (c.disabled = off || !desk));
+  if (!desk) { $("desk-scale-note").textContent = off ? "" : "Checking."; return; }
+  const sel = $("desk-monitor");
+  if (!sel.matches(":focus")) {
+    sel.replaceChildren(...(desk.monitors || []).map((m) => {
+      const o = document.createElement("option"); o.value = m.id;
+      o.textContent = `${m.name} \u00b7 ${m.width}\u00d7${m.height}${m.primary ? " \u00b7 primary" : ""}`; return o;
+    }));
+    sel.value = String(desk.monitor);
+  }
+  $("desk-scale").querySelectorAll(".chip").forEach((c) => { const v = c.dataset.v === desk.scale; c.setAttribute("aria-checked", String(v)); c.tabIndex = v ? 0 : -1; });
+  $("desk-scale-note").textContent = SCALE_NOTES[desk.scale] || "";
+  $("desk-style").value = desk.borderless ? "borderless" : "window";
+  setSwitch($("desk-cmd"), !!desk.ctrl_as_cmd);
+  if (!hkCapture) { $("hk-toggle-text").textContent = desk.hotkeys?.toggle || "\u2013"; $("hk-release-text").textContent = desk.hotkeys?.release || "\u2013"; }
+  $("desk-guest").textContent = desk.guest && desk.guest.width ? `${desk.guest.width} \u00d7 ${desk.guest.height} pixels. Fit, Fill and Integer scale this to the monitor.` : "Not running yet.";
+}
+$("open-desktop").onclick = () => setDesktop({ action: desk && desk.active ? "close" : "open" });
+$("desk-monitor").onchange = () => setDesktop({ monitor: Number($("desk-monitor").value) });
+$("desk-style").onchange = () => setDesktop({ borderless: $("desk-style").value === "borderless" });
+$("desk-cmd").onclick = () => setDesktop({ ctrl_as_cmd: !isOn($("desk-cmd")) });
+$("desk-scale").querySelectorAll(".chip").forEach((c) => (c.onclick = () => setDesktop({ scale: c.dataset.v })));
+$("desk-scale").addEventListener("keydown", (e) => {
+  const all = [...$("desk-scale").querySelectorAll(".chip")], i = all.indexOf(document.activeElement);
+  const d = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+  if (!d || i < 0) return; e.preventDefault(); const n = all[(i + d + all.length) % all.length]; n.click(); n.focus();
+});
+// Hotkey capture: press Change, then the new combination. At least one modifier is required.
+function captureHotkey(which) {
+  const btn = $("hk-" + which), text = $("hk-" + which + "-text"), msg = $("hk-msg"), row = $("hk-msg-row");
+  if (hkCapture) return;
+  hkCapture = which; btn.textContent = "Cancel"; text.textContent = "Press keys"; row.hidden = false; msg.textContent = "Press the new shortcut, including Ctrl, Alt or Shift. Esc cancels.";
+  const done = () => { document.removeEventListener("keydown", onKey, true); hkCapture = null; btn.textContent = "Change"; row.hidden = true; btn.onclick = () => captureHotkey(which); renderDesktop(); };
+  const onKey = async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
+    if (e.key === "Escape") { done(); return; }
+    if (!(e.ctrlKey || e.altKey || e.shiftKey || e.metaKey)) { msg.textContent = "Include Ctrl, Alt or Shift."; return; }
+    const key = e.key.length === 1 ? e.key.toUpperCase() : e.key;
+    const combo = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Win", key].filter(Boolean).join("+");
+    const other = which === "toggle" ? "release" : "toggle";
+    if (desk?.hotkeys?.[other] === combo) { msg.textContent = `${combo} is already used for the other shortcut.`; return; }
+    document.removeEventListener("keydown", onKey, true); hkCapture = null;
+    await setDesktop({ hotkeys: { [which]: combo } }, `Shortcut set to ${combo}.`);
+    done();
+  };
+  document.addEventListener("keydown", onKey, true);
+  btn.onclick = done;
+}
+$("hk-toggle").onclick = () => captureHotkey("toggle");
+$("hk-release").onclick = () => captureHotkey("release");
+
 // ---------- toast ----------
 let toastTimer;
 function toast(msg, tone = "") {
@@ -780,6 +885,7 @@ async function refreshRuntime() {
   } catch { state.runtime = "unreachable"; state.vm = null; }
   renderStatus();
   renderApps();
+  if (deskAvailable !== false) refreshDesktop(); else renderDesktop();
 }
 
 // The runtime's disk speed matters more than anything else. Say so once if it's a hard disk.

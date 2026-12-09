@@ -87,6 +87,48 @@ Short, specific, no marketing words, no emoji. Errors say what happened and what
 next. Estimates say "about" and are the daemon's own `minutes`; elapsed time is measured
 by the page, and no remaining-time figure is invented.
 
+## Mac desktop mode
+
+Mac desktop is a second way to see macOS: the whole desktop in one Windows window or full
+screen, instead of one window per app. It is an entry point in the library, not a mode
+buried in settings.
+
+- **Library header:** "Open Mac desktop" (secondary) sits beside "Install app" (primary).
+  While the desktop is open the button reads "Back to app windows", a notice under the
+  header says which monitor it is on and which shortcut switches back, and the runtime
+  panel shows `Mode: Mac desktop` or `App windows`. If `/api/desktop` is missing (404) the
+  button is disabled with a tooltip and the settings section says the feature isn't
+  available in this version.
+- **Settings, Mac desktop:** monitor (name, resolution, primary), scaling as four radio
+  chips with a one-line explanation of the selected one (Fit keeps the shape and may add
+  bars; Fill covers the window and crops; Integer scales by whole numbers for sharp
+  pixels; 1:1 shows each Mac pixel as one screen pixel), window style (borderless full
+  screen or window), "Use Ctrl as Command", the toggle and release hotkeys (press Change,
+  then the new combination; a modifier is required; the two can't match) and the current
+  guest resolution. Every change posts immediately.
+- **Contract used:** `GET /api/desktop` and `POST /api/desktop` as agreed; the page polls
+  GET with the runtime status and sends only the fields that changed.
+
+### Overlay spec (native, not built here)
+
+A 40 px bar centred on the top edge, hidden until the pointer rests within 4 px of the edge
+for 250 ms; it slides in over 120 ms and hides 1.5 s after the pointer leaves (instantly
+under reduced motion; it also opens with the release hotkey). Left to right: Exit desktop
+(returns to app windows), a scale-mode menu (Fit, Fill, Integer, 1:1, current one
+marked), Release input (changes to "Capture input" while released), and the guest
+resolution as text. Surface is `--card` with a 1 px `--line` border and 8 px bottom
+radius; focus rings as in the app. While input is captured the overlay never takes keys
+except Esc, which closes it. High contrast uses system colours.
+
+### Tray menu spec
+
+Icon states: filled (running), ring (resting or shut down), diamond badge (needs
+attention). Menu, top to bottom: status line (disabled item, e.g. "macOS running, 3.1 GB");
+Pause or Resume; Open Mac desktop (checked when open; "Back to app windows" then);
+separator; open apps, one item each, click focuses its window; Open WSM; Settings;
+separator; Quit WSM (asks first when apps are open). Items that don't apply are disabled,
+never hidden, so the menu keeps its shape.
+
 ## Accessibility
 
 Visible 2 px focus ring in the text colour on every control; headings take focus on

@@ -12,7 +12,7 @@ Per CONTRIBUTING.md this is a draft-level change until you test it live with a r
   scroll positions, password form), wizard (welcome, resources, review with and without
   warnings, install at two stages, success, failure, daemon offline). Images:
   `docs/media/ui-redesign/` (plus `900x600/` and `forced-colors/`).
-- `node tools/ui-mock/flows.mjs`: 22 of 22 checks pass. Covers: the wizard end to end;
+- `node tools/ui-mock/flows.mjs`: 29 of 29 checks pass. Covers: the wizard end to end;
   resources POSTed before `/api/setup/begin`; the poll surviving a daemon outage during
   install, showing "Lost contact", recovering, then reaching the success screen;
   failure screen with log path, Retry and diagnostic report; `#settings` deep link;
@@ -25,6 +25,19 @@ Per CONTRIBUTING.md this is a draft-level change until you test it live with a r
   This is a computed-style audit, not a full axe run.
 - Forced colors emulated for library, settings and resources: surfaces, selection and
   focus map to system colours.
+
+## Mac desktop mode (added)
+
+UI entry points, settings section and the missing-endpoint state are built against the
+agreed `GET/POST /api/desktop` contract and stubbed in the mock (`desktop` and
+`no-desktop` scenarios). **`src/wsm-runtime/src/wsmd.cpp` in this worktree has no
+`/api/desktop` handler yet**, so nothing here ran against real code. Differences to watch:
+the page treats 404, 405 and 501 as "not available"; it reads `ok:false` or an `error`
+field as a failed change; it sends partial POST bodies (`{scale:"fill"}`) and expects the
+full state back; monitor ids are matched to `monitor` as numbers; hotkeys are plain
+strings like `Ctrl+Alt+M` that the page builds from key events (Win key as `Win`), so the
+native side must parse that format. The overlay and tray menu are specs only.
+Mock checks added to `flows.mjs`: open and back, scaling save, hotkey rebind, 404 state.
 
 ## Not verified (test these live)
 

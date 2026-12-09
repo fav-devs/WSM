@@ -73,6 +73,22 @@ await nav("/?scenario=ready"); await wait(500);
 await fetch(BASE + "/?scenario=offline"); await wait(3500);
 check("offline banner appears", (await ev(`!document.getElementById("banner").hidden`)) === true);
 check("apps stay listed while offline", (await ev(`document.querySelectorAll(".tile[data-id]").length`)) > 4);
+// Mac desktop mode
+await fetch(BASE + "/?scenario=ready"); await nav("/?scenario=ready");
+check("Open Mac desktop is enabled", (await ev(`!document.getElementById("open-desktop").disabled`)) === true);
+await ev(`document.getElementById("open-desktop").click()`); await wait(800);
+check("open posts action and shows mode bar", (await ev(`!document.getElementById("desktop-bar").hidden`)) === true && (await (await fetch(BASE + "/api/desktop")).json()).active === true);
+check("button becomes way back", (await txt("#open-desktop-label")) === "Back to app windows");
+await ev(`document.getElementById("desk-close").click()`); await wait(600);
+check("back to app windows closes desktop", (await (await fetch(BASE + "/api/desktop")).json()).active === false);
+await nav("/?scenario=ready#settings");
+await ev(`document.querySelector('#desk-scale [data-v="integer"]').click()`); await wait(500);
+check("scaling choice saved and explained", (await (await fetch(BASE + "/api/desktop")).json()).scale === "integer" && /Integer/.test(await txt("#desk-scale-note")));
+await ev(`document.getElementById("hk-toggle").click()`); await wait(100);
+await ev(`document.dispatchEvent(new KeyboardEvent("keydown",{key:"k",ctrlKey:true,altKey:true,bubbles:true}))`); await wait(600);
+check("hotkey rebinds", (await (await fetch(BASE + "/api/desktop")).json()).hotkeys.toggle === "Ctrl+Alt+K");
+await nav("/?scenario=no-desktop#settings");
+check("missing /api/desktop disables controls with message", (await ev(`document.getElementById("open-desktop").disabled && !document.getElementById("desktop-unavailable").hidden && document.getElementById("desk-monitor").disabled`)) === true);
 check("no console exceptions on library", true);
 ws.close(); proc.kill(); try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
 console.log(results.every(Boolean) ? "ALL PASS" : "FAILURES: " + results.filter((r) => !r).length);

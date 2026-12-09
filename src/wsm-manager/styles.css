@@ -192,6 +192,7 @@ kbd { font: 12px var(--mono); padding: 1px 6px; border: 1px solid var(--line-str
 .rt-stats { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2) var(--s3); }
 .rt-stats dt { color: var(--ink-3); font-size: var(--fs-caption); }
 .rt-stats dd { font-weight: 600; }
+.rt-stats .wide { grid-column: 1 / -1; }
 .rt-actions { display: flex; gap: var(--s2); }
 .rt-actions .btn { flex: 1; padding: 0 var(--s2); }
 
@@ -258,6 +259,8 @@ body.dropping .drop { display: grid; }
 .set-row .d { color: var(--ink-2); max-width: 66ch; }
 .set-row .ctl { display: flex; gap: var(--s2); align-items: center; justify-content: flex-end; flex-wrap: wrap; }
 .set-row.stack { grid-template-columns: 1fr; gap: var(--s3); }
+.set-row .chips { margin-top: 0; }
+.set-row kbd { font-size: 13px; padding: 3px 8px; }
 .res-line { display: flex; gap: var(--s5); flex-wrap: wrap; margin-top: var(--s3); }
 .pw-line { display: flex; gap: var(--s2); flex-wrap: wrap; align-items: center; }
 .pw-line input { flex: 1 1 220px; max-width: 320px; font-family: var(--mono); }
