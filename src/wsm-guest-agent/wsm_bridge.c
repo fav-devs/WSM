@@ -44,7 +44,10 @@ static int run_bridge(const char *support) {
     if (!acc) return 1;
     size_t len = 0;
     int discarding = 0;
+    int64_t touched = 0;
     for (;;) {
+        int64_t now = wsm_now_ms();
+        if (now - touched >= 5000 || now < touched) { wsm_host_seen_touch(support); touched = now; }
         if (wsm_outbox_drain(support, stdout, wsm_now_ms()) < 0) { free(acc); return 1; }   // host gone
         fd_set r;
         FD_ZERO(&r);
@@ -78,6 +81,7 @@ int wsm_bridge_main(int argc, const char **argv) {
     if (wsm_support_dir(support, sizeof support) != 0) { fprintf(stderr, "wsm-guest-agent: HOME is not set\n"); return 2; }
     if (wsm_outbox_prepare(support) != 0) { fprintf(stderr, "wsm-guest-agent: cannot create %s/outbox\n", support); return 2; }
     const char *sub = argc > 1 ? argv[1] : "";
+    if (!strcmp(sub, "drain") || !strcmp(sub, "cmd")) wsm_host_seen_touch(support);
     if (!strcmp(sub, "bridge")) return run_bridge(support);
     if (!strcmp(sub, "drain")) {
         signal(SIGPIPE, SIG_IGN);

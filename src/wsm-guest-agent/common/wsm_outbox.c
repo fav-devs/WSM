@@ -286,3 +286,22 @@ int wsm_outbox_ack(const char *support, const char *id) {
     names_free(&l);
     return found;
 }
+
+// "Is a host listening?" marker: <support>/host-seen, its mtime is the last time a bridge/drain ran.
+int wsm_host_seen_touch(const char *support) {
+    char p[1100];
+    if (path3(p, sizeof p, support, "host-seen", NULL)) return -1;
+    int fd = open(p, O_WRONLY | O_CREAT | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    int rc = futimens(fd, NULL);
+    close(fd);
+    return rc;
+}
+
+int64_t wsm_host_seen_age_ms(const char *support, int64_t now_ms) {
+    char p[1100];
+    struct stat st;
+    if (path3(p, sizeof p, support, "host-seen", NULL) || lstat(p, &st) != 0 || !S_ISREG(st.st_mode)) return -1;
+    int64_t t = (int64_t)st.st_mtime * 1000;
+    return now_ms > t ? now_ms - t : 0;
+}

@@ -48,6 +48,12 @@ void wsm_outbox_recover(const char *support, int64_t now_ms);
 int wsm_outbox_drain(const char *support, FILE *out, int64_t now_ms);
 // NOTIFY_ACK: forget sent/<id>.line. Returns 0 if it existed, 1 if not, -1 for an invalid id.
 int wsm_outbox_ack(const char *support, const char *id);
+// Host presence marker (<support>/host-seen): the bridge touches it every few seconds while it runs,
+// `drain` and `cmd` on every call. The link router uses its age to decide whether a URL sent to
+// Windows would actually be picked up. Age is -1 when the marker does not exist.
+#define WSM_HOST_SEEN_FRESH_MS (30LL * 1000)
+int wsm_host_seen_touch(const char *support);
+int64_t wsm_host_seen_age_ms(const char *support, int64_t now_ms);
 // Milliseconds since the epoch (wall clock).
 int64_t wsm_now_ms(void);
 
