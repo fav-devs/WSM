@@ -23,7 +23,7 @@ public sealed class Tile : INotifyPropertyChanged
     string name = "", note = "", label = "", initial = "", glyph = "";
     string? tip;
     ImageSource? icon, mini0, mini1, mini2, mini3;
-    bool iconOk = true, running, folder;
+    bool iconOk = true, running, folder, update;
     double progress = -1;
 
     void Set<T>(ref T field, T value, [CallerMemberName] string? p = null, params string[] also)
@@ -43,6 +43,7 @@ public sealed class Tile : INotifyPropertyChanged
     public bool IconOk { get => iconOk; set => Set(ref iconOk, value, null, nameof(IconVisible), nameof(FallbackVisible)); }
     public bool Folder { get => folder; set => Set(ref folder, value, null, nameof(FolderVisible), nameof(IconVisible), nameof(FallbackVisible)); }
     public bool Running { get => running; set => Set(ref running, value, null, nameof(RunningVisible)); }
+    public bool Update { get => update; set => Set(ref update, value, null, nameof(UpdateVisible)); }   // a newer version is available
     public double Progress { get => progress; set => Set(ref progress, value, null, nameof(ProgressVisible)); }
     public ImageSource? Mini0 { get => mini0; set => Set(ref mini0, value); }
     public ImageSource? Mini1 { get => mini1; set => Set(ref mini1, value); }
@@ -52,6 +53,7 @@ public sealed class Tile : INotifyPropertyChanged
     public Visibility FallbackVisible => !folder && (icon == null || !iconOk || glyph.Length > 0) ? Visibility.Visible : Visibility.Collapsed;
     public Visibility FolderVisible => folder ? Visibility.Visible : Visibility.Collapsed;
     public Visibility RunningVisible => running ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility UpdateVisible => update ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ProgressVisible => progress >= 0 ? Visibility.Visible : Visibility.Collapsed;
 }
 
@@ -70,11 +72,13 @@ public sealed partial class LibraryPage : Page
     {
         Wsm.Changed += Render; Wsm.AppsChanged += Render; AppActions.Changed += Render; Desk.Changed += Render;
         AppActions.Watch();
-        Render();
+        StartLibrary();
+        RenderLibrary();
     }
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         Wsm.Changed -= Render; Wsm.AppsChanged -= Render; AppActions.Changed -= Render; Desk.Changed -= Render;
+        StopLibrary();
     }
 
     ImageSource IconFor(Tile t, string id, string extra = "")
@@ -170,6 +174,7 @@ public sealed partial class LibraryPage : Page
         t.Note = busy ? "Opening" : running ? "Open" : t.Builtin ? "Add from macOS" : app.B("requires_arm64_translation") ? "Apple silicon only" : app.S("version") ?? "";
         t.Label = t.Name + (busy ? ", opening" : running ? ", open" : "");
         t.Tip = $"{t.Name} {app.S("version")}".Trim();
+        if (!t.Builtin) SyncUpdate(t);
         if (AppActions.JustInstalled.Remove(t.Id)) t.Note = "Just installed";
     }
 
@@ -226,6 +231,7 @@ public sealed partial class LibraryPage : Page
         var remove = new MenuFlyoutItem { Text = "Uninstall", Icon = new FontIcon { Glyph = "\uE74D" } };
         remove.Click += async (_, _) => await AppActions.Remove(t.Id, t.Name);
         menu.Items.Add(open); menu.Items.Add(remove);
+        AddLibraryItems(menu, t);
         var target = (FrameworkElement)e.OriginalSource;
         if (e.TryGetPosition(target, out var pt)) menu.ShowAt(target, pt); else menu.ShowAt(target);
         e.Handled = true;
