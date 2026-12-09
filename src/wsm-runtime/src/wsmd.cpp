@@ -28,6 +28,7 @@
 #include "wsm/runtime_storage.hpp"
 #include "wsm/runtime_idle.hpp"
 #include "wsm/updater.hpp"
+#include "wsm/restore_manager.hpp"
 #include "wsm/version.hpp"
 #include "wsm/vm_guest_detect.hpp"
 #include <shobjidl.h>
@@ -695,6 +696,23 @@ int main() {
     std::mutex apps_mu;  // the registry is shared by HTTP requests and the installer thread
     wsm::runtime::AppInstaller installer(wsm_root, runtime, streamer, apps, apps_mu);
     wsm::runtime::Updater updater(wsm_root);
+
+    // ---- Restore points, clones and the active-VM switch (docs/snapshots.md). All offline: the Mac must be shut down.
+    wsm::runtime::SnapshotManager snaps(wsm_root);
+    snaps.set_busy_probe([&] {
+        return runtime.status().pid != 0 || provisioner.busy() ||
+               std::filesystem::exists(wsm_root + "\runtime\config\setup-running");
+    });
+    snaps.set_shutdown_hook([&](std::string& e) {
+        if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
+        return runtime.shutdown(e);
+    });
+    {
+        std::string note;
+        snaps.recover(note);
+        if (!note.empty()) std::ofstream(wsm_root + "\logs\runtime.log", std::ios::app) << "restore points: " << note << "
+";
+    }
     // Update checks: first a few minutes after start (never competing with a cold boot), then
     // the updater's own once-a-day rule; automatic installs only while macOS is stopped.
     std::thread([&] {
@@ -897,7 +915,11 @@ int main() {
             if (now - idle_since > 3 * 60 * 1000) {
                 idle_since = 0;
                 const std::string pending = wsm_root + "\\runtime\\config\\compact-pending";
-                const bool requested = wsm::runtime::compact_requested(read_file_text(pending));
+                bool requested = wsm::runtime::compact_requested(read_file_text(pending));
+                if (requested && snaps.image_has_points()) {   // compacting would drop the restore points: never do it behind their back
+                    std::error_code rec; std::filesystem::remove(pending, rec);
+                    requested = false;
+                }
                 static int compact_tries = 0;
                 if (requested && ++compact_tries > 3) {
                     std::error_code rec;   // didn't work 3 times: stop trying, keep the runtime as is
@@ -1426,7 +1448,9 @@ int main() {
             bool safe = !vm_name.empty() && vm_name.size() < 40;
             for (char c : vm_name) if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_')) safe = false;
             std::string err = safe ? "" : "Bad runtime name.";
-            if (safe && provisioner.repair_first_boot(vm_name, port, err)) resp = http_response(200, "OK", "{\"ok\":true}");
+            // A restore point first when the Mac is off (it is usually running for a repair: then it is skipped and said so).
+            std::string rp_result = (safe && vm_name == "wsm-default") ? snaps.auto_point("repair", "Before repair") : "skipped_other_vm";
+            if (safe && provisioner.repair_first_boot(vm_name, port, err)) resp = http_response(200, "OK", "{\"ok\":true,\"restore_point\":\"" + json_escape_str(rp_result) + "\"}");
             else resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(err) + "\"}");
         } else if (method == "GET" && path.rfind("/ui/", 0) == 0 &&
                    path.find("..") == std::string::npos && path.find('\\') == std::string::npos &&
@@ -1527,6 +1551,151 @@ int main() {
                 resp = http_response(200, "OK", "{\"ok\":true}");
             } else {
                 resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_text(herr) + "\"}");
+            }
+        } else if (path == "/api/snapshots" || path.rfind("/api/snapshots/", 0) == 0 || path == "/api/vms" ||
+                   path == "/api/vm/clone" || path == "/api/vm/activate") {
+            // Restore points, clones, Mac switch (docs/snapshots.md). Changes need the page that asked to be local:
+            // a browser tab on another site can reach 127.0.0.1 too, so any foreign Origin is refused.
+            using wsm::runtime::SnapshotManager;
+            namespace rpl = wsm::runtime::rp;
+            auto fail = [&](int code, const char* st, const std::string& msg) {
+                return http_response(code, st, "{\"ok\":false,\"error\":\"" + json_escape_str(msg) + "\"}");
+            };
+            std::string origin;
+            {
+                const std::string head = req.substr(0, req.find("\r\n\r\n"));
+                std::string lower = head;
+                for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (auto o = lower.find("\r\norigin:"); o != std::string::npos) {
+                    auto e2 = head.find("\r\n", o + 2);
+                    origin = head.substr(o + 9, e2 == std::string::npos ? std::string::npos : e2 - o - 9);
+                    origin.erase(0, origin.find_first_not_of(" \t"));
+                }
+            }
+            const bool origin_ok = origin.empty() || origin == "null" || origin.rfind("http://127.0.0.1", 0) == 0 ||
+                                   origin.rfind("http://localhost", 0) == 0 || origin.rfind("https://127.0.0.1", 0) == 0 ||
+                                   origin.rfind("http://[::1]", 0) == 0;
+            const std::string body = extract_http_body(req);
+            auto jflag = [&](const char* key, bool dflt) {
+                const std::string k = std::string("\"") + key + "\"";
+                auto p0 = body.find(k);
+                if (p0 == std::string::npos) return dflt;
+                p0 = body.find(':', p0);
+                if (p0 == std::string::npos) return dflt;
+                while (++p0 < body.size() && body[p0] == ' ') {}
+                if (body.compare(p0, 4, "true") == 0) return true;
+                if (body.compare(p0, 5, "false") == 0) return false;
+                return dflt;
+            };
+            auto jint = [&](const char* key, long long dflt) {
+                const std::string k = std::string("\"") + key + "\"";
+                auto p0 = body.find(k);
+                if (p0 == std::string::npos) return dflt;
+                p0 = body.find(':', p0);
+                return p0 == std::string::npos ? dflt : std::atoll(body.c_str() + p0 + 1);
+            };
+            auto job_json = [&] {
+                const auto j = snaps.job();
+                char pc[32]; std::snprintf(pc, sizeof(pc), "%.1f", j.percent);
+                return "{\"op\":\"" + json_escape_str(j.op) + "\",\"state\":\"" + j.state + "\",\"message\":\"" + json_escape_str(j.message) +
+                       "\",\"error\":\"" + json_escape_str(j.error) + "\",\"percent\":" + pc + ",\"started\":" + std::to_string(j.started) +
+                       ",\"finished\":" + std::to_string(j.finished) + "}";
+            };
+            auto settings_json = [&] {
+                const auto st = snaps.settings();
+                return "{\"max_auto\":" + std::to_string(st.max_auto) + ",\"reserve_gb\":" + std::to_string(st.reserve_gb) +
+                       ",\"auto_update\":" + (st.auto_update ? "true" : "false") + ",\"auto_repair\":" + (st.auto_repair ? "true" : "false") +
+                       ",\"safety_before_restore\":" + (st.safety_before_restore ? "true" : "false") + "}";
+            };
+            auto running_now = [&] { return runtime.status().pid != 0; };
+            // Runs `fn` as the single background job; refuses early when the Mac runs and no shutdown was asked for.
+            auto begin_job = [&](const std::string& op, bool shutdown_first, std::function<bool(std::string&)> fn) {
+                std::string e;
+                if (!shutdown_first && (running_now() || provisioner.busy()))
+                    return fail(409, "Conflict", "Shut the Mac down first: restore points and clones are made while it is off.");
+                if (provisioner.busy()) return fail(409, "Conflict", "macOS is still being set up.");
+                if (!snaps.start_job(op, shutdown_first, std::move(fn), e)) return fail(409, "Conflict", e);
+                return http_response(202, "Accepted", "{\"ok\":true,\"job\":" + job_json() + "}");
+            };
+            if (method == "GET" && path == "/api/snapshots") {
+                std::vector<SnapshotManager::PointView> pts; std::string e;
+                const bool ok = snaps.list(pts, e);
+                std::string j = "{\"ok\":true,\"vm_running\":" + std::string(running_now() ? "true" : "false") +
+                                ",\"installed\":" + (std::filesystem::exists(wsm_root + "\\runtime\\reims-ctl\\vms\\wsm-default\\disk.qcow2") ? "true" : "false") +
+                                ",\"journal_pending\":" + (snaps.journal_pending() ? "true" : "false") +
+                                ",\"error\":\"" + json_escape_str(ok ? "" : e) + "\",\"settings\":" + settings_json() + ",\"job\":" + job_json() + ",\"points\":[";
+                for (size_t i = 0; i < pts.size(); ++i) {
+                    const auto& p = pts[i].p;
+                    j += std::string(i ? "," : "") + "{\"seq\":" + std::to_string(p.seq) + ",\"name\":\"" + json_escape_str(p.name) + "\",\"notes\":\"" +
+                         json_escape_str(p.notes) + "\",\"kind\":\"" + rpl::kind_name(p.kind) + "\",\"reason\":\"" + json_escape_str(p.reason) +
+                         "\",\"created\":" + std::to_string(p.created) + ",\"disk_bytes\":" + std::to_string(p.disk_bytes) +
+                         ",\"grown_bytes\":" + std::to_string(pts[i].grown_bytes) + ",\"in_image\":" + (p.in_image ? "true" : "false") + "}";
+                }
+                resp = http_response(200, "OK", j + "]}");
+            } else if (method == "GET" && path == "/api/snapshots/space") {
+                const auto sp = snaps.space();
+                resp = http_response(200, "OK", "{\"ok\":true,\"disk_file_bytes\":" + std::to_string(sp.disk_file_bytes) +
+                    ",\"disk_virtual_bytes\":" + std::to_string(sp.disk_virtual_bytes) + ",\"free_bytes\":" + std::to_string(sp.free_bytes) +
+                    ",\"reserve_bytes\":" + std::to_string(sp.reserve_bytes) + ",\"sidecar_bytes\":" + std::to_string(sp.sidecar_bytes) +
+                    ",\"clone_need_bytes\":" + std::to_string(sp.clone_need_bytes) + ",\"points_estimate_bytes\":" + std::to_string(sp.points_estimate_bytes) +
+                    ",\"can_create\":" + (sp.can_create ? "true" : "false") + ",\"can_clone\":" + (sp.can_clone ? "true" : "false") +
+                    ",\"create_blocked_reason\":\"" + json_escape_str(sp.can_create ? "" : sp.create_blocked_reason) +
+                    "\",\"clone_blocked_reason\":\"" + json_escape_str(sp.can_clone ? "" : sp.clone_blocked_reason) + "\"}");
+            } else if (method == "GET" && path == "/api/vms") {
+                std::string j = "{\"ok\":true,\"vms\":[";
+                bool first = true;
+                for (const auto& v : snaps.vms()) {
+                    j += std::string(first ? "" : ",") + "{\"dir\":\"" + json_escape_str(v.dir) + "\",\"label\":\"" + json_escape_str(v.label) + "\",\"active\":" +
+                         (v.active ? "true" : "false") + ",\"disk_bytes\":" + std::to_string(v.disk_bytes) + ",\"ssh_port\":" + std::to_string(v.ssh_port) +
+                         ",\"mac\":\"" + json_escape_str(v.mac) + "\",\"created\":" + std::to_string(v.created) + ",\"source\":\"" + json_escape_str(v.source) + "\"}";
+                    first = false;
+                }
+                resp = http_response(200, "OK", j + "],\"job\":" + job_json() + "}");
+            } else if (method != "POST") {
+                resp = fail(405, "Method Not Allowed", "Use GET or POST.");
+            } else if (!origin_ok) {
+                resp = fail(403, "Forbidden", "Not allowed from another web page.");
+            } else if (path == "/api/snapshots") {
+                const std::string action = rpl::json_string(body, "action");
+                const bool sd = jflag("shutdown_first", false);
+                const uint32_t seq = static_cast<uint32_t>(jint("seq", 0));
+                if (action == "create") {
+                    const std::string name = rpl::json_string(body, "name"), notes = rpl::json_string(body, "notes");
+                    resp = begin_job("create", sd, [&snaps, name, notes](std::string& e) { return snaps.create(name, notes, rpl::Kind::Manual, "manual", e); });
+                } else if (action == "restore" && seq) {
+                    const bool skip = jflag("skip_safety", false);
+                    resp = begin_job("restore", sd, [&snaps, seq, skip](std::string& e) { return snaps.restore(seq, skip, e); });
+                } else if (action == "delete" && seq) {
+                    resp = begin_job("delete", sd, [&snaps, seq](std::string& e) { return snaps.remove(seq, e); });
+                } else if (action == "rename" && seq) {
+                    std::string e;
+                    resp = snaps.rename(seq, rpl::json_string(body, "name"), rpl::json_string(body, "notes"), e) ? http_response(200, "OK", "{\"ok\":true}") : fail(500, "Internal Server Error", e);
+                } else if (action == "settings") {
+                    auto st = snaps.settings();
+                    st.max_auto = static_cast<int>(jint("max_auto", st.max_auto));
+                    st.reserve_gb = static_cast<int>(jint("reserve_gb", st.reserve_gb));
+                    st.auto_update = jflag("auto_update", st.auto_update);
+                    st.auto_repair = jflag("auto_repair", st.auto_repair);
+                    st.safety_before_restore = jflag("safety_before_restore", st.safety_before_restore);
+                    std::string e;
+                    resp = snaps.set_settings(st, e) ? http_response(200, "OK", "{\"ok\":true,\"settings\":" + settings_json() + "}") : fail(500, "Internal Server Error", e);
+                } else if (action == "recover") {
+                    std::string note; snaps.recover(note);
+                    resp = http_response(200, "OK", "{\"ok\":true,\"pending\":" + std::string(snaps.journal_pending() ? "true" : "false") + ",\"note\":\"" + json_escape_str(note) + "\"}");
+                } else {
+                    resp = fail(400, "Bad Request", "Unknown action.");
+                }
+            } else if (path == "/api/vm/clone") {
+                const std::string label = rpl::json_string(body, "label");
+                const uint32_t from = static_cast<uint32_t>(jint("from_seq", 0));
+                const bool compress = jflag("compress", true);
+                resp = begin_job("clone", jflag("shutdown_first", false), [&snaps, label, from, compress](std::string& e) { return snaps.clone(label, from, compress, e); });
+            } else if (path == "/api/vm/activate") {
+                const std::string dir = rpl::json_string(body, "dir");
+                if (!rpl::valid_vm_dir_name(dir) || dir == "wsm-default") resp = fail(400, "Bad Request", "Pick one of the clones.");
+                else resp = begin_job("activate", jflag("shutdown_first", false), [&snaps, dir](std::string& e) { return snaps.activate(dir, e); });
+            } else {
+                resp = fail(404, "Not Found", "Unknown endpoint.");
             }
         } else if (method == "GET" && path == "/api/health") {
             resp = http_response(200, "OK", "{\"status\":\"ok\",\"version\":\"0.1.0\",\"service\":\"wsmd\"}");
@@ -1710,12 +1879,21 @@ int main() {
                 if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
                 if (!runtime.shutdown(upd_err) && upd_err.empty()) upd_err = "macOS didn't shut down.";
             }
+            if (upd_err.empty()) {   // a restore point first (the Mac is off now); never blocks the update
+                const std::string rpres = snaps.auto_point("update", "Before WSM update");
+                std::ofstream(wsm_root + "\logs\runtime.log", std::ios::app) << "restore point before update: " << rpres << "
+";
+            }
             if (upd_err.empty() && updater.install(upd_err)) resp = http_response(200, "OK", "{\"ok\":true}");
             else resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_escape_str(upd_err) + "\"}");
         } else if (method == "POST" && path == "/api/vm/compact") {
             // Settings > Free up space: done the next time no Mac app is open for a few minutes.
+            if (snaps.image_has_points()) {
+                resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"Free up space rewrites the disk and would discard your restore points. Delete them first (Settings > Snapshots & backups).\"}");
+            } else {
             std::ofstream(wsm_root + "\\runtime\\config\\compact-pending") << "asked\n";
             resp = http_response(200, "OK", "{\"ok\":true,\"scheduled\":true}");
+            }
         } else if (method == "GET" && path == "/api/vm/cmdline") {
             std::string cmd = vm.build_qemu_command(vm_cfg);
             std::string escaped;

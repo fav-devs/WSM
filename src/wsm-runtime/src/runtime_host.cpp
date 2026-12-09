@@ -5,6 +5,7 @@
 #include "wsm/process_identity.hpp"
 #include "wsm/vm_health.hpp"
 #include "wsm/ssh_port.hpp"
+#include "wsm/restore_manager.hpp"
 
 #include <windows.h>
 #include <psapi.h>
@@ -172,6 +173,10 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
                 std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "resource profile not applied: " << set_err << "\n";
         }
     }
+    // A restore point / clone / Mac switch is changing the disk (docs/snapshots.md): never start over it.
+    if (fs::exists(root_ + "\runtime\config\restore-journal.json")) {
+        err = "WSM is finishing a restore point operation; try again in a moment."; return false;
+    }
     apply_profile();
     ensure_free_ssh_port();
     std::string out;
@@ -289,6 +294,8 @@ bool RuntimeHost::compact(std::string& err, uint64_t* before_bytes, uint64_t* af
     namespace fs = std::filesystem;
     std::lock_guard<std::mutex> l(mu_);
     if (pid()) { err = "The runtime must be stopped first."; return false; }
+    // Rewriting the image drops its internal snapshots: never silently throw restore points away.
+    if (SnapshotManager(root_).image_has_points()) { err = "Delete the restore points first: freeing up space rewrites the disk and would discard them."; return false; }
     const std::string bin = root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-img.exe";
     const std::string disk = vm_dir_ + "\\disk.qcow2", tmp = vm_dir_ + "\\disk.compact.qcow2", old = vm_dir_ + "\\disk.old.qcow2";
     std::error_code ec;

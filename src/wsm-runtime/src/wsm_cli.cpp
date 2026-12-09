@@ -6,6 +6,7 @@
 #include "wsm/app_registry.hpp"
 #include "wsm/shell_integration.hpp"
 #include "wsm/paths.hpp"
+#include "wsm/restore_points.hpp"
 
 #include <windows.h>
 #include <winsock2.h>
@@ -33,9 +34,72 @@ static void print_usage() {
               << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"
               << "                          --modifiers windows|mac  --no-capture  --guest-cursor  --match-resolution  --status\n"
               << "                          --filter auto|nearest|bilinear|bicubic|lanczos  --sharpen 0..1  --span [all|0,2]\n"
+              << "  wsm snapshot list|create|restore|delete   Restore points (the Mac must be shut down; see docs/snapshots.md)\n"
+              << "                          create [--name N] [--notes T]   restore <id> [--no-safety]   delete <id>   (add --shutdown to stop the Mac first)\n"
+              << "  wsm clone <name> [--from <id>] [--no-compress] [--shutdown]   Copy the Mac to a second VM (wsm-clone-<name>)\n"
+              << "  wsm vms                 List the Macs (active one and clones);  wsm vm activate <dir>  makes a clone the active Mac\n"
               << "  wsm bench               Measure real DirectComposition full-frame & dirty-rect latency\n"
               << "  wsm compositor-verify   Verify hardware DirectComposition rootless surface\n"
               << "  wsm audio-verify        Verify WASAPI low-latency audio endpoint\n";
+}
+
+// Talks to wsmd on 127.0.0.1:17421; returns the HTTP status (0 = not reachable) and the body.
+static int daemon_call(const std::string& method, const std::string& path, const std::string& body, std::string& payload) {
+    WSADATA wsa{};
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_port = htons(17421);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    if (s == INVALID_SOCKET || connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) return 0;
+    const std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+                            std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+    send(s, req.data(), static_cast<int>(req.size()), 0);
+    std::string resp; char buf[4096]; int n;
+    while ((n = recv(s, buf, sizeof(buf), 0)) > 0) resp.append(buf, static_cast<size_t>(n));
+    closesocket(s);
+    const auto p = resp.find("\r\n\r\n");
+    payload = p == std::string::npos ? resp : resp.substr(p + 4);
+    return resp.size() > 12 ? std::atoi(resp.c_str() + 9) : 0;
+}
+
+static std::string human(unsigned long long b) {
+    char t[32];
+    if (b >= (1ull << 30)) std::snprintf(t, sizeof(t), "%.1f GB", b / double(1ull << 30));
+    else std::snprintf(t, sizeof(t), "%.0f MB", b / double(1ull << 20));
+    return t;
+}
+
+// Follows the daemon's single background job until it ends. 0 = done, 1 = failed.
+static int wait_for_job(const char* path) {
+    int last = -2;
+    for (;;) {
+        Sleep(1000);
+        std::string p;
+        if (daemon_call("GET", path, "", p) != 200) { std::cerr << "wsmd stopped answering\n"; return 1; }
+        const auto at = p.find("\"job\":");
+        const std::string j = at == std::string::npos ? "" : p.substr(at);
+        const std::string state = wsm::runtime::rp::json_string(j, "state");
+        const std::string msg = wsm::runtime::rp::json_string(j, "message");
+        const int pc = static_cast<int>(std::atof(j.c_str() + j.find("\"percent\":") + 10));
+        if (pc != last) { last = pc; std::cerr << msg << (pc >= 0 ? " " + std::to_string(pc) + "%" : "") << "\n"; }
+        if (state == "done") { std::cout << "Done.\n"; return 0; }
+        if (state == "error") { std::cerr << "Failed: " << wsm::runtime::rp::json_string(j, "error") << "\n"; return 1; }
+    }
+}
+
+static std::string jq(const std::string& s) {
+    std::string o = "\"";
+    for (char c : s) { if (c == '"' || c == '\\') o.push_back('\\'); if (static_cast<unsigned char>(c) >= 0x20) o.push_back(c); }
+    return o + "\"";
+}
+
+// Starts a job (POST), prints errors, then waits for it.
+static int job_command(const std::string& path, const std::string& body, const char* status_path) {
+    std::string out;
+    const int code = daemon_call("POST", path, body, out);
+    if (code == 0) { std::cerr << "WSM is not running (wsmd does not answer on 127.0.0.1:17421)\n"; return 1; }
+    if (code != 202) { std::cerr << wsm::runtime::rp::json_string(out, "error") << "\n"; return 1; }
+    return wait_for_job(status_path);
 }
 
 int main(int argc, char** argv) {
@@ -221,6 +285,80 @@ int main(int argc, char** argv) {
         }, reinterpret_cast<LPARAM>(&ctx));
         std::cout << "Hidden " << ctx.n << " runtime window(s) across " << pids.size() << " runtime process(es).\n";
         return 0;
+    }
+
+    if (cmd == "snapshot" || cmd == "snapshots") {
+        const std::string sub = argc >= 3 ? argv[2] : "list";
+        std::string name, notes, id; bool shutdown = false, no_safety = false;
+        for (int i = 3; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "--name" && i + 1 < argc) name = argv[++i];
+            else if (a == "--notes" && i + 1 < argc) notes = argv[++i];
+            else if (a == "--shutdown") shutdown = true;
+            else if (a == "--no-safety") no_safety = true;
+            else if (a[0] != '-' && id.empty()) id = a;
+            else { std::cerr << "wsm snapshot: unknown option " << a << "\n"; return 2; }
+        }
+        const std::string sd = shutdown ? "true" : "false";
+        if (sub == "list") {
+            std::string out;
+            const int code = daemon_call("GET", "/api/snapshots", "", out);
+            if (code == 0) { std::cerr << "WSM is not running\n"; return 1; }
+            if (code != 200) { std::cerr << out << "\n"; return 1; }
+            std::string sp; daemon_call("GET", "/api/snapshots/space", "", sp);
+            size_t pos = 0; int n = 0;
+            while ((pos = out.find("{\"seq\":", pos)) != std::string::npos) {
+                const std::string o = out.substr(pos, out.find('}', pos) - pos + 1);
+                pos += 7;
+                const auto t = static_cast<time_t>(wsm::runtime::rp::json_uint(o, "created"));
+                char d[32] = "?"; tm lt{}; if (localtime_s(&lt, &t) == 0) strftime(d, sizeof(d), "%Y-%m-%d %H:%M", &lt);
+                std::cout << "#" << wsm::runtime::rp::json_uint(o, "seq") << "  " << d << "  " << wsm::runtime::rp::json_string(o, "kind") << "  "
+                          << wsm::runtime::rp::json_string(o, "name") << "  (+" << human(wsm::runtime::rp::json_uint(o, "grown_bytes")) << ")\n";
+                ++n;
+            }
+            if (!n) std::cout << "No restore points.\n";
+            std::cout << "Disk image " << human(wsm::runtime::rp::json_uint(sp, "disk_file_bytes")) << ", free on this drive "
+                      << human(wsm::runtime::rp::json_uint(sp, "free_bytes")) << ".\n";
+            return 0;
+        }
+        if (sub == "create") return job_command("/api/snapshots", "{\"action\":\"create\",\"name\":" + jq(name) + ",\"notes\":" + jq(notes) + ",\"shutdown_first\":" + sd + "}", "/api/snapshots");
+        if ((sub == "restore" || sub == "delete") && !id.empty()) {
+            if (id[0] == '#') id.erase(0, 1);
+            return job_command("/api/snapshots", "{\"action\":\"" + sub + "\",\"seq\":" + std::to_string(std::atoi(id.c_str())) + ",\"skip_safety\":" + (no_safety ? "true" : "false") + ",\"shutdown_first\":" + sd + "}", "/api/snapshots");
+        }
+        std::cerr << "usage: wsm snapshot list | create [--name N] [--notes T] | restore <id> | delete <id>   (--shutdown stops the Mac first)\n";
+        return 2;
+    }
+
+    if (cmd == "clone" && argc >= 3) {
+        std::string from = "0"; bool compress = true, shutdown = false;
+        for (int i = 3; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "--from" && i + 1 < argc) from = argv[++i];
+            else if (a == "--no-compress") compress = false;
+            else if (a == "--shutdown") shutdown = true;
+            else { std::cerr << "wsm clone: unknown option " << a << "\n"; return 2; }
+        }
+        return job_command("/api/vm/clone", "{\"label\":" + jq(argv[2]) + ",\"from_seq\":" + std::to_string(std::atoi(from.c_str())) + ",\"compress\":" + (compress ? "true" : "false") +
+                                            ",\"shutdown_first\":" + (shutdown ? "true" : "false") + "}", "/api/vms");
+    }
+
+    if (cmd == "vms") {
+        std::string out;
+        if (daemon_call("GET", "/api/vms", "", out) != 200) { std::cerr << "WSM is not running\n"; return 1; }
+        size_t pos = 0;
+        while ((pos = out.find("{\"dir\":", pos)) != std::string::npos) {
+            const std::string o = out.substr(pos, out.find('}', pos) - pos + 1);
+            pos += 8;
+            std::cout << (o.find("\"active\":true") != std::string::npos ? "* " : "  ") << wsm::runtime::rp::json_string(o, "dir") << "  \"" << wsm::runtime::rp::json_string(o, "label")
+                      << "\"  " << human(wsm::runtime::rp::json_uint(o, "disk_bytes")) << "  ssh " << wsm::runtime::rp::json_uint(o, "ssh_port") << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "vm" && argc >= 4 && std::string(argv[2]) == "activate") {
+        const bool shutdown = argc >= 5 && std::string(argv[4]) == "--shutdown";
+        return job_command("/api/vm/activate", "{\"dir\":" + jq(argv[3]) + ",\"shutdown_first\":" + (shutdown ? "true" : "false") + "}", "/api/vms");
     }
 
     if (cmd == "doctor") {
