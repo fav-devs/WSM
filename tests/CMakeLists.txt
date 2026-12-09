@@ -112,3 +112,7 @@ add_test(NAME wsm_vk_probe_tests COMMAND wsm_vk_probe_tests)
 add_executable(wsm_storage_disk_tests wsm_storage_disk_tests.cpp)
 target_include_directories(wsm_storage_disk_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_storage_disk_tests COMMAND wsm_storage_disk_tests)
+
+add_executable(wsm_notify_tests wsm_notify_tests.cpp)
+target_include_directories(wsm_notify_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_notify_tests COMMAND wsm_notify_tests)
