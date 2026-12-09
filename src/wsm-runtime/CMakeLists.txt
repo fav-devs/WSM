@@ -14,6 +14,7 @@ add_library(wsm-appman STATIC
     src/webdav_server.cpp
     src/updater.cpp
     src/session_secret.cpp
+    src/guest_script.cpp
     src/windows_region.cpp
     src/full_session_ctl.cpp
 )
@@ -50,7 +51,7 @@ target_link_libraries(wsm PRIVATE
     wsm-appman
 )
 
-add_executable(wsmd src/wsmd.cpp)
+add_executable(wsmd src/wsmd.cpp src/runtime_password.cpp)
 target_link_libraries(wsmd PRIVATE
     wsm-core
     wsm-compositor

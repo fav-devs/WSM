@@ -33,6 +33,7 @@ static void print_usage() {
               << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"
               << "                          --modifiers windows|mac  --no-capture  --guest-cursor  --match-resolution  --status\n"
               << "                          --filter auto|nearest|bilinear|bicubic|lanczos  --sharpen 0..1  --span [all|0,2]\n"
+              << "  wsm session start|stop|show|status|settings [json]   Full macOS session: its own account, whole Mac login (start --restart-for-profile)\n"
               << "  wsm bench               Measure real DirectComposition full-frame & dirty-rect latency\n"
               << "  wsm compositor-verify   Verify hardware DirectComposition rootless surface\n"
               << "  wsm audio-verify        Verify WASAPI low-latency audio endpoint\n";
@@ -103,6 +104,40 @@ int main(int argc, char** argv) {
             return 0;
         }
         return resp.find(" 200 ") != std::string::npos ? 0 : 1;
+    }
+
+    if (cmd == "session") {
+        // Full macOS session (docs/full-session.md): wsm session start|stop|status|show|settings [json]
+        const std::string sub = argc >= 3 ? argv[2] : "status";
+        std::string method = "GET", path = "/api/session", body;
+        if (sub == "start") { method = "POST"; path = "/api/session/start"; body = "{}"; for (int i = 3; i < argc; ++i) if (std::string(argv[i]) == "--restart-for-profile") body = "{\"restart_for_profile\":true}"; }
+        else if (sub == "stop") { method = "POST"; path = "/api/session/stop"; body = "{}"; }
+        else if (sub == "show") { method = "POST"; path = "/api/session/show"; body = "{}"; }
+        else if (sub == "settings") { path = "/api/session/settings"; if (argc >= 4) { method = "POST"; body = argv[3]; } }
+        else if (sub != "status") { std::cerr << "usage: wsm session start [--restart-for-profile] | stop | show | status | settings [json]\n"; return 2; }
+        WSADATA wsa{};
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_port = htons(17421);
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        if (s == INVALID_SOCKET || connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+            std::cerr << "wsm session: WSM is not running (wsmd does not answer on 127.0.0.1:17421)\n";
+            return 1;
+        }
+        const std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+                                std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+        send(s, req.data(), static_cast<int>(req.size()), 0);
+        std::string resp; char buf[4096]; int n;
+        while ((n = recv(s, buf, sizeof(buf), 0)) > 0) resp.append(buf, static_cast<size_t>(n));
+        closesocket(s);
+        const auto p = resp.find("\r\n\r\n");
+        std::cout << (p == std::string::npos ? resp : resp.substr(p + 4)) << "\n";
+        if (resp.find("restart_required") != std::string::npos) {
+            std::cerr << "\nThe full session wants the desktop resource profile, which needs a macOS restart (open Mac apps close).\n"
+                         "Run again with --restart-for-profile to shut macOS down cleanly, restart it and start the session.\n";
+            return 3;
+        }
+        return resp.find(" 200 ") != std::string::npos || resp.find(" 202 ") != std::string::npos ? 0 : 1;
     }
 
     if (cmd == "snap-manager" && argc >= 3) {
