@@ -207,11 +207,11 @@ public sealed partial class NetworkPage : Page
         var r = await Api.Post("/api/net/test", "", Api.Slow);
         TestButton.IsEnabled = true; TestButton.Content = "Test connection";
         SettingsCard Line(bool ok, string text, string? glyph = null) =>
-            new() { Header = text, HeaderIcon = new FontIcon { Glyph = glyph ?? (ok ? "" : "") } };
+            new() { Header = text, HeaderIcon = new FontIcon { Glyph = glyph ?? (ok ? "\uE73E" : "\uE711") } };
         if (r.Json.Bn("ok") != true) { TestCard.Items.Add(Line(false, r.Offline ? Wsm.NoService : r.Error ?? "The test couldn't run.")); return; }
         var checks = r.Json.A("checks").Items().ToList();
         foreach (var c in checks) TestCard.Items.Add(Line(c.B("ok"), (c.S("label") ?? "") + (c.B("ok") ? "" : ": failed")));
-        if (r.Json.S("lan_ip") is { Length: > 0 } ip) TestCard.Items.Add(Line(true, "LAN address: " + ip, ""));
+        if (r.Json.S("lan_ip") is { Length: > 0 } ip) TestCard.Items.Add(Line(true, "LAN address: " + ip, "\uE946"));
         if (checks.Any(c => !c.B("ok"))) HelpCard.IsExpanded = true;
     }
 }

@@ -59,9 +59,13 @@
       </tk:SettingsCard>
 
       <TextBlock Text="Clipboard and drag and drop" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard Header="Shared clipboard">
+      <tk:SettingsCard x:Name="ClipCard" Header="Shared clipboard">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE77F;"/></tk:SettingsCard.HeaderIcon>
-        <Border Style="{StaticResource Tag}"><TextBlock Text="Status soon"/></Border>
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <local:Badge x:Name="ToMacBadge" Glyph="&#xE7F8;" Visibility="Collapsed" ToolTipService.ToolTip="Last copied from Windows to the Mac"/>
+          <local:Badge x:Name="FromMacBadge" Glyph="&#xE977;" Visibility="Collapsed" ToolTipService.ToolTip="Last copied from the Mac to Windows"/>
+          <local:Badge x:Name="ClipBadge" Text="Checking"/>
+        </StackPanel>
       </tk:SettingsCard>
       <tk:SettingsCard Header="Drop files on Apps to install">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE896;"/></tk:SettingsCard.HeaderIcon>

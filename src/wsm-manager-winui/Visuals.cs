@@ -38,11 +38,11 @@ public sealed class Badge : UserControl
         icon.Style = (Style)Application.Current.Resources["BadgeGlyph" + name];
         icon.Glyph = glyph.Length > 0 ? glyph : tone switch
         {
-            "good" => "",       // check mark
-            "busy" => "",       // sync
-            "bad" => "",        // error
-            "accent" => "",     // info
-            _ => "",            // power
+            "good" => "\uE73E",       // check mark
+            "busy" => "\uE895",       // sync
+            "bad" => "\uE783",        // error
+            "accent" => "\uE946",     // info
+            _ => "\uE7E8",            // power
         };
     }
 

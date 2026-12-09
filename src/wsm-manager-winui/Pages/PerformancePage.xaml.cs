@@ -22,7 +22,7 @@ public sealed partial class PerformancePage : Page
     {
         Wsm.Changed += Render; Wsm.AppsChanged += Render; Profiles.Changed += RenderProfiles; Desk.Changed += Render;
         Render(); RenderProfiles();
-        await RefreshResources(); await RefreshIdle();
+        await RefreshResources(); await RefreshHostUse(); await RefreshIdle();
     }
     protected override async void OnNavigatedFrom(NavigationEventArgs e)
     {
@@ -145,6 +145,36 @@ public sealed partial class PerformancePage : Page
     }
 
     // ---------- sleep when idle ----------
+    // GET/POST /api/settings/host-usage (body: balanced, low or unlimited), applied live to the macOS process.
+    // A daemon without it keeps the card hidden.
+    async Task RefreshHostUse()
+    {
+        var r = await Api.Get("/api/settings/host-usage");
+        if (r.Offline || r.Json.S("mode") is not { } mode) { HostUseCard.Visibility = Visibility.Collapsed; return; }
+        HostUseCard.Visibility = Visibility.Visible;
+        rendering = true;
+        HostUseBox.SelectedItem = HostUseBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == mode);
+        rendering = false;
+        var j = r.Json;
+        bool attached = j.B("attached"), limited = mode != "unlimited";
+        HostUseBadge.Visibility = attached && limited ? Visibility.Visible : Visibility.Collapsed;
+        if (attached && limited)
+        {
+            int cap = j.I("cap_pct_of_vcpus");
+            if (j.B("background")) HostUseBadge.Set(cap > 0 ? $"Background · {cap}% of cores" : "Background", "neutral", "\uE708");
+            else HostUseBadge.Set("Full speed", "good", "\uE945");
+        }
+        HostUseCard.Note(attached && limited && !j.B("cpu_cap_supported") ? "Windows doesn't allow a CPU cap here: only the priority is lowered."
+            : mode switch { "low" => "At most half its cores, a quarter in the background.", "unlimited" => "macOS may use all its cores at any time.", _ => "Gentler on this PC while macOS is in the background." });
+    }
+    async void HostUse_Changed(object s, SelectionChangedEventArgs e)
+    {
+        if (rendering || HostUseBox.SelectedItem is not ComboBoxItem { Tag: string v }) return;
+        var r = await Api.Post("/api/settings/host-usage", v);
+        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't change the setting.", InfoBarSeverity.Error);
+        await RefreshHostUse();
+    }
+
     async Task RefreshIdle()
     {
         var r = await Api.Get("/api/settings/idle-shutdown");

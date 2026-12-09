@@ -96,6 +96,17 @@
           <Button x:Name="ApplyButton" Content="Apply" IsEnabled="False" VerticalAlignment="Bottom" Click="Apply_Click"/>
         </StackPanel>
       </tk:SettingsCard>
+      <tk:SettingsCard x:Name="HostUseCard" Header="Share of this PC" Visibility="Collapsed">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE9D9;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="HostUseBadge" Visibility="Collapsed"/>
+          <ComboBox x:Name="HostUseBox" MinWidth="140" SelectionChanged="HostUse_Changed" AutomationProperties.Name="Share of this PC">
+            <ComboBoxItem Content="Balanced" Tag="balanced"/>
+            <ComboBoxItem Content="Low" Tag="low"/>
+            <ComboBoxItem Content="Unlimited" Tag="unlimited"/>
+          </ComboBox>
+        </StackPanel>
+      </tk:SettingsCard>
       <tk:SettingsCard x:Name="IdleCard" Header="Sleep when idle" Description="Shuts macOS down after the last app closes.">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE708;"/></tk:SettingsCard.HeaderIcon>
         <ToggleSwitch x:Name="IdleSwitch" Toggled="Idle_Toggled"/>
