@@ -68,7 +68,7 @@ private:
     std::thread worker_;
 };
 
-// Writes a Windows .ico holding one 256x256 PNG (the format Explorer uses for large icons).
+// Writes a multi-resolution Windows .ico (16..256 px) from a master PNG, downscaled in linear light.
 bool png_to_ico(const std::string& png_path, const std::string& ico_path);
 
 } // namespace wsm::runtime

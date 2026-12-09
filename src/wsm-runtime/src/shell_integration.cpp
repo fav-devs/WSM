@@ -1,4 +1,5 @@
 #include "wsm/shell_integration.hpp"
+#include "wsm/icon_builder.hpp"
 
 #include <windows.h>
 #include <shlobj.h>
@@ -68,55 +69,37 @@ bool convert_icns_to_ico(const std::string& icns_path, const std::string& ico_ou
     std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     if (data.size() < 8 || std::memcmp(data.data(), "icns", 4) != 0) return false;
 
-    // Look for PNG-bearing icon chunks in descending resolution preference
-    // ic08 (256x256), ic09 (512x512), ic10 (1024x1024), ic07 (128x128)
+    // Take the biggest PNG-bearing chunk (ic10 1024, ic14 512@2x, ic09 512, ic13 256@2x, ic08 256 ...):
+    // the multi-resolution ico is downscaled from it. Rank is by the PNG's own pixel width.
     const uint8_t png_sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-    std::vector<uint8_t> best_png;
-    int best_rank = -1;
+    std::string best_png;
+    uint32_t best_w = 0;
 
     size_t pos = 8;
     while (pos + 8 <= data.size()) {
-        const char* tag = reinterpret_cast<const char*>(data.data() + pos);
         uint32_t len = read_be32(data.data() + pos + 4);
         if (len < 8 || pos + len > data.size()) break;
-
         size_t payload_len = len - 8;
         const uint8_t* payload = data.data() + pos + 8;
-        if (payload_len > 8 && std::memcmp(payload, png_sig, 8) == 0) {
-            int rank = 0;
-            if (std::memcmp(tag, "ic08", 4) == 0) rank = 4;      // 256x256 ideal for Windows ICO
-            else if (std::memcmp(tag, "ic09", 4) == 0) rank = 3; // 512x512
-            else if (std::memcmp(tag, "ic07", 4) == 0) rank = 2; // 128x128
-            else if (std::memcmp(tag, "ic10", 4) == 0) rank = 1; // 1024x1024
-            if (rank > best_rank) {
-                best_rank = rank;
-                best_png.assign(payload, payload + payload_len);
+        if (payload_len > 24 && std::memcmp(payload, png_sig, 8) == 0) {
+            uint32_t w = read_be32(payload + 16);   // IHDR width
+            if (w > best_w) {
+                best_w = w;
+                best_png.assign(reinterpret_cast<const char*>(payload), payload_len);
             }
         }
         pos += len;
     }
-
     if (best_png.empty()) return false;
 
-    std::filesystem::create_directories(std::filesystem::path(ico_out_path).parent_path());
+    IconImage master;
+    std::string ico;
+    if (!decode_png(best_png, master) || !build_ico(master, ico)) return false;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(ico_out_path).parent_path(), ec);
     std::ofstream out(ico_out_path, std::ios::binary | std::ios::trunc);
     if (!out) return false;
-
-    // ICONDIR (6 bytes) + ICONDIRENTRY (16 bytes) + PNG payload
-    uint8_t hdr[22] = {};
-    hdr[2] = 1; // type = 1 (ICO)
-    hdr[4] = 1; // count = 1 image
-    hdr[6] = 0; // width = 256 (0 encodes 256 in ICO)
-    hdr[7] = 0; // height = 256
-    hdr[10] = 1; // planes
-    hdr[12] = 32; // bpp
-    uint32_t png_sz = static_cast<uint32_t>(best_png.size());
-    uint32_t offset = 22;
-    std::memcpy(hdr + 14, &png_sz, 4);
-    std::memcpy(hdr + 18, &offset, 4);
-
-    out.write(reinterpret_cast<const char*>(hdr), sizeof(hdr));
-    out.write(reinterpret_cast<const char*>(best_png.data()), best_png.size());
+    out.write(ico.data(), static_cast<std::streamsize>(ico.size()));
     return out.good();
 }
 

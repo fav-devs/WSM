@@ -1,5 +1,8 @@
 #include "wsm/child_processes.hpp"
 #include "wsm/tray_icon.hpp"
+#include "wsm/icon_builder.hpp"
+#include <algorithm>
+#include <cstdlib>
 #include "wsm/process_identity.hpp"
 #include "wsm/host_probe.hpp"
 #include "wsm/vm_manager.hpp"
@@ -199,7 +202,7 @@ std::string url_decode(const std::string& s) {
 }
 
 // The app's icon as PNG: the PNG payload stored inside the .ico written at import time.
-std::string icon_png_cached(const std::string& root, const wsm::runtime::AppBundleInfo& info) {
+std::string icon_png_cached(const std::string& root, const wsm::runtime::AppBundleInfo& info, int want = 256) {
     std::string ico = root + "\\runtime\\apps\\icons\\" + info.id + ".ico";
     if (!std::filesystem::exists(ico) && !info.icon_path.empty())
         wsm::runtime::convert_icns_to_ico(info.icon_path, ico);
@@ -1440,10 +1443,13 @@ int main() {
         } else if (method == "GET" && path == "/ui/setup.js") {
             resp = http_response(200, "OK", read_file_text(ui_dir + "\\setup.js"), "application/javascript; charset=utf-8");
         } else if (method == "GET" && path == "/api/apps/icon") {
-            std::string id = query.rfind("id=", 0) == 0 ? url_decode(query.substr(3)) : "";
+            std::string id = query.rfind("id=", 0) == 0 ? url_decode(query.substr(3, query.find('&') == std::string::npos ? std::string::npos : query.find('&') - 3)) : "";
+            // &size=<css px * devicePixelRatio>: the Manager asks for what it will draw.
+            int want_px = 256;
+            if (auto sp = query.find("&size="); sp != std::string::npos) want_px = std::clamp(std::atoi(query.c_str() + sp + 6), 16, 256);
             wsm::runtime::AppBundleInfo info;
             std::string png;
-            if (!id.empty() && apps.find(id, info)) png = icon_png_cached(wsm_root, info);
+            if (!id.empty() && apps.find(id, info)) png = icon_png_cached(wsm_root, info, want_px);
             // Apps that ship with macOS have icons before they are added (#141).
             bool safe_id = !id.empty() && id.size() < 200;
             for (char c : id) safe_id &= std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_';
