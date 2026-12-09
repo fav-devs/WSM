@@ -1,0 +1,168 @@
+# Running Mac apps on Windows
+
+Windows can see every app running on the Mac, including the ones without a window (menu-bar apps,
+background agents). From Windows it can bring an app to the front, hide it or quit it. It can also see
+the menu bar of the frontmost Mac app.
+
+| Piece | Where | Tested |
+|---|---|---|
+| Guest helper `wsm_apps` (`list`, `menubar [--pid N]`, `watch`, `check`, `activate\|hide\|unhide\|quit <bundle>`) | `src/wsm-guest-agent/wsm_apps.m` (ObjC: NSWorkspace, Accessibility) | needs a Mac |
+| JSON, change detection, badge parsing, command spool | `src/wsm-guest-agent/common/wsm_apps.c` | `tests/guest/test_apps.c` |
+| LaunchAgent `com.wsm.apps` (`wsm_apps watch`, Aqua session) | `src/wsm-guest-agent/com.wsm.apps.plist` | plist lint |
+| `wsmg apps [--watch]`, `wsmg menubar` | `src/wsm-guest/wsmg/wsmg` | `tests/guest/test-wsmg.sh` |
+| Host model, tray section, taskbar entries, endpoints | `src/wsm-runtime/include/wsm/mac_apps_model.hpp` | `tests/wsm_mac_apps_tests.cpp` |
+
+## Why a LaunchAgent
+
+`pump` runs as a child of the host's ssh session. Processes in that context are not allowed to activate
+or hide apps, and they do not get the Accessibility (TCC) grant. `wsm_apps watch` runs in the user's Aqua
+session instead:
+
+- it watches NSWorkspace (launch, terminate, activate, hide, unhide, Space change);
+- it re-reads the app list every 2 s, and at once after a workspace event. While no host is listening
+  (`host-seen` stale) it re-reads every 15 s only;
+- it reads badges (`lsappinfo info -only StatusLabel`) every 10 s;
+- it queues `A`/`M` into the outbox only when the snapshot changes;
+- it runs the commands that `pump` spooled to `<support>/apps-cmd/`;
+- it touches `<support>/apps-agent.alive` every few seconds.
+
+If the agent has not been alive for 15 s, `ACTIVATE` falls back to `open -g -b <bundle>`, started
+detached by pump. `HIDE` and `QUIT` wait for the agent, at most 30 s, after which they are dropped.
+
+The menu bar needs the Accessibility grant for `~/bin/wsm_apps` (`wsmg grants` adds it; `wsm_apps check`
+reports it). Without the grant, `M` carries only the app's name, `"ax":false` and no items.
+
+## Wire format
+
+These lines are printed by `pump`. The reporter passes them through, and the host's watch loop hands any
+`A` line longer than 5 characters to `on_guest_event`. `A 0` / `A 1` stay the Setup Assistant flag. See
+[guest-host-protocol.md](guest-host-protocol.md).
+
+### `A <base64(json)>`: running apps
+
+```json
+{"v":1,"apps":[
+  {"bundle":"com.apple.Safari","name":"Safari","pid":501,"policy":"regular","hidden":false,"active":true,
+   "windows":2,"badge":"","icon":"/Users/wsm/Library/Caches/WSM/app-icons/com.apple.Safari.png",
+   "path":"/Applications/Safari.app"}]}
+```
+
+- `policy` is `regular` (Dock app), `accessory` (menu-bar app) or `prohibited` (background). XPC services
+  and Apple's own prohibited agents are left out.
+- `windows` counts the app's normal on-screen windows on any Space, minimized ones included.
+- `badge` is the Dock badge text ("3", "•"), or empty.
+- `icon` is a 64 px PNG cached by bundle id. The host fetches it with `copy_from_guest` and caches it too.
+- Order: by policy, then name (case-insensitive), then bundle id, then pid. That makes the JSON canonical,
+  so "changed" means a real change.
+- The line is sent on change only. The same snapshot is sent again every 5 minutes, after `APPS_SYNC`,
+  and when the host reappears (`host-seen` turns fresh). Queueing an `A` deletes any older pending `A`.
+  The time to live is 10 min. The host accepts at most 512 apps and 1 MiB per line, and clips text to 256 bytes.
+
+### `M <base64(json)>`: the frontmost app's menu bar
+
+```json
+{"v":1,"bundle":"com.apple.Safari","name":"Safari","pid":501,"ax":true,
+ "items":[{"title":"File","enabled":true,"items":[
+   {"title":"New Window","enabled":true,"key":"N","mods":1},
+   {"title":"","enabled":false,"separator":true}]}],
+ "truncated":false}
+```
+
+- `mods` bits: 1 Command, 2 Shift, 4 Option, 8 Control.
+- Menus are read 3 levels deep, 400 items at most; `"truncated":true` says the cap was hit.
+- The menu is re-read with the app list (every 2 s, at once when the frontmost app changes), and the
+  line is sent only when it changed. The time to live is 1 min.
+
+### Host -> guest
+
+These commands go through `send_guest_command`:
+
+| Command | Effect |
+|---|---|
+| `ACTIVATE <bundle>` | unhide and bring to the front (`NSRunningApplication activateWithOptions:`) |
+| `HIDE <bundle>` | hide |
+| `QUIT <bundle>` | `terminate` (polite; the app may ask to save). Refused for the system UI (`wsm_bundle_quit_protected`) |
+| `APPS_SYNC` | send `A` and `M` now, even when unchanged. The host sends this after reconnecting |
+
+`<bundle>` must match `[A-Za-z0-9._-]{1,255}` and must not start with `.` or `-`. The guest validates it as well. `macapps::command_line()`
+builds a command only from a valid bundle id, and returns "" for `QUIT` of a protected one.
+
+## Host side (`wsm::runtime::macapps`)
+
+### Model
+
+- `Model::on_line('A'|'M', b64, now)` parses the snapshot and keeps the last one.
+- `set_host_windows({bundle, wid})` records which Mac apps already have windows streamed to Windows.
+- `known(now)` is false when no `A` line has arrived for 15 minutes, or after `clear()` (call that on
+  disconnect).
+- `sorted()` orders the apps for display.
+
+### Tray: "Running on the Mac"
+
+`tray_section(model, now)` returns the menu items to insert into the tray menu:
+
+- a "Running on the Mac" group (Dock apps);
+- an "In the Mac menu bar" group (accessory apps);
+- a "Background (N)" submenu.
+
+Each app item's label includes its badge and "(hidden)" where that applies. Left click activates the
+app. The right-click `context` list has Show, Hide (Dock apps that are not hidden) and Quit (left out
+for protected apps).
+
+The ids are `kTrayBase (0x4000) + index*4 + action`. Keep `TraySection::bundles` until the menu closes,
+then map the clicked id with `decode_tray_id()` and send `command_line(verb, bundle)`. With no fresh
+`A`, the section is a single disabled "Running on the Mac: not connected" item.
+
+### Taskbar: one "WSM Mac" button with a jump list
+
+Mac apps that have windows on Windows already get their own taskbar buttons (per-window AppUserModelID,
+`set_window_identity`). Windowless apps have no button. A single extra button covers them:
+
+1. A hidden 1x1 owner window with its own AUMID `WSM.MacApps` (`SetCurrentProcessExplicitAppUserModelID`
+   in a small `wsmlaunch.exe --mac-apps` process, or `SHGetPropertyStoreForWindow` + `PKEY_AppUserModel_ID`
+   on a window of wsmd's), shown in the taskbar with the WSM icon.
+2. Its jump list is built with `ICustomDestinationList`:
+   - `SetAppID(L"WSM.MacApps")`, then `BeginList`;
+   - one `AppendCategory` per `TaskbarEntry::category` ("Running on the Mac", "In the Mac menu bar",
+     "Open in windows"), each an `IObjectCollection` of `IShellLinkW`:
+     - path `wsm.exe`;
+     - arguments `TaskbarEntry::arguments` (`mac-app activate <bundle>`);
+     - icon: the cached PNG converted to .ico (`icon_builder`);
+     - title `PKEY_Title` = `TaskbarEntry::title`;
+   - then `CommitList`.
+
+   Rebuild the list when `taskbar_entries()` changes, at most once every 5 s: committing is slow and
+   Explorer rate-limits it.
+3. `wsm.exe mac-app activate|hide|quit <bundle>` is a new CLI verb. It calls
+   `POST /api/mac/apps/<verb>` on wsmd. That verb, the button and the list are Windows UI work and are
+   **not implemented on this branch**. The entries and arguments come from `taskbar_entries()`, which is
+   tested.
+4. Clicking the button itself opens the Manager's "Mac apps" page, or the tray menu.
+
+### Daemon endpoints
+
+The routes are `macapps::handle_api(method, path, body, model, now, send)`, with
+`send = [&](auto& l){ return streamer.send_guest_command(l); }`:
+
+| Method + path | Body | Response |
+|---|---|---|
+| `GET /api/mac/apps` | | `{"known","updated_ms","apps":[{bundle,name,pid,policy,hidden,active,mac_windows,windows_on_host,badge,icon,can_quit}]}` |
+| `GET /api/mac/menubar` | | `{"bundle","name","pid","ax","truncated","items":[...]}` |
+| `POST /api/mac/apps/activate` \| `hide` \| `quit` | `{"bundle":"com.apple.Safari"}` | `{"ok":true}`; 400 bad or protected bundle; 404 not running (hide/quit); 503 Mac not connected; 405 wrong method |
+| `POST /api/mac/apps/sync` | | `{"ok":bool}` |
+
+`stub_model(now)` provides sample data for the Manager page and for tray work without a Mac.
+
+**wsmd wiring (to do, Windows):**
+- keep one `macapps::Model` under the daemon mutex;
+- in `on_guest_event`, pass `A`/`M` lines (`kind`, payload after the space) to `model.on_line`;
+- on disconnect, call `model.clear()`;
+- after reconnecting, call `send_guest_command(macapps::sync_command())`;
+- after each window list update, call `set_host_windows` with the bundle ids of the streamed windows.
+
+## Privacy
+
+`A` exposes the names of running apps and `M` the menu titles of the frontmost app; window titles are
+not included. Both stay on the local host-to-VM channel and are never logged. A user who does not want
+this turns the agent off: `wsmg agents disable apps` stops `A`/`M` and the commands; `wsmg apps` still
+works by hand.

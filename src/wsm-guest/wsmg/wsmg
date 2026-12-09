@@ -588,7 +588,7 @@ helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | s
            firstboot | stage-firstboot ARGS | network-setup ARGS
            notify ARGS (install-notify.sh) | notify-tap ARGS (wsm_notify) | link ARGS (install-link-router.sh)
            pump | bridge | drain | cmd CMD [ARG] | route URL | emit-url URL
-           open-on-windows PATH | launch-on-windows app|file|folder|url TARGET
+           open-on-windows PATH | launch-on-windows app|window|file|folder|url TARGET
            winshot ARGS | apps [--watch|--json] | menubar | session ARGS | dropper X Y FILE..
            companion [open|quit|status]
 EOF
