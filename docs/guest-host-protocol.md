@@ -90,6 +90,9 @@ be upgraded first. Commands longer than 64 KiB are dropped.
 - The host should do the mirror image: remember URLs it opened from a `U` line for ~15 s and not turn
   them into an `OPENURL` (e.g. when the Windows default browser is a Mac app through WSM).
 - Comparison key: the URL with scheme and host lower-cased and one trailing `/` removed.
+- While a bridge runs (or `drain`/`cmd` were called in the last 30 s) the guest considers the host
+  present; otherwise links clicked in the Mac open there instead of waiting in the outbox. Details
+  and the rules file: [link-router.md](link-router.md).
 
 ## Security notes for the host side
 
