@@ -1,0 +1,32 @@
+<Page x:Class="WsmManager.Pages.SnapshotsPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:tk="using:CommunityToolkit.WinUI.Controls">
+  <ScrollViewer Style="{StaticResource PageScroll}">
+    <StackPanel Style="{StaticResource PageStack}">
+      <TextBlock Text="Snapshots" Style="{StaticResource PageTitle}"/>
+      <InfoBar IsOpen="True" IsClosable="False" Severity="Informational" Title="Not in this app yet"
+               Message="Restore points and clones aren't available in this version of WSM's app. Nothing on this page does anything yet."/>
+
+      <TextBlock Text="Restore points" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsCard Header="Create a restore point" IsEnabled="False">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE722;"/></tk:SettingsCard.HeaderIcon>
+        <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
+      </tk:SettingsCard>
+      <tk:SettingsCard Header="Restore an earlier point" IsEnabled="False">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE777;"/></tk:SettingsCard.HeaderIcon>
+        <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
+      </tk:SettingsCard>
+      <tk:SettingsCard Header="Automatic restore points" IsEnabled="False">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE823;"/></tk:SettingsCard.HeaderIcon>
+        <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
+      </tk:SettingsCard>
+
+      <TextBlock Text="Clones" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsCard Header="Clone this Mac" IsEnabled="False">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8C8;"/></tk:SettingsCard.HeaderIcon>
+        <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
+      </tk:SettingsCard>
+    </StackPanel>
+  </ScrollViewer>
+</Page>

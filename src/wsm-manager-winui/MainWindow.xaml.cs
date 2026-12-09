@@ -1,40 +1,239 @@
-using Microsoft.UI.Composition.SystemBackdrops;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using WsmManager.Pages;
 namespace WsmManager;
+
 public sealed partial class MainWindow : Window
 {
-    static readonly (string Tag, string Title, Type Page)[] Pages =
+    public static readonly (string Tag, string Title, Type Page)[] PageList =
     {
         ("Library", "Apps", typeof(LibraryPage)), ("Desktop", "Desktop", typeof(DesktopPage)), ("Files", "Files", typeof(FilesPage)),
+        ("Developer", "Developer", typeof(DeveloperPage)), ("Snapshots", "Snapshots", typeof(SnapshotsPage)),
         ("Performance", "Performance", typeof(PerformancePage)), ("Settings", "Settings", typeof(SettingsPage)),
     };
-    public MainWindow()
+    // Title-bar search: settings by name, each with the page that holds it.
+    static readonly (string Label, string Tag)[] SearchIndex =
+    {
+        ("Install app", "Library"), ("System Apps", "Library"), ("Open Mac desktop", "Desktop"), ("Monitor", "Desktop"), ("Scaling", "Desktop"),
+        ("Window style", "Desktop"), ("Picture sharpness", "Desktop"), ("Hide the Windows cursor", "Desktop"), ("Match the window's resolution", "Desktop"),
+        ("Use Ctrl as Command", "Desktop"), ("Send system keys to the Mac", "Desktop"), ("Open or close the desktop shortcut", "Desktop"),
+        ("Release keyboard and mouse", "Desktop"), ("WSM Mac folder", "Files"), ("File provider", "Files"), ("Windows drives in macOS", "Files"),
+        ("Show in Finder", "Files"), ("SSH into macOS", "Developer"), ("Xcode", "Developer"), ("iOS Simulator", "Developer"),
+        ("Restore points", "Snapshots"), ("Clones", "Snapshots"), ("Memory and CPU cores", "Performance"), ("Sleep when idle", "Performance"),
+        ("Resource profiles", "Performance"), ("Start with Windows", "Settings"), ("Mac app size", "Settings"), ("Free up space", "Settings"),
+        ("Graphics card for macOS", "Settings"), ("Check for updates", "Settings"), ("Install updates automatically", "Settings"),
+        ("Runtime password", "Settings"), ("Save logs", "Settings"), ("Bug report details", "Settings"), ("Repair the runtime", "Settings"),
+    };
+
+    readonly DispatcherTimer runtimeTimer = new() { Interval = TimeSpan.FromSeconds(2.5) };
+    readonly DispatcherTimer hostTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    readonly DispatcherTimer appsTimer = new() { Interval = TimeSpan.FromSeconds(10) };
+    readonly DispatcherTimer toastTimer = new();
+    bool polling;
+    public string CurrentTag { get; private set; } = "";
+
+    public MainWindow(bool openSettings, bool openSetup)
     {
         InitializeComponent();
-        Title = "WSM Manager";
+        Title = "WSM";
         SystemBackdrop = new MicaBackdrop();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBar);
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(1100, 720));
-        Nav.SelectedItem = Nav.MenuItems[0];
+        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        try { AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "wsm.ico")); } catch { }
+        Root.Loaded += (_, _) => { ApplyScale(); Root.XamlRoot.Changed += (_, _) => ApplyScale(); };
+
+        runtimeTimer.Tick += async (_, _) => await PollRuntime();
+        hostTimer.Tick += async (_, _) => await Wsm.RefreshHostAsync();
+        appsTimer.Tick += async (_, _) => await Wsm.RefreshAppsAsync();
+        toastTimer.Tick += (_, _) => { toastTimer.Stop(); ToastBar.IsOpen = false; };
+        Wsm.Changed += RenderRuntime;
+        Wsm.AppsChanged += RenderRuntime;
+        Profiles.Changed += RenderRuntime;
+        Desk.Changed += RenderRuntime;
+        Closed += (_, _) => { runtimeTimer.Stop(); hostTimer.Stop(); appsTimer.Stop(); };
+
+        if (openSetup || !WsmRoot.RuntimeReady) _ = StartAsync(openSettings, checkSetup: !openSetup);
+        else ShowShell(openSettings ? "Settings" : "Library");
+    }
+
+    // Without runtime-ready.json: setup may have finished under another WSM root, so ask wsmd before showing the wizard.
+    async Task StartAsync(bool openSettings, bool checkSetup)
+    {
+        if (checkSetup && (await Api.Get("/api/setup/progress")).Json.S("state") == "ready") { ShowShell(openSettings ? "Settings" : "Library"); return; }
+        ShowSetup();
+    }
+
+    // 900 x 600 effective pixels at least, at the window's current scale; 1100 x 720 at first.
+    bool sized;
+    void ApplyScale()
+    {
+        var s = Root.XamlRoot?.RasterizationScale ?? 1.0;
+        if (AppWindow.Presenter is OverlappedPresenter p) { p.PreferredMinimumWidth = (int)(900 * s); p.PreferredMinimumHeight = (int)(600 * s); }
+        if (!sized) { sized = true; AppWindow.Resize(new Windows.Graphics.SizeInt32((int)(1100 * s), (int)(720 * s))); }
+        CaptionSpace.Width = new GridLength(AppWindow.TitleBar.RightInset / s + 4);
+    }
+
+    // ---------- shell / setup ----------
+    public void ShowSetup()
+    {
+        runtimeTimer.Stop(); hostTimer.Stop(); appsTimer.Stop();
+        Nav.Visibility = Visibility.Collapsed; Search.Visibility = Visibility.Collapsed;
+        SetupFrame.Visibility = Visibility.Visible;
+        TitleText.Text = "Set up WSM";
+        SetupFrame.Navigate(typeof(SetupPage));
+    }
+    public void ShowShell(string tag = "Library")
+    {
+        SetupFrame.Visibility = Visibility.Collapsed; SetupFrame.Content = null;
+        Nav.Visibility = Visibility.Visible; Search.Visibility = Visibility.Visible;
+        TitleText.Text = "WSM";
+        Navigate(tag);
+        runtimeTimer.Start(); hostTimer.Start(); appsTimer.Start();
+        _ = PollRuntime(); _ = Wsm.RefreshHostAsync(); _ = Wsm.RefreshAppsAsync();
+        AppActions.Watch();
+    }
+
+    async Task PollRuntime()
+    {
+        if (polling) return;
+        polling = true;
+        try
+        {
+            await Wsm.RefreshRuntimeAsync();
+            if (Desk.Available != false) await Desk.RefreshAsync();
+            await Profiles.RefreshAsync();
+        }
+        finally { polling = false; }
+    }
+
+    // ---------- navigation ----------
+    public void Navigate(string tag)
+    {
+        foreach (var o in Nav.MenuItems.Concat(Nav.FooterMenuItems))
+            if (o is NavigationViewItem n && (string?)n.Tag == tag) { Nav.SelectedItem = n; break; }
+        Go(tag);
     }
     void Nav_SelectionChanged(NavigationView s, NavigationViewSelectionChangedEventArgs e)
     {
         if (e.SelectedItem is NavigationViewItem i && i.Tag is string t) Go(t);
     }
-    void Go(string tag) { var p = Pages.First(x => x.Tag == tag); if (PageFrame.CurrentSourcePageType != p.Page) PageFrame.Navigate(p.Page); }
+    void Go(string tag)
+    {
+        var p = PageList.FirstOrDefault(x => x.Tag == tag);
+        if (p.Page == null) return;
+        CurrentTag = tag;
+        if (PageFrame.CurrentSourcePageType != p.Page) PageFrame.Navigate(p.Page);
+        RenderRuntime();
+    }
+    void Nav_PaneOpening(NavigationView s, object e) => RuntimePanel.Visibility = Visibility.Visible;
+    void Nav_PaneClosing(NavigationView s, NavigationViewPaneClosingEventArgs e) => RuntimePanel.Visibility = Visibility.Collapsed;
+
+    // ---------- runtime panel and banner ----------
+    void RenderRuntime()
+    {
+        var s = Wsm.Status;
+        RtDot.Fill = (Brush)Application.Current.Resources[s.Tone switch
+        {
+            Tone.Ready => "SystemFillColorSuccessBrush", Tone.Busy => "SystemFillColorCautionBrush",
+            Tone.Bad => "SystemFillColorCriticalBrush", _ => "SystemFillColorNeutralBrush",
+        }];
+        RtLabel.Text = Wsm.StateLabel;
+        RtSub.Text = Wsm.Runtime == "paused" ? "Held in memory" : "";
+        double ram = Wsm.Vm.D("ram_mb"), used = Wsm.Vm.D("working_set_mb");
+        RtMem.Text = used > 0 ? Fmt.Gb(used) : ram > 0 ? $"Up to {Fmt.Gb(ram)}" : "–";
+        RtMeter.Value = ram > 0 && used > 0 ? Math.Min(100, Math.Round(used / ram * 100)) : 0;
+        var live = Wsm.IsAwake || Wsm.Runtime == "paused";
+        RtUptime.Text = live && Wsm.Vm.D("uptime_ms") > 0 ? Fmt.Uptime(Wsm.Vm.D("uptime_ms")) : "–";
+        RtToggle.Content = Wsm.IsAwake ? "Sleep" : "Wake";
+        RtToggle.IsEnabled = !Wsm.Blocked;
+        RtStop.IsEnabled = !Wsm.Blocked && Wsm.Runtime != "stopped";
+
+        var p = Profiles.Status;
+        RtProfileRow.Visibility = p.B("enabled") ? Visibility.Visible : Visibility.Collapsed;
+        if (p.B("enabled"))
+        {
+            string Name(System.Text.Json.Nodes.JsonNode? n) => Profiles.Names.TryGetValue(n.S("name") ?? "", out var x) ? x : n.S("name") ?? "";
+            RtProfile.Text = p.N("active") is System.Text.Json.Nodes.JsonObject a
+                ? $"{Name(a)} · {Ui.ProfileText(a)}" + (p.B("restart_pending") ? " · changes at next start" : "")
+                : $"Next start: {Name(p.N("next_start"))} · {Ui.ProfileText(p.N("next_start"))}";
+            ToolTipService.SetToolTip(RtProfile, $"Lean {Ui.ProfileText(p.N("profiles").N("lean"))}; Mac desktop {Ui.ProfileText(p.N("profiles").N("desktop"))}");
+        }
+
+        var libraryApps = Wsm.Apps.Count(a => !SystemApps.Ids.Contains(a.S("id") ?? ""));
+        AppCount.Value = libraryApps;
+        AppCount.Visibility = libraryApps > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        // Banner: a restart for the desktop profile, or the open Mac desktop (not on the Desktop page, which says so itself).
+        if (Profiles.JobText != null)
+        {
+            Banner.Severity = InfoBarSeverity.Informational; Banner.Title = "Restarting macOS with more resources";
+            Banner.Message = Profiles.JobText; Banner.ActionButton = null; Banner.IsOpen = true;
+        }
+        else if (Desk.Active && CurrentTag != "Desktop")
+        {
+            var hk = Desk.State.S("hotkey");
+            Banner.Severity = InfoBarSeverity.Success;
+            Banner.Title = $"Mac desktop is open on monitor {Desk.State.I("monitor") + 1}";
+            Banner.Message = "Mac apps are shown inside the desktop, not in their own windows." + (string.IsNullOrEmpty(hk) ? "" : $" Press {hk} to leave.");
+            if (Banner.ActionButton == null)
+            {
+                var b = new Button { Content = "Back to app windows" };
+                b.Click += async (_, _) => await Desk.SendAsync("close");
+                Banner.ActionButton = b;
+            }
+            Banner.IsOpen = true;
+        }
+        else { Banner.IsOpen = false; Banner.ActionButton = null; }
+    }
+
+    async void RtToggle_Click(object s, RoutedEventArgs e) { RtToggle.IsEnabled = false; await Wsm.ToggleSleepAsync(); }
+    async void RtStop_Click(object s, RoutedEventArgs e) => await Wsm.ShutDownAsync();
+
+    public void ShowToast(string message, InfoBarSeverity severity)
+    {
+        ToastBar.IsOpen = false;
+        ToastBar.Severity = severity; ToastBar.Message = message; ToastBar.IsOpen = true;
+        toastTimer.Stop();
+        toastTimer.Interval = TimeSpan.FromMilliseconds(severity == InfoBarSeverity.Error ? 7000 : 4200);
+        toastTimer.Start();
+    }
+
+    // ---------- search and command palette ----------
     void Search_TextChanged(AutoSuggestBox s, AutoSuggestBoxTextChangedEventArgs e)
     {
         if (e.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
-        s.ItemsSource = Pages.Where(p => p.Title.Contains(s.Text, StringComparison.OrdinalIgnoreCase)).Select(p => p.Title).ToList();
+        var q = s.Text.Trim();
+        s.ItemsSource = q.Length == 0 ? null : Match(q).Select(x => $"{x.Label} · {PageList.First(p => p.Tag == x.Tag).Title}").Take(12).ToList();
+    }
+    static IEnumerable<(string Label, string Tag)> Match(string q)
+    {
+        var terms = q.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return PageList.Select(p => (p.Title, p.Tag)).Concat(SearchIndex).Where(x => terms.All(t => x.Item1.ToLowerInvariant().Contains(t)));
     }
     void Search_SuggestionChosen(AutoSuggestBox s, AutoSuggestBoxSuggestionChosenEventArgs e)
     {
-        var p = Pages.FirstOrDefault(x => x.Title == (string)e.SelectedItem);
-        if (p.Tag == null) return;
-        foreach (var o in Nav.MenuItems.Concat(Nav.FooterMenuItems)) if (o is NavigationViewItem n && (string?)n.Tag == p.Tag) Nav.SelectedItem = n;
+        var label = ((string)e.SelectedItem).Split(" · ")[0];
+        var hit = Match(label).FirstOrDefault();
+        if (hit.Tag != null) Navigate(hit.Tag);
+    }
+    void Search_QuerySubmitted(AutoSuggestBox s, AutoSuggestBoxQuerySubmittedEventArgs e)
+    {
+        if (e.ChosenSuggestion != null) return;
+        var hit = Match(e.QueryText.Trim()).FirstOrDefault();
+        if (hit.Tag != null) { Navigate(hit.Tag); s.Text = ""; }
+    }
+    void Search_Invoked(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e)
+    {
+        if (Search.Visibility == Visibility.Visible) { Search.Focus(FocusState.Keyboard); e.Handled = true; }
+    }
+    async void Palette_Invoked(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e)
+    {
+        e.Handled = true;
+        if (Nav.Visibility != Visibility.Visible) return;
+        await Palette.ShowAsync();
     }
 }

@@ -2,22 +2,88 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json.Nodes;
 namespace WsmManager;
-// Talks to wsmd on 127.0.0.1:17421, the same endpoints the web Manager uses.
+
+// One answer from wsmd. Offline: the request never got an answer (service down, timeout).
+public sealed class ApiResult
+{
+    public int Status;
+    public JsonNode? Json;
+    public bool Offline;
+    public string Raw = "";
+    // Like the web Manager: a body without "ok" counts as ok when the HTTP status is 2xx.
+    public bool Ok => !Offline && (Json is JsonObject o && o.TryGetPropertyValue("ok", out var v) && v is JsonValue jv && jv.TryGetValue(out bool b) ? b : Status is >= 200 and < 300);
+    public string? Error => Json.S("error") is { Length: > 0 } e ? e : null;
+    public JsonNode? this[string key] => Json?[key];
+}
+
+// Talks to wsmd on 127.0.0.1:17421, the same endpoints the web Manager uses. wsmd answers one request at a time,
+// and some requests (start, stop, the file dialogs) only return when the work is done, so every call has its own timeout.
 public static class Api
 {
-    static readonly HttpClient Http = new() { BaseAddress = new Uri("http://127.0.0.1:17421"), Timeout = TimeSpan.FromSeconds(6) };
-    public static async Task<JsonNode?> GetAsync(string path)
+    public const string Base = "http://127.0.0.1:17421";
+    public const int Quick = 8000, Slow = 190_000, Dialog = 30 * 60_000;
+    static readonly HttpClient Http = new(new SocketsHttpHandler { UseProxy = false, ConnectTimeout = TimeSpan.FromSeconds(3) })
+    { BaseAddress = new Uri(Base), Timeout = Timeout.InfiniteTimeSpan };
+
+    public static Task<ApiResult> Get(string path, int timeoutMs = Quick) => Send(HttpMethod.Get, path, null, timeoutMs);
+    public static Task<ApiResult> Post(string path, string body = "", int timeoutMs = Quick) => Send(HttpMethod.Post, path, body, timeoutMs);
+    public static Task<ApiResult> Post(string path, JsonNode body, int timeoutMs = Quick) => Send(HttpMethod.Post, path, body.ToJsonString(), timeoutMs);
+
+    static async Task<ApiResult> Send(HttpMethod method, string path, string? body, int timeoutMs)
     {
-        try { return JsonNode.Parse(await Http.GetStringAsync(path)); } catch { return null; }
-    }
-    public static async Task<JsonNode?> PostAsync(string path, string body = "")
-    {
+        var res = new ApiResult();
         try
         {
-            var r = await Http.PostAsync(path, new StringContent(body, Encoding.UTF8, "application/json"));
-            var t = await r.Content.ReadAsStringAsync();
-            try { return JsonNode.Parse(t) ?? new JsonObject { ["ok"] = r.IsSuccessStatusCode }; } catch { return new JsonObject { ["ok"] = r.IsSuccessStatusCode, ["raw"] = t }; }
+            using var cts = new CancellationTokenSource(timeoutMs);
+            using var req = new HttpRequestMessage(method, path);
+            if (body != null) req.Content = new StringContent(body, Encoding.UTF8, "text/plain");
+            using var r = await Http.SendAsync(req, cts.Token);
+            res.Status = (int)r.StatusCode;
+            res.Raw = await r.Content.ReadAsStringAsync(cts.Token);
+            try { res.Json = JsonNode.Parse(res.Raw); } catch { res.Json = null; }
         }
-        catch { return null; }
+        catch { res.Offline = true; }
+        return res;
     }
+
+    public static string IconUrl(string id, int px, string extra = "") =>
+        $"{Base}/api/apps/icon?id={Uri.EscapeDataString(id)}&size={Math.Clamp(px, 16, 256)}{extra}";
+}
+
+// Safe readers: wsmd's JSON is hand-written, so never trust a field's type.
+public static class J
+{
+    public static JsonNode? N(this JsonNode? n, string k) => n is JsonObject o && o.TryGetPropertyValue(k, out var v) ? v : null;
+    public static string? S(this JsonNode? n, string k) => n.N(k) is JsonValue v && v.TryGetValue(out string? s) ? s : null;
+    public static bool B(this JsonNode? n, string k, bool def = false) => n.N(k) is JsonValue v && v.TryGetValue(out bool b) ? b : def;
+    public static bool? Bn(this JsonNode? n, string k) => n.N(k) is JsonValue v && v.TryGetValue(out bool b) ? b : null;
+    public static double D(this JsonNode? n, string k, double def = 0)
+    {
+        if (n.N(k) is not JsonValue v) return def;
+        if (v.TryGetValue(out double d)) return d;
+        if (v.TryGetValue(out long l)) return l;
+        if (v.TryGetValue(out int i)) return i;
+        return def;
+    }
+    public static int I(this JsonNode? n, string k, int def = 0) => (int)Math.Round(n.D(k, def));
+    public static JsonArray? A(this JsonNode? n, string k) => n.N(k) as JsonArray;
+    public static IEnumerable<JsonNode> Items(this JsonNode? n) => n is JsonArray a ? a.Where(x => x != null).Select(x => x!) : Enumerable.Empty<JsonNode>();
+}
+
+public static class Fmt
+{
+    public static string Gb(double mb) => $"{mb / 1024:0.#} GB";
+    public static string GbMib(int mib) => mib % 1024 == 0 ? $"{mib / 1024} GB" : $"{mib / 1024.0:0.0} GB";
+    public static string GbBytes(double b) => $"{b / 1e9:0.#} GB";
+    public static string Bytes(double b) => b >= 1L << 30 ? $"{b / (1L << 30):0.0} GB" : $"{Math.Max(1, Math.Round(b / 1048576))} MB";
+    public static string Minutes(int m) => m >= 120 ? $"{Math.Round(m / 60.0)} hours" : $"{m} minutes";
+    public static string Uptime(double ms)
+    {
+        var m = (long)(ms / 60000);
+        if (m < 1) return "Under 1 min";
+        if (m < 60) return $"{m} min";
+        var h = m / 60;
+        return h < 48 ? $"{h} h {m % 60:00} min" : $"{h / 24} days";
+    }
+    public static string Res(string? s) => string.IsNullOrEmpty(s) ? "–" : s.Replace("x", " × ");
 }
