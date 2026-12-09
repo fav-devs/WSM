@@ -22,9 +22,24 @@ public sealed class PageShell : UserControl
     readonly StackPanel column = new() { MaxWidth = ColumnWidth, Padding = new Thickness(30, 0, 30, 40), HorizontalAlignment = HorizontalAlignment.Stretch };
     readonly Grid fixedColumn = new() { MaxWidth = ColumnWidth, Padding = new Thickness(30, 0, 30, 0), HorizontalAlignment = HorizontalAlignment.Stretch };
     bool scrolls = true;
+    readonly Grid fixedWrap;
+
+    // Centers a column of at most ColumnWidth in the available width. The side columns share what is left, so the
+    // title row and the cards always line up, however wide the window is.
+    static Grid Centered(FrameworkElement child)
+    {
+        var g = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1000, GridUnitType.Star), MaxWidth = ColumnWidth });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        child.MaxWidth = double.PositiveInfinity; child.HorizontalAlignment = HorizontalAlignment.Stretch;
+        Grid.SetColumn(child, 1); g.Children.Add(child);
+        return g;
+    }
 
     public PageShell()
     {
+        fixedWrap = Centered(fixedColumn);
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
@@ -35,12 +50,12 @@ public sealed class PageShell : UserControl
         head.Children.Add(title);
         Grid.SetColumn(headerRight, 1);
         head.Children.Add(headerRight);
-        root.Children.Add(head);
+        var headWrap = Centered(head); root.Children.Add(headWrap);
 
         column.Children.Add(body);
-        scroll.Content = column;
+        scroll.Content = Centered(column);
         Grid.SetRow(scroll, 1);
-        Grid.SetRow(fixedColumn, 1);
+        Grid.SetRow(fixedWrap, 1);
         root.Children.Add(scroll);
         Content = root;
     }
@@ -59,13 +74,13 @@ public sealed class PageShell : UserControl
             if (scrolls == value) return;
             scrolls = value;
             column.Children.Clear(); fixedColumn.Children.Clear();
-            root.Children.Remove(scroll); root.Children.Remove(fixedColumn);
+            root.Children.Remove(scroll); root.Children.Remove(fixedWrap);
             if (value) { column.Children.Add(body); root.Children.Add(scroll); }
             else
             {
                 body.VerticalContentAlignment = VerticalAlignment.Stretch;
                 fixedColumn.Children.Add(body);
-                root.Children.Add(fixedColumn);
+                root.Children.Add(fixedWrap);
             }
         }
     }
