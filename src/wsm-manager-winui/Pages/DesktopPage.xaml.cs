@@ -264,7 +264,7 @@ public sealed partial class DesktopPage : Page
     async Task SessionSave(JsonObject patch, string? okMessage = null)
     {
         sessionBusy = true;
-        var a = await SessionCall("/api/session/settings", patch.ToJsonString());
+        var a = await SessionCall("/api/session/settings", Api.Text(patch));
         sessionBusy = false;
         if (a == null || a.Error != null) Ui.Toast(a?.Error ?? "Couldn't save that.", InfoBarSeverity.Error);
         else if (okMessage != null) Ui.Toast(okMessage);

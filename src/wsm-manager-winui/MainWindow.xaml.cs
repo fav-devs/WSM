@@ -12,9 +12,10 @@ public sealed partial class MainWindow : Window
     public static readonly (string Tag, string Title, Type Page)[] PageList =
     {
         ("Library", "Apps", typeof(LibraryPage)), ("Settings", "General", typeof(SettingsPage)),
-        ("Desktop", "Desktop", typeof(DesktopPage)), ("Files", "Files", typeof(FilesPage)), ("Performance", "Performance", typeof(PerformancePage)),
+        ("Desktop", "Desktop", typeof(DesktopPage)), ("Files", "Files", typeof(FilesPage)), ("Network", "Network", typeof(NetworkPage)),
+        ("Snapshots", "Snapshots", typeof(SnapshotsPage)), ("Performance", "Performance", typeof(PerformancePage)),
         ("Notifications", "Notifications", typeof(NotificationsPage)), ("Links", "Links", typeof(LinksPage)), ("Devices", "Devices", typeof(DevicesPage)),
-        ("Developer", "Developer", typeof(DeveloperPage)), ("Snapshots", "Snapshots", typeof(SnapshotsPage)),
+        ("Developer", "Developer", typeof(DeveloperPage)),
     };
     // Title-bar search: settings by name, each with the page that holds it.
     static readonly (string Label, string Tag)[] SearchIndex =
@@ -24,7 +25,9 @@ public sealed partial class MainWindow : Window
         ("Use Ctrl as Command", "Desktop"), ("Send system keys to the Mac", "Desktop"), ("Open or close the desktop shortcut", "Desktop"),
         ("Release keyboard and mouse", "Desktop"), ("WSM Mac folder", "Files"), ("File provider", "Files"), ("Windows drives in macOS", "Files"),
         ("Show in Finder", "Files"), ("SSH into macOS", "Developer"), ("Xcode", "Developer"), ("iOS Simulator", "Developer"),
-        ("Restore points", "Snapshots"), ("Clones", "Snapshots"), ("Memory and CPU cores", "Performance"), ("Sleep when idle", "Performance"),
+        ("Restore points", "Snapshots"), ("Clones", "Snapshots"), ("Create a restore point", "Snapshots"), ("Backup folder", "Snapshots"),
+        ("Import a backup", "Snapshots"), ("Active Mac", "Snapshots"), ("NAT", "Network"), ("LAN address", "Network"), ("Bridged network", "Network"),
+        ("Port forwards", "Network"), ("Test connection", "Network"), ("Mac IP address", "Network"), ("Memory and CPU cores", "Performance"), ("Sleep when idle", "Performance"),
         ("Resource profiles", "Performance"), ("Start with Windows", "Settings"), ("Mac app size", "Settings"), ("Free up space", "Settings"),
         ("Graphics card for macOS", "Settings"), ("Mac notifications", "Notifications"), ("Do not disturb", "Notifications"),
         ("Notification preview", "Notifications"), ("Test notification", "Notifications"), ("Per-app notification rules", "Notifications"),

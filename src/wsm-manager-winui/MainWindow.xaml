@@ -38,6 +38,8 @@
           <NavigationViewItem.MenuItems>
             <NavigationViewItem Content="Desktop" Tag="Desktop"><NavigationViewItem.Icon><FontIcon Glyph="&#xE7F4;"/></NavigationViewItem.Icon></NavigationViewItem>
             <NavigationViewItem Content="Files" Tag="Files"><NavigationViewItem.Icon><FontIcon Glyph="&#xE8B7;"/></NavigationViewItem.Icon></NavigationViewItem>
+            <NavigationViewItem Content="Network" Tag="Network"><NavigationViewItem.Icon><FontIcon Glyph="&#xE968;"/></NavigationViewItem.Icon></NavigationViewItem>
+            <NavigationViewItem Content="Snapshots" Tag="Snapshots"><NavigationViewItem.Icon><FontIcon Glyph="&#xE722;"/></NavigationViewItem.Icon></NavigationViewItem>
             <NavigationViewItem Content="Performance" Tag="Performance"><NavigationViewItem.Icon><FontIcon Glyph="&#xEC4A;"/></NavigationViewItem.Icon></NavigationViewItem>
           </NavigationViewItem.MenuItems>
         </NavigationViewItem>
@@ -49,13 +51,7 @@
             <NavigationViewItem Content="Devices" Tag="Devices"><NavigationViewItem.Icon><FontIcon Glyph="&#xE88E;"/></NavigationViewItem.Icon></NavigationViewItem>
           </NavigationViewItem.MenuItems>
         </NavigationViewItem>
-        <NavigationViewItem Content="Advanced" SelectsOnInvoked="False" IsExpanded="False">
-          <NavigationViewItem.Icon><FontIcon Glyph="&#xE9F5;"/></NavigationViewItem.Icon>
-          <NavigationViewItem.MenuItems>
-            <NavigationViewItem Content="Developer" Tag="Developer"><NavigationViewItem.Icon><FontIcon Glyph="&#xE756;"/></NavigationViewItem.Icon></NavigationViewItem>
-            <NavigationViewItem Content="Snapshots" Tag="Snapshots"><NavigationViewItem.Icon><FontIcon Glyph="&#xE722;"/></NavigationViewItem.Icon></NavigationViewItem>
-          </NavigationViewItem.MenuItems>
-        </NavigationViewItem>
+        <NavigationViewItem Content="Developer" Tag="Developer"><NavigationViewItem.Icon><FontIcon Glyph="&#xE756;"/></NavigationViewItem.Icon></NavigationViewItem>
       </NavigationView.MenuItems>
       <!-- Pinned at the bottom. These run an action instead of opening a page. -->
       <NavigationView.FooterMenuItems>

@@ -3,27 +3,107 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:tk="using:CommunityToolkit.WinUI.Controls"
       xmlns:local="using:WsmManager">
-  <local:PageShell Title="Snapshots" Description="Restore points and clones of the Mac. This page is coming soon." Glyph="&#xE722;">
+  <local:PageShell Title="Snapshots" Glyph="&#xE722;"
+                   Description="Save the Mac as it is now and come back to it later. The Mac is shut down while this happens.">
+    <local:PageShell.HeaderContent>
+      <Button x:Name="CreateHeader" Style="{StaticResource AccentButtonStyle}" Content="Create restore point" IsEnabled="False" Click="Create_Click"/>
+    </local:PageShell.HeaderContent>
     <StackPanel Style="{StaticResource CardStack}">
-      <TextBlock Text="Restore points" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
-      <tk:SettingsCard Header="Create a restore point" IsEnabled="False">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE722;"/></tk:SettingsCard.HeaderIcon>
-        <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
-      </tk:SettingsCard>
-      <tk:SettingsCard Header="Restore an earlier point" IsEnabled="False">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE777;"/></tk:SettingsCard.HeaderIcon>
-        <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
-      </tk:SettingsCard>
-      <tk:SettingsCard Header="Automatic restore points" IsEnabled="False">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE823;"/></tk:SettingsCard.HeaderIcon>
-        <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
-      </tk:SettingsCard>
+      <InfoBar x:Name="Unavailable" IsOpen="False" IsClosable="False" Severity="Informational" Title="Snapshots aren't available"
+               Message="This version of WSM's background service doesn't support restore points yet, or macOS isn't installed. Update WSM, then check here again."/>
+      <StackPanel x:Name="Group" Style="{StaticResource CardStack}" Visibility="Collapsed">
+        <InfoBar x:Name="JobBar" IsOpen="False" IsClosable="False" AutomationProperties.LiveSetting="Polite">
+          <InfoBar.Content><ProgressBar x:Name="JobProgress" Margin="0,0,0,12" Maximum="100"/></InfoBar.Content>
+        </InfoBar>
+        <InfoBar x:Name="BlockedBar" IsOpen="False" IsClosable="False" Severity="Warning"/>
 
-      <TextBlock Text="Clones" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard Header="Clone this Mac" IsEnabled="False">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8C8;"/></tk:SettingsCard.HeaderIcon>
-        <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
-      </tk:SettingsCard>
+        <TextBlock Text="Disk space" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
+        <tk:SettingsCard x:Name="SpaceCard" Header="–">
+          <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEDA2;"/></tk:SettingsCard.HeaderIcon>
+          <tk:SettingsCard.Description>
+            <StackPanel Spacing="6" Margin="0,4,0,0">
+              <ProgressBar x:Name="SpaceMeter" Maximum="100" MinWidth="240" HorizontalAlignment="Left" Width="320" AutomationProperties.Name="Disk space used by the Mac"/>
+              <TextBlock x:Name="SpaceDetail" TextWrapping="Wrap"/>
+            </StackPanel>
+          </tk:SettingsCard.Description>
+        </tk:SettingsCard>
+
+        <TextBlock Text="New restore point" Style="{StaticResource SectionHeader}"/>
+        <tk:SettingsExpander Header="Create a restore point" IsExpanded="True"
+                             Description="Takes a few seconds and almost no space at first; it grows as you change files.">
+          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE722;"/></tk:SettingsExpander.HeaderIcon>
+          <Button x:Name="CreateButton" Content="Create" IsEnabled="False" Click="Create_Click"/>
+          <tk:SettingsExpander.ItemsHeader>
+            <StackPanel Orientation="Horizontal" Spacing="8" Margin="58,12,16,12">
+              <TextBox x:Name="SnapName" Header="Name" PlaceholderText="Before Xcode update" MaxLength="60" Width="240"/>
+              <TextBox x:Name="SnapNotes" Header="Notes (optional)" MaxLength="200" Width="280"/>
+            </StackPanel>
+          </tk:SettingsExpander.ItemsHeader>
+        </tk:SettingsExpander>
+
+        <TextBlock Text="Restore points" Style="{StaticResource SectionHeader}"/>
+        <StackPanel x:Name="PointList" Style="{StaticResource CardStack}" AutomationProperties.Name="Restore points"/>
+
+        <TextBlock Text="Automatic restore points" Style="{StaticResource SectionHeader}"/>
+        <tk:SettingsCard Header="Automatic restore points to keep" Description="Older automatic ones are deleted past this number. Yours never are.">
+          <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE81C;"/></tk:SettingsCard.HeaderIcon>
+          <ComboBox x:Name="KeepBox" MinWidth="100" SelectionChanged="Keep_Changed" AutomationProperties.Name="Automatic restore points to keep">
+            <ComboBoxItem Content="1" Tag="1"/><ComboBoxItem Content="2" Tag="2"/><ComboBoxItem Content="3" Tag="3"/>
+            <ComboBoxItem Content="5" Tag="5"/><ComboBoxItem Content="10" Tag="10"/><ComboBoxItem Content="All" Tag="-1"/>
+          </ComboBox>
+        </tk:SettingsCard>
+        <tk:SettingsCard Header="Before WSM updates" Description="Made when the Mac is shut down for an update.">
+          <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE895;"/></tk:SettingsCard.HeaderIcon>
+          <ToggleSwitch x:Name="UpdSwitch" Toggled="Upd_Toggled" AutomationProperties.Name="Restore point before WSM updates"/>
+        </tk:SettingsCard>
+        <tk:SettingsCard Header="Before repairs" Description="Made before a repair, when the Mac is shut down.">
+          <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE90F;"/></tk:SettingsCard.HeaderIcon>
+          <ToggleSwitch x:Name="RepSwitch" Toggled="Rep_Toggled" AutomationProperties.Name="Restore point before repairs"/>
+        </tk:SettingsCard>
+        <tk:SettingsCard Header="Keep free on this drive" Description="No restore point or clone if less would stay free.">
+          <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7BA;"/></tk:SettingsCard.HeaderIcon>
+          <ComboBox x:Name="ReserveBox" MinWidth="100" SelectionChanged="Reserve_Changed" AutomationProperties.Name="Keep free on this drive">
+            <ComboBoxItem Content="4 GB" Tag="4"/><ComboBoxItem Content="8 GB" Tag="8"/><ComboBoxItem Content="16 GB" Tag="16"/><ComboBoxItem Content="32 GB" Tag="32"/>
+          </ComboBox>
+        </tk:SettingsCard>
+
+        <TextBlock Text="Backups outside this PC" Style="{StaticResource SectionHeader}"/>
+        <tk:SettingsExpander Header="Backup folder" IsExpanded="True"
+                             Description="A USB drive or network folder. Choose Export on a restore point. Usually 20 to 40 GB.">
+          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8F1;"/></tk:SettingsExpander.HeaderIcon>
+          <tk:SettingsExpander.ItemsHeader>
+            <StackPanel Orientation="Horizontal" Spacing="8" Margin="58,12,16,12">
+              <TextBox x:Name="BackupDir" PlaceholderText="E:\WSM backups" MaxLength="240" Width="360" IsSpellCheckEnabled="False"
+                       AutomationProperties.Name="Backup folder" LostFocus="BackupDir_LostFocus"/>
+              <Button Content="Browse" Click="BrowseBackup_Click"/>
+            </StackPanel>
+          </tk:SettingsExpander.ItemsHeader>
+        </tk:SettingsExpander>
+        <tk:SettingsExpander Header="Import a backup"
+                             Description="Makes a new Mac from a wsm-backup folder after checking its checksums. Your current Mac is not changed.">
+          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8B5;"/></tk:SettingsExpander.HeaderIcon>
+          <tk:SettingsExpander.ItemsHeader>
+            <StackPanel Orientation="Horizontal" Spacing="8" Margin="58,12,16,12">
+              <TextBox x:Name="ImportDir" PlaceholderText="Path of the wsm-backup folder" MaxLength="240" Width="360" IsSpellCheckEnabled="False"
+                       AutomationProperties.Name="Backup folder to import"/>
+              <Button Content="Browse" Click="BrowseImport_Click"/>
+              <Button x:Name="ImportButton" Content="Import" Click="Import_Click"/>
+            </StackPanel>
+          </tk:SettingsExpander.ItemsHeader>
+        </tk:SettingsExpander>
+
+        <TextBlock Text="Clones" Style="{StaticResource SectionHeader}"/>
+        <tk:SettingsExpander x:Name="CloneCard" Header="Clone this Mac" IsExpanded="True">
+          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8C8;"/></tk:SettingsExpander.HeaderIcon>
+          <Button x:Name="CloneButton" Content="Clone" Click="Clone_Click"/>
+          <tk:SettingsExpander.ItemsHeader>
+            <StackPanel Margin="58,12,16,12">
+              <TextBox x:Name="CloneName" Header="Name for the clone" PlaceholderText="Clone" MaxLength="60" Width="240" HorizontalAlignment="Left"/>
+            </StackPanel>
+          </tk:SettingsExpander.ItemsHeader>
+        </tk:SettingsExpander>
+        <StackPanel x:Name="VmList" Style="{StaticResource CardStack}" AutomationProperties.Name="Macs"/>
+      </StackPanel>
     </StackPanel>
   </local:PageShell>
 </Page>

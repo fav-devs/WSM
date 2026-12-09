@@ -27,7 +27,11 @@ public static class Api
 
     public static Task<ApiResult> Get(string path, int timeoutMs = Quick) => Send(HttpMethod.Get, path, null, timeoutMs);
     public static Task<ApiResult> Post(string path, string body = "", int timeoutMs = Quick) => Send(HttpMethod.Post, path, body, timeoutMs);
-    public static Task<ApiResult> Post(string path, JsonNode body, int timeoutMs = Quick) => Send(HttpMethod.Post, path, body.ToJsonString(), timeoutMs);
+    public static Task<ApiResult> Post(string path, JsonNode body, int timeoutMs = Quick) => Send(HttpMethod.Post, path, Text(body), timeoutMs);
+    public static string Text(JsonNode body) => body.ToJsonString(Raw);
+    // wsmd's JSON readers undo \" and \\ but not \uXXXX, so write text as plain UTF-8 like the web Manager's JSON.stringify.
+    // (The default encoder would send ' & + < > and every non-ASCII letter as \uXXXX: "Mac's backup" would arrive as "Macu0027s backup".)
+    static readonly System.Text.Json.JsonSerializerOptions Raw = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     static async Task<ApiResult> Send(HttpMethod method, string path, string? body, int timeoutMs)
     {
