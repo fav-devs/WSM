@@ -1,6 +1,8 @@
 #include "wsmfs/ssh_transport.hpp"
 #include <windows.h>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <thread>
 
@@ -31,7 +33,7 @@ public:
         if (err_thread_.joinable()) err_thread_.join();
         for (HANDLE h : {in_w_, out_r_, err_r_, proc_, job_}) if (h) CloseHandle(h);
     }
-    bool start(const SshOptions& o) {
+    bool start(const SshOptions& o, std::wstring cmd) {
         SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
         HANDLE in_r = nullptr, out_w = nullptr, err_w = nullptr;
         if (!CreatePipe(&in_r, &in_w_, &sa, 1 << 20) || !CreatePipe(&out_r_, &out_w, &sa, 1 << 20) ||
@@ -57,7 +59,6 @@ public:
             li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             SetInformationJobObject(job_, JobObjectExtendedLimitInformation, &li, sizeof li);
         }
-        std::wstring cmd = build_ssh_command_line(o);
         PROCESS_INFORMATION pi{};
         BOOL ok = CreateProcessW(o.ssh_exe.c_str(), cmd.data(), nullptr, nullptr, TRUE,
                                  CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED, nullptr, nullptr,
@@ -80,6 +81,7 @@ public:
     }
     bool write(const void* data, size_t n) override {
         const char* p = static_cast<const char*>(data);
+        if (getenv("WSMFS_TRACE")) { fprintf(stderr, "trace: write %zu bytes:", n); for (size_t i = 0; i < n && i < 40; ++i) fprintf(stderr, " %02x", (unsigned char)p[i]); fprintf(stderr, "\n"); }
         while (n) {
             DWORD w = 0;
             if (!WriteFile(in_w_, p, DWORD(std::min<size_t>(n, 1 << 20)), &w, nullptr) || !w) return false;
@@ -89,7 +91,8 @@ public:
     }
     size_t read(void* data, size_t max) override {
         DWORD r = 0;
-        if (!ReadFile(out_r_, data, DWORD(std::min<size_t>(max, 1 << 20)), &r, nullptr)) return 0;
+        if (!ReadFile(out_r_, data, DWORD(std::min<size_t>(max, 1 << 20)), &r, nullptr)) { if (getenv("WSMFS_TRACE")) fprintf(stderr, "trace: read failed %lu\n", GetLastError()); return 0; }
+        if (getenv("WSMFS_TRACE")) { fprintf(stderr, "trace: read %lu bytes:", r); for (DWORD i = 0; i < r && i < 40; ++i) fprintf(stderr, " %02x", ((unsigned char*)data)[i]); fprintf(stderr, "\n"); }
         return r;
     }
     void shutdown() override {
@@ -110,8 +113,27 @@ std::unique_ptr<Transport> spawn_ssh_sftp(const SshOptions& o) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(o.ssh_exe, ec) || !std::filesystem::is_regular_file(o.key, ec)) return nullptr;
     auto t = std::make_unique<SshTransport>();
-    if (!t->start(o)) return nullptr;
+    if (!t->start(o, build_ssh_command_line(o))) return nullptr;
     return t;
+}
+
+int ssh_exec(const SshOptions& o, const std::string& command, std::string& out, int timeout_ms) {
+    out.clear();
+    if (o.host != "127.0.0.1" || command.find('\\') != std::string::npos) return FAILURE;
+    std::wstring cl = build_ssh_command_line(o);
+    size_t at = cl.rfind(L" -s ");
+    cl = cl.substr(0, at) + L" " + widen(o.user) + L"@" + widen(o.host) + L" " + quote(widen(command));
+    auto t = std::make_unique<SshTransport>();
+    if (!t->start(o, cl)) return NO_CONNECTION;
+    std::atomic<bool> done{false}, fired{false};
+    SshTransport* tp = t.get();
+    std::thread watchdog([&] { for (int i = 0; i < timeout_ms / 20 && !done; ++i) Sleep(20); if (!done) { fired = true; tp->shutdown(); } });
+    char buf[16384]; size_t n;
+    while ((n = t->read(buf, sizeof buf)) > 0) { out.append(buf, n); if (out.size() > (4u << 20)) break; }
+    done = true; watchdog.join();
+    if (fired) { out.clear(); return TIMEOUT; }
+    if (out.empty() && !t->diagnostics().empty()) return NO_CONNECTION;
+    return OK;
 }
 
 }  // namespace wsmfs

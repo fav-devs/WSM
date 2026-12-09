@@ -29,6 +29,9 @@ struct Config {
     int poll_ms = 5000;                     // remote change polling period (only populated folders)
     int relist_s = 30;                      // periodic full relist of hot folders (file edits don't touch dir mtime)
     int upload_debounce_ms = 1500;
+    // Top-level guest names that are network mounts (WSM's WebDAV share "Windows"). stat() on a wedged mount blocks
+    // 90 s and sftp-server's READDIR stats every entry, so these are hidden and the guest root is listed without READDIR.
+    std::vector<std::string> guest_skip_names = {"Windows"};
     int window = 48;                        // outstanding SFTP read/write requests per transfer
 };
 
@@ -59,6 +62,7 @@ private:
     std::wstring rel_from_normalized(const wchar_t* normalized) const;
     std::filesystem::path local_path(const std::wstring& rel) const { return rel.empty() ? cfg_.root : cfg_.root / rel; }
     int resolve_remote(Client& c, const std::wstring& rel, bool final_may_be_missing, bool allow_final_symlink, std::string& out, Attrs* attrs);
+    int list_guest(Client& c, const std::string& dir, std::vector<DirEntry>& out);
     int list_mapped(Client& c, const std::string& remote_dir, size_t local_dir_len, std::vector<Entry>& out);
 
     // callbacks

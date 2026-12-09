@@ -21,5 +21,8 @@ struct SshOptions {
 std::wstring build_ssh_command_line(const SshOptions& o);
 // Returns null if the options are refused or the process cannot start.
 std::unique_ptr<Transport> spawn_ssh_sftp(const SshOptions& o);
+// Runs one read-only command on the guest (no sftp) and collects stdout (capped at 4 MiB). Returns 0 on success,
+// otherwise a wsmfs::Code (TIMEOUT, NO_CONNECTION, FAILURE for a non-empty-stderr/failed command).
+int ssh_exec(const SshOptions& o, const std::string& command, std::string& out, int timeout_ms);
 
 }  // namespace wsmfs
