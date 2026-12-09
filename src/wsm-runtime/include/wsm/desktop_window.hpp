@@ -31,7 +31,13 @@ public:
         bool fullscreen = true;                            // borderless on the whole monitor; false = normal window
         bool capture_system_keys = true;                   // Win key, Alt+Tab ... go to the Mac while focused
         bool guest_cursor = false;                         // true: hide the Windows cursor over the picture (the guest draws its own)
-        bool show_indicator = true;                        // small notice when keyboard capture changes
+        bool show_indicator = true;                        // small notice when keyboard capture changes / at entry
+        desktop::Filter filter = desktop::Filter::Auto;    // resampling filter (Auto: nearest at whole-number scales, bicubic otherwise)
+        float sharpen = 0.0f;                              // 0..1 unsharp-mask strength applied after resampling
+        bool span = false;                                 // one window across several monitors (fullscreen only)
+        std::vector<int> span_monitors;                    // which ones (EnumDisplayMonitors order); empty = all
+        bool show_toolbar = true;                          // auto-hiding toolbar in fullscreen (top edge / Ctrl+Alt+F10)
+        std::wstring screenshot_dir;                       // where the toolbar's Screenshot button saves PNGs ("" = Pictures\WSM)
         std::wstring title = L"macOS";
     };
     struct Callbacks {
@@ -42,12 +48,18 @@ public:
         std::function<void(const std::string& utf8)> on_text;                     // Unicode / IME text
         std::function<void()> on_focus_gained;
         std::function<void()> on_focus_lost;
-        std::function<void()> on_closed;                                          // the user closed the window (Alt+F4, taskbar)
+        std::function<void()> on_closed;                                          // the user closed the window (Alt+F4, taskbar, toolbar)
+        std::function<void()> on_open_settings;                                   // toolbar "Settings"
+        std::function<void(const std::string& text)> on_log;                      // diagnostics line
     };
     struct Info {
         bool open = false, fullscreen = false, keys_captured = false, focused = false;
         int monitor = -1, client_w = 0, client_h = 0, source_w = 0, source_h = 0;
         desktop::ScaleMode scale = desktop::ScaleMode::Fit;
+        desktop::Filter filter = desktop::Filter::Auto, filter_used = desktop::Filter::Bilinear;   // requested / actually drawn with
+        float sharpen = 0.0f;
+        int dest_w = 0, dest_h = 0;                        // size of the picture on screen (equal to source = 1:1)
+        bool span = false, toolbar_visible = false, hq_filters = false;
         uint64_t frames_rendered = 0, uploads = 0;
         std::string adapter;                               // GPU used ("WARP" = software)
     };
@@ -69,6 +81,13 @@ public:
     void set_scale(desktop::ScaleMode mode);
     void set_fullscreen(bool on);
     void set_capture_system_keys(bool on);
+    void set_filter(desktop::Filter f);
+    void set_sharpen(float amount);
+    void set_monitor(int index);                           // move the fullscreen window; -2 = span (the span set, else all)
+    // Fullscreen toolbar, same as the pointer at the top edge / Ctrl+Alt+F10 (keyboard-operable).
+    void show_toolbar(bool on);
+    // Presented image -> PNG file; `clipboard` also puts it on the Windows clipboard. Returns the path ("" on failure).
+    std::wstring save_screenshot(bool clipboard);
     Info info() const;
 
     // Renders now and returns the image as it was presented (client-sized BGRA). For tests/diagnostics.

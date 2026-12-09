@@ -59,6 +59,10 @@ public:
         bool capture_keys = true;         // Win key, Alt+Tab ... go to the Mac while the window has focus
         bool guest_cursor = false;        // hide the Windows cursor over the picture
         bool match_resolution = false;    // ask the guest to switch to the window's resolution (needs the helper)
+        std::string filter = "auto";      // auto | nearest | bilinear | bicubic | lanczos
+        double sharpen = 0.0;             // 0..1
+        std::string span;                 // "" | "all" | "0,2": one window across several monitors
+        bool toolbar = true;              // fullscreen toolbar
     };
     bool desktop_open(const DesktopOptions& options, std::string& err);
     void desktop_close();

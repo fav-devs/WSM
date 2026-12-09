@@ -914,7 +914,7 @@ function renderDesktop() {
     }
   } else if (!profileJob) { bar.hidden = true; delete bar.dataset.sig; }
   $("desktop-unavailable").hidden = !off;
-  const ctls = ["desk-monitor", "desk-style", "desk-cmd", "hk-toggle", "hk-release"];
+  const ctls = ["desk-monitor", "desk-filter", "desk-style", "desk-cmd", "hk-toggle", "hk-release"];
   ctls.forEach((id) => ($(id).disabled = off || !desk));
   $("desk-scale").querySelectorAll(".chip").forEach((c) => (c.disabled = off || !desk));
   if (!desk) { $("desk-scale-note").textContent = off ? "" : "Checking."; return; }
@@ -929,12 +929,14 @@ function renderDesktop() {
   $("desk-scale").querySelectorAll(".chip").forEach((c) => { const v = c.dataset.v === desk.scale; c.setAttribute("aria-checked", String(v)); c.tabIndex = v ? 0 : -1; });
   $("desk-scale-note").textContent = SCALE_NOTES[desk.scale] || "";
   $("desk-style").value = desk.borderless ? "borderless" : "window";
+  if (desk.filter && !$("desk-filter").matches(":focus")) $("desk-filter").value = desk.filter;
   setSwitch($("desk-cmd"), !!desk.ctrl_as_cmd);
   if (!hkCapture) { $("hk-toggle-text").textContent = desk.hotkeys?.toggle || "\u2013"; $("hk-release-text").textContent = desk.hotkeys?.release || "\u2013"; }
   $("desk-guest").textContent = desk.guest && desk.guest.width ? `${desk.guest.width} \u00d7 ${desk.guest.height} pixels. Fit, Fill and Integer scale this to the monitor.` : "Not running yet.";
 }
 $("open-desktop").onclick = () => setDesktop({ action: desk && desk.active ? "close" : "open" });
 $("desk-monitor").onchange = () => setDesktop({ monitor: Number($("desk-monitor").value) });
+$("desk-filter").onchange = () => setDesktop({ filter: $("desk-filter").value });
 $("desk-style").onchange = () => setDesktop({ borderless: $("desk-style").value === "borderless" });
 $("desk-cmd").onclick = () => setDesktop({ ctrl_as_cmd: !isOn($("desk-cmd")) });
 $("desk-scale").querySelectorAll(".chip").forEach((c) => (c.onclick = () => setDesktop({ scale: c.dataset.v })));
