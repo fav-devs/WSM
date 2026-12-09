@@ -101,7 +101,7 @@ struct FuseServer::Impl {
         a.blocks = (a.size + 511) / 512;
         a.atime = ft_to_unix_ns(d.ftLastAccessTime, &a.atimensec);
         a.mtime = ft_to_unix_ns(d.ftLastWriteTime, &a.mtimensec);
-        a.ctime = ft_to_unix_ns(d.ftCreationTime, &a.ctimensec);
+        a.ctime = a.mtime; a.ctimensec = a.mtimensec;   // 'change time': follows the last write so the guest notices edits made on Windows
         a.mode = dir ? (S_IFDIR_ | (ro ? 0555 : 0755)) : (S_IFREG_ | (ro ? 0444 : 0644));
         a.nlink = dir ? 2 : 1; a.uid = uid; a.gid = gid; a.blksize = 4096;
         return true;

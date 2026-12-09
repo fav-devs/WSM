@@ -110,19 +110,32 @@ stays Mac-only. Dev servers on both sides work because each side has its own ful
 * File-level benchmarks on the USB volume (blocked by TCC), FSKit/macFUSE/FUSE-T installation (would modify the owner's Mac).
 * A user-space APFS/exFAT reader on Windows for no-admin offline access.
 
-## Design F in progress: virtio-fs for real
+## Design F: it works (live test 2026-12-09)
 
-Gate results (2026-12-09): macOS `AppleVirtIOFS` matches a standard virtio-fs device (virtio id 26, PCI vendor 1af4), and
-`virtiofs.util` auto-mounts a share by tag, the way Apple's own VMs get "My Shared Files". Nothing in the guest needs installing.
+I rebuilt the reims QEMU (same baseline `4571bc5` + the 7 WSM patches, MSYS2 CLANG64, build in `C:\wsmq`, installed WSM untouched) with a
+new `virtio-fs-wsm-pci` device (`packaging/qemu/virtio-fs-wsm/`) and booted the owner's Mac once with it, serving a scratch folder
+through `wsm-virtiofsd` (`src/wsm-virtiofs/`). Result:
 
-Pieces:
+* macOS bound `AppleVirtIOFS` to the device on its own and **auto-mounted it as the volume "My Shared Files"** (tag
+  `com.apple.virtio-fs.automount`). No guest software, no ssh, no SFTP, no network stack: virtqueue to a Windows folder.
+* The Mac reads Windows files, creates files and folders that show up on Windows, truncates, renames and deletes; Windows-side
+  files are found by name immediately.
+* Measured through the Mac's own file APIs (`tools/storage-bench/gbench.py`, scratch share, 1000 files):
 
-| Piece | Where | State |
-|---|---|---|
-| FUSE server for a Windows folder (lookup, attrs, read/write, create, mkdir, rename, unlink, readdir/readdirplus, statfs, truncate, times) | `src/wsm-virtiofs/` | built, 100+ assertions in `tests/wsm_virtiofs_tests.cpp` pass; framed TCP daemon `wsm-virtiofsd` smoke-tested |
-| QEMU device `virtio-fs-wsm-pci` forwarding FUSE requests over a chardev | `packaging/qemu/virtio-fs-wsm/` | source only, **not compiled** |
-| Rebuilt reims QEMU with that device | needs MSYS2 CLANG64 + Rust + the reims-vgpu repo (~1.4 GB of sources, ~10 GB total with toolchain; C: has 17 GB free) | not started |
-| Boot the Mac with it | needs one VM restart and the rebuilt qemu pointed at by the VM, no installed binary replaced | not started |
+| | seq write | seq read (cold) | create/s | stat/s | read small/s | delete/s |
+|---|---|---|---|---|---|---|
+| virtio-fs share (first version) | 8-16 MB/s | 9-15 MB/s | 175-230 | 2,500 | 600-650 | 770-840 |
+| Mac local APFS (reference) | 300 MB/s | 470 MB/s | 3,600 | 120,000 | 20,000 | 8,500 |
+| wsmfs SFTP (owner's earlier numbers) | | 10-14 MB/s | | | | ~13 ms per file |
 
-Known gaps in the server: no symlinks / hard links / xattrs (ENOSYS), requests served one at a time, no change notifications
-to the guest (1 s attribute timeout instead), Linux errno values on the wire (unknown whether Apple's client expects Darwin ones).
+* Why it is slow: the Apple client sends **only 4 KiB reads and writes**, one at a time (`INIT`: minor 36, max_readahead 16384, no async
+  flag); the daemon's own time per request is 0.04 ms and its socket backlog is ~0. The ceiling is the round trip per request
+  (~0.33 ms: guest interrupt, QEMU main loop, loopback TCP, back), so ~3,000 requests/s x 4 KiB = 12 MB/s. Repeat reads are served
+  from macOS's page cache (instant).
+* Known issues: a directory listing on the Mac can lag behind Windows-side changes (lookup by name is fine); no symlinks, hard links
+  or xattrs yet (ENOSYS); one connection, requests served in order; Linux errno values on the wire.
+
+What would make it fast (not done): cut the per-request latency (move the FUSE server into QEMU, or a shared-memory ring instead of loopback
+TCP and the QEMU main loop), find whether the Apple client uses bigger requests when the device offers other flags (`max_pages`, writeback cache),
+and add `FUSE_NOTIFY_INVAL_*`-style invalidation for coherence. Until then the share is suited to browsing and editing, and design E stays the
+answer for builds.
