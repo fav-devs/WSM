@@ -50,6 +50,26 @@ if [[ "$(defaults read /Library/Preferences/com.apple.SoftwareUpdate Automatical
     sudo -n defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false
     sudo -n defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool true
 fi
+# Mac notifications -> Windows (docs/guest-notifications.md): with the switch file starting with
+# "on", Notification Center (com.apple.notificationcenterui.agent) is kept; otherwise it is trimmed
+# as before. Handled here, before the up-to-date check, so flipping the switch takes effect at the
+# next connect without re-running the whole trim. usernoted (which records notifications) is never
+# trimmed. The switch file is written only by WSM (install-notify.sh --on/--off) or the user.
+NOTIFY_SWITCH="$HOME/Library/Application Support/WSM/notifications"
+NC_JOB=com.apple.notificationcenterui.agent
+notify_on() { [[ -f "$NOTIFY_SWITCH" ]] && [[ "$(sed -n '/^[[:space:]]*[^#[:space:]]/{s/[[:space:]]//g;p;q;}' "$NOTIFY_SWITCH" 2>/dev/null)" == (on|notifications=on) ]]; }
+nc_disabled() { launchctl print-disabled gui/$U 2>/dev/null | grep -q "\"$NC_JOB\" => disabled"; }
+if notify_on; then
+    if nc_disabled || ! launchctl print gui/$U/$NC_JOB >/dev/null 2>&1; then
+        launchctl enable gui/$U/$NC_JOB 2>/dev/null; sudo -n launchctl enable user/$U/$NC_JOB 2>/dev/null
+        nc_plist=$(grep -l "<string>$NC_JOB</string>" /System/Library/LaunchAgents/*.plist 2>/dev/null | head -n 1)
+        [[ -n "$nc_plist" ]] && launchctl bootstrap gui/$U "$nc_plist" 2>/dev/null
+        echo "trim: notifications on, Notification Center kept"
+    fi
+elif ! nc_disabled; then                    # off (the default): trimmed, as before
+    launchctl disable gui/$U/$NC_JOB 2>/dev/null; sudo -n launchctl disable user/$U/$NC_JOB 2>/dev/null
+    sudo -n launchctl bootout gui/$U/$NC_JOB 2>/dev/null
+fi
 # The stamp alone isn't proof: launchd writes its override database lazily, so a runtime that
 # was powered off right after trimming kept the stamp but lost the disables (seen: 10 of ~140).
 # Re-apply whenever a sentinel job is no longer disabled.
@@ -85,7 +105,8 @@ user_jobs=(
   com.apple.ap.adprivacyd com.apple.ap.promotedcontentd com.apple.SoftwareUpdateNotificationManager com.apple.financed
   # Widgets, news, weather, tips, games, home, wallet, maps, location history
   com.apple.chronod com.apple.newsd com.apple.weatherd com.apple.tipsd com.apple.gamed com.apple.homed com.apple.passd
-  com.apple.navd com.apple.geod com.apple.CoreLocationAgent com.apple.notificationcenterui.agent
+  com.apple.navd com.apple.geod com.apple.CoreLocationAgent
+  # (com.apple.notificationcenterui.agent: handled above, it depends on the notifications switch)
   # Contacts sync (contactsd itself stays), diagnostics, crash reporting, hardware we don't have
   com.apple.AddressBook.SourceSync com.apple.AddressBook.abd com.apple.AddressBook.AssistantService
   com.apple.metrickitd com.apple.diagnosticextensionsd com.apple.ReportCrash com.apple.spindump_agent
@@ -196,7 +217,8 @@ defaults write com.apple.loginwindow TALLogoutSavesState -bool false
 defaults write com.apple.loginwindow LoginwindowLaunchesRelaunchApps -bool false
 find ~/Library/Preferences/ByHost -name "com.apple.loginwindow.*.plist" -delete 2>/dev/null
 pkill -x Tips 2>/dev/null
-killall Dock Finder NotificationCenter WindowManager tipsd chronod Spotlight corespotlightd spotlightknowledged duetexpertd siriinferenced SoftwareUpdateNotificationManager photoanalysisd mediaanalysisd knowledge-agent suggestd triald SafariBookmarksSyncAgent 2>/dev/null
+notify_on || killall NotificationCenter 2>/dev/null
+killall Dock Finder WindowManager tipsd chronod Spotlight corespotlightd spotlightknowledged duetexpertd siriinferenced SoftwareUpdateNotificationManager photoanalysisd mediaanalysisd knowledge-agent suggestd triald SafariBookmarksSyncAgent 2>/dev/null
 
 # Make the override database reach the disk before anything can power the runtime off.
 sync; sleep 1; sync

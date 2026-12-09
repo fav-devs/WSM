@@ -1,0 +1,3 @@
+#!/bin/sh
+# Mock: records the call only.
+sh "$(dirname "$0")/_log" scutil "$@"

@@ -99,6 +99,12 @@ public:
     // When the clipboard last crossed, in ms since the Unix epoch (0 = not since WSM started). Windows -> Mac, Mac -> Windows.
     int64_t clipboard_to_mac_ms() const { return clip_to_mac_ms_.load(); }
     int64_t clipboard_from_mac_ms() const { return clip_from_mac_ms_.load(); }
+    // Guest -> host events on the same line channel as the clipboard: `N <b64 json>` (a Mac notification)
+    // and `U <b64 url>` (open this link on Windows). `kind` is 'N' or 'U', `payload` the text after the prefix.
+    void set_on_guest_event(std::function<void(char kind, const std::string& payload)> f) { on_guest_event_ = std::move(f); }
+    // Host -> guest command (`OPENURL <b64>`, `NOTIFY_ACK <id>`): appended as a line to
+    // ~/Library/Caches/WSM/host-commands in the guest (docs/notifications.md). False if the Mac isn't up.
+    bool send_guest_command(const std::string& line);
     // The Windows drives in macOS at ~/Windows (WebDavServer's URL); mounted each time the runtime
     // comes up, unmounted when switched off. Safe to call any time.
     void set_share(const std::string& url, bool on);
@@ -323,6 +329,7 @@ private:
     int64_t hidden_until_ms_ = 0;      // off Windows until the user opens it (guarded by mu_)
     std::function<void(const std::string&)> on_guest_clipboard_;
     std::atomic<int64_t> clip_to_mac_ms_{0}, clip_from_mac_ms_{0};
+    std::function<void(char, const std::string&)> on_guest_event_;
     std::mutex share_mu_;
     std::string share_url_;
     bool share_on_ = false;

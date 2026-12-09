@@ -63,6 +63,12 @@ public:
     // from_seq 0: the Mac as it is now; else the state of that restore point.
     bool clone(const std::string& label, uint32_t from_seq, bool compress, std::string& err, std::string* dir_out = nullptr);
     bool activate(const std::string& dir, std::string& err);
+    // Backups outside the PC (docs/snapshots.md): one restore point as a stand-alone compressed qcow2 + sidecars + a
+    // checksum manifest in `dest\wsm-backup-<seq>-<name>`; resumable by stage (a stopped copy of the disk starts that file
+    // again, finished files are kept and not recopied). import_backup verifies the checksums and makes a NEW Mac
+    // (like a clone, switch to it with activate); it never touches the active disk.
+    bool export_point(uint32_t seq, const std::string& dest, bool compress, std::string& err, std::string* folder_out = nullptr);
+    bool import_backup(const std::string& folder, const std::string& label, std::string& err, std::string* vm_dir_out = nullptr);
     std::vector<VmInfo> vms();
 
     // ---- asynchronous: one job at a time; poll job()

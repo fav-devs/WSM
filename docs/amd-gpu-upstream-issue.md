@@ -1,3 +1,16 @@
+# Where to post this (DO NOT post without the owner's OK)
+
+Target: **https://github.com/steelbrain/reims-vgpu** (the virtual GPU; metal2vulkan is its Metal-to-Vulkan layer: https://github.com/steelbrain/metal2vulkan). Not Reims-Go and not WSM: both are only frontends that ship this runtime.
+
+Already open upstream with the SAME failure on Windows + AMD (comment there with our data instead of a duplicate issue unless the maintainer prefers):
+- #173 "macOS 26 x86_64 VM (Windows 11 host): deterministic ERROR_DEVICE_LOST / GPU fault (READ_INVALID) at boot on AMD RX 6600 XT" (Adrenalin 32.0.21045): the fault address `0x203788000` is IDENTICAL to ours; REIMS_VGPU_GENERATED_COMMANDS=off and VIEW_REINTERPRET=off did not help.
+- #216 "Windows / AMD RX 6700 XT (1002:73df): vkQueueSubmit2 ERROR_DEVICE_LOST ... followed by a host bugcheck" (maintainer asked on 2026-12-06 whether it still reproduces on the latest version).
+So it affects RDNA1 (RX 5700, ours), RDNA2 (6600 XT, 6700 XT) on Windows. AMD on Linux/RADV works (#148 Radeon 680M).
+
+Before posting: re-test on the newest runtime (stable 2026-12-07.abc5591 `reims-vgpu-...-windows-x86_64.zip`, or the nightly of 2026-12-09.e32ef4a); WSM currently ships a QEMU 11.1.90 build dated 2026-12-06 with reims-vgpu 3731afd9. State the exact runtime/commit in the comment.
+
+---
+
 **Title:** Device lost (GPU page fault, READ_INVALID) on the first draw on AMD Radeon RX 5700 (Navi10, Windows, AMD proprietary 25.10.30.02); NVIDIA RTX 3060 works
 
 Host: Windows 11 26200. QEMU 11 with reims-graphics-pci, reims-vgpu 3731afd9b13416a24f74ec27a90b3913aef2dcc0-dirty on metal2vulkan 0b0ac58eb0f69ed3b37007fbdf3b135a46f90699. Guest macOS 26 (OpenCore).

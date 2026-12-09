@@ -40,7 +40,7 @@ await until(`!document.getElementById("snap-job-row").hidden`, 4000);
 check("restore shows progress while it runs", (await ev(`!document.getElementById("snap-job-row").hidden`)) === true && /Restoring/.test(await txt("#snap-job-title")));
 await until(`/Before restore/.test(document.getElementById("snap-list").textContent)`, 12000);
 check("a safety point was added and the job finished", /Before restore/.test(await txt("#snap-list")));
-await ev(`[...document.querySelectorAll("#snap-list .snap-item")].find(r=>/My point/.test(r.textContent)).querySelectorAll("button")[2].click()`); await until(`document.getElementById("confirm").open`);
+await ev(`[...document.querySelectorAll("#snap-list .snap-item")].find(r=>/My point/.test(r.textContent)).querySelectorAll("button")[3].click()`); await until(`document.getElementById("confirm").open`);
 await ev(`document.getElementById("confirm-ok").click()`);
 await until(`!/My point/.test(document.getElementById("snap-list").textContent)`, 12000);
 check("delete removes the point", !/My point/.test(await txt("#snap-list")));
@@ -59,6 +59,27 @@ await until(`document.querySelectorAll("#snap-list .snap-item").length === 3`);
 await clickBtn("Create restore point"); await until(`document.getElementById("confirm").open`);
 check("running Mac: the confirm says it is shut down first", /shuts it down cleanly/.test(await txt("#confirm-text")));
 await ev(`document.getElementById("confirm-cancel").click()`);
+
+// Backups outside the PC: export needs a folder, asks first, runs as a job; import makes a new Mac
+await nav("/?scenario=snapshots#snapshots");
+await until(`document.querySelectorAll("#snap-list .snap-item").length === 3`);
+const exportBtn = `[...document.querySelectorAll("#snap-list .snap-item")].find(r=>/Xcode installed/.test(r.textContent)).querySelectorAll("button")[2]`;
+check("each restore point has an Export button", (await ev(`${exportBtn}.textContent`)) === "Export");
+await ev(`${exportBtn}.click()`); await wait(400);
+check("export without a folder asks for one (no dialog)", !(await ev(`document.getElementById("confirm").open`)));
+await ev(`document.getElementById("snap-bk-dir").value = "E:/WSM backups"`);
+await ev(`${exportBtn}.click()`); await until(`document.getElementById("confirm").open`);
+check("export confirms with the folder and the reuse note", /E:\/WSM backups/.test(await txt("#confirm-text")) && /reused/.test(await txt("#confirm-text")));
+await ev(`document.getElementById("confirm-ok").click()`);
+await until(`document.getElementById("snap-job-row").hidden === false`, 4000);
+check("export shows job progress", (await ev(`document.getElementById("snap-job-row").hidden`)) === false);
+await until(`document.getElementById("snap-job-row").hidden`, 12000);
+await ev(`document.getElementById("snap-imp-dir").value = "E:/WSM backups/wsm-backup-0001-xcode"`);
+await clickBtn("Import"); await until(`document.getElementById("confirm").open`);
+check("import confirms and mentions the checksum check", /checksum/.test(await txt("#confirm-text")));
+await ev(`document.getElementById("confirm-ok").click()`);
+await until(`/Imported backup/.test(document.getElementById("snap-vms").textContent)`, 14000);
+check("imported Mac appears in the Macs list", /Imported backup/.test(await txt("#snap-vms")));
 
 ws.close(); cleanup();
 console.log(results.every(Boolean) ? "ALL PASS" : "FAILURES: " + results.filter((r) => !r).length);

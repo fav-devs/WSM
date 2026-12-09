@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Mac notifications -> Windows (guest side). Install as ~/Library/LaunchAgents/com.wsm.notify.plist
+     of the runtime user (install-notify.sh does it), then:
+       launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wsm.notify.plist
+     It idles (never opens usernoted's database) until ~/Library/Application Support/WSM/notifications
+     starts with "on". Reading the database needs Full Disk Access for /Users/wsm/bin/wsm_notify. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.wsm.notify</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/wsm/bin/wsm_notify</string>
+        <string>run</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>LowPriorityIO</key>
+    <true/>
+    <key>Nice</key>
+    <integer>5</integer>
+    <key>StandardOutPath</key>
+    <string>/tmp/wsm-notify.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/wsm-notify.log</string>
+</dict>
+</plist>

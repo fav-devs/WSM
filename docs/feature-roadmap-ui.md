@@ -15,7 +15,7 @@ daemon.
 | 6 | Clipboard and drag and drop | Settings | Drop to install as before. **Clipboard status is real**: `GET /api/clipboard` reports when text last crossed in each direction. |
 | 7 | Snapshots and backups | Snapshots | Coming soon, spec below. |
 | 8 | Diagnostics | Settings | Save logs (`/api/diagnostics/export`) and Copy bug report details (assembled in the page) are real. |
-| 9 | Notifications | Settings | Coming soon, disabled switch, spec below. |
+| 9 | Notifications and Links | Settings | Real switch, per-app rules, test button, link rules editor (`/api/settings/notifications`, `/api/settings/links`, `/api/notify/test`, `/api/open-url`); see `docs/notifications.md`. Run only against the mock plus unit tests. |
 | 10 | Command palette | Ctrl+K, sidebar Search | Real, client side. New entries: Open Mac files folder, Open Windows Terminal, Check developer tools, Start / Stop Mac file provider. |
 | 11 | Host resource usage | Performance | **Real**: `GET/POST /api/settings/host-usage` (see `host-resources.md`). |
 | 12 | Keyboard shortcuts | Settings | **Real**: `GET/POST /api/settings/hotkeys` (see `hotkeys.md`). |

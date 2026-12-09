@@ -59,7 +59,7 @@ const HKS_BUSY = new Set(["Ctrl+Alt+Space"]);   // pretend another program owns 
 const deskGet = () => ({ ...deskState(), hotkey: HK.text, hotkey_status: HK.text ? "ok" : "off" });
 const now = () => Date.now();
 
-const S = { scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
+const S = { second: { enabled: false, monitor: -1, width: 0, height: 0 }, notify: { enabled: false, respect_focus_assist: true, show_body: true, rate_per_minute: 20, rate_per_app_per_minute: 6, apps: [] }, links: { rules: [{ match: "github.com", target: "mac" }, { match: "*.corp.example", target: "windows" }], default: "windows", mac_to_windows: false, ask_first: [] }, scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
   res: { cpus: 4, memory_mib: 5120 }, scale: "auto", password: "correct horse", failInstall: false, jobs: 0, appJob: null, update: { available: false, checking: false, checked_at: Math.floor(now() / 1000) - 7200 } };
 
 // Resource profiles (GET /api/vm/profile, /api/settings/resource-profiles; POST /api/desktop may answer 409 restart_required / 202).
@@ -366,6 +366,8 @@ function api(req, res, url, body) {
     if (SNAP.job.state === "running") return json(res, { ok: false, error: "Another restore point operation is still running." }, 409);
     if (b.action === "create") { snapJob("create", 2500, () => SNAP.points.unshift({ seq: ++SNAP.seq, name: b.name || "Restore point", notes: b.notes || "", kind: "manual", reason: "", created: Math.floor(now() / 1000), disk_bytes: 48.1 * GB, grown_bytes: 0, in_image: true }), sd); }
     else if (b.action === "restore") { snapJob("restore", 4000, () => { if (SNAP.settings.safety_before_restore && !b.skip_safety) SNAP.points.unshift({ seq: ++SNAP.seq, name: "Before restore", notes: "Taken automatically before restoring an earlier restore point.", kind: "auto", reason: "restore", created: Math.floor(now() / 1000), disk_bytes: 48.1 * GB, grown_bytes: 0, in_image: true }); }, sd); }
+    else if (b.action === "export") { if (!/^([A-Za-z]:[\\/]|\\\\)/.test(b.dest || "")) return json(res, { ok: false, error: "Enter the full path of a folder, for example E:\WSM backups." }, 400); snapJob("export", 4000, () => { SNAP.exports = (SNAP.exports || []).concat([{ seq: b.seq, dest: b.dest }]); }, sd); }
+    else if (b.action === "import") { if (!b.dir) return json(res, { ok: false, error: "Enter the backup folder." }, 400); snapJob("import", 4000, () => SNAP.vms.push({ dir: "wsm-clone-imported", label: "Imported backup", active: false, disk_bytes: 24 * GB, ssh_port: 2230, source: "backup" }), sd); }
     else if (b.action === "delete") { snapJob("delete", 1500, () => { SNAP.points = SNAP.points.filter((q) => q.seq !== b.seq); }, sd); }
     else return json(res, { ok: false, error: "Unknown action." }, 400);
     return json(res, { ok: true, job: SNAP.job }, 202);
@@ -436,6 +438,17 @@ function api(req, res, url, body) {
   }
   if (p === "/api/settings/ui-scale") { if (m === "POST") { S.scale = body; return json(res, { ok: true }); } return json(res, { setting: S.scale, scale: 150 }); }
   if (p === "/api/settings/idle-shutdown") { if (m === "POST") { S.toggles.idle = body === "on"; return json(res, { ok: true }); } return json(res, { enabled: S.toggles.idle, host_mib: 16384 }); }
+  if (p === "/api/settings/notifications") {
+    if (m === "POST") { if (body === "on" || body === "off") S.notify.enabled = body === "on"; else { try { Object.assign(S.notify, JSON.parse(body)); } catch { return json(res, { ok: false, error: "bad settings" }, 400); } } return json(res, { ok: true, settings: S.notify }); }
+    return json(res, S.notify);
+  }
+  if (p === "/api/settings/second-display") { if (m === "POST") { try { Object.assign(S.second, JSON.parse(body)); } catch { return json(res, { ok: false }, 400); } } return json(res, { ok: true, restart_needed: m === "POST", settings: S.second }); }
+  if (p === "/api/notify/test" && m === "POST") return json(res, { ok: true });
+  if (p === "/api/settings/links") {
+    if (m === "POST") { try { Object.assign(S.links, JSON.parse(body)); } catch { return json(res, { ok: false, error: "bad settings" }, 400); } return json(res, { ok: true, settings: S.links }); }
+    return json(res, S.links);
+  }
+  if (p === "/api/open-url" && m === "POST") { const ok = /"url":"(https?|mailto|tel):/.test(body) || /^(https?|mailto|tel):/.test(body); return json(res, ok ? { ok: true } : { ok: false, error: "That link isn't allowed (only http, https, mailto and tel)." }, ok ? 200 : 400); }
   if (p === "/api/settings/auto-start") { if (m === "POST") { S.toggles.auto = body === "on"; return json(res, { ok: true }); } return json(res, { enabled: S.toggles.auto }); }
   if (p === "/api/usb/devices") return json(res, { ok: true, devices: [{ kind: "iphone", vendor: 0x05ac, product: 0x12a8, bus: 1, address: 7, attached: false }] });
   if (p === "/api/usb/attach" || p === "/api/usb/detach") return json(res, { ok: true });
