@@ -3,6 +3,7 @@
 // window (type to filter the installed Mac apps, Enter opens, Esc closes). One message thread owns the
 // hotkeys and the palette. Callbacks run on that thread and must not block.
 #include "wsm/hotkeys.hpp"
+#include "wsm/shell_frame.hpp"
 
 #include <windows.h>
 #include <dwmapi.h>
@@ -119,9 +120,9 @@ private:
         const int y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 5;
         palette_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"WSM.Launcher", L"WSM launcher", WS_POPUP, x, y, W, H, nullptr, nullptr, GetModuleHandleW(nullptr), this);
         if (!palette_) return;
-        const BOOL dark = dark_mode() ? TRUE : FALSE;
-        DwmSetWindowAttribute(palette_, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
-        const int round = 2 /*DWMWCP_ROUND*/; DwmSetWindowAttribute(palette_, 33, &round, sizeof(round));
+        // Dark/light and rounded corners. No backdrop: the client is fully painted by GDI controls (extending glass under GDI text
+        // gives alpha-0 text, tried and rejected), so Acrylic would be invisible here.
+        wsm::runtime::frame::apply_frame(palette_, wsm::runtime::frame::Kind::Opaque);
         ShowWindow(palette_, SW_SHOW);
         SetForegroundWindow(palette_);
         SetFocus(edit_);
@@ -203,7 +204,7 @@ private:
     std::map<Action, std::string> wanted_, status_;
     // palette (hotkey thread only)
     HWND palette_ = nullptr, edit_ = nullptr, list_ = nullptr;
-    HBRUSH bg_ = nullptr; HFONT font_ = nullptr; bool dark_ = false;
+    HBRUSH bg_ = nullptr; HFONT font_ = nullptr; bool dark_ = false, glass_ = false;
     std::vector<AppEntry> apps_, shown_;
 };
 

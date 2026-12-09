@@ -12,6 +12,7 @@
 
 #include "wsm/paths.hpp"
 #include "wsm/runtime_password.hpp"
+#include "wsm/shell_frame.hpp"
 #include "wsm/session_secret.hpp"
 
 #include <atomic>
@@ -163,6 +164,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (result) { send_password_result(result->get ? L"get" : L"set", result->ok, result->error); delete result; }
             return 0;
         }
+        case WM_SETTINGCHANGE:                       // the user switched light/dark or transparency: follow it
+            if (lParam && wcscmp(reinterpret_cast<const wchar_t*>(lParam), L"ImmersiveColorSet") == 0)
+                wsm::runtime::frame::apply_frame(hwnd, wsm::runtime::frame::Kind::MainWindow);
+            break;
         case WM_SIZE:
             if (g_controller) {
                 RECT bounds{};
@@ -219,13 +224,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     }
 
     // Enable Windows 11 Immersive Dark Titlebar & Mica Backdrop
-    BOOL dark = TRUE;
-    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
-    const COLORREF caption = RGB(16, 18, 26), caption_text = RGB(243, 245, 251);
-    DwmSetWindowAttribute(hwnd, 35 /* DWMWA_CAPTION_COLOR */, &caption, sizeof(caption));
-    DwmSetWindowAttribute(hwnd, 36 /* DWMWA_TEXT_COLOR */, &caption_text, sizeof(caption_text));
-    DWORD backdrop = 2; /* DWMSBT_MAINWINDOW (Mica) */
-    DwmSetWindowAttribute(hwnd, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &backdrop, sizeof(backdrop));
+    // Title bar follows the system theme (it was always dark, which looked wrong next to the light page); Mica where supported.
+    wsm::runtime::frame::apply_frame(hwnd, wsm::runtime::frame::Kind::MainWindow);
 
     SetTimer(hwnd, kWsmdWatchdogTimer, 5000, nullptr);
     ShowWindow(hwnd, nCmdShow);
