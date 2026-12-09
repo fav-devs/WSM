@@ -113,7 +113,7 @@
 
       <StackPanel x:Name="ProfilesSection" Visibility="Collapsed" Spacing="4">
         <TextBlock Text="Resource profiles" Style="{StaticResource SectionHeader}"/>
-        <tk:SettingsExpander x:Name="ProfilesCard" Header="Use resource profiles" Description="More memory and cores only while the Mac desktop is open." IsExpanded="True">
+        <tk:SettingsExpander x:Name="ProfilesCard" Header="Use resource profiles" IsExpanded="True">
           <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE9F5;"/></tk:SettingsExpander.HeaderIcon>
           <ToggleSwitch x:Name="ProfilesSwitch" Toggled="Profiles_Toggled"/>
           <tk:SettingsExpander.Items>

@@ -11,11 +11,11 @@
       </tk:SettingsCard>
 
       <TextBlock Text="Behavior" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard x:Name="DndCard" Header="Respect Do Not Disturb" Description="Also silent while a full-screen app runs.">
+      <tk:SettingsCard x:Name="DndCard" Header="Respect Do Not Disturb">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE708;"/></tk:SettingsCard.HeaderIcon>
         <ToggleSwitch x:Name="NotifyDndSwitch" Toggled="Notify_Toggled" Tag="respect_focus_assist"/>
       </tk:SettingsCard>
-      <tk:SettingsCard x:Name="BodyCard" Header="Show the message text" Description="Off shows only &quot;New notification&quot;.">
+      <tk:SettingsCard x:Name="BodyCard" Header="Show the message text">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8BD;"/></tk:SettingsCard.HeaderIcon>
         <ToggleSwitch x:Name="NotifyBodySwitch" Toggled="Notify_Toggled" Tag="show_body"/>
       </tk:SettingsCard>

@@ -33,8 +33,7 @@
       </tk:SettingsExpander>
 
       <TextBlock Text="Camera and microphone" Style="{StaticResource SectionHeader}"/>
-      <tk:SettingsCard Header="Webcam and microphone in macOS" IsEnabled="False"
-                       Description="A USB webcam works through USB devices above.">
+      <tk:SettingsCard Header="Webcam and microphone in macOS" IsEnabled="False">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE714;"/></tk:SettingsCard.HeaderIcon>
         <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon"/></Border>
       </tk:SettingsCard>

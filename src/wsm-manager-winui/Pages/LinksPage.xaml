@@ -18,8 +18,7 @@
           <ComboBoxItem Content="macOS" Tag="mac"/>
         </ComboBox>
       </tk:SettingsCard>
-      <tk:SettingsExpander x:Name="LinkRulesCard" Header="Sites that always open in one place" IsExpanded="True"
-                           Description="github.com also covers gist.github.com.">
+      <tk:SettingsExpander x:Name="LinkRulesCard" Header="Sites that always open in one place" IsExpanded="True">
         <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE774;"/></tk:SettingsExpander.HeaderIcon>
         <tk:SettingsExpander.ItemsHeader>
           <StackPanel Margin="58,12,16,12" Spacing="8">
