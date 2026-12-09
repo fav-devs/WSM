@@ -72,11 +72,10 @@ int main(int argc, char** argv) {
     if (masters.empty()) {
         staging = fs::temp_directory_path() / ("wsm-icon-masters-" + std::to_string(stamp));
         fs::create_directories(staging, ec);
-        const fs::path script = fs::path(argv[0]).parent_path() / "wsm-icon-masters.sh";
-        fs::path script_src = fs::exists(script) ? script : fs::path(icons).parent_path().parent_path().parent_path() / "src" / "wsm-guest" / "agent" / "wsm-icon-masters.sh";
-        if (!fs::exists(script_src)) { std::cerr << "wsm-icon-masters.sh not found next to the tool\n"; return 1; }
+        fs::path script_src = script_arg.empty() ? fs::path(argv[0]).parent_path() / "wsm-icon-masters.sh" : fs::path(script_arg);
+        if (!fs::exists(script_src)) { std::cerr << "wsm-icon-masters.sh not found: pass --script <path>" << std::endl; return 1; }
         if (run("scp -q \"" + script_src.string() + "\" " + ssh + ":Library/Caches/WSM/wsm-icon-masters.sh") != 0) return 1;
-        if (run("ssh " + ssh + " \"rm -rf ~/Library/Caches/WSM/masters; tr -d '\r' < ~/Library/Caches/WSM/wsm-icon-masters.sh > ~/Library/Caches/WSM/wsm-icon-masters.run && zsh ~/Library/Caches/WSM/wsm-icon-masters.run ~/Library/Caches/WSM/masters\"") != 0) return 1;
+        if (run("ssh " + ssh + " \"rm -rf ~/Library/Caches/WSM/masters; tr -d '\015' < ~/Library/Caches/WSM/wsm-icon-masters.sh > ~/Library/Caches/WSM/wsm-icon-masters.run && zsh ~/Library/Caches/WSM/wsm-icon-masters.run ~/Library/Caches/WSM/masters\"") != 0) return 1;
         if (run("scp -q -r " + ssh + ":Library/Caches/WSM/masters/. \"" + staging.string() + "\"") != 0) return 1;
     } else staging = masters;
 

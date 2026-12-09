@@ -4,12 +4,12 @@
 # downscales these into multi-resolution .ico files (wsm_icon_regen / app import), so Windows
 # shows crisp icons instead of a 256 px bitmap it scales itself.
 #
-#   wsm-icon-masters.sh <out dir> [app path ...]      (default: every app in /Applications)
+#   wsm-icon-masters.sh <out dir> [app path ...]      (default: every app in /Applications and the built-in macOS apps)
 setopt NULL_GLOB
 out="${1:?out dir}"; shift
 mkdir -p "$out"
 typeset -a apps
-if (( $# )); then apps=("$@"); else apps=(/Applications/*.app /Applications/*/*.app); fi
+if (( $# )); then apps=("$@"); else apps=(/Applications/*.app /Applications/*/*.app /System/Applications/*.app /System/Applications/Utilities/*.app /System/Library/CoreServices/Finder.app); fi
 
 width() { /usr/bin/sips -g pixelWidth "$1" 2>/dev/null | awk '/pixelWidth/ {print $2}'; }
 
@@ -29,7 +29,7 @@ for a in $apps; do
     if (( w < 512 )); then
         # Asset-catalog icons (or only small .icns reps): let AppKit render the best representation at 1024.
         tmp="$out/.$id.appkit.png"
-        osascript -l JavaScript - "$a" "$tmp" >/dev/null 2>&1 <<'JXA' &
+        osascript -l JavaScript - "${a:A}" "$tmp" >/dev/null 2>&1 <<'JXA' &
 ObjC.import('AppKit');
 function run(argv) {
   var img = $.NSWorkspace.sharedWorkspace.iconForFile(argv[0]);

@@ -180,7 +180,7 @@ for a in ${runnable}; do
     # 16-256 px Windows icons from it). Fall back to Finder's icon for apps using asset
     # catalogs, rendered at 1024 as well.
     if [[ ! -s "$png" ]]; then
-    osascript -l JavaScript - "$a" "$png" >/dev/null 2>&1 <<'JXA' &
+    osascript -l JavaScript - "${a:A}" "$png" >/dev/null 2>&1 <<'JXA' &
 ObjC.import('AppKit');
 function run(argv) {
   var img = $.NSWorkspace.sharedWorkspace.iconForFile(argv[0]);
