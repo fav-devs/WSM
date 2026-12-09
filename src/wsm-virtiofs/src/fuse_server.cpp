@@ -5,6 +5,9 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <fstream>
+#include <sstream>
+#include <shlobj.h>
 #include <thread>
 #include <cstring>
 #include <mutex>
@@ -93,7 +96,8 @@ struct FuseServer::Impl {
     void closer_loop() {
         std::unique_lock<std::mutex> l(cmu);
         for (;;) {
-            ccv.wait(l, [&] { return closer_stop || !closeq.empty(); });
+            ccv.wait_for(l, std::chrono::seconds(5), [&] { return closer_stop || !closeq.empty(); });
+            if (modes_dirty && !closer_stop) { std::lock_guard<std::mutex> g(mu); modes_save(); modes_dirty = false; }
             std::vector<HANDLE> batch; batch.swap(closeq);
             l.unlock(); for (HANDLE h : batch) CloseHandle(h); l.lock();
             if (closer_stop && closeq.empty()) break;
@@ -162,8 +166,56 @@ struct FuseServer::Impl {
         f.ct = bi.ftCreationTime; f.at = bi.ftLastAccessTime; f.wt = bi.ftLastWriteTime; f.stale = false;
         return true;
     }
+    // ---- file modes (execute bits): Windows has none, so chmod'ed modes live in a side table persisted outside the shared folder ----
+    std::unordered_map<std::wstring, uint32_t> modes;      // lowercase rel -> permission bits (files only)
+    bool modes_dirty = false; std::wstring modes_path;
+    void modes_load() {
+        wchar_t base[MAX_PATH] = {};
+        if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, base))) return;
+        uint64_t hsh = 1469598103934665603ull; for (wchar_t c : lower(opt.root)) { hsh ^= static_cast<uint64_t>(c); hsh *= 1099511628211ull; }
+        wchar_t nm[64]; swprintf(nm, 64, L"\\WSM\\wsmfs-modes-%016llx.txt", static_cast<unsigned long long>(hsh));
+        modes_path = std::wstring(base) + nm;
+        std::wifstream in(modes_path); std::wstring line;
+        while (std::getline(in, line)) { auto t = line.find(L'\t'); if (t != std::wstring::npos) modes[line.substr(t + 1)] = static_cast<uint32_t>(wcstoul(line.c_str(), nullptr, 8)); }
+    }
+    void modes_save() {
+        if (modes_path.empty()) return;
+        CreateDirectoryW((modes_path.substr(0, modes_path.find_last_of(L'\\'))).c_str(), nullptr);
+        std::wofstream out(modes_path, std::ios::trunc);
+        for (auto& kv : modes) out << std::oct << kv.second << std::dec << L'\t' << kv.first << L'\n';
+    }
+    void set_mode(const std::wstring& rel, uint32_t m) { m &= 0777; if (m == 0644) modes.erase(lower(rel)); else modes[lower(rel)] = m; modes_dirty = true; }
+    void mode_move(const std::wstring& from, const std::wstring& to) {
+        const std::wstring f = lower(from), pre = f + L"\\", t = lower(to);
+        std::vector<std::pair<std::wstring, uint32_t>> mv;
+        for (auto it = modes.begin(); it != modes.end();) { if (it->first == f || it->first.compare(0, pre.size(), pre) == 0) { mv.push_back({t + it->first.substr(f.size()), it->second}); it = modes.erase(it); } else ++it; }
+        modes.erase(t);   // overwritten target loses its mode
+        for (auto& m : mv) modes[m.first] = m.second;
+        if (!mv.empty()) modes_dirty = true;
+    }
+    void mode_drop(const std::wstring& rel) { if (modes.erase(lower(rel))) modes_dirty = true; }
+    // Rename with POSIX semantics (replaces a target that is open elsewhere; works while handles are open): NTFS, Windows 10 1709+.
+    bool posix_rename(const std::wstring& src, const std::wstring& dst, DWORD& werr) {
+        HANDLE hh = CreateFileW(full(src).c_str(), DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (hh == INVALID_HANDLE_VALUE) { werr = GetLastError(); return false; }
+        const std::wstring to = full(dst);
+        std::vector<BYTE> buf(sizeof(FILE_RENAME_INFO) + to.size() * sizeof(WCHAR) + sizeof(WCHAR), 0);
+        auto* ri = reinterpret_cast<FILE_RENAME_INFO*>(buf.data());
+        ri->Flags = 0x1 | 0x2;   // FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS
+        ri->RootDirectory = nullptr; ri->FileNameLength = static_cast<DWORD>(to.size() * sizeof(WCHAR));
+        std::memcpy(ri->FileName, to.data(), to.size() * sizeof(WCHAR));
+        BOOL ok = SetFileInformationByHandle(hh, static_cast<FILE_INFO_BY_HANDLE_CLASS>(22) /* FileRenameInfoEx */, ri, static_cast<DWORD>(buf.size()));
+        DWORD e = ok ? 0 : GetLastError(); CloseHandle(hh);
+        if (ok) return true;
+        if (!MoveFileExW(full(src).c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING)) { werr = GetLastError(); return false; }   // not NTFS / old Windows
+        (void)e; return true;
+    }
     std::unordered_map<std::wstring, Clock::time_point> self_ev;   // lowercase rel -> until: our own changes, whose watcher echo is ignored
-    void note_self(const std::wstring& rel) { self_ev[lower(rel)] = Clock::now() + std::chrono::milliseconds(700); if (self_ev.size() > 4096) self_ev.clear(); }
+    void note_self(const std::wstring& rel) {
+        const auto until = Clock::now() + std::chrono::milliseconds(700);
+        self_ev[lower(rel)] = until; self_ev[lower(parent_of(rel))] = until;      // the parent directory's own mtime event is ours too
+        if (self_ev.size() > 4096) self_ev.clear();
+    }
     bool is_self(const std::wstring& rel) {
         auto it = self_ev.find(lower(rel));
         if (it == self_ev.end()) return false;
@@ -281,6 +333,7 @@ struct FuseServer::Impl {
     explicit Impl(ServerOptions o) : opt(std::move(o)) {
         while (!opt.root.empty() && (opt.root.back() == L'\\' || opt.root.back() == L'/')) opt.root.pop_back();
         nodes[1] = {L"", 1}; by_path[L""] = 1;
+        modes_load();
         closer = std::thread([this] { closer_loop(); });
         watch_dir = CreateFileW(opt.root.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
         if (watch_dir != INVALID_HANDLE_VALUE) { watcher_ok = true; watcher = std::thread([this] { watch_loop(); }); }
@@ -290,6 +343,7 @@ struct FuseServer::Impl {
         if (watch_dir != INVALID_HANDLE_VALUE) { CancelIoEx(watch_dir, nullptr); if (watcher.joinable()) watcher.join(); CloseHandle(watch_dir); }
         for (auto& h : hcache) defer_close(h.second.h);
         { std::lock_guard<std::mutex> g(cmu); closer_stop = true; } ccv.notify_one(); if (closer.joinable()) closer.join();
+        if (modes_dirty) modes_save();
         for (auto& f : files) (void)f;   // handles are owned by hcache
     }
 
@@ -325,6 +379,7 @@ struct FuseServer::Impl {
         a.ctime = a.mtime; a.ctimensec = a.mtimensec;   // 'change time': follows the last write so the guest notices edits made on Windows
         a.mode = dir ? (S_IFDIR_ | (ro ? 0555 : 0755)) : (S_IFREG_ | (ro ? 0444 : 0644));
         if (is_link(d)) { a.mode = 0120777; a.size = d.size - 8; a.blocks = 0; }
+        else if (!dir) { auto mi = modes.find(lower(rel)); if (mi != modes.end()) a.mode = S_IFREG_ | (mi->second & 0777); }
         a.nlink = dir ? 2 : 1; a.uid = uid; a.gid = gid; a.blksize = 4096;
         return true;
     }
@@ -415,6 +470,8 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         SetattrIn s; std::memcpy(&s, arg, sizeof s);
         const std::wstring path = full(rel);
         stale_entry(rel);
+        note_self(rel);
+        if (s.valid & FATTR_MODE) set_mode(rel, s.mode);
         if (s.valid & FATTR_SIZE) {
             hdrop(rel);
             HANDLE hf = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -461,7 +518,7 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         if (h.opcode == UNLINK || h.opcode == RMDIR) {
             hdrop(child); note_self(child);
             const bool ok = h.opcode == UNLINK ? DeleteFileW(path.c_str()) : RemoveDirectoryW(path.c_str());
-            if (ok) { del_entry(child); if (h.opcode == RMDIR) inval_tree(child); } else inval_dir(rel);
+            if (ok) { del_entry(child); mode_drop(child); if (h.opcode == RMDIR) inval_tree(child); } else inval_dir(rel);
             if (!ok) return reply(h.unique, errno_from_win(GetLastError()));
             return reply(h.unique, 0);
         }
@@ -474,6 +531,7 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
             return reply(h.unique, e);
         }
         CreateIn ci; std::memcpy(&ci, arg, sizeof ci);
+        if ((ci.mode & 0111) != 0) set_mode(child, ci.mode & ~ci.umask);
         uint64_t fh = next_fh++; DWORD werr = 0;
         hdrop(child); note_self(child);
         HANDLE hf = hopen(child, true, fh, CREATE_NEW, werr);
@@ -506,7 +564,7 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         OVERLAPPED ov{}; ov.Offset = static_cast<DWORD>(in.offset); ov.OffsetHigh = static_cast<DWORD>(in.offset >> 32);
         DWORD put = 0;
         if (!WriteFile(it->second, arg + sizeof in, in.size, &put, &ov)) return reply(h.unique, errno_from_win(GetLastError()));
-        { auto k = fhkey.find(in.fh); if (k != fhkey.end()) { auto sep = k->second.size() - 2; bump_entry(k->second.substr(0, sep), in.offset + put); } }
+        { auto k = fhkey.find(in.fh); if (k != fhkey.end()) { auto sep = k->second.size() - 2; const std::wstring wr = k->second.substr(0, sep); bump_entry(wr, in.offset + put); note_self(wr); } }
         WriteOut o{put, 0}; return reply(h.unique, o);
     }
     case RELEASE: case FLUSH: case FSYNC: {
@@ -573,7 +631,8 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         if (bad_name(from) || bad_name(to)) return reply(h.unique, E_INVAL);
         const std::wstring src = join(rel, from), dst = join(newrel, to);
         hdrop(src); hdrop(dst); note_self(src); note_self(dst);
-        if (!MoveFileExW(full(src).c_str(), full(dst).c_str(), MOVEFILE_REPLACE_EXISTING)) { inval_dir(rel); inval_dir(newrel); return reply(h.unique, errno_from_win(GetLastError())); }
+        { DWORD werr = 0; if (!posix_rename(src, dst, werr)) { inval_dir(rel); inval_dir(newrel); return reply(h.unique, errno_from_win(werr)); } }
+        mode_move(src, dst);
         del_entry(src); inval_tree(src); inval_tree(dst); put_entry(dst);
         move_paths(src, dst);
         return reply(h.unique, 0);

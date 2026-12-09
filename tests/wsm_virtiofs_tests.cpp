@@ -5,6 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 using namespace wsm::virtiofs;
@@ -125,6 +126,20 @@ int main() {
         auto lk = send(s, req(LOOKUP, 1, nullptr, 0, "lnk")); CHECK(err_of(lk) == 0 && (body<EntryOut>(lk).attr.mode & 0170000) == 0120000);
         CHECK(err_of(send(s, req(READLINK, 1))) != 0);   // a directory is not a link
         CHECK(err_of(send(s, req(UNLINK, 1, nullptr, 0, "lnk"))) == 0);
+    }
+
+    // execute bits survive (side table) and rename replaces a target that is open
+    {
+        CreateIn cx{2, 0755, 022, 0}; auto rx = send(s, req(CREATE, 1, &cx, sizeof cx, "tool.sh")); CHECK(err_of(rx) == 0);
+        auto ex = body<EntryOut>(rx); CHECK((ex.attr.mode & 0777) == 0755);
+        SetattrIn sm{}; sm.valid = FATTR_MODE; sm.mode = 0600; auto ra = send(s, req(SETATTR, ex.nodeid, &sm, sizeof sm)); CHECK(err_of(ra) == 0 && (body<AttrOut>(ra).attr.mode & 0777) == 0600);
+        { std::ofstream(root / "x.lock", std::ios::binary) << "new"; std::ofstream(root / "x.cfg", std::ios::binary) << "old"; }
+        auto lx = send(s, req(LOOKUP, 1, nullptr, 0, "x.cfg")); uint64_t xn = body<EntryOut>(lx).nodeid;
+        OpenIn orr{0, 0}; auto ox = send(s, req(OPEN, xn, &orr, sizeof orr)); CHECK(err_of(ox) == 0);      // target stays open
+        auto lk2 = send(s, req(LOOKUP, 1, nullptr, 0, "x.lock")); (void)lk2;
+        RenameIn rnx{1}; CHECK(err_of(send(s, req(RENAME, 1, &rnx, sizeof rnx, "x.lock", "x.cfg"))) == 0);
+        std::ifstream chk(root / "x.cfg", std::ios::binary); std::string got((std::istreambuf_iterator<char>(chk)), {}); CHECK(got == "new");
+        ReleaseIn rlx{body<OpenOut>(ox).fh, 0, 0, 0}; send(s, req(RELEASE, xn, &rlx, sizeof rlx));
     }
 
     FuseServer ro(ServerOptions{root.wstring(), true, 1.0});
