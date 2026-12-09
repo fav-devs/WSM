@@ -90,3 +90,7 @@ add_test(NAME wsm_window_sync_tests COMMAND wsm_window_sync_tests)
 add_executable(wsm_net_tests wsm_net_tests.cpp)
 target_include_directories(wsm_net_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_net_tests COMMAND wsm_net_tests)
+
+add_executable(wsm_storage_disk_tests wsm_storage_disk_tests.cpp)
+target_include_directories(wsm_storage_disk_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_storage_disk_tests COMMAND wsm_storage_disk_tests)

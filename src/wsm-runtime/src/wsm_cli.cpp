@@ -7,6 +7,7 @@
 #include "wsm/shell_integration.hpp"
 #include "wsm/paths.hpp"
 #include "wsm/net_config.hpp"
+#include "wsm/storage_disk.hpp"
 
 #include <windows.h>
 #include <winsock2.h>
@@ -37,6 +38,8 @@ static void print_usage() {
               << "                          --filter auto|nearest|bilinear|bicubic|lanczos  --sharpen 0..1  --span [all|0,2]\n"
               << "  wsm net status|adapters|mode nat|bridged [--adapter NAME]|forward list|add|remove|test\n"
               << "                          Mac networking: NAT (default) or a LAN address; see docs/networking.md\n"
+              << "  wsm storage create|attach|detach|format|status|cold-args  [path] [--size GiB] [--format raw|qcow2|vhdx]\n"
+              << "                          Native dev disk the Mac mounts as a local APFS volume (experimental; docs/native-storage.md)\n"
               << "  wsm bench               Measure real DirectComposition full-frame & dirty-rect latency\n"
               << "  wsm compositor-verify   Verify hardware DirectComposition rootless surface\n"
               << "  wsm audio-verify        Verify WASAPI low-latency audio endpoint\n";
@@ -163,6 +166,79 @@ static int net_command(int argc, char** argv) {
     return 2;
 }
 
+// wsm storage ... (docs/native-storage.md). Experimental and explicit: never runs on its own.
+static int storage_command(int argc, char** argv) {
+    namespace st = wsm::runtime::storage;
+    namespace fs = std::filesystem;
+    const std::string sub = argc >= 3 ? argv[2] : "status";
+    const std::string root = wsm::core::resolve_wsm_root();
+    const fs::path state = fs::path(root) / "runtime" / "config" / "storage-dev.txt";   // line 1 image, 2 format, 3 size GiB
+    st::DevDisk d;
+    { std::ifstream in(state); std::string size; std::getline(in, d.image); std::getline(in, d.format); std::getline(in, size);
+      if (d.format.empty()) d.format = "raw"; if (!size.empty()) d.size_gib = std::strtoull(size.c_str(), nullptr, 10); }
+    std::string path_arg;
+    for (int i = 3; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--size" && i + 1 < argc) d.size_gib = std::strtoull(argv[++i], nullptr, 10);
+        else if (a == "--format" && i + 1 < argc) d.format = argv[++i];
+        else if (a.rfind("--", 0) != 0) path_arg = a;
+    }
+    if (!st::valid_format(d.format) || d.size_gib == 0) { std::cerr << "wsm storage: --format raw|qcow2|vhdx and --size GiB > 0\n"; return 2; }
+    const std::string qmp_sock = root + "\\runtime\\reims-ctl\\vms\\wsm-default\\qmp.sock";
+    wsm::core::QmpUnixClient qmp(qmp_sock);
+    auto run_all = [&](const std::vector<std::string>& cmds) {
+        for (const auto& c : cmds) {
+            std::string r;
+            if (!qmp.execute(c, r, 10000) || !st::qmp_ok(r)) { std::cerr << "wsm storage: QEMU refused: " << r << "\n"; return false; }
+        }
+        return true;
+    };
+    auto save = [&] { fs::create_directories(state.parent_path()); std::ofstream(state) << d.image << "\n" << d.format << "\n" << d.size_gib << "\n"; };
+    if (sub == "create") {
+        if (path_arg.empty()) { std::cerr << "usage: wsm storage create <image path> [--size GiB] [--format raw|qcow2|vhdx]\n"; return 2; }
+        d.image = fs::absolute(path_arg).string();
+        if (fs::exists(d.image)) { std::cerr << "wsm storage: " << d.image << " already exists; refusing to overwrite\n"; return 1; }
+        std::string cmd = "\"" + root + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-img.exe\"";
+        for (const auto& a : st::qemu_img_create_args(d)) cmd += " \"" + a + "\"";
+        if (std::system(("\"" + cmd + "\"").c_str()) != 0) return 1;
+        save();
+        std::cout << "Created " << d.image << ". Next: wsm storage attach, then wsm storage format.\n";
+        return 0;
+    }
+    if (d.image.empty()) { std::cerr << "wsm storage: no dev disk yet. Run: wsm storage create <path>\n"; return 1; }
+    if (sub == "attach") {
+        if (!run_all(st::attach_commands(d))) return 1;
+        std::cout << "Attached to the running Mac (USB). Until you detach it, Windows must not open " << d.image << ".\n";
+        return 0;
+    }
+    if (sub == "detach") {
+        std::cout << "Eject it in the Mac first (diskutil eject), or macOS reports an unsafe removal.\n";
+        if (!run_all(st::detach_commands(d))) return 1;
+        std::cout << "Detached. The image now belongs to Windows.\n";
+        return 0;
+    }
+    if (sub == "format") {
+        const std::string label = path_arg.empty() ? "WSMDEV" : path_arg;
+        std::string cmd = "ssh wsm \"" + st::guest_format_command(label) + "\"";
+        return std::system(cmd.c_str()) == 0 ? 0 : 1;
+    }
+    if (sub == "cold-args") {
+        for (const auto& a : st::cold_plug_extra_args(d)) std::cout << "    \"" << a << "\",\n";
+        std::cout << "(add to extra_args in vm.toml; takes effect at the next Mac start)\n";
+        return 0;
+    }
+    if (sub == "status") {
+        std::string r; const bool up = qmp.execute("{\"execute\":\"query-block\"}", r, 5000);
+        const bool attached = up && st::is_attached(r, d);
+        std::cout << "Image:   " << d.image << " (" << d.format << ", " << d.size_gib << " GiB, " << (fs::exists(d.image) ? "exists" : "MISSING") << ")\n"
+                  << "Mac:     " << (up ? "running" : "not running") << "\n"
+                  << "Owner:   " << st::owner_name(st::owner(up, attached)) << (attached ? " (attached over USB)" : "") << "\n";
+        return 0;
+    }
+    std::cerr << "usage: wsm storage create|attach|detach|format|status|cold-args\n";
+    return 2;
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         print_usage();
@@ -172,6 +248,7 @@ int main(int argc, char** argv) {
     std::string cmd = argv[1];
 
     if (cmd == "net") return net_command(argc, argv);
+    if (cmd == "storage") return storage_command(argc, argv);
 
     if (cmd == "desktop") {
         // Talks to wsmd (http://127.0.0.1:17421/api/desktop, see docs/desktop-mode.md).
