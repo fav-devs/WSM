@@ -1,0 +1,27 @@
+{
+  "_about": "Routing cases for tests/fixtures/link_router/rules.json (test_link.c). target: windows|mac; bundle: expected Mac app ('' = LaunchServices default).",
+  "cases": [
+    { "url": "https://www.example.com/a?b=c", "target": "windows" },
+    { "url": "HTTPS://WWW.Example.COM/", "target": "windows" },
+    { "url": "https://support.apple.com/en-us/1", "target": "mac", "bundle": "org.mozilla.firefox" },
+    { "url": "https://apple.com", "target": "mac", "bundle": "org.mozilla.firefox" },
+    { "url": "https://notapple.com/", "target": "windows" },
+    { "url": "https://user:pw@ID.APPLE.COM:443/x", "target": "mac", "bundle": "org.mozilla.firefox" },
+    { "url": "mailto:someone@example.com", "target": "mac", "bundle": "com.microsoft.Outlook" },
+    { "url": "https://github.com/settings/keys", "target": "mac", "bundle": "com.google.Chrome" },
+    { "url": "https://GitHub.com/settings", "target": "mac", "bundle": "com.google.Chrome" },
+    { "url": "https://github.com/Settings", "target": "windows" },
+    { "url": "https://us02web.zoom.us/j/123", "target": "windows" },
+    { "url": "http://example.org/", "target": "mac", "bundle": "org.mozilla.firefox", "_why": "app: the router itself is replaced" },
+    { "url": "tel:+15555550100", "target": "mac", "bundle": "com.apple.FaceTime", "_why": "saved handler is the router" },
+    { "url": "facetime://x", "target": "mac", "bundle": "" },
+    { "url": "file:///Users/wsm/a.html", "target": "mac", "bundle": "org.mozilla.firefox" },
+    { "url": "https://www.example.com/", "guard": true, "target": "mac", "bundle": "org.mozilla.firefox" },
+    { "url": "https://www.example.com/", "connected": false, "target": "mac", "bundle": "org.mozilla.firefox" },
+    { "url": "https://typo.example/", "target": "windows" },
+    { "url": "https://bad-action.example/", "target": "windows" },
+    { "url": "not a url", "target": "mac", "bundle": "" },
+    { "url": "https://exa mple.com/", "target": "mac", "bundle": "" },
+    { "url": "https://[2001:DB8::1]:8080/", "target": "windows" }
+  ]
+}

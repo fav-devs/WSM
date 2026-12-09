@@ -40,13 +40,22 @@ run "$TMP/test_common" "$TMP"
 run $CC $CFLAGS -o "$TMP/test_notify" "$HERE/test_notify.c" $COMMON $NOTIFY -lsqlite3
 run "$TMP/test_notify" "$ROOT/tests/fixtures/notifications" "$TMP"
 
-step "bridge (line channel)"
+LINK="$SRC/link_router/wsm_link.c $SRC/link_router/wsm_link_open.c"
 # shellcheck disable=SC2086
-run $CC $CFLAGS -o "$TMP/bridge" "$HERE/bridge_main.c" "$SRC/wsm_bridge.c" $COMMON
+run $CC $CFLAGS -o "$TMP/test_link" "$HERE/test_link.c" $COMMON "$SRC/link_router/wsm_link.c"
+run "$TMP/test_link" "$ROOT/tests/fixtures/link_router" "$SRC/link_router/link-rules.example.json" "$TMP"
+
+step "bridge (line channel) and link routing"
+# shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/bridge-plain" "$HERE/bridge_main.c" "$SRC/wsm_bridge.c" $COMMON
+run sh "$HERE/test-bridge.sh" "$TMP/bridge-plain" "$TMP"
+# shellcheck disable=SC2086
+run $CC $CFLAGS -DWSM_TEST_WITH_LINK -DWSM_TEST_HOOKS -o "$TMP/bridge" "$HERE/bridge_main.c" "$SRC/wsm_bridge.c" $COMMON $LINK
 run sh "$HERE/test-bridge.sh" "$TMP/bridge" "$TMP"
+run sh "$HERE/test-link.sh" "$TMP/bridge" "$TMP"
 
 for t in "$HERE"/test-*.sh; do
-    case "$t" in */test-bridge.sh) continue ;; esac
+    case "$t" in */test-bridge.sh|*/test-link.sh) continue ;; esac
     step "$(basename "$t")"
     run sh "$t" "$ROOT" "$TMP"
 done
