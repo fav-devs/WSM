@@ -25,6 +25,7 @@
 #include "wsm/tray_menu.hpp"
 #include "wsm/hotkey_manager.hpp"
 #include "wsm/host_governor.hpp"
+#include "wsm/audio_input.hpp"
 #include "wsm/app_installer.hpp"
 #include "wsm/diagnostic_output.hpp"
 #include "wsm/reims_registry.hpp"
@@ -709,6 +710,8 @@ int main(int argc, char** argv) {
         return streamer.quick(cmd, out, ms, false);
     });
     runtime.set_net_args_provider([&] { return netsvc.lan_args(); });
+    const std::string audio_input_file = wsm_root + "\\runtime\\config\\audio-input";      // marker: microphone card for macOS (off by default)
+    runtime.set_audio_args_provider([&] { return std::filesystem::exists(audio_input_file) ? wsm::runtime::audio::mic_extra_args() : std::string(); });
     runtime.set_after_start_callback([&] { netsvc.after_start(); });
 
     std::mutex apps_mu;  // the registry is shared by HTTP requests and the installer thread
@@ -1798,6 +1801,27 @@ int main(int argc, char** argv) {
             if (resp.empty()) resp = http_response(200, "OK", std::string("{\"ok\":true,\"adjusted\":") + (adjusted ? "true" : "false") + ",\"status\":" + rp_status_json() + "}");
         } else if (method == "GET" && path == "/api/settings/desktop-hotkey") {
             resp = http_response(200, "OK", "{\"hotkey\":\"" + json_text(desktop_hotkey_text) + "\",\"status\":\"" + json_text(desktop_hotkey.status()) + "\"}");
+        } else if (path == "/api/settings/audio-input") {
+            // The microphone card applies at the next cold start of macOS (never restarted here). Also reports whether Windows lets desktop apps
+            // use the microphone: DirectSound capture in QEMU is subject to "Let desktop apps access your microphone".
+            if (method == "POST") {
+                const std::string v = extract_http_body(req);
+                std::error_code ec;
+                if (v == "on") { std::filesystem::create_directories(std::filesystem::path(audio_input_file).parent_path(), ec); std::ofstream(audio_input_file) << "on"; }
+                else if (v == "off") std::filesystem::remove(audio_input_file, ec);
+            }
+            auto reg = [](const std::wstring& sub) {
+                wchar_t buf[32]{}; DWORD n = sizeof(buf) - sizeof(wchar_t);
+                const std::wstring key = L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone" + sub;
+                if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"Value", RRF_RT_REG_SZ, nullptr, buf, &n) != ERROR_SUCCESS) return std::string();
+                return std::string(buf, buf + wcslen(buf));
+            };
+            const std::string qemu = wsm_root + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe";
+            const std::string app_key = wsm::runtime::audio::nonpackaged_key(qemu);
+            const auto consent = wsm::runtime::audio::combine(wsm::runtime::audio::parse_consent(reg(L"")),
+                wsm::runtime::audio::parse_consent(reg(L"\\NonPackaged\\" + std::wstring(app_key.begin(), app_key.end()))));
+            resp = http_response(200, "OK", std::string("{\"enabled\":") + (std::filesystem::exists(audio_input_file) ? "true" : "false") +
+                ",\"windows_consent\":\"" + wsm::runtime::audio::consent_name(consent) + "\",\"applies\":\"next macOS start\"}");
         } else if (path == "/api/settings/native-resample") {
             if (method == "POST") {
                 const std::string v = extract_http_body(req);

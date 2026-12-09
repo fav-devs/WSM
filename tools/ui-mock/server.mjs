@@ -274,7 +274,9 @@ function api(req, res, url, body) {
     if (m === "POST") { const v = body.trim(); if (v && !/^((ctrl|alt|shift|win)\+)+[a-z0-9]$|^((ctrl|alt|shift|win)\+)+f\d+$/i.test(v)) return json(res, { ok: false, error: "not a hotkey (use for example Ctrl+Alt+M)" }, 400); HK.text = v; return json(res, { ok: true }); }
     return json(res, { hotkey: HK.text, status: HK.text ? "ok" : "off" });
   }
-  if (p === "/api/settings/native-resample") { if (m === "POST") HOSTUSE.native = body.trim() === "on"; return json(res, { enabled: !!HOSTUSE.native }); }
+  if (p === "/api/settings/audio-input") { if (m === "POST") HOSTUSE.mic = body.trim() === "on"; return json(res, { enabled: !!HOSTUSE.mic, windows_consent: "allowed", applies: "next macOS start" }); }
+  if (p === "/api/settings/native-resample") { if (m === "POST") HOSTUSE.native = body.trim() === "on"; return json(res, { enabled: !!HOSTUSE.native }); }
+
   if (p === "/api/settings/iconic-thumbnails") { if (m === "POST") HOSTUSE.iconic = body.trim() === "on"; return json(res, { enabled: !!HOSTUSE.iconic }); }
 
   if (p === "/api/settings/host-usage") {

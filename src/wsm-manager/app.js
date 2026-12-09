@@ -982,10 +982,23 @@ async function refreshShell() {
   let r; try { r = await api("/api/settings/iconic-thumbnails"); } catch { r = null; }
   if (!r || r.enabled === undefined) { $("shell-section").hidden = true; return; }
   $("shell-section").hidden = false; setSwitch($("iconic-toggle"), !!r.enabled);
+  let m; try { m = await api("/api/settings/audio-input"); } catch { m = null; }
+  $("mic-row").hidden = !m || m.enabled === undefined;
+  if (m && m.enabled !== undefined) {
+    setSwitch($("mic-toggle"), !!m.enabled);
+    $("mic-note").textContent = "Adds a second sound card to macOS with a microphone input. Applies the next time macOS starts." +
+      (m.windows_consent === "denied" ? " Windows is blocking desktop apps from the microphone: allow it in Settings > Privacy > Microphone." : "");
+  }
   let n; try { n = await api("/api/settings/native-resample"); } catch { n = null; }
   $("native-row").hidden = !n || n.enabled === undefined;
   if (n && n.enabled !== undefined) setSwitch($("native-toggle"), !!n.enabled);
 }
+$("mic-toggle").onclick = async () => {
+  const b = $("mic-toggle"), on = !isOn(b); b.disabled = true;
+  try { const r = await api("/api/settings/audio-input", { method: "POST", body: on ? "on" : "off" }); setSwitch(b, !!r.enabled); toast(r.enabled ? "Microphone card on. Restart macOS to use it." : "Microphone card off. Takes effect when macOS restarts.", "ok"); }
+  catch { toast(NO_SERVICE, "bad"); }
+  b.disabled = false;
+};
 $("native-toggle").onclick = async () => {
   const b = $("native-toggle"), on = !isOn(b); b.disabled = true;
   try { const r = await api("/api/settings/native-resample", { method: "POST", body: on ? "on" : "off" }); setSwitch(b, !!r.enabled); toast(r.enabled ? "Sharper scaling is on." : "Sharper scaling is off.", "ok"); }
