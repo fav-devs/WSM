@@ -46,7 +46,8 @@ int  wsmfs_chan_create(uint32_t nslots, uint8_t *const *slot_base, const struct 
                        const char *name, struct wsmfs_chan **out);
 void wsmfs_chan_publish(struct wsmfs_chan *ch);   /* make it the default device for mounts (takes a reference) */
 void wsmfs_chan_kill(struct wsmfs_chan *ch);      /* device gone: unpublish, fail everything with ENXIO */
-void wsmfs_chan_complete(struct wsmfs_chan *ch);  /* completion interrupt (thread context): wake waiters, reap */
+void wsmfs_chan_complete(struct wsmfs_chan *ch);
+int  wsmfs_chan_irq_filter(struct wsmfs_chan *ch); /* PRIMARY interrupt context: wake DONE waiters; !=0: run complete() */  /* completion interrupt (thread context): wake waiters, reap */
 void wsmfs_chan_ref(struct wsmfs_chan *ch);
 void wsmfs_chan_unref(struct wsmfs_chan *ch);
 
@@ -57,6 +58,17 @@ int  wsmfs_chan_get_fake(struct wsmfs_chan **out);
 #endif
 uint32_t wsmfs_chan_generation(struct wsmfs_chan *ch);  /* bumps when the host EPOCH changes */
 int  wsmfs_chan_is_dead(struct wsmfs_chan *ch);
+
+/* Invalidation ring (wsm_fs_proto.h, host -> guest). The device side sets the ring; mounts subscribe; anyone calls
+ * drain (cheap when empty: two loads, no VM exit). Callbacks run in the draining thread, serialized, with no
+ * transport or VFS lock held by the drainer; e == NULL means "drop everything" (ALL or overflow). */
+struct wsmfs_notify;
+typedef void (*wsmfs_notify_cb)(void *arg, const struct wsmfs_notify *e);
+void wsmfs_chan_set_ring(struct wsmfs_chan *ch, void *ring);
+int  wsmfs_chan_has_ring(struct wsmfs_chan *ch);
+int  wsmfs_chan_notify_subscribe(struct wsmfs_chan *ch, wsmfs_notify_cb cb, void *arg);
+void wsmfs_chan_notify_unsubscribe(struct wsmfs_chan *ch, wsmfs_notify_cb cb, void *arg);
+void wsmfs_chan_notify_drain(struct wsmfs_chan *ch);
 
 /* Slot API */
 int   wsmfs_slot_get(struct wsmfs_chan *ch, int flags, struct wsmfs_slot **out);
@@ -81,6 +93,8 @@ extern int      wsmfs_debug;        /* verbose logging */
 /* Statistics */
 struct wsmfs_chan_stats {
 	uint64_t submits, spin_hits, sleeps, wakeups, irqs, timeouts, orphans, reaped, epoch_changes, slot_waits;
+	uint64_t lat_n, lat_sleep_ns, lat_irq_n, lat_to_irq_ns, lat_irq_wake_ns;
+	uint64_t notify_entries, notify_all, notify_bad;
 };
 extern struct wsmfs_chan_stats wsmfs_stats;
 

@@ -42,10 +42,13 @@ static int wsmfs_readdir_bytes = 512 * 1024;
 static int wsmfs_max_held = 12;             /* slots that may be held as read cache / read-ahead (of 32) */
 static int wsmfs_max_lru = 65536;           /* vnode-less nodes kept before BATCH_FORGET */
 static int wsmfs_ra_enable = 1;
+static int wsmfs_ring_ttl_ms = 60000;         /* default TTL when the device has an invalidation ring */
+static int wsmfs_noxattr_set_errno = 0;        /* setxattr without -o xattr: 0 = accept and discard (EPERM breaks
+                                                * cp -p / cp -R of files that carry xattrs); else this errno */
 
 static struct {
 	uint64_t fuse_lookup, dentry_hit, neg_enter, fuse_getattr, attr_hit, readdirplus, rd_entries, fuse_read,
-	    ra_issued, ra_hit, ra_wasted, cache_hit, forgets, vnodes, reclaims;
+	    ra_issued, ra_hit, ra_wasted, cache_hit, forgets, vnodes, reclaims, n_inode, n_entry, n_all;
 } wsmfs_vst;
 
 static volatile int32_t wsmfs_held = 0;    /* slots currently held by read caches */
@@ -92,6 +95,10 @@ struct wsmfs_nio {
 	struct wsmfs_rchunk   cur, ra;
 	off_t                 seq_next;
 	struct wsmfs_dirbuf  *db;
+	char                 *link;         /* cached symlink target (VLNK), link_len bytes, no NUL */
+	uint32_t              link_len;
+	uint32_t              link_gen;     /* node data_gen when cached */
+	uint64_t              link_expire;
 };
 
 struct wsmfs_node {
@@ -117,6 +124,7 @@ struct wsmfs_node {
 	uint32_t                data_gen;       /* bumped when size/mtime change */
 	uint64_t                entry_expire;   /* ns */
 	uint64_t                attr_expire;    /* ns */
+	uint64_t                local_mod_ns;   /* last change made through this mount (write/setattr/create/pageout) */
 	struct fuse_attr        attr;
 };
 
@@ -131,6 +139,9 @@ struct wsmfs_mount {
 	uint32_t                gen;            /* channel generation at INIT */
 	int                     stale_logged;
 	int                     is_fake;
+	int                     has_ring;       /* device pushes host-side invalidations: long default TTLs are safe */
+	int                     subscribed;
+	int                     noxattr;        /* -o noxattr */
 	volatile uint64_t       unique;
 	uint32_t                fuse_minor;
 	uint32_t                max_write;
@@ -225,6 +236,9 @@ static uint64_t
 ttl_ns(struct wsmfs_mount *wm, uint64_t sec, uint32_t nsec)
 {
 	int ms = wm->ttl_ms >= 0 ? wm->ttl_ms : wsmfs_attr_ttl_ms;
+	if (ms < 0 && wm->has_ring) {
+		ms = wsmfs_ring_ttl_ms;   /* the invalidation ring keeps long-lived caches coherent */
+	}
 	if (ms >= 0) {
 		return (uint64_t)ms * 1000000ULL;
 	}
@@ -346,6 +360,48 @@ fuse_simple(struct wsmfs_mount *wm, vfs_context_t ctx, uint32_t opcode, uint64_t
 		*out_len = plen;
 	}
 	return 0;
+}
+
+/* Like fuse_simple, for replies up to out_max bytes (heap buffer): READLINK. Returns the payload length in *out_len. */
+static int
+fuse_call_var(struct wsmfs_mount *wm, vfs_context_t ctx, uint32_t opcode, uint64_t nodeid, const void *a1, size_t l1,
+    void *out, size_t out_max, size_t *out_len)
+{
+	struct fuse_in_header h;
+	struct wsmfs_iov iov[2];
+	size_t cap = sizeof(struct fuse_out_header) + out_max, rl = 0, plen = 0;
+	const uint8_t *pl = NULL;
+	uint8_t *rsp;
+	int err, n = 1;
+
+	*out_len = 0;
+	if (mount_stale(wm)) {
+		return EIO;
+	}
+	rsp = (uint8_t *)wsmfs_zalloc(cap);
+	if (rsp == NULL) {
+		return ENOMEM;
+	}
+	fuse_fill_hdr(wm, &h, opcode, nodeid, l1, ctx);
+	iov[0].base = &h;
+	iov[0].len = sizeof(h);
+	if (l1) {
+		iov[n].base = a1;
+		iov[n++].len = l1;
+	}
+	err = wsmfs_call(wm->ch, iov, n, rsp, cap, &rl);
+	if (err == 0) {
+		err = fuse_check_reply(rsp, rl, h.unique, &pl, &plen);
+	}
+	if (err == 0 && plen > out_max) {
+		err = EIO;
+	}
+	if (err == 0) {
+		memcpy(out, pl, plen);
+		*out_len = plen;
+	}
+	wsmfs_free(rsp, cap);
+	return err;
 }
 
 static int
@@ -602,6 +658,9 @@ nio_free(struct wsmfs_nio *io)
 	if (io->pg_mtx) {
 		lck_mtx_free(io->pg_mtx, wsmfs_lck_grp);
 	}
+	if (io->link) {
+		wsmfs_free(io->link, io->link_len);
+	}
 	wsmfs_free(io, sizeof(*io));
 }
 
@@ -757,6 +816,9 @@ node_getattr(struct wsmfs_node *n, vnode_t vp, vfs_context_t ctx, int force, str
 	*out = n->attr;
 	lck_mtx_unlock(wm->mtx);
 
+	if (vp != NULLVP && vnode_vtype(vp) == VREG && ubc_getsize(vp) != (off_t)out->size) {
+		(void)ubc_setsize(vp, (off_t)out->size);   /* e.g. after a ring INODE invalidation (no "changed" seen) */
+	}
 	if (changed && vp != NULLVP) {
 		if (vnode_vtype(vp) == VDIR) {
 			cache_purge(vp);          /* children may have been added/removed on the host */
@@ -768,6 +830,167 @@ node_getattr(struct wsmfs_node *n, vnode_t vp, vfs_context_t ctx, int force, str
 		}
 	}
 	return 0;
+}
+
+/* ---------------------------------------------------------------------------------------------------------------- */
+/* host-side change notifications (invalidation ring, wsm_fs_proto.h)                                                 */
+
+/* Drop cached data of a regular file (mmap'ed pages included). Called with no io/pg lock held. */
+static void
+vnode_drop_data(vnode_t vp)
+{
+	if (vnode_vtype(vp) == VREG && ubc_pages_resident(vp)) {
+		(void)ubc_msync(vp, 0, ubc_getsize(vp), NULL, UBC_PUSHDIRTY | UBC_SYNC | UBC_INVALIDATE);
+	}
+}
+
+static void
+notify_inode(struct wsmfs_mount *wm, uint64_t nodeid)
+{
+	struct wsmfs_node *n;
+	vnode_t vp = NULLVP;
+	uint32_t vid = 0;
+
+	lck_mtx_lock(wm->mtx);
+	n = node_find_locked(wm, nodeid);
+	if (n != NULL) {
+		n->attr_expire = 0;   /* next stat asks the host */
+		n->data_gen++;        /* read chunks cached in slots are dropped by the next read */
+		vp = n->vp;
+		vid = n->vid;
+	}
+	lck_mtx_unlock(wm->mtx);
+	if (vp != NULLVP && vnode_getwithvid(vp, vid) == 0) {
+		vnode_drop_data(vp);
+		vnode_put(vp);
+	}
+}
+
+static void
+notify_entry(struct wsmfs_mount *wm, uint64_t dirid, const char *name, uint32_t len)
+{
+	struct wsmfs_node *dn, *c = NULL;
+	vnode_t dvp = NULLVP, cvp = NULLVP;
+	uint32_t dvid = 0, cvid = 0;
+
+	lck_mtx_lock(wm->mtx);
+	dn = node_find_locked(wm, dirid);
+	if (len > 0) {
+		c = dentry_find_locked(wm, dirid, name, len, name_hash(name, len));
+	}
+	if (c != NULL) {
+		dentry_unhash_locked(c);   /* next lookup of this name asks the host */
+		c->attr_expire = 0;
+		cvp = c->vp;
+		cvid = c->vid;
+	}
+	if (dn != NULL) {
+		dn->attr_expire = 0;
+		dvp = dn->vp;
+		dvid = dn->vid;
+	}
+	lck_mtx_unlock(wm->mtx);
+
+	if (cvp != NULLVP && vnode_getwithvid(cvp, cvid) == 0) {
+		cache_purge(cvp);
+		vnode_put(cvp);
+	}
+	if (dvp != NULLVP && vnode_getwithvid(dvp, dvid) == 0) {
+		if (c != NULL) {
+			cache_purge_negatives(dvp);   /* a name may also have appeared */
+		} else {
+			/* we do not know the name (never looked up here, or a different normalization): purge the whole
+			 * directory from the VFS name cache; our own dentries refill it without host requests */
+			cache_purge(dvp);
+		}
+		if (VTON(dvp) != NULL && VTON(dvp)->io != NULL) {
+			VTON(dvp)->io->dir_dirty = 1;   /* re-read the listing */
+		}
+		vnode_put(dvp);
+	}
+}
+
+/* ALL / overflow: everything may be stale. */
+static void
+notify_all(struct wsmfs_mount *wm)
+{
+	struct { vnode_t vp; uint32_t vid; } *v = NULL;
+	uint32_t i, cnt = 0, nv = 0;
+	struct wsmfs_node *n;
+
+	lck_mtx_lock(wm->mtx);
+	for (i = 0; i < WSMFS_HASH_SIZE; i++) {
+		LIST_FOREACH(n, &wm->idhash[i], id_link) {
+			n->attr_expire = 0;
+			n->data_gen++;
+			n->dir_gen++;   /* invalidates every dentry below this directory */
+			if (n->vp != NULLVP) {
+				cnt++;
+			}
+		}
+	}
+	lck_mtx_unlock(wm->mtx);
+	if (cnt == 0) {
+		return;
+	}
+	v = wsmfs_zalloc(cnt * sizeof(*v));
+	if (v != NULL) {
+		lck_mtx_lock(wm->mtx);
+		for (i = 0; i < WSMFS_HASH_SIZE && nv < cnt; i++) {
+			LIST_FOREACH(n, &wm->idhash[i], id_link) {
+				if (n->vp != NULLVP && nv < cnt) {
+					v[nv].vp = n->vp;
+					v[nv].vid = n->vid;
+					nv++;
+				}
+			}
+		}
+		lck_mtx_unlock(wm->mtx);
+	}
+	for (i = 0; i < nv; i++) {
+		if (vnode_getwithvid(v[i].vp, v[i].vid) == 0) {
+			struct wsmfs_node *vn = VTON(v[i].vp);
+			cache_purge(v[i].vp);
+			vnode_drop_data(v[i].vp);
+			if (vn != NULL && vn->io != NULL && vnode_vtype(v[i].vp) == VDIR) {
+				vn->io->dir_dirty = 1;
+			}
+			vnode_put(v[i].vp);
+		}
+	}
+	if (v != NULL) {
+		wsmfs_free(v, cnt * sizeof(*v));
+	} else {
+		WSMFS_LOG("notify ALL: no memory for the vnode list; name cache entries expire by TTL");
+	}
+}
+
+/* Ring callback (wsmfs_chan_notify_drain): runs serialized, in the draining thread, with no wsmfs lock held. */
+static void
+wm_notify(void *arg, const struct wsmfs_notify *e)
+{
+	struct wsmfs_mount *wm = (struct wsmfs_mount *)arg;
+
+	if (e == NULL || e->kind == WSMFS_NOTIFY_ALL) {
+		notify_all(wm);
+		wsmfs_vst.n_all++;
+	} else if (e->kind == WSMFS_NOTIFY_INODE) {
+		notify_inode(wm, e->nodeid);
+		wsmfs_vst.n_inode++;
+	} else if (e->kind == WSMFS_NOTIFY_ENTRY) {
+		notify_entry(wm, e->nodeid, (const char *)e->name, e->name_len <= WSMFS_NOTIFY_NAME_MAX ? e->name_len : 0);
+		wsmfs_vst.n_entry++;
+	}
+}
+
+/* Cheap (two loads when the ring is empty). Call at the start of every vnop that trusts cached state, never with a
+ * wsmfs lock held (callbacks take wm->mtx and may page out). */
+static inline void
+wm_sync(struct wsmfs_mount *wm)
+{
+	if (wm->has_ring) {
+		wsmfs_chan_notify_drain(wm->ch);
+	}
 }
 
 /* ---------------------------------------------------------------------------------------------------------------- */
@@ -803,6 +1026,9 @@ wm_free(struct wsmfs_mount *wm)
 		lck_mtx_free(wm->mtx, wsmfs_lck_grp);
 	}
 	if (wm->ch) {
+		if (wm->subscribed) {
+			wsmfs_chan_notify_unsubscribe(wm->ch, wm_notify, wm);   /* waits out a running callback */
+		}
 		wsmfs_chan_unref(wm->ch);
 	}
 	wsmfs_free(wm, sizeof(*wm));
@@ -886,6 +1112,7 @@ wsmfs_vfs_mount(mount_t mp, vnode_t devvp, user_addr_t data, vfs_context_t ctx)
 	wm->uid = args.uid;
 	wm->gid = args.gid;
 	wm->ttl_ms = args.attr_ttl_ms < -1 ? -1 : args.attr_ttl_ms;
+	wm->noxattr = (args.flags & WSMFS_MNT_XATTR) == 0;   /* default: no xattrs (no "._" files on the host) */
 	TAILQ_INIT(&wm->lru);
 	nanotime(&wm->mount_time);
 	wm->mtx = lck_mtx_alloc_init(wsmfs_lck_grp, LCK_ATTR_NULL);
@@ -913,6 +1140,7 @@ wsmfs_vfs_mount(mount_t mp, vnode_t devvp, user_addr_t data, vfs_context_t ctx)
 		goto fail;
 	}
 	wm->gen = wsmfs_chan_generation(wm->ch);
+	wm->has_ring = wsmfs_chan_has_ring(wm->ch);
 
 	err = wsmfs_init_handshake(wm, ctx);
 	if (err) {
@@ -951,9 +1179,15 @@ wsmfs_vfs_mount(mount_t mp, vnode_t devvp, user_addr_t data, vfs_context_t ctx)
 	(void)strlcpy(sfs->f_mntfromname, wm->is_fake ? "wsmfs-fake" : "wsm-fs-pci", sizeof(sfs->f_mntfromname));
 	/* MNT_LOCAL: "local" volume for the privacy (TCC) checks; do NOT use VFS_TBLLOCALVOL (mount fails EFAULT). */
 	vfs_setflags(mp, (uint64_t)(MNT_NOSUID | MNT_NODEV | MNT_LOCAL));   /* MNT_RDONLY comes from mount(2) flags */
+	if (wm->has_ring && wsmfs_chan_notify_subscribe(wm->ch, wm_notify, wm) == 0) {
+		wm->subscribed = 1;
+	} else if (wm->has_ring) {
+		wm->has_ring = 0;   /* no subscriber slot: fall back to host TTLs */
+	}
 	vfs_setfsprivate(mp, wm);
-	WSMFS_LOG("mounted %s on %s (%s, owner %u:%u, ttl %d ms)", sfs->f_mntfromname, sfs->f_mntonname,
-	    vfs_isrdonly(mp) ? "read-only" : "read-write", wm->uid, wm->gid, wm->ttl_ms);
+	WSMFS_LOG("mounted %s on %s (%s, owner %u:%u, ttl %d ms, invalidation ring %s)", sfs->f_mntfromname,
+	    sfs->f_mntonname, vfs_isrdonly(mp) ? "read-only" : "read-write", wm->uid, wm->gid, wm->ttl_ms,
+	    wm->has_ring ? "yes" : "no");
 	return 0;
 
 fail:
@@ -1086,8 +1320,9 @@ wsmfs_vfs_getattr(mount_t mp, struct vfs_attr *fsap, vfs_context_t ctx)
 	if (VFSATTR_IS_ACTIVE(fsap, f_capabilities)) {
 		vol_capabilities_attr_t *cap = &fsap->f_capabilities;
 		bzero(cap, sizeof(*cap));
-		/* NTFS underneath: case-insensitive, case-preserving; no symlinks/hard links/journal through FUSE here */
+		/* NTFS underneath: case-insensitive, case-preserving; symlinks emulated by the host (WSMLNK1 files); no hard links */
 		cap->capabilities[VOL_CAPABILITIES_FORMAT] = VOL_CAP_FMT_CASE_PRESERVING | VOL_CAP_FMT_FAST_STATFS |
+		    VOL_CAP_FMT_SYMBOLICLINKS |
 		    VOL_CAP_FMT_2TB_FILESIZE;
 		cap->valid[VOL_CAPABILITIES_FORMAT] = VOL_CAP_FMT_CASE_SENSITIVE | VOL_CAP_FMT_CASE_PRESERVING |
 		    VOL_CAP_FMT_FAST_STATFS | VOL_CAP_FMT_2TB_FILESIZE | VOL_CAP_FMT_SYMBOLICLINKS |
@@ -1149,6 +1384,7 @@ wsmfs_vnop_lookup(struct vnop_lookup_args *ap)
 		return EIO;
 	}
 	wm = dn->wm;
+	wm_sync(wm);
 	if (vnode_vtype(dvp) != VDIR) {
 		return ENOTDIR;
 	}
@@ -1293,6 +1529,7 @@ wsmfs_vnop_getattr(struct vnop_getattr_args *ap)
 		return EIO;
 	}
 	wm = n->wm;
+	wm_sync(wm);
 	err = node_getattr(n, vp, ap->a_context, 0, &a);
 	if (err) {
 		return err;
@@ -1350,17 +1587,32 @@ wsmfs_vnop_pathconf(struct vnop_pathconf_args *ap)
 	}
 }
 
-/* No xattrs on the host: report "none" (ENOATTR / empty list) so the VFS does not fall back to AppleDouble files. */
+/*
+ * The host keeps no extended attributes.
+ * Default (no -o xattr): nothing is stored on the host. getxattr: ENOATTR, listxattr: empty, removexattr: ENOATTR,
+ *   setxattr: vfs.wsmfs.noxattr_set_errno (0 = accept and discard, so cp -p / cp -R / rsync / git copy files that
+ *   carry xattrs without complaints; EPERM = refuse). Never ENOTSUP: that makes the VFS create "._" files.
+ * -o xattr: ENOTSUP from all four ops, so the VFS keeps xattrs in AppleDouble "._name" files (as on FAT/SMB).
+ */
+static int
+wsmfs_xattr_mode(vnode_t vp)
+{
+	struct wsmfs_node *n = VTON(vp);
+	return (n != NULL && n->wm->noxattr) ? 1 : 0;
+}
+
 static int
 wsmfs_vnop_getxattr(struct vnop_getxattr_args *ap)
 {
-	(void)ap;
-	return ENOATTR;
+	return wsmfs_xattr_mode(ap->a_vp) ? ENOATTR : ENOTSUP;
 }
 
 static int
 wsmfs_vnop_listxattr(struct vnop_listxattr_args *ap)
 {
+	if (!wsmfs_xattr_mode(ap->a_vp)) {
+		return ENOTSUP;
+	}
 	if (ap->a_size != NULL) {
 		*ap->a_size = 0;
 	}
@@ -1370,13 +1622,19 @@ wsmfs_vnop_listxattr(struct vnop_listxattr_args *ap)
 static int
 wsmfs_vnop_setxattr(struct vnop_setxattr_args *ap)
 {
-	return vfs_isrdonly(vnode_mount(ap->a_vp)) ? EROFS : ENOTSUP;
+	if (vfs_isrdonly(vnode_mount(ap->a_vp))) {
+		return EROFS;
+	}
+	return wsmfs_xattr_mode(ap->a_vp) ? wsmfs_noxattr_set_errno : ENOTSUP;
 }
 
 static int
 wsmfs_vnop_removexattr(struct vnop_removexattr_args *ap)
 {
-	return vfs_isrdonly(vnode_mount(ap->a_vp)) ? EROFS : ENOATTR;
+	if (vfs_isrdonly(vnode_mount(ap->a_vp))) {
+		return EROFS;
+	}
+	return wsmfs_xattr_mode(ap->a_vp) ? ENOATTR : ENOTSUP;
 }
 
 /* ---------------------------------------------------------------------------------------------------------------- */
@@ -1481,6 +1739,7 @@ wsmfs_vnop_open(struct vnop_open_args *ap)
 	if ((ap->a_mode & (FWRITE | O_TRUNC | O_APPEND)) && vfs_isrdonly(n->wm->mp)) {
 		return EROFS;
 	}
+	wm_sync(n->wm);
 	lck_mtx_lock(io->mtx);
 	if (t == VREG) {
 		int wr = (ap->a_mode & FWRITE) != 0;
@@ -1669,6 +1928,7 @@ wsmfs_vnop_read(struct vnop_read_args *ap)
 	if (uio_resid(uio) <= 0) {
 		return 0;
 	}
+	wm_sync(n->wm);
 	if (ubc_pages_resident(vp)) {
 		/* dirty mmap'ed pages must reach the host before read(2) bypasses the page cache (before io->mtx) */
 		(void)ubc_msync(vp, 0, ubc_getsize(vp), NULL, UBC_PUSHDIRTY | UBC_SYNC);
@@ -1974,6 +2234,7 @@ wsmfs_vnop_readdir(struct vnop_readdir_args *ap)
 		return EINVAL;
 	}
 
+	wm_sync(dn->wm);
 	lck_mtx_lock(io->mtx);
 	if (cookie <= 2 && io->fh_dir != 0 && (io->dir_dirty || wsmfs_now_ns() - io->fh_dir_ns > NS_PER_S)) {
 		release_fh(dn, io, FH_DIR, 0);
@@ -2035,7 +2296,8 @@ wsmfs_vnop_readdir(struct vnop_readdir_args *ap)
 			memcpy(&d, rp + sizeof(e), sizeof(d));
 			type = (uint8_t)d.type;
 			if (type == DT_UNKNOWN) {
-				type = vtype_of_mode(e.attr.mode) == VDIR ? DT_DIR : DT_REG;
+				enum vtype vt = vtype_of_mode(e.attr.mode);
+				type = vt == VDIR ? DT_DIR : (vt == VLNK ? DT_LNK : DT_REG);
 			}
 			r = emit_dirent(uio, e.nodeid ? e.nodeid : d.ino, type, (const char *)(rp + sizeof(e) + sizeof(d)),
 			    d.namelen);
@@ -2164,6 +2426,11 @@ wsmfs_vnop_create(struct vnop_create_args *ap)
 	cache_purge_negatives(dvp);
 	dir_modified(dn);
 	err = entry_to_vnode(dn, dvp, ap->a_cnp, nbuf, len, &out.e, FUSE_S_IFREG, &vp);
+	if (err == 0) {
+		lck_mtx_lock(dn->wm->mtx);
+		VTON(vp)->local_mod_ns = wsmfs_now_ns();
+		lck_mtx_unlock(dn->wm->mtx);
+	}
 	if (err) {
 		(void)fuse_release(dn->wm, out.e.nodeid, out.o.fh, 0, 0);
 		return err;
@@ -2242,6 +2509,122 @@ name_gone(struct wsmfs_node *dn, vnode_t vp)
 		lck_mtx_unlock(wm->mtx);
 	}
 	dir_modified(dn);
+}
+
+/* Symlinks: the host stores them as WSMLNK1 files and reports S_IFLNK; READLINK returns the raw target (no NUL). */
+static int
+wsmfs_vnop_readlink(struct vnop_readlink_args *ap)
+{
+	vnode_t vp = ap->a_vp;
+	struct wsmfs_node *n = VTON(vp);
+	struct wsmfs_nio *io;
+	char *buf = NULL;
+	size_t len = 0;
+	uint32_t gen;
+	int err = 0;
+
+	if (n == NULL || n->io == NULL) {
+		return EIO;
+	}
+	if (vnode_vtype(vp) != VLNK) {
+		return EINVAL;
+	}
+	io = n->io;
+	wm_sync(n->wm);
+	lck_mtx_lock(n->wm->mtx);
+	gen = n->data_gen;
+	lck_mtx_unlock(n->wm->mtx);
+
+	lck_mtx_lock(io->mtx);
+	if (io->link == NULL || io->link_gen != gen || wsmfs_now_ns() >= io->link_expire) {
+		buf = (char *)wsmfs_zalloc(MAXPATHLEN);
+		if (buf == NULL) {
+			err = ENOMEM;
+		} else {
+			err = fuse_call_var(n->wm, ap->a_context, FUSE_READLINK, n->nodeid, NULL, 0, buf, MAXPATHLEN - 1, &len);
+		}
+		if (err == 0 && (len == 0 || memchr(buf, '\0', len) != NULL)) {
+			WSMFS_LOG("READLINK node %llu: bad target (%lu bytes)", (unsigned long long)n->nodeid, (unsigned long)len);
+			err = EIO;
+		}
+		if (err == 0) {
+			char *l = (char *)wsmfs_zalloc(len);
+			if (l == NULL) {
+				err = ENOMEM;
+			} else {
+				memcpy(l, buf, len);
+				if (io->link) {
+					wsmfs_free(io->link, io->link_len);
+				}
+				io->link = l;
+				io->link_len = (uint32_t)len;
+				io->link_gen = gen;
+				io->link_expire = wsmfs_now_ns() + ttl_ns(n->wm, 1, 0);   /* attribute TTL (60 s with the ring) */
+			}
+		}
+		wsmfs_free(buf, MAXPATHLEN);
+	}
+	if (err == 0) {
+		user_ssize_t k = uio_resid(ap->a_uio);
+		if (k > (user_ssize_t)io->link_len) {
+			k = io->link_len;
+		}
+		err = uiomove(io->link, (int)k, ap->a_uio);
+	}
+	lck_mtx_unlock(io->mtx);
+	return err;
+}
+
+static int
+wsmfs_vnop_symlink(struct vnop_symlink_args *ap)
+{
+	vnode_t dvp = ap->a_dvp, vp = NULLVP;
+	struct wsmfs_node *dn = VTON(dvp);
+	struct fuse_entry_out e;
+	char nbuf[FUSE_NAME_MAX + 1];
+	char *args;
+	size_t tlen, alen;
+	uint32_t len;
+	int err;
+
+	*ap->a_vpp = NULLVP;
+	if (dn == NULL) {
+		return EIO;
+	}
+	if (vfs_isrdonly(dn->wm->mp)) {
+		return EROFS;
+	}
+	err = name_arg(ap->a_cnp, nbuf, sizeof(nbuf), &len);
+	if (err) {
+		return err;
+	}
+	tlen = strnlen(ap->a_target, MAXPATHLEN);
+	if (tlen == 0) {
+		return ENOENT;
+	}
+	if (tlen >= MAXPATHLEN) {
+		return ENAMETOOLONG;
+	}
+	alen = len + 1 + tlen + 1;   /* name\0target\0 */
+	args = (char *)wsmfs_zalloc(alen);
+	if (args == NULL) {
+		return ENOMEM;
+	}
+	memcpy(args, nbuf, len + 1);
+	memcpy(args + len + 1, ap->a_target, tlen);
+	err = fuse_simple(dn->wm, ap->a_context, FUSE_SYMLINK, dn->nodeid, args, alen, NULL, 0, &e, sizeof(e), sizeof(e),
+	    NULL);
+	wsmfs_free(args, alen);
+	if (err) {
+		return err;
+	}
+	cache_purge_negatives(dvp);
+	dir_modified(dn);
+	err = entry_to_vnode(dn, dvp, ap->a_cnp, nbuf, len, &e, FUSE_S_IFLNK, &vp);
+	if (err == 0) {
+		*ap->a_vpp = vp;
+	}
+	return err;
 }
 
 static int
@@ -2412,6 +2795,11 @@ wsmfs_vnop_setattr(struct vnop_setattr_args *ap)
 		si.mtime = (uint64_t)vap->va_modify_time.tv_sec;
 		si.mtimensec = (uint32_t)vap->va_modify_time.tv_nsec;
 	}
+	if (VATTR_IS_ACTIVE(vap, va_mode)) {
+		/* forwarded so the host can persist it (e.g. the x bit); a host that ignores it returns the old mode */
+		si.valid |= FATTR_MODE;
+		si.mode = (uint32_t)(vap->va_mode & 07777);
+	}
 	if (VATTR_IS_ACTIVE(vap, va_flags) && vap->va_flags != 0) {
 		return ENOTSUP;   /* no BSD file flags on the host */
 	}
@@ -2427,6 +2815,7 @@ wsmfs_vnop_setattr(struct vnop_setattr_args *ap)
 		if (err == 0) {
 			lck_mtx_lock(wm->mtx);
 			n->attr_expire = 0;   /* our own change: not a host-side change */
+			n->local_mod_ns = wsmfs_now_ns();
 			(void)node_set_attr_locked(n, &ao.attr, ttl_ns(wm, ao.attr_valid, ao.attr_valid_nsec));
 			n->data_gen++;
 			lck_mtx_unlock(wm->mtx);
@@ -2570,6 +2959,7 @@ wsmfs_vnop_write(struct vnop_write_args *ap)
 			grew = 1;
 		}
 		n->attr_expire = 0;   /* refetch mtime on the next stat (our own change, not a host-side one) */
+		n->local_mod_ns = wsmfs_now_ns();
 		n->data_gen++;
 		lck_mtx_unlock(wm->mtx);
 	}
@@ -2861,6 +3251,7 @@ wsmfs_vnop_pageout(struct vnop_pageout_args *ap)
 	}
 	lck_mtx_lock(n->wm->mtx);
 	n->attr_expire = 0;
+	n->local_mod_ns = wsmfs_now_ns();
 	n->data_gen++;
 	lck_mtx_unlock(n->wm->mtx);
 	if (!nocommit) {
@@ -2978,6 +3369,8 @@ static const struct vnodeopv_entry_desc wsmfs_vnodeop_entries[] = {
 	{ &vnop_readdir_desc,     WSMFS_VOP(wsmfs_vnop_readdir) },
 	{ &vnop_create_desc,      WSMFS_VOP(wsmfs_vnop_create) },
 	{ &vnop_mkdir_desc,       WSMFS_VOP(wsmfs_vnop_mkdir) },
+	{ &vnop_symlink_desc,     WSMFS_VOP(wsmfs_vnop_symlink) },
+	{ &vnop_readlink_desc,    WSMFS_VOP(wsmfs_vnop_readlink) },
 	{ &vnop_remove_desc,      WSMFS_VOP(wsmfs_vnop_remove) },
 	{ &vnop_rmdir_desc,       WSMFS_VOP(wsmfs_vnop_rmdir) },
 	{ &vnop_rename_desc,      WSMFS_VOP(wsmfs_vnop_rename) },
@@ -3030,6 +3423,13 @@ SYSCTL_QUAD(_vfs_wsmfs, OID_AUTO, v_cache_hit, CTLFLAG_RD | CTLFLAG_LOCKED, &wsm
 SYSCTL_QUAD(_vfs_wsmfs, OID_AUTO, v_forgets, CTLFLAG_RD | CTLFLAG_LOCKED, &wsmfs_vst.forgets, "");
 SYSCTL_QUAD(_vfs_wsmfs, OID_AUTO, v_vnodes, CTLFLAG_RD | CTLFLAG_LOCKED, &wsmfs_vst.vnodes, "");
 SYSCTL_QUAD(_vfs_wsmfs, OID_AUTO, v_reclaims, CTLFLAG_RD | CTLFLAG_LOCKED, &wsmfs_vst.reclaims, "");
+SYSCTL_QUAD(_vfs_wsmfs, OID_AUTO, v_n_inode, CTLFLAG_RD | CTLFLAG_LOCKED, &wsmfs_vst.n_inode, "");
+SYSCTL_QUAD(_vfs_wsmfs, OID_AUTO, v_n_entry, CTLFLAG_RD | CTLFLAG_LOCKED, &wsmfs_vst.n_entry, "");
+SYSCTL_QUAD(_vfs_wsmfs, OID_AUTO, v_n_all, CTLFLAG_RD | CTLFLAG_LOCKED, &wsmfs_vst.n_all, "");
+SYSCTL_INT(_vfs_wsmfs, OID_AUTO, noxattr_set_errno, CTLFLAG_RW | CTLFLAG_LOCKED, &wsmfs_noxattr_set_errno, 0,
+    "setxattr result without -o xattr: 0 = discard, else errno (EPERM = 1)");
+SYSCTL_INT(_vfs_wsmfs, OID_AUTO, ring_ttl_ms, CTLFLAG_RW | CTLFLAG_LOCKED, &wsmfs_ring_ttl_ms, 0,
+    "default TTL when the device has an invalidation ring");
 
 static struct sysctl_oid *const g_vfs_oids[] = {
 	&sysctl__vfs_wsmfs_attr_ttl_ms, &sysctl__vfs_wsmfs_readdir_bytes, &sysctl__vfs_wsmfs_max_held,
@@ -3039,6 +3439,8 @@ static struct sysctl_oid *const g_vfs_oids[] = {
 	&sysctl__vfs_wsmfs_v_fuse_read, &sysctl__vfs_wsmfs_v_ra_issued, &sysctl__vfs_wsmfs_v_ra_hit,
 	&sysctl__vfs_wsmfs_v_ra_wasted, &sysctl__vfs_wsmfs_v_cache_hit, &sysctl__vfs_wsmfs_v_forgets,
 	&sysctl__vfs_wsmfs_v_vnodes, &sysctl__vfs_wsmfs_v_reclaims,
+	&sysctl__vfs_wsmfs_v_n_inode, &sysctl__vfs_wsmfs_v_n_entry, &sysctl__vfs_wsmfs_v_n_all, &sysctl__vfs_wsmfs_ring_ttl_ms,
+	&sysctl__vfs_wsmfs_noxattr_set_errno,
 };
 
 int

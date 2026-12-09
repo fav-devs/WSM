@@ -81,6 +81,7 @@ bool WsmFsPCI::start(IOService *provider)
         IOLog("WsmFsPCI: wsmfs_chan_create failed: %d\n", err);
         goto fail;
     }
+    wsmfs_chan_set_ring(fChan, fBar1 + WSMFS_NOTIFY_OFF);   // invalidation ring (host -> guest), see wsm_fs_proto.h
     if (!setupInterrupt()) {
         IOLog("WsmFsPCI: interrupt setup failed; requests will complete by polling (10 ms granularity)\n");
         teardownInterrupt();
@@ -185,10 +186,13 @@ bool WsmFsPCI::filterThunk(OSObject *owner, IOFilterInterruptEventSource *)
     WsmFsPCI *me = (WsmFsPCI *)owner;
     if (me->fStopped || !me->fRegs) return false;
     if (!me->fIntIsMsi) {
-        if (!(me->rd64(WSMFS_REG_IRQ_STATUS) & 1)) return false;
-        me->wr64(WSMFS_REG_IRQ_STATUS, 1);
+        if (!(me->rd64(WSMFS_REG_IRQ_STATUS) & 1)) return false;   // shared line, not ours
     }
-    return true;
+    // Acknowledge first (a completion after this raises a new interrupt), then wake the DONE waiters right here:
+    // no work-loop hop, no mutex (thread_wakeup is interrupt-safe). The action only runs to reap orphaned slots.
+    me->wr64(WSMFS_REG_IRQ_STATUS, 1);
+    if (!me->fChan) return false;
+    return wsmfs_chan_irq_filter(me->fChan) != 0;
 }
 
 // Work-loop thread: acknowledge first (a completion after this raises a new interrupt), then wake the waiters.
@@ -196,8 +200,7 @@ void WsmFsPCI::actionThunk(OSObject *owner, IOInterruptEventSource *, int)
 {
     WsmFsPCI *me = (WsmFsPCI *)owner;
     if (me->fStopped || !me->fChan) return;
-    if (me->fIntIsMsi) me->wr64(WSMFS_REG_IRQ_STATUS, 1);
-    wsmfs_chan_complete(me->fChan);
+    wsmfs_chan_complete(me->fChan);   // reap orphans (thread context)
 }
 
 void WsmFsPCI::opKick(void *ctx)

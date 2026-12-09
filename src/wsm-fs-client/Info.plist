@@ -33,7 +33,7 @@
 			<key>IOProbeScore</key>
 			<integer>1000</integer>
 			<key>WsmFsHostPoll</key>
-			<false/>
+			<true/>
 			<key>WsmFsSpinUs</key>
 			<integer>50</integer>
 		</dict>

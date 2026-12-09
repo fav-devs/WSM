@@ -18,7 +18,7 @@
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: mount_wsmfs [-o fake|ttl=ms|uid=n|gid=n|rdonly] special node\n");
+	fprintf(stderr, "usage: mount_wsmfs [-o fake|ttl=ms|uid=n|gid=n|ro|xattr] special node\n");
 	exit(64);
 }
 
@@ -42,6 +42,8 @@ main(int argc, char **argv)
 		opts = strdup(optarg);
 		for (o = strtok(opts, ","); o; o = strtok(NULL, ",")) {
 			if (!strcmp(o, "fake")) a.flags |= WSMFS_MNT_FAKE;
+			else if (!strcmp(o, "noxattr")) a.flags &= ~WSMFS_MNT_XATTR;   /* the default */
+			else if (!strcmp(o, "xattr")) a.flags |= WSMFS_MNT_XATTR;
 			else if (!strncmp(o, "ttl=", 4)) a.attr_ttl_ms = atoi(o + 4);
 			else if (!strncmp(o, "uid=", 4)) a.uid = (uint32_t)strtoul(o + 4, NULL, 10);
 			else if (!strncmp(o, "gid=", 4)) a.gid = (uint32_t)strtoul(o + 4, NULL, 10);

@@ -7,6 +7,8 @@
 #define WSMFS_ARGS_VERSION  1u
 
 #define WSMFS_MNT_FAKE      0x1u          /* self-test build only: mount the in-memory fake host */
+#define WSMFS_MNT_NOXATTR   0x2u          /* obsolete: no-xattr is the default now */
+#define WSMFS_MNT_XATTR     0x4u          /* keep xattrs in AppleDouble "._" files on the host (VFS fallback) */
 
 struct wsmfs_mount_args {
 	uint32_t magic;          /* WSMFS_ARGS_MAGIC */
