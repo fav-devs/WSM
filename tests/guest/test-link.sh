@@ -69,6 +69,20 @@ out=$("$B" route --dry-run https://www.example.net/ 2>"$T/err")
 expect "broken rules -> defaults" starts "$out" "windows	default"
 expect "broken rules reported" grep -q 'link-rules.json ignored' "$T/err"
 
+# The Windows side's rule shape ({"match", "target"}; plain host = host and subdomains) works too.
+cat > "$T/support/link-rules.json" <<'JSON'
+{ "rules": [ { "match": "github.com", "target": "mac" }, { "match": "=exact.example", "target": "mac" } ],
+  "default": "windows" }
+JSON
+out=$("$B" route --dry-run https://gist.github.com/x 2>/dev/null)
+expect "match/target rule, subdomain" starts "$out" "mac	com.apple.Safari	rule 1"
+out=$("$B" route --dry-run https://www.exact.example/ 2>/dev/null)
+expect "=host rule: subdomain not matched" starts "$out" "windows	default"
+long="https://long.example/$(python3 -c 'print("a" * 2100)')"
+out=$("$B" route --dry-run "$long" 2>/dev/null)
+expect "URL over 2048 characters stays in the Mac" starts "$out" "mac	com.apple.Safari	longer than Windows accepts"
+rm -f "$T/support/link-rules.json"
+
 # emit-url
 expect "emit-url queues" "$B" emit-url "https://emit.example/?a=1"
 refuse "emit-url refuses a URL with spaces" "$B" emit-url "https://a b"

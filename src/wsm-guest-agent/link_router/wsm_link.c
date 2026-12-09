@@ -148,7 +148,8 @@ void wl_config_defaults(wl_config *c) {
     copy(c->windows_schemes[0], WL_SCHEME_LEN, "http");
     copy(c->windows_schemes[1], WL_SCHEME_LEN, "https");
     copy(c->windows_schemes[2], WL_SCHEME_LEN, "mailto");
-    c->nwindows_schemes = 3;
+    copy(c->windows_schemes[3], WL_SCHEME_LEN, "tel");
+    c->nwindows_schemes = 4;
 }
 
 void wl_config_free(wl_config *c) {
@@ -192,10 +193,10 @@ static void parse_rule(wl_config *c, const wj *o, size_t idx) {
         char **slot = NULL;
         int lc = 0;
         if (!strcmp(k, "scheme")) { slot = &r.scheme; lc = 1; }
-        else if (!strcmp(k, "host")) { slot = &r.host; lc = 1; }
+        else if (!strcmp(k, "host") || !strcmp(k, "match")) { slot = &r.host; lc = 1; }   // "match": host's name
         else if (!strcmp(k, "prefix")) slot = &r.prefix;
         else if (!strcmp(k, "contains")) slot = &r.contains;
-        else if (!strcmp(k, "action")) {
+        else if (!strcmp(k, "action") || !strcmp(k, "target")) {   // "target": host's name
             if (parse_action(v, &r.action)) { warn(c, "rule %zu: bad action", idx + 1); free_rule(&r); return; }
             have_action = 1;
             continue;
@@ -208,7 +209,11 @@ static void parse_rule(wl_config *c, const wj *o, size_t idx) {
         fields++;
     }
     if (r.scheme && !scheme_valid(r.scheme)) { warn(c, "rule %zu: bad scheme", idx + 1); free_rule(&r); return; }
-    if (r.host && (!strcmp(r.host, "*") || !strcmp(r.host, "*."))) { warn(c, "rule %zu: host \"*\" matches nothing useful, use \"default\"", idx + 1); free_rule(&r); return; }
+    if (r.host && !r.host[strspn(r.host, "*.=")]) {   // "*", "*.", "=": no host left to match
+        warn(c, "rule %zu: host \"%s\" matches nothing useful, use \"default\"", idx + 1, r.host);
+        free_rule(&r);
+        return;
+    }
     if (!have_action) { warn(c, "rule %zu: no action", idx + 1); free_rule(&r); return; }
     if (!fields) { warn(c, "rule %zu: no match field (scheme/host/prefix/contains)", idx + 1); free_rule(&r); return; }
     c->rules[c->nrules++] = r;
@@ -340,14 +345,15 @@ int wl_config_load(wl_config *c, const char *support, char *err, size_t errlen) 
 // ---------------------------------------------------------------------------------------------
 // Decisions
 
+// Same meaning as the host's link rules (link_rules.hpp): "example.com" = that host and its
+// subdomains, "*.example.com" = subdomains only, "=example.com" = that host only.
 static int host_matches(const char *pattern, const char *host) {
-    if (!strncmp(pattern, "*.", 2)) {
-        const char *base = pattern + 2;
-        size_t hl = strlen(host), bl = strlen(base);
-        if (!strcmp(host, base)) return 1;
-        return hl > bl && host[hl - bl - 1] == '.' && !strcmp(host + hl - bl, base);
-    }
-    return !strcmp(pattern, host);
+    if (pattern[0] == '=') return !strcmp(pattern + 1, host);
+    int sub_only = !strncmp(pattern, "*.", 2);
+    const char *base = sub_only ? pattern + 2 : pattern;
+    size_t hl = strlen(host), bl = strlen(base);
+    if (!sub_only && !strcmp(host, base)) return 1;
+    return hl > bl && host[hl - bl - 1] == '.' && !strcmp(host + hl - bl, base);
 }
 
 static int icontains(const char *hay, const char *needle) {
@@ -427,6 +433,7 @@ void wl_decide(const wl_config *c, const char *url, int guard_hit, int host_conn
     else { act.kind = WL_ACT_MAC; act.bundle[0] = 0; snprintf(why, sizeof why, "%s: links stay in the Mac", u.scheme); }
     if (act.kind == WL_ACT_WINDOWS) {
         if (!windows_scheme(c, u.scheme)) { snprintf(why, sizeof why, "Windows does not open %s: links", u.scheme); act.kind = WL_ACT_MAC; }
+        else if (strlen(url) > WL_MAX_WINDOWS_URL) { snprintf(why, sizeof why, "longer than Windows accepts"); act.kind = WL_ACT_MAC; }
         else if (!host_connected && !c->queue_when_disconnected) { snprintf(why, sizeof why, "no Windows host connected"); act.kind = WL_ACT_MAC; }
         else { d->target = WL_TO_WINDOWS; copy(d->reason, sizeof d->reason, why); return; }
     }

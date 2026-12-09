@@ -5,7 +5,11 @@
   "mac_browser": "org.mozilla.firefox",
   "mac_handlers": { "mailto": "com.microsoft.Outlook", "tel": "com.wsm.linkrouter" },
   "rules": [
-    { "host": "*.apple.com", "action": "mac" },
+    { "host": "apple.com", "action": "mac" },
+    { "scheme": "tel", "action": "mac" },
+    { "host": "*.sub.example", "action": "mac" },
+    { "host": "=exact.example", "action": "mac" },
+    { "match": "Alias.Example", "target": "mac" },
     { "scheme": "mailto", "action": "mac" },
     { "prefix": "https://github.com/settings", "action": "app:com.google.Chrome" },
     { "contains": "ZOOM.US/J/", "action": "windows" },
@@ -14,6 +18,8 @@
     { "host": "bad-action.example", "action": "linux" },
     { "action": "mac" },
     { "host": "*", "action": "mac" },
+    { "host": "=", "action": "mac" },
+    { "match": "*.", "target": "mac" },
     { "host": ["a", "b"], "action": "mac" },
     "not an object"
   ],

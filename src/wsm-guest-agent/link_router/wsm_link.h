@@ -19,7 +19,8 @@ extern "C" {
 #endif
 
 #define WL_SELF_BUNDLE   "com.wsm.linkrouter"
-#define WL_MAX_URL       32768      // longer URLs are not routed to Windows (opened in the Mac)
+#define WL_MAX_URL       32768      // longer URLs are not routed at all (opened in the Mac)
+#define WL_MAX_WINDOWS_URL 2048     // the host refuses longer U URLs (link_rules.hpp::check_url)
 #define WL_MAX_RULES     256
 #define WL_BUNDLE_LEN    256
 #define WL_SCHEME_LEN    32
@@ -34,7 +35,8 @@ typedef struct {
 typedef struct {
     // Match fields; NULL = not part of this rule. All present fields must match.
     char *scheme;                    // lower case, exact
-    char *host;                      // lower case, exact, or "*.example.com" (example.com + subdomains)
+    char *host;                      // lower case; "example.com" = it + subdomains, "*.example.com" =
+                                     // subdomains only, "=example.com" = exactly (as the host's rules)
     char *prefix;                    // the normalized URL starts with this (case-sensitive)
     char *contains;                  // the normalized URL contains this (ASCII case-insensitive)
     wl_action action;
@@ -69,7 +71,8 @@ typedef struct {
     char reason[160];                // for logs and `wsm-guest-agent route --dry-run`
 } wl_decision;
 
-// Defaults: windows for http/https/mailto, guard 15 s, mac when no host is listening.
+// Defaults: windows for http/https/mailto/tel (what the host opens), guard 15 s, mac when no host
+// is listening. Rules also accept the host's shape {"match": "<host>", "target": "mac|windows"}.
 void wl_config_defaults(wl_config *c);
 // Parses link-rules.json text into c (call wl_config_defaults first). Invalid rules are skipped and
 // listed in c->warnings. Returns 0, or -1 if the document is not a JSON object (c keeps defaults).
