@@ -88,7 +88,11 @@ expect "agent binary" mode "$S/Users/wsm/bin/wsm_winshot" 755
 expect "agent LaunchAgent" [ -f "$S/Users/wsm/Library/LaunchAgents/com.wsm.notify.plist" ]
 expect "mislabelled LaunchAgent skipped" [ ! -e "$S/Users/wsm/Library/LaunchAgents/com.wsm.bad.plist" ]
 expect "agent sources" [ -f "$S/Users/wsm/Library/Caches/WSM/src/x/file.c" ]
-expect "home owned by the user" [ "$(stat -c %u "$S/Users/wsm/Library/Preferences/com.apple.SetupAssistant.plist")" = 501 ]
+if [ "$(id -u)" = 0 ]; then
+    expect "home owned by the user" [ "$(stat -c %u "$S/Users/wsm/Library/Preferences/com.apple.SetupAssistant.plist")" = 501 ]
+else
+    echo "ok - home ownership not checked (tests not run as root)"
+fi
 expect "loginwindow-readable prefs" mode "$S/Library/Preferences/.GlobalPreferences.plist" 644
 expect "no autologin" [ ! -e "$S/private/etc/kcpassword" ]
 expect "no sudoers file" [ ! -e "$S/private/etc/sudoers.d/wsm" ]
