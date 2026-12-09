@@ -66,7 +66,7 @@ int wsm_id_valid(const char *id) {
 }
 
 int wsm_outbox_kind_valid(char kind) {
-    return kind == 'N' || kind == 'U' || kind == 'A' || kind == 'M' || kind == 'L' || kind == 'B';
+    return kind == 'N' || kind == 'U' || kind == 'A' || kind == 'M' || kind == 'L' || kind == 'B' || kind == 'D';
 }
 
 int wsm_line_valid(const char *line, size_t len) {
@@ -148,7 +148,7 @@ static int64_t ttl_ms(char kind) {
         case 'N': return WSM_TTL_NOTIFY_MS;
         case 'A': return WSM_TTL_APPS_MS;
         case 'M': return WSM_TTL_MENU_MS;
-        case 'B': return WSM_TTL_CLIP_MS;
+        case 'B': case 'D': return WSM_TTL_CLIP_MS;
         default: return WSM_TTL_URL_MS;              // U, L
     }
 }
@@ -182,9 +182,9 @@ int wsm_outbox_put(const char *support, char kind, const char *id, const char *l
     else snprintf(name, sizeof name, "%013lld-%ld-%u-%c.line", (long long)now_ms, (long)getpid(), seq++, kind);
     if (write_file_atomic(dir, name, line, len)) return -1;
     names q;
-    // A (running apps), M (menu bar) and B (clipboard offer) are snapshots: only the newest one is
-    // worth sending, so the older ones still waiting are dropped.
-    if ((kind == 'A' || kind == 'M' || kind == 'B') && list_dir(dir, ".line", &q) == 0) {
+    // A (running apps), M (menu bar), B (clipboard offer) and D (drag offer) are snapshots: only the
+    // newest one is worth sending, so the older ones still waiting are dropped.
+    if ((kind == 'A' || kind == 'M' || kind == 'B' || kind == 'D') && list_dir(dir, ".line", &q) == 0) {
         for (size_t i = 0; i < q.n; i++) {
             char k, qid[80], p[1300];
             int64_t ms;

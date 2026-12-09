@@ -16,6 +16,9 @@
 // more than plain text it writes the formats to ~/Library/Caches/WSM/clip/ and queues "B <b64>"; a
 // document the host sent with CLIP (stored by pump as <support>/clip-in.json) is put on the pasteboard.
 // Plain text keeps its own path (the host's window reporter). The pure part is common/wsm_clip.c.
+// It also reports file drags (docs/drag-out.md): when the drag pasteboard changes while the left button
+// is down, the dragged files go out as "D <b64>" so Windows can take the drag over when the pointer
+// leaves the Mac window.
 //
 // Build (in the guest): sh build-all.sh --only wsm_apps   (or `make wsm_apps`)
 // Which processes are listed: every NSRunningApplication with a bundle id, except XPC services and the
@@ -406,6 +409,42 @@ static void clipStep(BOOL hostAway, int64_t now) {
     if (cc != gPbOwn && !hostAway) clipOffer(pb, now);
 }
 
+// ---------------------------------------------------------------- drag out (docs/drag-out.md)
+
+static NSInteger gDragSeen = -1;
+
+static void dragStep(BOOL hostAway, int64_t now) {
+    NSPasteboard *dpb = [NSPasteboard pasteboardWithName:NSPasteboardNameDrag];
+    NSInteger cc = dpb.changeCount;
+    if (cc == gDragSeen) return;
+    gDragSeen = cc;
+    // A drag being made now: its source wrote the drag pasteboard while the button is held.
+    if (hostAway || !([NSEvent pressedMouseButtons] & 1)) return;
+    NSArray<NSURL *> *urls = [dpb readObjectsForClasses:@[ [NSURL class] ]
+                                                options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+    if (!urls.count) return;
+    wsm_drag_file files[WSM_DRAG_MAX_FILES];
+    NSMutableArray *keep = [NSMutableArray array];   // the C strings live as long as these
+    size_t n = 0;
+    for (NSURL *u in urls) {
+        if (n >= WSM_DRAG_MAX_FILES) break;
+        // NFC: Windows does not normalise names (a shared drive's file is in NFC), APFS lookups ignore the form.
+        NSString *path = u.path.precomposedStringWithCanonicalMapping;
+        if (!path.length) continue;
+        [keep addObject:path];
+        NSNumber *size = nil, *isDir = nil;
+        [u getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+        [u getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:nil];
+        files[n].path = path.UTF8String;
+        files[n].bytes = size ? size.unsignedLongLongValue : 0;
+        files[n].dir = isDir.boolValue ? 1 : 0;
+        n++;
+    }
+    char id[64];
+    snprintf(id, sizeof id, "d%lld-%ld", (long long)now, (long)cc);
+    if (n && wsm_drag_offer(gSupport, id, files, n, now)) fprintf(stderr, "wsm_apps: drag offer not queued\n");
+}
+
 @interface Watcher : NSObject
 @property (nonatomic) BOOL dirty, forceNext, hostWasAway;
 @property (nonatomic) int tick;
@@ -424,6 +463,7 @@ static void onCommand(const char *verb, const char *bundle, void *ctx) {
 
 @implementation Watcher
 - (void)mark:(NSNotification *)n { (void)n; self.dirty = YES; }
+- (void)dragTick:(NSTimer *)t { (void)t; @autoreleasepool { dragStep(self.hostWasAway, wsm_now_ms()); } }
 - (void)step:(NSTimer *)t {
     (void)t;
     int64_t now = wsm_now_ms();
@@ -460,6 +500,8 @@ static int watch(void) {
                               NSWorkspaceDidUnhideApplicationNotification, NSWorkspaceActiveSpaceDidChangeNotification ])
         [nc addObserver:w selector:@selector(mark:) name:name object:nil];
     [NSTimer scheduledTimerWithTimeInterval:0.5 target:w selector:@selector(step:) userInfo:nil repeats:YES];
+    // Drags: a changeCount read every 0.1 s (a drag reaches the window edge in well under a second).
+    [NSTimer scheduledTimerWithTimeInterval:0.1 target:w selector:@selector(dragTick:) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] run];
     return 0;
 }
@@ -486,6 +528,7 @@ int main(int argc, const char **argv) {
             [NSApplication sharedApplication];   // a connection to the window server for activate/hide
             wsm_outbox_prepare(gSupport);
             gPbSeen = [NSPasteboard generalPasteboard].changeCount;   // what was copied before WSM started stays put
+            gDragSeen = [NSPasteboard pasteboardWithName:NSPasteboardNameDrag].changeCount;
             return watch();
         }
         if (!strcmp(sub, "check")) {

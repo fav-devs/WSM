@@ -132,21 +132,64 @@ int wsm_clip_prune(const char *dir, const char *keep_id) {
     return removed;
 }
 
-int wsm_clip_offer(const char *support, const char *dir, const wsm_clip_doc *d, int64_t now_ms) {
-    if (!support || !wsm_clip_files_ok(dir, d)) return -1;
-    char *js = wsm_clip_json(d);
-    if (!js) return -1;
-    char *b64 = wsm_b64_encode_alloc(js, strlen(js));
-    free(js);
+static int queue_b64(const char *support, char kind, const char *json, int64_t now_ms) {
+    char *b64 = wsm_b64_encode_alloc(json, strlen(json));
     if (!b64) return -1;
     size_t bl = strlen(b64);
     char *line = (char *)malloc(bl + 3);
     if (!line) { free(b64); return -1; }
-    line[0] = 'B'; line[1] = ' ';
+    line[0] = kind; line[1] = ' ';
     memcpy(line + 2, b64, bl + 1);
     free(b64);
-    int rc = wsm_outbox_put(support, 'B', NULL, line, now_ms);
+    int rc = wsm_outbox_put(support, kind, NULL, line, now_ms);
     free(line);
+    return rc;
+}
+
+static int drag_path_ok(const char *p) {
+    size_t n = p ? strlen(p) : 0;
+    if (n < 2 || n > WSM_DRAG_MAX_PATH || p[0] != '/') return 0;
+    for (size_t i = 0; i < n; i++)
+        if ((unsigned char)p[i] < 0x20 || p[i] == 0x7f) return 0;
+    return 1;
+}
+
+char *wsm_drag_json(const char *id, const wsm_drag_file *files, size_t n) {
+    if (!wsm_id_valid(id) || !files) return NULL;
+    wsm_buf b;
+    wsm_buf_init(&b);
+    wsm_buf_puts(&b, "{\"v\":1,");
+    wsm_buf_json_kv(&b, 0, "id", id);
+    wsm_buf_puts(&b, ",\"files\":[");
+    size_t kept = 0;
+    for (size_t i = 0; i < n && kept < WSM_DRAG_MAX_FILES; i++) {
+        if (!drag_path_ok(files[i].path)) continue;
+        char num[64];
+        wsm_buf_puts(&b, kept ? ",{" : "{");
+        wsm_buf_json_kv(&b, 0, "path", files[i].path);
+        snprintf(num, sizeof num, ",\"bytes\":%llu,\"dir\":%s}", (unsigned long long)files[i].bytes, files[i].dir ? "true" : "false");
+        wsm_buf_puts(&b, num);
+        kept++;
+    }
+    wsm_buf_puts(&b, "]}");
+    if (b.oom || kept == 0) { wsm_buf_free(&b); return NULL; }
+    return b.p;
+}
+
+int wsm_drag_offer(const char *support, const char *id, const wsm_drag_file *files, size_t n, int64_t now_ms) {
+    char *js = support ? wsm_drag_json(id, files, n) : NULL;
+    if (!js) return -1;
+    int rc = queue_b64(support, 'D', js, now_ms);
+    free(js);
+    return rc;
+}
+
+int wsm_clip_offer(const char *support, const char *dir, const wsm_clip_doc *d, int64_t now_ms) {
+    if (!support || !wsm_clip_files_ok(dir, d)) return -1;
+    char *js = wsm_clip_json(d);
+    if (!js) return -1;
+    int rc = queue_b64(support, 'B', js, now_ms);
+    free(js);
     if (rc == 0) wsm_clip_prune(dir, d->id);   // the host only ever asks for the newest offer
     return rc;
 }

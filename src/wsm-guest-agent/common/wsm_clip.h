@@ -1,5 +1,5 @@
-// Clipboard images and rich text between macOS and Windows, guest side, the pure part (no AppKit,
-// unit-tested on Linux in tests/guest/test_clip.c). Contract: docs/clipboard.md.
+// Clipboard images and rich text, and files dragged out of Mac apps, between macOS and Windows: guest
+// side, the pure part (no AppKit, unit-tested on Linux in tests/guest/test_clip.c). Contracts: docs/clipboard.md, docs/drag-out.md.
 //
 // Plain text keeps its own path (the window reporter's "C" line and pbcopy). This carries what that
 // cannot: images (PNG, plus a packed DIB for Windows apps that only read CF_DIB), HTML and RTF, and the
@@ -84,6 +84,20 @@ int wsm_dib_from_rgba(const uint8_t *rgba, uint32_t width, uint32_t height, size
 size_t wsm_dib_bits_offset(const uint8_t *dib, size_t len);
 // A .bmp file (14-byte BITMAPFILEHEADER + the DIB) that NSBitmapImageRep reads. 0 or -1 (not a DIB).
 int wsm_bmp_from_dib(const uint8_t *dib, size_t len, uint8_t **out, size_t *outlen);
+
+// ---- drag Mac -> Windows (docs/drag-out.md)
+// `wsm_apps watch` sees a drag start (the drag pasteboard changes while the left button is down) and
+// queues "D <base64(json)>": {"v":1,"id":"<id>","files":[{"path":"/abs/path","bytes":N,"dir":false}]}.
+// The host starts a Windows drag with these files when the pointer leaves the Mac window.
+#define WSM_DRAG_MAX_FILES 64
+#define WSM_DRAG_MAX_PATH  1024
+typedef struct { const char *path; uint64_t bytes; int dir; } wsm_drag_file;
+// The D document (malloc'ed). Files whose path is not absolute, longer than WSM_DRAG_MAX_PATH or holds a
+// control character are left out, and so is everything past WSM_DRAG_MAX_FILES. NULL when no file is
+// left or id is not valid.
+char *wsm_drag_json(const char *id, const wsm_drag_file *files, size_t n);
+// Queues "D <base64(json)>" (30 s, newest only). 0, or -1 (nothing valid, or the outbox failed).
+int wsm_drag_offer(const char *support, const char *id, const wsm_drag_file *files, size_t n, int64_t now_ms);
 
 #ifdef __cplusplus
 }

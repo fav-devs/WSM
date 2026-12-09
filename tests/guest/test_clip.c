@@ -295,6 +295,60 @@ static void test_dib(void) {
     free(dib);
 }
 
+static void test_drag(void) {
+    wsm_drag_file f[] = {
+        { "/Users/wsm/Desktop/a b.txt", 12, 0 },
+        { "relative/x", 1, 0 },                       // not absolute: left out
+        { "/Users/wsm/Desktop/new\nline", 1, 0 },     // control character: left out
+        { "/Users/wsm/Windows/C/Users/me/Pictures", 0, 1 },
+        { "/Users/wsm/\"quoted\"", 3, 0 },
+    };
+    char *js = wsm_drag_json("d7-1", f, 5);
+    CHECK_STR(js, "{\"v\":1,\"id\":\"d7-1\",\"files\":[{\"path\":\"/Users/wsm/Desktop/a b.txt\",\"bytes\":12,\"dir\":false},"
+                  "{\"path\":\"/Users/wsm/Windows/C/Users/me/Pictures\",\"bytes\":0,\"dir\":true},"
+                  "{\"path\":\"/Users/wsm/\\\"quoted\\\"\",\"bytes\":3,\"dir\":false}]}");
+    free(js);
+    CHECK(wsm_drag_json("../x", f, 1) == NULL);
+    CHECK(wsm_drag_json("d", f + 1, 2) == NULL);        // nothing valid
+    CHECK(wsm_drag_json("d", f, 0) == NULL);
+    char longp[WSM_DRAG_MAX_PATH + 2];
+    memset(longp, 'a', sizeof longp - 1); longp[0] = '/'; longp[sizeof longp - 1] = 0;
+    wsm_drag_file lf = { longp, 1, 0 };
+    CHECK(wsm_drag_json("d", &lf, 1) == NULL);
+    // At most WSM_DRAG_MAX_FILES files.
+    wsm_drag_file many[WSM_DRAG_MAX_FILES + 5];
+    for (size_t i = 0; i < sizeof many / sizeof many[0]; i++) { many[i].path = "/x"; many[i].bytes = 1; many[i].dir = 0; }
+    js = wsm_drag_json("d", many, sizeof many / sizeof many[0]);
+    size_t count = 0;
+    for (const char *p = js; p && (p = strstr(p, "\"path\"")); p++) count++;
+    CHECK_INT(count, WSM_DRAG_MAX_FILES);
+    free(js);
+
+    // Queued as a D line: 30 s, newest only.
+    char support[1000];
+    fresh_dir(support, sizeof support, "drag-support");
+    CHECK(wsm_drag_offer(support, "d1", f, 1, 5000000) == 0);
+    CHECK(wsm_drag_offer(support, "d2", f, 1, 5000100) == 0);
+    CHECK(wsm_drag_offer(support, "d3", f + 1, 1, 5000100) == -1);
+    char *buf = NULL; size_t len = 0;
+    FILE *mem = open_memstream(&buf, &len);
+    CHECK_INT(wsm_outbox_drain(support, mem, 5000200), 1);
+    fclose(mem);
+    CHECK(buf && buf[0] == 'D' && buf[1] == ' ');
+    uint8_t *dec = NULL; size_t dl = 0;
+    char *nl = buf ? strchr(buf, '\n') : NULL;
+    CHECK(nl && wsm_b64_decode(buf + 2, (size_t)(nl - buf - 2), &dec, &dl) == 0);
+    CHECK(dec && strstr((const char *)dec, "\"id\":\"d2\"") != NULL);
+    free(dec);
+    free(buf);
+    CHECK(wsm_outbox_kind_valid('D') && wsm_line_valid("D Zm9v", 6));
+    CHECK(wsm_drag_offer(support, "d4", f, 1, 6000000) == 0);
+    mem = open_memstream(&buf, &len);
+    CHECK_INT(wsm_outbox_drain(support, mem, 6000000 + WSM_TTL_CLIP_MS + 1), 0);
+    fclose(mem);
+    free(buf);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: test_clip <tmp dir>\n"); return 2; }
     snprintf(g_tmp, sizeof g_tmp, "%s/clip", argv[1]);
@@ -307,5 +361,6 @@ int main(int argc, char **argv) {
     test_offer();
     test_clipin();
     test_dib();
+    test_drag();
     return test_summary("test_clip");
 }

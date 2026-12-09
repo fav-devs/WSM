@@ -17,7 +17,7 @@ if not m:
 else:
     js = m.group(1)
     for needle in ('["pump"]', "/bin/wsm-guest-agent", "Library/Caches/WSM/host-commands",
-                   "Library/Application Support/WSM/outbox", "/^[NUAMLB] [A-Za-z0-9+\\/=]{4,}$/"):
+                   "Library/Application Support/WSM/outbox", "/^[NUAMLBD] [A-Za-z0-9+\\/=]{4,}$/"):
         if needle not in js:
             problems.append("reporter hook: missing " + needle)
     node = shutil.which("node")
