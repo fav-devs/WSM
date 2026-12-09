@@ -520,10 +520,11 @@ function showView(v, focus = true) {
   if (was === "settings" && v !== "settings") resetPasswordUi();
   if (focus) viewEl(v).querySelector("h1").focus({ preventScroll: true });
   try { history.replaceState(null, "", v === "library" ? location.pathname + location.search : "#" + v); } catch {}
-  if (v === "settings") { refreshNotify(); refreshLinks(); refreshSecond(); refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
+  if (v === "settings") { refreshClipboard(); refreshHotkeys(); refreshShell(); refreshNotify(); refreshLinks(); refreshSecond(); refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
   if (v === "desktop") { refreshDesktop(); refreshSession(); } else if (was === "desktop") sessHidePassword();
-  if (v === "performance") { refreshProfiles(); refreshResources(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
+  if (v === "performance") { refreshProfiles(); refreshResources(); refreshHostUse(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
   if (v === "files") refreshShare();
+  if (v === "developer") refreshDev();
   if (v === "snapshots") refreshSnapshots();
   if (v === "network") refreshNetwork();
 }
@@ -954,6 +955,27 @@ $("ui-scale-select").onchange = async () => {
   refreshUiScale();
 };
 
+// ---------- host resource usage (Performance) ----------
+// GET/POST /api/settings/host-usage (mode: balanced | low | unlimited), applied live to the macOS process. A daemon without it keeps the row hidden.
+const HOSTUSE_NOTES = {
+  balanced: "Full speed while you use a Mac window. Gentler on the rest of the PC when macOS sits in the background.",
+  low: "macOS never takes more than about half of its cores, and a quarter in the background. Slower, quieter.",
+  unlimited: "No limits. macOS may use all the cores it has whenever it wants.",
+};
+async function refreshHostUse() {
+  let r; try { r = await api("/api/settings/host-usage"); } catch { r = null; }
+  if (!r || !r.mode) { $("hostuse-row").hidden = true; return; }
+  $("hostuse-row").hidden = false; setSeg($("hostuse"), r.mode);
+  let note = HOSTUSE_NOTES[r.mode] || "";
+  if (r.attached && r.mode !== "unlimited") note += r.background ? " Now in the background: limited to " + (r.cap_pct_of_vcpus ? r.cap_pct_of_vcpus + "% of its cores" : "normal use") + "." : " Now at full speed.";
+  if (r.attached && !r.cpu_cap_supported && r.mode !== "unlimited") note += " Windows would not allow a CPU cap here; only the priority is lowered.";
+  $("hostuse-note").textContent = note;
+}
+$("hostuse").querySelectorAll("button").forEach((b) => (b.onclick = async () => {
+  try { await fetch(API + "/api/settings/host-usage", { method: "POST", body: b.dataset.v }); } catch { toast(NO_SERVICE, "bad"); return; }
+  await refreshHostUse();
+}));
+
 async function refreshIdleShutdown() {
   let r;
   try { r = await api("/api/settings/idle-shutdown"); } catch { return; }
@@ -972,6 +994,39 @@ $("idle-shutdown-toggle").onclick = async () => {
   refreshIdleShutdown();
 };
 
+async function refreshShell() {
+  let r; try { r = await api("/api/settings/iconic-thumbnails"); } catch { r = null; }
+  if (!r || r.enabled === undefined) { $("shell-section").hidden = true; return; }
+  $("shell-section").hidden = false; setSwitch($("iconic-toggle"), !!r.enabled);
+  let m; try { m = await api("/api/settings/audio-input"); } catch { m = null; }
+  $("mic-row").hidden = !m || m.enabled === undefined;
+  if (m && m.enabled !== undefined) {
+    setSwitch($("mic-toggle"), !!m.enabled);
+    $("mic-note").textContent = "Adds a second sound card to macOS with a microphone input. Applies the next time macOS starts." +
+      (m.windows_consent === "denied" ? " Windows is blocking desktop apps from the microphone: allow it in Settings > Privacy > Microphone." : "");
+  }
+  let n; try { n = await api("/api/settings/native-resample"); } catch { n = null; }
+  $("native-row").hidden = !n || n.enabled === undefined;
+  if (n && n.enabled !== undefined) setSwitch($("native-toggle"), !!n.enabled);
+}
+$("mic-toggle").onclick = async () => {
+  const b = $("mic-toggle"), on = !isOn(b); b.disabled = true;
+  try { const r = await api("/api/settings/audio-input", { method: "POST", body: on ? "on" : "off" }); setSwitch(b, !!r.enabled); toast(r.enabled ? "Microphone card on. Restart macOS to use it." : "Microphone card off. Takes effect when macOS restarts.", "ok"); }
+  catch { toast(NO_SERVICE, "bad"); }
+  b.disabled = false;
+};
+$("native-toggle").onclick = async () => {
+  const b = $("native-toggle"), on = !isOn(b); b.disabled = true;
+  try { const r = await api("/api/settings/native-resample", { method: "POST", body: on ? "on" : "off" }); setSwitch(b, !!r.enabled); toast(r.enabled ? "Sharper scaling is on." : "Sharper scaling is off.", "ok"); }
+  catch { toast(NO_SERVICE, "bad"); }
+  b.disabled = false;
+};
+$("iconic-toggle").onclick = async () => {
+  const b = $("iconic-toggle"), on = !isOn(b); b.disabled = true;
+  try { const r = await api("/api/settings/iconic-thumbnails", { method: "POST", body: on ? "on" : "off" }); setSwitch(b, !!r.enabled); toast(r.enabled ? "WSM now draws taskbar previews." : "Windows draws taskbar previews.", "ok"); }
+  catch { toast(NO_SERVICE, "bad"); }
+  b.disabled = false;
+};
 
 // ---------- Settings: Notifications and Links (docs/notifications.md, docs/link-handoff.md) ----------
 let notifyCfg = null, linkCfg = null;
@@ -1300,6 +1355,64 @@ function captureHotkey() {
 $("hk-toggle").onclick = captureHotkey;
 $("hk-off").onclick = async () => { if (await postHotkey("", "Shortcut turned off.")) await refreshDesktop(); };
 
+// ---------- global shortcuts (Settings) ----------
+// GET /api/settings/hotkeys -> {hotkeys:[{action,label,chord,default,status}], conflicts:[{a,b,chord}]}; POST {action, chord} ("" = off, "default" = reset).
+let hotkeys = null, hkCapturing = null;
+async function refreshHotkeys() {
+  try {
+    const r = await fetch(API + "/api/settings/hotkeys");
+    if (!r.ok) throw 0;
+    hotkeys = await r.json(); $("hotkeys-section").hidden = false; renderHotkeys();
+  } catch { $("hotkeys-section").hidden = true; }
+}
+function hkStatusText(h) {
+  if (!h.chord) return "Off.";
+  return h.status === "ok" ? "Works from any window." : `Not active: ${h.status}`;
+}
+function renderHotkeys() {
+  const g = $("hotkeys-group"); if (!hotkeys || hkCapturing) return;
+  g.replaceChildren(...hotkeys.hotkeys.map((h) => {
+    const row = document.createElement("div"); row.className = "row"; row.dataset.action = h.action;
+    const conflict = hotkeys.conflicts.find((c) => c.a === h.action || c.b === h.action);
+    row.innerHTML = `<div><div class="t">${esc(h.label)}</div><div class="d hk-d"></div></div><div class="ctl"><kbd>${esc(h.chord || "Off")}</kbd><button class="btn sm" type="button" data-do="change">Change</button>` +
+      `<button class="btn sm subtle" type="button" data-do="off"${h.chord ? "" : " hidden"}>Turn off</button><button class="btn sm subtle" type="button" data-do="reset"${h.chord === h.default ? " hidden" : ""}>Reset</button></div>`;
+    row.querySelector(".hk-d").textContent = conflict ? `Same shortcut as another action (${conflict.chord}).` : hkStatusText(h);
+    row.querySelector('[data-do="change"]').onclick = () => captureShortcut(row, h);
+    row.querySelector('[data-do="off"]').onclick = () => postShortcut(h.action, "", row);
+    row.querySelector('[data-do="reset"]').onclick = () => postShortcut(h.action, "default", row);
+    return row;
+  }));
+}
+async function postShortcut(action, chord, row) {
+  try {
+    const r = await fetch(API + "/api/settings/hotkeys", { method: "POST", body: JSON.stringify({ action, chord }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) { const d = row.querySelector(".hk-d"); d.textContent = j.error || "That shortcut can't be used."; d.classList.add("bad"); return false; }
+    hotkeys = j; renderHotkeys(); return true;
+  } catch { toast(NO_SERVICE, "bad"); return false; }
+}
+function captureShortcut(row, h) {
+  if (hkCapturing) return;
+  hkCapturing = true;
+  const btn = row.querySelector('[data-do="change"]'), kbd = row.querySelector("kbd"), d = row.querySelector(".hk-d");
+  btn.textContent = "Cancel"; kbd.textContent = "Press keys"; d.textContent = "Press the new shortcut, including Ctrl, Alt, Shift or Win. Esc cancels.";
+  const done = () => { document.removeEventListener("keydown", onKey, true); hkCapturing = null; renderHotkeys(); };
+  const onKey = async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
+    if (e.key === "Escape") { done(); return; }
+    if (!(e.ctrlKey || e.altKey || e.shiftKey || e.metaKey)) { d.textContent = "Include Ctrl, Alt, Shift or Win."; return; }
+    const key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toUpperCase() : e.key.replace(/^Arrow/, "");
+    const combo = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Win", key].filter(Boolean).join("+");
+    document.removeEventListener("keydown", onKey, true);
+    hkCapturing = null;
+    const ok = await postShortcut(h.action, combo, row);
+    if (!ok) { hkCapturing = true; document.addEventListener("keydown", onKey, true); kbd.textContent = "Press keys"; }
+  };
+  document.addEventListener("keydown", onKey, true);
+  btn.onclick = done;
+}
+
 // ---------- clipboard helper ----------
 async function copyText(text, msg) {
   try { await navigator.clipboard.writeText(text); }
@@ -1475,8 +1588,11 @@ async function refreshFiles() {
   $("files-soon").hidden = live;
   ["files-open", "files-start", "files-stop"].forEach((id) => ($(id).disabled = !live));
   if (live) {
-    $("files-state").textContent = s.running ? "Running. The WSM Mac folder is available in File Explorer." : "Stopped. The WSM Mac folder is empty until it starts.";
-    $("files-start").disabled = s.running; $("files-stop").disabled = !s.running;
+    const c = s.counters && typeof s.counters === "object" ? s.counters : null;
+    $("files-state").textContent = s.installed === false ? "wsmfs.exe isn't installed next to WSM."
+      : s.running ? "Running. The WSM Mac folder is available in File Explorer." + (c && c.reads != null ? ` ${c.reads} reads so far.` : "")
+      : s.mac_running ? "Stopped. The WSM Mac folder is empty until it starts." : "Stopped. Start macOS first, then start the file provider.";
+    $("files-start").disabled = s.running || s.installed === false || s.mac_running === false; $("files-stop").disabled = !s.running;
     if (s.path) $("files-path").textContent = s.path;
   }
 }
@@ -1490,6 +1606,61 @@ $("files-stop").onclick = filesCall("stop", "Stopped the file provider.");
 $("files-copy").onclick = () => copyText($("files-path").textContent, "Path copied.");
 
 // ---------- developer ----------
+// GET /api/dev/status {mac:"running"|"off", refreshing, checked_ms_ago, report:{xcode,clt,simulators,identities}}; POST /api/dev/refresh. Read-only; the daemon never
+// starts macOS for it, so with the Mac off the page shows the last report (if any) and says so. POST /api/terminal/open opens Windows Terminal.
+function agoText(ms) {
+  if (ms == null || ms < 0) return "never";
+  const s = Math.round(ms / 1000);
+  if (s < 5) return "just now";
+  if (s < 60) return `${s} s ago`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  return `${Math.round(m / 60)} h ago`;
+}
+let devData = null, devTimer = 0;
+async function refreshDev() {
+  let r; try { r = await api("/api/dev/status"); } catch { r = null; }
+  if (!r || !r.mac) { devData = null; $("dev-note").textContent = "Not available in this version of WSM."; $("dev-refresh").disabled = true; return; }
+  devData = r; renderDev();
+  clearTimeout(devTimer);
+  if (currentView === "developer" && (r.refreshing || (r.mac === "running" && !r.report))) devTimer = setTimeout(refreshDev, 2000);
+}
+function renderDev() {
+  const r = devData; if (!r) return;
+  const off = r.mac !== "running", rep = r.report;
+  $("dev-refresh").disabled = off || !!r.refreshing;
+  $("dev-refresh").textContent = r.refreshing ? "Checking..." : "Check now";
+  $("dev-note").textContent = off ? (rep ? `Mac is off. Showing the last check (${agoText(r.checked_ms_ago)}).` : "Mac is off. Start macOS to check; WSM does not start it for this.")
+    : r.refreshing ? "Checking inside macOS..." : rep ? `Checked ${agoText(r.checked_ms_ago)}. Nothing here changes macOS.` : "Waiting for the first check...";
+  const dash = off && !rep ? "Mac is off" : "–";
+  if (!rep) { for (const id of ["dev-xcode", "dev-clt", "dev-sims", "dev-ids"]) $(id).textContent = dash; return; }
+  $("dev-xcode").textContent = rep.xcode.installed ? `Xcode ${rep.xcode.version}${rep.xcode.build ? " (" + rep.xcode.build + ")" : ""} at ${rep.xcode.path}` : "Not installed";
+  $("dev-clt").textContent = rep.clt.installed ? `Installed, version ${rep.clt.version}` : "Not installed";
+  const booted = rep.simulators.filter((x) => x.state === "Booted").length;
+  $("dev-sims").textContent = rep.simulators.length ? `${rep.simulators.length} available${booted ? `, ${booted} running` : ""}: ` + rep.simulators.slice(0, 6).map((x) => `${x.name} (${x.runtime})`).join(", ") + (rep.simulators.length > 6 ? ", ..." : "")
+    : rep.xcode.installed ? "None available" : "Needs Xcode";
+  $("dev-ids").textContent = rep.identities.length ? rep.identities.map((x) => x.name).join("; ") : "None";
+}
+$("dev-refresh").onclick = async () => {
+  const r = await api("/api/dev/refresh", { method: "POST" }).catch(() => ({ ok: false }));
+  if (r.ok === false) toast(r.error || "That didn't work.", "bad");
+  refreshDev();
+};
+async function openTerminal() {
+  const r = await api("/api/terminal/open", { method: "POST" }).catch(() => ({ ok: false }));
+  toast(r.ok ? "Opening a terminal in macOS." : r.error || "Couldn't open a terminal.", r.ok ? "ok" : "bad");
+}
+$("ssh-open").onclick = openTerminal;
+async function refreshClipboard() {
+  let r; try { r = await api("/api/clipboard"); } catch { r = null; }
+  if (!r || r.shared === undefined) return;
+  const parts = [];
+  if (r.to_mac_ms_ago >= 0) parts.push(`Windows to Mac ${agoText(r.to_mac_ms_ago)}`);
+  if (r.from_mac_ms_ago >= 0) parts.push(`Mac to Windows ${agoText(r.from_mac_ms_ago)}`);
+  $("clip-note").textContent = parts.length ? "Last copied across: " + parts.join(", ") + "." : "Text you copy in Windows or in a Mac app is available in the other. Nothing has crossed yet this session.";
+  $("clip-state").textContent = r.mac === "running" ? "On" : "Mac is off";
+  $("clip-state").className = "tag " + (r.mac === "running" ? "ok" : "soon");
+}
 $("ssh-copy").onclick = () => copyText($("ssh-cmd").textContent, "Command copied.");
 
 // ---------- diagnostics ----------
@@ -1528,6 +1699,11 @@ function paletteSource() {
   items.push({ label: "Copy SSH command", hint: "Action", run: () => copyText($("ssh-cmd").textContent, "Command copied.") });
   items.push({ label: "Copy bug report details", hint: "Action", run: () => $("copy-report").click() });
   items.push({ label: "Save logs", hint: "Action", run: () => $("export-report").click() });
+  items.push({ label: "Open Mac files folder", hint: "Action", run: () => { showView("files"); $("files-open").click(); } });
+  items.push({ label: "Open Windows Terminal (ssh wsm)", hint: "Action", run: openTerminal });
+  items.push({ label: "Check developer tools", hint: "Action", run: () => { showView("developer"); setTimeout(() => $("dev-refresh").click(), 50); } });
+  items.push({ label: "Start Mac file provider", hint: "Action", run: () => { showView("files"); setTimeout(() => $("files-start").click(), 50); } });
+  items.push({ label: "Stop Mac file provider", hint: "Action", run: () => { showView("files"); setTimeout(() => $("files-stop").click(), 50); } });
   items.push({ label: "Copy Mac Files path", hint: "Action", run: () => copyText($("files-path").textContent, "Path copied.") });
   state.apps.forEach((a) => items.push({ label: `Open ${a.name}`, hint: "App", run: () => openApp(a) }));
   return items;

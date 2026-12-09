@@ -24,6 +24,12 @@
 #include "wsm/desktop_api.hpp"
 #include "wsm/resource_profiles.hpp"
 #include "wsm/desktop_hotkey.hpp"
+#include "wsm/tray_menu.hpp"
+#include "wsm/hotkey_manager.hpp"
+#include "wsm/host_governor.hpp"
+#include "wsm/audio_input.hpp"
+#include "wsm/dev_tools.hpp"
+#include "wsm/ssh_port.hpp"
 #include "wsm/app_installer.hpp"
 #include "wsm/diagnostic_output.hpp"
 #include "wsm/reims_registry.hpp"
@@ -708,6 +714,8 @@ int main(int argc, char** argv) {
         return streamer.quick(cmd, out, ms, false);
     });
     runtime.set_net_args_provider([&] { return netsvc.lan_args(); });
+    const std::string audio_input_file = wsm_root + "\\runtime\\config\\audio-input";      // marker: microphone card for macOS (off by default)
+    runtime.set_audio_args_provider([&] { return std::filesystem::exists(audio_input_file) ? wsm::runtime::audio::mic_extra_args() : std::string(); });
     runtime.set_after_start_callback([&] { netsvc.after_start(); });
 
     std::mutex apps_mu;  // the registry is shared by HTTP requests and the installer thread
@@ -765,6 +773,7 @@ int main(int argc, char** argv) {
 
     input_cbs.hit_caption = [&](uint64_t id, int x, int y) { return streamer.hit_caption(id, x, y); };
     input_cbs.on_files_dropped = [&](uint64_t id, const std::vector<std::wstring>& paths) { streamer.open_dropped_files(id, paths); };
+    input_cbs.on_files_dropped_at = [&](uint64_t id, int x, int y, const std::vector<std::wstring>& paths) { streamer.drop_files_at(id, x, y, paths); };
     input_cbs.on_text = [&](uint64_t id, const std::string& text) { streamer.on_text(id, text); };
     input_cbs.on_focus_lost = [&](uint64_t) { streamer.on_focus_lost(); };
     input_cbs.on_resize = [&](uint64_t id, int phase, int edge, int x, int y, int w, int h) {
@@ -1274,6 +1283,70 @@ int main(int argc, char** argv) {
     desktop_hotkey.start(desktop_toggle_saved);
     { std::string herr; if (!desktop_hotkey.set(desktop_hotkey_text, herr)) { desktop_hotkey_text = "Ctrl+Alt+M"; desktop_hotkey.set(desktop_hotkey_text, herr); } }
 
+    // ---- Taskbar / Alt+Tab thumbnails drawn by WSM (docs/shell-integration.md); off unless this marker exists.
+    const std::string iconic_file = wsm_root + "\\runtime\\config\\iconic-thumbnails";
+    compositor.set_iconic_thumbnails(std::filesystem::exists(iconic_file));
+    const std::string native_file = wsm_root + "\\runtime\\config\\native-resample";   // marker: sharper scaling at fractional DPI
+    compositor.set_native_resample(std::filesystem::exists(native_file));
+
+    // ---- Global hotkeys (docs/hotkeys.md): show/hide all Mac windows, quick launcher, pause/resume.
+    namespace hk = wsm::runtime::hotkeys;
+    const std::string hotkeys_file = wsm_root + "\runtime\config\hotkeys.json";
+    std::mutex hotkeys_mu;
+    hk::Config hotkeys_cfg = hk::from_json(read_file_text(hotkeys_file), hk::default_config(desktop_hotkey_text));
+    hotkeys_cfg.find(hk::Action::DesktopToggle)->text = desktop_hotkey_text;     // owned by desktop-hotkey
+    hk::HotkeyManager hotkey_mgr;
+    {
+        hk::HotkeyManager::Callbacks cb;
+        cb.on_action = [&](hk::Action a) {
+            if (a == hk::Action::ShowHide) compositor.toggle_all_minimized();
+            else if (a == hk::Action::PauseResume) std::thread([&] {
+                std::string e;
+                if (runtime.status().state == wsm::runtime::RtState::Paused) runtime.resume(e); else runtime.pause(e);
+            }).detach();
+        };
+        cb.list_apps = [&] {
+            std::vector<hk::AppEntry> v;
+            for (auto& a : apps.list()) v.push_back({a.id, a.name});
+            return v;
+        };
+        cb.launch_app = [&](const std::string& id) {
+            std::thread([id] {     // the same path as the Manager's Open: POST /api/apps/launch
+                SOCKET sk = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+                sockaddr_in ad{}; ad.sin_family = AF_INET; ad.sin_port = htons(17421); inet_pton(AF_INET, "127.0.0.1", &ad.sin_addr);
+                if (sk == INVALID_SOCKET) return;
+                if (connect(sk, reinterpret_cast<sockaddr*>(&ad), sizeof(ad)) == 0) {
+                    const std::string rq = "POST /api/apps/launch HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: " +
+                                           std::to_string(id.size()) + "\r\n\r\n" + id;
+                    send(sk, rq.c_str(), static_cast<int>(rq.size()), 0);
+                    char buf[512]; while (recv(sk, buf, sizeof(buf), 0) > 0) {}
+                }
+                closesocket(sk);
+            }).detach();
+        };
+        hotkey_mgr.start(std::move(cb));
+        for (auto a : {hk::Action::ShowHide, hk::Action::Launcher, hk::Action::PauseResume}) hotkey_mgr.set(a, hotkeys_cfg.find(a)->text);
+    }
+    auto hotkeys_status = [&](hk::Action a) { return a == hk::Action::DesktopToggle ? desktop_hotkey.status() : hotkey_mgr.status(a); };
+    auto hotkeys_json = [&] {
+        std::lock_guard<std::mutex> lk(hotkeys_mu);
+        const auto defs = hk::default_config();
+        std::string j = "{\"hotkeys\":[";
+        bool first = true;
+        for (auto& b : hotkeys_cfg.bindings) {
+            if (!first) j += ","; first = false;
+            j += std::string("{\"action\":\"") + hk::action_key(b.action) + "\",\"label\":\"" + hk::action_label(b.action) + "\",\"chord\":\"" +
+                 json_text(b.text) + "\",\"default\":\"" + defs.find(b.action)->text + "\",\"status\":\"" + json_text(hotkeys_status(b.action)) + "\"}";
+        }
+        j += "],\"conflicts\":[";
+        first = true;
+        for (auto& c : hk::find_conflicts(hotkeys_cfg)) {
+            if (!first) j += ","; first = false;
+            j += std::string("{\"a\":\"") + hk::action_key(c.a) + "\",\"b\":\"" + hk::action_key(c.b) + "\",\"chord\":\"" + c.chord + "\"}";
+        }
+        return j + "]}";
+    };
+
     // ---- Full macOS session (docs/full-session.md): a dedicated macOS account and the whole Mac login
     namespace fs = wsm::runtime::fullsession;
     wsm::runtime::fullsession::Hooks fs_hooks;
@@ -1362,9 +1435,133 @@ int main(int argc, char** argv) {
         }
     }
 
+    std::atomic<uint32_t> qemu_pid_cache{0};
+    std::atomic<int> vm_state_cache{static_cast<int>(wsm::runtime::TrayVm::Stopped)};   // refreshed every 2 s; endpoints use it instead of asking QMP
+    // Tray menu state: a small thread so a slow QMP answer never stalls the menu or the HTTP loop.
+    std::thread([&] {
+        while (g_running.load()) {
+            wsm::runtime::TrayState ts;
+            const auto rt = runtime.status();
+            switch (rt.state) {
+            case wsm::runtime::RtState::NotInstalled: ts.vm = wsm::runtime::TrayVm::NotInstalled; break;
+            case wsm::runtime::RtState::Off: ts.vm = wsm::runtime::TrayVm::Stopped; break;
+            case wsm::runtime::RtState::Starting: ts.vm = wsm::runtime::TrayVm::Starting; break;
+            case wsm::runtime::RtState::Running: ts.vm = wsm::runtime::TrayVm::Running; break;
+            case wsm::runtime::RtState::Paused: ts.vm = wsm::runtime::TrayVm::Paused; break;
+            case wsm::runtime::RtState::Stopping: ts.vm = wsm::runtime::TrayVm::Stopping; break;
+            }
+            ts.open_apps = static_cast<int>(streamer.window_count());
+            ts.desktop_open = streamer.desktop_active();
+            const auto fst = full_session.state();
+            ts.session_active = fst != fs::State::Off && fst != fs::State::Failed;
+            qemu_pid_cache.store(rt.pid);
+            vm_state_cache.store(static_cast<int>(ts.vm));
+            tray.set_state(ts);
+            for (int i = 0; i < 20 && g_running.load(); ++i) Sleep(100);
+        }
+    }).detach();
+
+    // ---- Host resource usage (docs/host-resources.md): live CPU cap / priority / EcoQoS on QEMU, no restart.
+    namespace hr = wsm::runtime::hostres;
+    const std::string host_usage_file = wsm_root + "\\runtime\\config\\host-usage";
+    struct HostUsage { std::mutex mu; hr::Mode mode = hr::Mode::Balanced; hr::Plan plan; bool background = false, cap_ok = false, attached = false; double cores = 0; int vcpus = 0; } host_usage;
+    { hr::Mode m; if (hr::parse_mode(read_file_text(host_usage_file), m)) host_usage.mode = m; }
+    std::thread([&] {
+        hr::ProcessLimiter limiter; hr::Governor governor;
+        hr::Plan last; bool have_last = false; DWORD last_pid = 0; hr::Mode last_mode = host_usage.mode;
+        while (g_running.load()) {
+            for (int i = 0; i < 20 && g_running.load(); ++i) Sleep(100);
+            const DWORD pid = qemu_pid_cache.load();
+            hr::Mode mode; { std::lock_guard<std::mutex> lk(host_usage.mu); mode = host_usage.mode; }
+            int cpus = 4; uint64_t mib = 0; runtime.resources(cpus, mib);
+            if (!pid) { std::lock_guard<std::mutex> lk(host_usage.mu); host_usage.attached = false; host_usage.cores = 0; have_last = false; last_pid = 0; limiter.apply(0, {}, cpus); continue; }
+            if (pid != last_pid) { have_last = false; last_pid = pid; }
+            DWORD fg_pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid);
+            const bool focused = fg_pid == GetCurrentProcessId();      // the compositor's (and Mac Desktop's) windows live in this process
+            const double usage = limiter.cpu_cores();
+            const double bg_cap_cores = hr::plan_for(mode, true).cap_pct_of_vcpus / 100.0 * cpus;
+            const bool bg = mode == hr::Mode::Unlimited ? false : governor.tick(focused, usage, bg_cap_cores);
+            const hr::Plan plan = hr::plan_for(mode, bg);
+            if (!have_last || !(plan == last) || mode != last_mode) { limiter.apply(pid, plan, cpus); last = plan; last_mode = mode; have_last = true; }
+            std::lock_guard<std::mutex> lk(host_usage.mu);
+            host_usage.plan = plan; host_usage.background = bg; host_usage.cap_ok = limiter.cpu_cap_ok(); host_usage.attached = limiter.attached(); host_usage.cores = usage; host_usage.vcpus = cpus;
+        }
+    }).detach();
+    auto host_usage_json = [&] {
+        std::lock_guard<std::mutex> lk(host_usage.mu);
+        char b[512];
+        snprintf(b, sizeof(b), "{\"mode\":\"%s\",\"background\":%s,\"attached\":%s,\"cpu_cap_supported\":%s,\"cap_pct_of_vcpus\":%d,\"priority\":\"%s\",\"eco_qos\":%s,"
+                 "\"qemu_cpu_cores\":%.2f,\"vcpus\":%d,\"host_logical\":%d}", hr::mode_name(host_usage.mode), host_usage.background ? "true" : "false", host_usage.attached ? "true" : "false",
+                 host_usage.cap_ok ? "true" : "false", host_usage.plan.cap_pct_of_vcpus,
+                 host_usage.plan.priority == hr::Priority::Idle ? "idle" : host_usage.plan.priority == hr::Priority::BelowNormal ? "below_normal" : "normal",
+                 host_usage.plan.eco_qos ? "true" : "false", host_usage.cores, host_usage.vcpus, hr::ProcessLimiter::host_logical());
+        return std::string(b);
+    };
+
+    // ---- Manager cards (docs/feature-roadmap-ui.md): Mac Files, Terminal, Developer tools (read-only), Clipboard status.
+    // Nothing here starts or changes the VM: developer tools are read over ssh only while macOS is already Running.
+    struct DevCache { std::mutex mu; std::string json; int64_t at_ms = 0; bool refreshing = false; bool have = false; } dev_cache;
+    auto now_epoch_ms = [] { return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()); };
+    auto mac_running = [&] { return vm_state_cache.load() == static_cast<int>(wsm::runtime::TrayVm::Running) && streamer.watching(); };
+    auto dev_refresh = [&] {
+        { std::lock_guard<std::mutex> lk(dev_cache.mu); if (dev_cache.refreshing) return; dev_cache.refreshing = true; }
+        std::thread([&] {
+            std::string out;
+            const int rc = streamer.quick(wsm::runtime::devtools::guest_script(), &out, 45000, false);     // false: does not count as activity (no wake, no idle reset)
+            std::lock_guard<std::mutex> lk(dev_cache.mu);
+            if (rc == 0 && out.find("##END") != std::string::npos) { dev_cache.json = wsm::runtime::devtools::report_json(wsm::runtime::devtools::parse_report(out)); dev_cache.at_ms = now_epoch_ms(); dev_cache.have = true; }
+            dev_cache.refreshing = false;
+        }).detach();
+    };
+    const std::string wsmfs_exe = [&] { wchar_t self[32768]{}; GetModuleFileNameW(nullptr, self, 32768); return (std::filesystem::path(self).parent_path() / "wsmfs.exe").string(); }();
+    auto mac_files_dir = [] { const char* up = std::getenv("USERPROFILE"); return std::filesystem::path(up ? up : ".") / "WSM-Mac"; };
+    auto files_status_json = [&] {
+        HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\WSMFS-Mount");
+        const bool running = m != nullptr; if (m) CloseHandle(m);
+        std::string counters = "null";
+        if (const char* la = std::getenv("LOCALAPPDATA")) {
+            std::string s = read_file_text((std::filesystem::path(la) / "WSM-Files" / "status.json").string());
+            while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+            if (running && !s.empty() && s.front() == '{' && s.back() == '}') counters = s;
+        }
+        return std::string("{\"running\":") + (running ? "true" : "false") + ",\"path\":\"" + json_escape_str(mac_files_dir().string()) + "\",\"installed\":" +
+               (std::filesystem::exists(wsmfs_exe) ? "true" : "false") + ",\"mac_running\":" + (mac_running() ? "true" : "false") + ",\"counters\":" + counters + "}";
+    };
+    auto run_hidden = [](const std::wstring& exe, const std::wstring& args, bool wait, DWORD wait_ms) {
+        std::wstring cmd = L"\"" + exe + L"\" " + args;
+        STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
+        if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) return false;
+        if (wait) WaitForSingleObject(pi.hProcess, wait_ms);
+        CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        return true;
+    };
+
     std::mutex api_mutex;
     while (g_running.load()) {
         const auto tray_action = tray_request.exchange(-1);
+        using TA = wsm::runtime::TrayAction;
+        if (tray_action == static_cast<int>(TA::PauseRuntime) || tray_action == static_cast<int>(TA::ResumeRuntime) ||
+            tray_action == static_cast<int>(TA::StartRuntime)) {
+            const int which = tray_action;
+            std::thread([&, which] {                 // QMP / boot can take seconds: never on the HTTP loop
+                std::string e;
+                if (which == static_cast<int>(TA::PauseRuntime)) runtime.pause(e);
+                else if (which == static_cast<int>(TA::ResumeRuntime)) runtime.resume(e);
+                else runtime.ensure_running(e);
+            }).detach();
+        }
+        if (tray_action == static_cast<int>(TA::OpenFiles)) {
+            if (const char* up = std::getenv("USERPROFILE")) {
+                const std::filesystem::path dir = std::filesystem::path(up) / "WSM-Mac";
+                std::error_code ec; std::filesystem::create_directories(dir, ec);
+                ShellExecuteW(nullptr, L"open", L"explorer.exe", dir.wstring().c_str(), nullptr, SW_SHOWNORMAL);
+            }
+        }
+        if (tray_action == static_cast<int>(TA::Snapshots)) {
+            wchar_t executable[32768]{}; GetModuleFileNameW(nullptr, executable, 32768);
+            const auto manager = std::filesystem::path(executable).parent_path() / "WsmManager.exe";
+            ShellExecuteW(nullptr, L"open", manager.c_str(), L"--snapshots", manager.parent_path().c_str(), SW_SHOWNORMAL);
+        }
         if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Desktop)) desktop_toggle_saved();
         if (tray_action == static_cast<int>(wsm::runtime::TrayAction::FullSession)) fs_toggle_tray();
         if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Open)) {
@@ -1662,6 +1859,133 @@ int main(int argc, char** argv) {
             if (resp.empty()) resp = http_response(200, "OK", std::string("{\"ok\":true,\"adjusted\":") + (adjusted ? "true" : "false") + ",\"status\":" + rp_status_json() + "}");
         } else if (method == "GET" && path == "/api/settings/desktop-hotkey") {
             resp = http_response(200, "OK", "{\"hotkey\":\"" + json_text(desktop_hotkey_text) + "\",\"status\":\"" + json_text(desktop_hotkey.status()) + "\"}");
+        } else if (path == "/api/settings/audio-input") {
+            // The microphone card applies at the next cold start of macOS (never restarted here). Also reports whether Windows lets desktop apps
+            // use the microphone: DirectSound capture in QEMU is subject to "Let desktop apps access your microphone".
+            if (method == "POST") {
+                const std::string v = extract_http_body(req);
+                std::error_code ec;
+                if (v == "on") { std::filesystem::create_directories(std::filesystem::path(audio_input_file).parent_path(), ec); std::ofstream(audio_input_file) << "on"; }
+                else if (v == "off") std::filesystem::remove(audio_input_file, ec);
+            }
+            auto reg = [](const std::wstring& sub) {
+                wchar_t buf[32]{}; DWORD n = sizeof(buf) - sizeof(wchar_t);
+                const std::wstring key = L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone" + sub;
+                if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"Value", RRF_RT_REG_SZ, nullptr, buf, &n) != ERROR_SUCCESS) return std::string();
+                return std::string(buf, buf + wcslen(buf));
+            };
+            const std::string qemu = wsm_root + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe";
+            const std::string app_key = wsm::runtime::audio::nonpackaged_key(qemu);
+            const auto consent = wsm::runtime::audio::combine(wsm::runtime::audio::parse_consent(reg(L"")),
+                wsm::runtime::audio::parse_consent(reg(L"\\NonPackaged\\" + std::wstring(app_key.begin(), app_key.end()))));
+            resp = http_response(200, "OK", std::string("{\"enabled\":") + (std::filesystem::exists(audio_input_file) ? "true" : "false") +
+                ",\"windows_consent\":\"" + wsm::runtime::audio::consent_name(consent) + "\",\"applies\":\"next macOS start\"}");
+        } else if (path == "/api/settings/native-resample") {
+            if (method == "POST") {
+                const std::string v = extract_http_body(req);
+                std::error_code ec;
+                if (v == "on") { std::filesystem::create_directories(std::filesystem::path(native_file).parent_path(), ec); std::ofstream(native_file) << "on"; compositor.set_native_resample(true); }
+                else if (v == "off") { std::filesystem::remove(native_file, ec); compositor.set_native_resample(false); }
+            }
+            resp = http_response(200, "OK", std::string("{\"enabled\":") + (compositor.native_resample() ? "true" : "false") + "}");
+        } else if (path == "/api/settings/iconic-thumbnails") {
+            if (method == "POST") {
+                const std::string v = extract_http_body(req);
+                std::error_code ec;
+                if (v == "on") { std::filesystem::create_directories(std::filesystem::path(iconic_file).parent_path(), ec); std::ofstream(iconic_file) << "on"; compositor.set_iconic_thumbnails(true); }
+                else if (v == "off") { std::filesystem::remove(iconic_file, ec); compositor.set_iconic_thumbnails(false); }
+            }
+            resp = http_response(200, "OK", std::string("{\"enabled\":") + (std::filesystem::exists(iconic_file) ? "true" : "false") + "}");
+        } else if (method == "GET" && path == "/api/settings/host-usage") {
+            resp = http_response(200, "OK", host_usage_json());
+        } else if (method == "POST" && path == "/api/settings/host-usage") {
+            wsm::runtime::hostres::Mode m;
+            if (!wsm::runtime::hostres::parse_mode(extract_http_body(req), m)) {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"mode must be balanced, low or unlimited\"}");
+            } else {
+                { std::lock_guard<std::mutex> lk(host_usage.mu); host_usage.mode = m; }
+                std::ofstream(host_usage_file, std::ios::trunc) << wsm::runtime::hostres::mode_name(m) << "\n";
+                resp = http_response(200, "OK", host_usage_json());
+            }
+        } else if (method == "GET" && path == "/api/files/status") {
+            resp = http_response(200, "OK", files_status_json());
+        } else if (method == "POST" && (path == "/api/files/open" || path == "/api/files/start" || path == "/api/files/stop")) {
+            if (path == "/api/files/open") {
+                const auto dir = mac_files_dir();
+                std::error_code ec; std::filesystem::create_directories(dir, ec);
+                ShellExecuteW(nullptr, L"open", L"explorer.exe", dir.wstring().c_str(), nullptr, SW_SHOWNORMAL);
+                resp = http_response(200, "OK", "{\"ok\":true}");
+            } else if (!std::filesystem::exists(wsmfs_exe)) {
+                resp = http_response(404, "Not Found", "{\"ok\":false,\"error\":\"wsmfs.exe is not installed next to WSM.\"}");
+            } else if (path == "/api/files/start") {
+                if (!mac_running()) resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"macOS isn't running. Start it first; WSM does not start it for this.\"}");
+                else {
+                    const bool already = files_status_json().find("\"running\":true") != std::string::npos;
+                    if (!already) run_hidden(std::filesystem::path(wsmfs_exe).wstring(), L"mount", false, 0);
+                    for (int i = 0; i < 30 && !already; ++i) { Sleep(100); if (files_status_json().find("\"running\":true") != std::string::npos) break; }
+                    resp = http_response(200, "OK", files_status_json());
+                }
+            } else {
+                run_hidden(std::filesystem::path(wsmfs_exe).wstring(), L"unmount", true, 5000);
+                for (int i = 0; i < 30; ++i) { if (files_status_json().find("\"running\":false") != std::string::npos) break; Sleep(100); }
+                resp = http_response(200, "OK", files_status_json());
+            }
+        } else if (method == "POST" && path == "/api/terminal/open") {
+            const char* up = std::getenv("USERPROFILE");
+            const std::string cfg = up ? read_file_text((std::filesystem::path(up) / ".ssh" / "config").string()) : std::string();
+            const std::string ssh = wsm::runtime::devtools::terminal_ssh_args(wsm::runtime::devtools::config_has_wsm_alias(cfg),
+                wsm_root + "\\runtime\\config\\guest\\id_ed25519", wsm::runtime::runtime_ssh_port(wsm_root));
+            const std::wstring wssh(ssh.begin(), ssh.end());
+            std::string via = "powershell";
+            const char* la = std::getenv("LOCALAPPDATA");
+            const auto wt = std::filesystem::path(la ? la : ".") / "Microsoft" / "WindowsApps" / "wt.exe";
+            if (std::filesystem::exists(wt)) { via = "wt"; ShellExecuteW(nullptr, L"open", wt.wstring().c_str(), wssh.c_str(), nullptr, SW_SHOWNORMAL); }
+            else ShellExecuteW(nullptr, L"open", L"powershell.exe", (L"-NoExit -Command " + wssh).c_str(), nullptr, SW_SHOWNORMAL);
+            resp = http_response(200, "OK", "{\"ok\":true,\"via\":\"" + via + "\"}");
+        } else if (method == "GET" && path == "/api/dev/status") {
+            const bool up = mac_running();
+            bool stale; { std::lock_guard<std::mutex> lk(dev_cache.mu); stale = !dev_cache.have || now_epoch_ms() - dev_cache.at_ms > 60000; }
+            if (up && stale) dev_refresh();
+            std::lock_guard<std::mutex> lk(dev_cache.mu);
+            std::string body = std::string("{\"mac\":\"") + (up ? "running" : "off") + "\",\"refreshing\":" + (dev_cache.refreshing ? "true" : "false") +
+                ",\"checked_ms_ago\":" + (dev_cache.have ? std::to_string(now_epoch_ms() - dev_cache.at_ms) : std::string("-1"));
+            if (dev_cache.have) body += ",\"report\":" + dev_cache.json;   // the last report stays visible, marked by checked_ms_ago, while macOS is off
+            resp = http_response(200, "OK", body + "}");
+        } else if (method == "POST" && path == "/api/dev/refresh") {
+            if (!mac_running()) resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"Mac is off\"}");
+            else { dev_refresh(); resp = http_response(202, "Accepted", "{\"ok\":true}"); }
+        } else if (method == "GET" && path == "/api/clipboard") {
+            const int64_t to_mac = streamer.clipboard_to_mac_ms(), from_mac = streamer.clipboard_from_mac_ms(), now = now_epoch_ms();
+            resp = http_response(200, "OK", std::string("{\"shared\":true,\"mac\":\"") + (mac_running() ? "running" : "off") + "\",\"to_mac_ms_ago\":" + (to_mac ? std::to_string(now - to_mac) : std::string("-1")) +
+                ",\"from_mac_ms_ago\":" + (from_mac ? std::to_string(now - from_mac) : std::string("-1")) + "}");
+        } else if (method == "GET" && path == "/api/settings/hotkeys") {
+            resp = http_response(200, "OK", hotkeys_json());
+        } else if (method == "POST" && path == "/api/settings/hotkeys") {
+            // {"action":"launcher","chord":"Ctrl+Alt+Space"}; an empty chord turns it off, "default" resets it.
+            const std::string body = extract_http_body(req);
+            auto field = [&](const std::string& key) {
+                const size_t k = body.find("\"" + key + "\""); if (k == std::string::npos) return std::string();
+                const size_t a = body.find('"', body.find(':', k)); if (a == std::string::npos) return std::string();
+                const size_t b = body.find('"', a + 1); return b == std::string::npos ? std::string() : body.substr(a + 1, b - a - 1);
+            };
+            hk::Action act{}; std::string chord = field("chord"), why;
+            if (!hk::action_from_key(field("action"), act)) why = "unknown action";
+            else if (chord == "default") chord = hk::default_config().find(act)->text;
+            else if (!chord.empty() && hk::normalize(chord).empty()) why = "not a hotkey (use for example Ctrl+Alt+H)";
+            else chord = hk::normalize(chord);
+            if (why.empty()) {
+                std::lock_guard<std::mutex> lk(hotkeys_mu);
+                hk::Config trial = hotkeys_cfg; trial.find(act)->text = chord;
+                for (auto& c : hk::find_conflicts(trial))
+                    if (c.a == act || c.b == act) { why = c.chord + " is already used by " + hk::action_label(c.a == act ? c.b : c.a); break; }
+                if (why.empty()) {
+                    if (act == hk::Action::DesktopToggle) { std::string herr; if (!desktop_hotkey.set(chord, herr)) why = herr;
+                        else { desktop_hotkey_text = chord; std::ofstream(desktop_hotkey_file, std::ios::trunc) << chord << "\n"; } }
+                    else hotkey_mgr.set(act, chord);
+                    if (why.empty()) { hotkeys_cfg = trial; std::ofstream(hotkeys_file, std::ios::trunc) << hk::to_json(hotkeys_cfg) << "\n"; }
+                }
+            }
+            resp = why.empty() ? http_response(200, "OK", hotkeys_json()) : http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_text(why) + "\"}");
         } else if (method == "POST" && path == "/api/settings/desktop-hotkey") {
             std::string value = extract_http_body(req), herr;      // "Ctrl+Alt+M"; empty turns the hotkey off
             while (!value.empty() && (value.back() == '\n' || value.back() == '\r' || value.back() == ' ')) value.pop_back();

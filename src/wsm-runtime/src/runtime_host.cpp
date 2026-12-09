@@ -5,6 +5,7 @@
 #include <sstream>
 #include "wsm/qmp_unix.hpp"
 #include "wsm/qemu_extra_args.hpp"
+#include "wsm/audio_input.hpp"
 #include "wsm/net_config.hpp"
 #include "wsm/process_identity.hpp"
 #include "wsm/vm_health.hpp"
@@ -281,17 +282,19 @@ void RuntimeHost::apply_profile() {
     // The LAN card (Settings > Network > Bridged) rides on the same extra-args string, so the two
     // checks below keep it in step with the setting: NAT leaves no trace of it in vm.toml.
     const std::string lan = net_args_ ? net_args_() : std::string();
+    const std::string mic = audio_args_ ? audio_args_() : std::string();
     // Second Mac display (Settings, off by default; docs/second-display.md): applied here, so only at a VM start.
     sd::Settings second;
     { std::ifstream f(root_ + "/runtime/config/second-display.json", std::ios::binary); std::stringstream ss; ss << f.rdbuf(); sd::from_json(ss.str(), sd::Settings{}, second); }
     const std::string second_args = sd::extra_args(second);
     if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || sd::args_need_update(all, second) ||
         all.find("l2-cache-size=32M") == std::string::npos ||
-        net::has_lan_card(all) != !lan.empty()) {
+        net::has_lan_card(all) != !lan.empty() ||
+        audio::has_mic_card(all) != !mic.empty()) {
         reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") +
-              (lan.empty() ? "" : " " + lan) + (second_args.empty() ? "" : " " + second_args) + "\"");
+              (lan.empty() ? "" : " " + lan) + (second_args.empty() ? "" : " " + second_args) + (mic.empty() ? "" : " " + mic) + "\"");
     }
     std::string v = profile_state();
     if (v.empty() || v == "0") {

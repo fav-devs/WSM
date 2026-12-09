@@ -66,6 +66,9 @@ public:
     // Settings > Network: extra QEMU arguments for the LAN card (empty in NAT mode), asked at every cold start.
     using NetArgsProvider = std::function<std::string()>;
     void set_net_args_provider(NetArgsProvider f) { net_args_ = std::move(f); }
+    // Settings > Microphone (off by default): extra QEMU arguments for a second, duplex sound card; empty when off.
+    using AudioArgsProvider = std::function<std::string()>;
+    void set_audio_args_provider(AudioArgsProvider f) { audio_args_ = std::move(f); }
     // Called once QEMU is up (after a cold start), e.g. to start wsm-netbridge and replay port forwards.
     void set_after_start_callback(std::function<void()> f) { after_start_ = std::move(f); }
 
@@ -82,6 +85,7 @@ private:
     StartSizeProvider start_size_provider_;
     StartedCallback started_cb_;
     NetArgsProvider net_args_;
+    AudioArgsProvider audio_args_;
     std::function<void()> after_start_;
 };
 

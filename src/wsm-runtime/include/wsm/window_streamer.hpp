@@ -96,6 +96,9 @@ public:
     // set_guest_clipboard puts Windows' clipboard text on the Mac pasteboard.
     void set_on_guest_clipboard(std::function<void(const std::string&)> f) { on_guest_clipboard_ = std::move(f); }
     void set_guest_clipboard(const std::string& text);
+    // When the clipboard last crossed, in ms since the Unix epoch (0 = not since WSM started). Windows -> Mac, Mac -> Windows.
+    int64_t clipboard_to_mac_ms() const { return clip_to_mac_ms_.load(); }
+    int64_t clipboard_from_mac_ms() const { return clip_from_mac_ms_.load(); }
     // Guest -> host events on the same line channel as the clipboard: `N <b64 json>` (a Mac notification)
     // and `U <b64 url>` (open this link on Windows). `kind` is 'N' or 'U', `payload` the text after the prefix.
     void set_on_guest_event(std::function<void(char kind, const std::string& payload)> f) { on_guest_event_ = std::move(f); }
@@ -191,6 +194,8 @@ private:
     void apply_window_list(const std::string& line);
     void sync_host_window(GuestWin& g);
     bool lookup(uint64_t host_id, GuestWin& out) const;
+    std::vector<std::string> stage_dropped_files(const std::vector<std::wstring>& list, bool share_on);
+    void open_staged_files(const std::string& bundle, const std::vector<std::string>& guest_paths);
     bool focus_guest_window(const GuestWin& window, bool pointer_click = false, int x = 0, int y = 0);
     void queue_events(const std::string& events_json, bool urgent = true);
 public:
@@ -198,6 +203,9 @@ public:
     // shared Windows drive are opened in place (~/Windows/C/...), so saving writes the Windows
     // file; anything else (network shares, sharing off) is copied to ~/Downloads first.
     void open_dropped_files(uint64_t host_window_id, const std::vector<std::wstring>& paths);
+    // The same drop with the pointer position (window-local runtime points): a real drop through the guest-side dropper when it is
+    // installed, else the same as open_dropped_files.
+    void drop_files_at(uint64_t host_window_id, int local_x, int local_y, const std::vector<std::wstring>& paths);
     // Finder at the Windows drives (Settings > Files).
     void reveal_windows_drives();
 private:
@@ -320,6 +328,7 @@ private:
     std::string hidden_bundle_;        // started hidden by prewarm_apps; its windows stay
     int64_t hidden_until_ms_ = 0;      // off Windows until the user opens it (guarded by mu_)
     std::function<void(const std::string&)> on_guest_clipboard_;
+    std::atomic<int64_t> clip_to_mac_ms_{0}, clip_from_mac_ms_{0};
     std::function<void(char, const std::string&)> on_guest_event_;
     std::mutex share_mu_;
     std::string share_url_;
