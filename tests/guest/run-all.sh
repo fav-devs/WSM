@@ -22,7 +22,7 @@ CFLAGS="-std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -fsanitize=ad
 if ! echo 'int main(void){return 0;}' | $CC $CFLAGS -x c - -o "$TMP/probe" 2>/dev/null; then
     CFLAGS="-std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function"
 fi
-COMMON="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c"
+COMMON="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c $SRC/common/wsm_hostcmd.c"
 NOTIFY="$SRC/notify/wsm_bplist.c $SRC/notify/wsm_notify_core.c $SRC/notify/wsm_notify_tap.c"
 
 step "fixtures are up to date"

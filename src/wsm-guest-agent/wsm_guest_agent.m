@@ -7,7 +7,7 @@
 // (routing ARM64-only binaries through rebar/maclator when on x86_64 guest).
 //
 // Line-channel subcommands (wsm_bridge.c, docs/guest-host-protocol.md):
-//   wsm-guest-agent bridge | drain | cmd <COMMAND> [ARG]
+//   wsm-guest-agent pump | bridge | drain | cmd <COMMAND> [ARG]
 // relay the guest helpers' events (Mac notifications `N`, URLs for Windows `U`) to the host and run
 // host commands (NOTIFY_ACK, OPENURL). Link routing (link_router/, docs/link-router.md):
 //   wsm-guest-agent route [--dry-run] <url> | emit-url <url>
@@ -240,7 +240,7 @@ static void sync_visible_windows(int fd) {
 }
 
 int main(int argc, const char *argv[]) {
-    if (argc >= 2 && (!strcmp(argv[1], "bridge") || !strcmp(argv[1], "drain") || !strcmp(argv[1], "cmd"))) {
+    if (argc >= 2 && (!strcmp(argv[1], "pump") || !strcmp(argv[1], "bridge") || !strcmp(argv[1], "drain") || !strcmp(argv[1], "cmd"))) {
         wsm_link_install_bridge_hook();
         @autoreleasepool { return wsm_bridge_main(argc, argv); }
     }

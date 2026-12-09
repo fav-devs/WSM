@@ -27,6 +27,7 @@ extern "C" {
 #define WSM_OUTBOX_MAX_FILES  500                    // oldest pending lines are dropped beyond this
 #define WSM_TTL_NOTIFY_MS     (10LL * 60 * 1000)     // N lines: 10 minutes
 #define WSM_TTL_URL_MS        (2LL * 60 * 1000)      // U lines: 2 minutes
+#define WSM_RESEND_MS         (30LL * 1000)          // unacknowledged N lines: sent again after 30 s
 
 // Fills out with the support directory (no trailing slash). Returns 0, or -1 if HOME is unset and
 // no override exists or the path does not fit.
@@ -40,13 +41,15 @@ int wsm_line_valid(const char *line, size_t len);
 // Queues one line. kind is 'N' or 'U'; id is required for 'N' (see wsm_id_valid), ignored for 'U'.
 // now_ms is the current time (ms since the epoch), passed in for testability.
 int wsm_outbox_put(const char *support, char kind, const char *id, const char *line, int64_t now_ms);
-// Startup recovery: inflight files whose owner process is gone go back to the queue, sent/ lines
-// younger than their TTL are queued again (host never acknowledged them), older ones are deleted.
+// Recovery: inflight files whose owner process is gone go back to the queue; sent/ lines younger
+// than their TTL and last sent at least WSM_RESEND_MS ago are queued again (the host never
+// acknowledged them); older ones are deleted.
 void wsm_outbox_recover(const char *support, int64_t now_ms);
 // Writes every pending, unexpired line to out ("<line>\n", flushed per line). Returns the number of
 // lines written, or -1 if writing to out failed (the line being written is put back in the queue).
 int wsm_outbox_drain(const char *support, FILE *out, int64_t now_ms);
-// NOTIFY_ACK: forget sent/<id>.line. Returns 0 if it existed, 1 if not, -1 for an invalid id.
+// NOTIFY_ACK: forget the notification <id> (in sent/, or queued again by recover). Returns 0 if it
+// existed, 1 if not, -1 for an invalid id.
 int wsm_outbox_ack(const char *support, const char *id);
 // Host presence marker (<support>/host-seen): the bridge touches it every few seconds while it runs,
 // `drain` and `cmd` on every call. The link router uses its age to decide whether a URL sent to
