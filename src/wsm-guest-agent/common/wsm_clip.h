@@ -99,6 +99,26 @@ char *wsm_drag_json(const char *id, const wsm_drag_file *files, size_t n);
 // Queues "D <base64(json)>" (30 s, newest only). 0, or -1 (nothing valid, or the outbox failed).
 int wsm_drag_offer(const char *support, const char *id, const wsm_drag_file *files, size_t n, int64_t now_ms);
 
+// ---- download progress on the taskbar (docs/taskbar-progress.md)
+// `wsm_apps watch` follows the file progress macOS publishes in ~/Downloads (NSProgress) and queues
+// "P <base64(json)>": {"v":1,"active":N,"permille":P,"bundle":"<app>"}. permille is 0..1000, or -1 when
+// no active download knows its size; active 0 means idle (the host clears the bar).
+typedef struct { int64_t done, total; } wsm_progress_item;   // one download; total <= 0: size unknown
+// Sums the items: *active = n, *permille = done/total over the items with a known size (0..1000), or -1
+// when none has one. Items with done > total count as done == total.
+void wsm_progress_sum(const wsm_progress_item *items, size_t n, int *active, int *permille);
+// The P document (malloc'ed), or NULL. bundle is left out when NULL, empty or not a valid bundle id.
+char *wsm_progress_json(int active, int permille, const char *bundle);
+// When to send: at once when the state changes (idle <-> active, size known <-> unknown, other app);
+// while active, a change of at least 1 % at most once a second, any other change after 5 s, and the
+// same value again every WSM_PROGRESS_REFRESH_MS (the host drops a bar it has not heard about for 30 s).
+#define WSM_PROGRESS_REFRESH_MS 10000
+typedef struct { int sent; int active; int permille; int64_t last_ms; char bundle[256]; } wsm_progress_emitter;
+// 1 when this state is to be sent now (and records it as sent), else 0. Idle is never sent first.
+int wsm_progress_due(wsm_progress_emitter *e, int active, int permille, const char *bundle, int64_t now_ms);
+// Queues "P <base64(json)>" (10 s, newest only). 0, or -1.
+int wsm_progress_offer(const char *support, int active, int permille, const char *bundle, int64_t now_ms);
+
 #ifdef __cplusplus
 }
 #endif

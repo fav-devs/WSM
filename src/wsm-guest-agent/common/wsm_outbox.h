@@ -30,6 +30,7 @@ extern "C" {
 #define WSM_TTL_APPS_MS       (10LL * 60 * 1000)     // A lines (running apps snapshot): 10 minutes
 #define WSM_TTL_MENU_MS       (60LL * 1000)          // M lines (menu bar snapshot): 1 minute
 #define WSM_TTL_CLIP_MS       (30LL * 1000)          // B and D lines (clipboard / drag offer): 30 s, an old one must not land later
+#define WSM_TTL_PROGRESS_MS   (10LL * 1000)          // P lines (download progress): 10 s, the next one is due by then
 #define WSM_RESEND_MS         (30LL * 1000)          // unacknowledged N lines: sent again after 30 s
 
 // Fills out with the support directory (no trailing slash). Returns 0, or -1 if HOME is unset and

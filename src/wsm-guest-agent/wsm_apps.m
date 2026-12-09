@@ -19,6 +19,9 @@
 // It also reports file drags (docs/drag-out.md): when the drag pasteboard changes while the left button
 // is down, the dragged files go out as "D <b64>" so Windows can take the drag over when the pointer
 // leaves the Mac window.
+// And download progress (docs/taskbar-progress.md): it subscribes to the file progress macOS publishes
+// for ~/Downloads and ~/Desktop (NSProgress: Safari and other browsers, Finder copies) and queues
+// "P <b64>" with the sum, for the taskbar buttons of that app's windows on Windows.
 //
 // Build (in the guest): sh build-all.sh --only wsm_apps   (or `make wsm_apps`)
 // Which processes are listed: every NSRunningApplication with a bundle id, except XPC services and the
@@ -461,6 +464,63 @@ static void onCommand(const char *verb, const char *bundle, void *ctx) {
     w.dirty = YES;
 }
 
+// ---------------------------------------------------------------- download progress (docs/taskbar-progress.md)
+
+@interface WSMDownload : NSObject
+@property (nonatomic, strong) NSProgress *progress;
+@property (nonatomic, copy) NSString *bundle;   // the frontmost app when it appeared: who downloads it
+@end
+@implementation WSMDownload
+@end
+
+#define WSM_PROGRESS_MAX_ITEMS 64
+static NSMutableArray<WSMDownload *> *gDownloads;   // main thread only
+static NSMutableArray *gProgressSubscribers;
+static wsm_progress_emitter gProgress;
+
+static void progressWatch(void) {
+    gDownloads = [NSMutableArray array];
+    gProgressSubscribers = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSNumber *which in @[ @(NSDownloadsDirectory), @(NSDesktopDirectory) ]) {
+        NSURL *dir = [fm URLsForDirectory:(NSSearchPathDirectory)which.unsignedIntegerValue inDomains:NSUserDomainMask].firstObject;
+        if (!dir) continue;
+        // The handler runs on a queue of Foundation's choosing: the list is changed on the main queue only,
+        // and an item is added there before its unpublishing block (which comes later) can remove it.
+        id sub = [NSProgress addSubscriberForFileURL:dir withPublishingHandler:^NSProgressUnpublishingHandler(NSProgress *progress) {
+            WSMDownload *d = [[WSMDownload alloc] init];
+            d.progress = progress;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                d.bundle = [NSWorkspace sharedWorkspace].frontmostApplication.bundleIdentifier;
+                if (gDownloads.count < 256) [gDownloads addObject:d];
+            });
+            return ^{ dispatch_async(dispatch_get_main_queue(), ^{ [gDownloads removeObjectIdenticalTo:d]; }); };
+        }];
+        if (sub) [gProgressSubscribers addObject:sub];
+    }
+}
+
+static void progressStep(BOOL hostAway, int64_t now) {
+    if (hostAway || !gDownloads) return;   // a returning host hears the state again within 10 s
+    wsm_progress_item items[WSM_PROGRESS_MAX_ITEMS];
+    size_t n = 0;
+    NSString *bundle = nil;
+    for (WSMDownload *d in gDownloads) {
+        NSProgress *p = d.progress;
+        if (p.finished || p.cancelled) continue;
+        if (n >= WSM_PROGRESS_MAX_ITEMS) break;
+        items[n].done = p.completedUnitCount;
+        items[n].total = p.indeterminate ? 0 : p.totalUnitCount;
+        if (!bundle && d.bundle.length) bundle = d.bundle;   // the bar goes on the oldest download's app
+        n++;
+    }
+    int active = 0, permille = -1;
+    wsm_progress_sum(items, n, &active, &permille);
+    const char *b = bundle.UTF8String;
+    if (wsm_progress_due(&gProgress, active, permille, b, now) && wsm_progress_offer(gSupport, active, permille, b, now))
+        fprintf(stderr, "wsm_apps: progress not queued\n");
+}
+
 @implementation Watcher
 - (void)mark:(NSNotification *)n { (void)n; self.dirty = YES; }
 - (void)dragTick:(NSTimer *)t { (void)t; @autoreleasepool { dragStep(self.hostWasAway, wsm_now_ms()); } }
@@ -476,6 +536,7 @@ static void onCommand(const char *verb, const char *bundle, void *ctx) {
     if (self.hostWasAway && !away) self.forceNext = YES;
     self.hostWasAway = away;
     @autoreleasepool { clipStep(away, now); }   // every 0.5 s: changeCount is a cheap read
+    @autoreleasepool { progressStep(away, now); }
     if (away && !self.forceNext && self.tick % 15) return;   // nobody listening: look every 15 s only
     BOOL force = self.forceNext;
     if (self.dirty || force || self.tick % 4 == 0) {   // every 2 s, at once after a workspace event
@@ -502,6 +563,7 @@ static int watch(void) {
     [NSTimer scheduledTimerWithTimeInterval:0.5 target:w selector:@selector(step:) userInfo:nil repeats:YES];
     // Drags: a changeCount read every 0.1 s (a drag reaches the window edge in well under a second).
     [NSTimer scheduledTimerWithTimeInterval:0.1 target:w selector:@selector(dragTick:) userInfo:nil repeats:YES];
+    progressWatch();
     [[NSRunLoop mainRunLoop] run];
     return 0;
 }

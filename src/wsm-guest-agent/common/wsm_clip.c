@@ -2,6 +2,7 @@
 #define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 #include "wsm_clip.h"
+#include "wsm_apps.h"
 #include "wsm_b64.h"
 #include "wsm_json.h"
 #include "wsm_outbox.h"
@@ -319,4 +320,74 @@ int wsm_bmp_from_dib(const uint8_t *dib, size_t len, uint8_t **out, size_t *outl
     *out = o;
     *outlen = len + 14;
     return 0;
+}
+
+// ---------------------------------------------------------------- download progress
+
+void wsm_progress_sum(const wsm_progress_item *items, size_t n, int *active, int *permille) {
+    long double done = 0, total = 0;
+    int known = 0;
+    for (size_t i = 0; items && i < n; i++) {
+        if (items[i].total <= 0) continue;
+        int64_t d = items[i].done < 0 ? 0 : items[i].done;
+        if (d > items[i].total) d = items[i].total;
+        done += (long double)d;
+        total += (long double)items[i].total;
+        known++;
+    }
+    if (active) *active = items ? (int)(n > 1000000 ? 1000000 : n) : 0;
+    if (permille) {
+        if (!known || total <= 0) *permille = -1;
+        else {
+            long v = (long)(done * 1000 / total);
+            *permille = v < 0 ? 0 : v > 1000 ? 1000 : (int)v;
+        }
+    }
+}
+
+char *wsm_progress_json(int active, int permille, const char *bundle) {
+    if (active < 0) return NULL;
+    if (permille < -1) permille = -1;
+    if (permille > 1000) permille = 1000;
+    wsm_buf b;
+    wsm_buf_init(&b);
+    char num[96];
+    snprintf(num, sizeof num, "{\"v\":1,\"active\":%d,\"permille\":%d", active, active ? permille : 0);
+    wsm_buf_puts(&b, num);
+    if (active && bundle && *bundle && wsm_bundle_valid(bundle)) {
+        wsm_buf_puts(&b, ",");
+        wsm_buf_json_kv(&b, 0, "bundle", bundle);
+    }
+    wsm_buf_puts(&b, "}");
+    if (b.oom) { wsm_buf_free(&b); return NULL; }
+    return b.p;
+}
+
+int wsm_progress_due(wsm_progress_emitter *e, int active, int permille, const char *bundle, int64_t now_ms) {
+    if (!e) return 0;
+    const char *bn = bundle ? bundle : "";
+    if (active <= 0) { active = 0; permille = 0; bn = ""; }
+    int due;
+    if (!e->sent) due = active > 0;
+    else if ((e->active > 0) != (active > 0) || (e->permille < 0) != (permille < 0) || strcmp(e->bundle, bn)) due = 1;
+    else if (!active) due = 0;
+    else {
+        int64_t gap = now_ms - e->last_ms;
+        int step = permille - e->permille;
+        if (step < 0) step = -step;
+        due = gap < 0 || gap >= WSM_PROGRESS_REFRESH_MS ||
+              (step >= 10 && gap >= 1000) || ((step || active != e->active) && gap >= 5000);
+    }
+    if (!due) return 0;
+    e->sent = 1; e->active = active; e->permille = permille; e->last_ms = now_ms;
+    snprintf(e->bundle, sizeof e->bundle, "%s", bn);
+    return 1;
+}
+
+int wsm_progress_offer(const char *support, int active, int permille, const char *bundle, int64_t now_ms) {
+    char *js = support ? wsm_progress_json(active, permille, bundle) : NULL;
+    if (!js) return -1;
+    int rc = queue_b64(support, 'P', js, now_ms);
+    free(js);
+    return rc;
 }

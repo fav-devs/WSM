@@ -349,6 +349,101 @@ static void test_drag(void) {
     free(buf);
 }
 
+static char *decode_line(const char *buf) {
+    const char *nl = buf ? strchr(buf, '\n') : NULL;
+    uint8_t *dec = NULL; size_t dl = 0;
+    if (!nl || nl - buf < 2 || wsm_b64_decode(buf + 2, (size_t)(nl - buf - 2), &dec, &dl) != 0) return NULL;
+    char *s = (char *)malloc(dl + 1);
+    if (s) { memcpy(s, dec, dl); s[dl] = 0; }
+    free(dec);
+    return s;
+}
+
+static void test_progress(void) {
+    // Sum: size-known items only, clamped, -1 when no size is known.
+    int a = -5, p = -5;
+    wsm_progress_item it[3] = { { 50, 100 }, { 300, 300 }, { 7, 0 } };
+    wsm_progress_sum(it, 3, &a, &p);
+    CHECK_INT(a, 3);
+    CHECK_INT(p, 875);   // 350 / 400
+    wsm_progress_item unk[2] = { { 5, 0 }, { 9, -1 } };
+    wsm_progress_sum(unk, 2, &a, &p);
+    CHECK_INT(a, 2);
+    CHECK_INT(p, -1);
+    wsm_progress_item over[1] = { { 900, 100 } };
+    wsm_progress_sum(over, 1, &a, &p);
+    CHECK_INT(p, 1000);
+    wsm_progress_item neg[1] = { { -40, 100 } };
+    wsm_progress_sum(neg, 1, &a, &p);
+    CHECK_INT(p, 0);
+    wsm_progress_sum(NULL, 0, &a, &p);
+    CHECK_INT(a, 0);
+    CHECK_INT(p, -1);
+    wsm_progress_item big[1] = { { INT64_MAX / 2, INT64_MAX } };
+    wsm_progress_sum(big, 1, &a, &p);
+    CHECK(p >= 499 && p <= 500);
+
+    // JSON: bundle only when valid and active; permille clamped; idle carries no bundle.
+    char *js = wsm_progress_json(2, 431, "com.apple.Safari");
+    CHECK(js && !strcmp(js, "{\"v\":1,\"active\":2,\"permille\":431,\"bundle\":\"com.apple.Safari\"}"));
+    free(js);
+    js = wsm_progress_json(1, 5000, "bad bundle\"");
+    CHECK(js && !strcmp(js, "{\"v\":1,\"active\":1,\"permille\":1000}"));
+    free(js);
+    js = wsm_progress_json(1, -9, NULL);
+    CHECK(js && !strcmp(js, "{\"v\":1,\"active\":1,\"permille\":-1}"));
+    free(js);
+    js = wsm_progress_json(0, 300, "com.apple.Safari");
+    CHECK(js && !strcmp(js, "{\"v\":1,\"active\":0,\"permille\":0}"));
+    free(js);
+    CHECK(wsm_progress_json(-1, 0, NULL) == NULL);
+
+    // Emitter.
+    wsm_progress_emitter e;
+    memset(&e, 0, sizeof e);
+    CHECK_INT(wsm_progress_due(&e, 0, 0, NULL, 1000), 0);              // idle is never sent first
+    CHECK_INT(wsm_progress_due(&e, 1, 0, "com.apple.Safari", 1000), 1);  // starts: at once
+    CHECK_INT(wsm_progress_due(&e, 1, 0, "com.apple.Safari", 1100), 0);  // same
+    CHECK_INT(wsm_progress_due(&e, 1, 20, "com.apple.Safari", 1500), 0); // +2 % but < 1 s
+    CHECK_INT(wsm_progress_due(&e, 1, 20, "com.apple.Safari", 2000), 1); // +2 % after 1 s
+    CHECK_INT(wsm_progress_due(&e, 1, 25, "com.apple.Safari", 3500), 0); // +0.5 %: wait for 5 s
+    CHECK_INT(wsm_progress_due(&e, 1, 25, "com.apple.Safari", 7000), 1);
+    CHECK_INT(wsm_progress_due(&e, 1, 25, "com.apple.Safari", 16000), 0);
+    CHECK_INT(wsm_progress_due(&e, 1, 25, "com.apple.Safari", 17000), 1); // refresh after 10 s
+    CHECK_INT(wsm_progress_due(&e, 1, -1, "com.apple.Safari", 17001), 1); // size became unknown
+    CHECK_INT(wsm_progress_due(&e, 1, -1, "org.mozilla.firefox", 17002), 1); // other app
+    CHECK_INT(wsm_progress_due(&e, 2, -1, "org.mozilla.firefox", 17003), 0); // one more, < 5 s
+    CHECK_INT(wsm_progress_due(&e, 0, 0, "org.mozilla.firefox", 17004), 1);  // idle: at once
+    CHECK_INT(wsm_progress_due(&e, 0, 0, NULL, 60000), 0);                   // idle stays quiet
+    CHECK_INT(e.active, 0);
+    CHECK(e.bundle[0] == 0);
+    CHECK_INT(wsm_progress_due(&e, 1, 500, NULL, 60001), 1);
+    CHECK_INT(wsm_progress_due(&e, 1, 600, NULL, 59000), 1);                 // clock went back
+    CHECK_INT(wsm_progress_due(NULL, 1, 0, NULL, 0), 0);
+
+    // Queued as a P line: newest only, 10 s.
+    char support[1000];
+    fresh_dir(support, sizeof support, "progress-support");
+    CHECK(wsm_outbox_kind_valid('P') && wsm_line_valid("P Zm9v", 6));
+    CHECK(wsm_progress_offer(support, 1, 100, "com.apple.Safari", 7000000) == 0);
+    CHECK(wsm_progress_offer(support, 1, 200, "com.apple.Safari", 7000100) == 0);
+    CHECK(wsm_progress_offer(NULL, 1, 200, NULL, 7000100) == -1);
+    char *buf = NULL; size_t len = 0;
+    FILE *mem = open_memstream(&buf, &len);
+    CHECK_INT(wsm_outbox_drain(support, mem, 7000200), 1);
+    fclose(mem);
+    CHECK(buf && buf[0] == 'P' && buf[1] == ' ');
+    char *doc = decode_line(buf);
+    CHECK(doc && strstr(doc, "\"permille\":200") != NULL);
+    free(doc);
+    free(buf);
+    CHECK(wsm_progress_offer(support, 0, 0, NULL, 8000000) == 0);
+    mem = open_memstream(&buf, &len);
+    CHECK_INT(wsm_outbox_drain(support, mem, 8000000 + WSM_TTL_PROGRESS_MS + 1), 0);
+    fclose(mem);
+    free(buf);
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: test_clip <tmp dir>\n"); return 2; }
     snprintf(g_tmp, sizeof g_tmp, "%s/clip", argv[1]);
@@ -362,5 +457,6 @@ int main(int argc, char **argv) {
     test_clipin();
     test_dib();
     test_drag();
+    test_progress();
     return test_summary("test_clip");
 }
