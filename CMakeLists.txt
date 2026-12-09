@@ -19,6 +19,7 @@ add_subdirectory(src/wsm-core)
 add_subdirectory(src/wsm-compositor)
 add_subdirectory(src/wsm-services)
 add_subdirectory(src/wsm-runtime)
+add_subdirectory(src/wsm-files)
 
 enable_testing()
 add_subdirectory(tests)

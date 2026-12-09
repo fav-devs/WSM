@@ -63,3 +63,10 @@ add_test(NAME wsm_desktop_render_tests COMMAND wsm_desktop_render_tests)
 
 add_executable(wsm_desktop_bench wsm_desktop_bench.cpp)      # manual: measures renderer CPU on this PC
 target_link_libraries(wsm_desktop_bench PRIVATE wsm-appman)
+add_executable(wsmfs_sftp_tests wsmfs_sftp_tests.cpp)
+target_link_libraries(wsmfs_sftp_tests PRIVATE wsmfs-core)
+add_test(NAME wsmfs_sftp_tests COMMAND wsmfs_sftp_tests)
+
+add_executable(wsmfs_name_tests wsmfs_name_tests.cpp)
+target_link_libraries(wsmfs_name_tests PRIVATE wsmfs-core)
+add_test(NAME wsmfs_name_tests COMMAND wsmfs_name_tests)
