@@ -1,5 +1,6 @@
 #include "wsm/compositor.hpp"
 #include "wsm/window_viewport.hpp"
+#include "wsm/window_sync.hpp"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -17,6 +18,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <optional>
 #include <cstring>
 #include <thread>
 
@@ -60,6 +62,11 @@ uint32_t current_modifiers() {
     return m;
 }
 
+int64_t steady_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+constexpr int64_t kWindowsWinsMs = 2500;   // after Windows sized a window the Mac gets this long to follow
+
 struct WindowEntry {
     uint64_t window_id = 0;
     uint32_t pid = 0;
@@ -74,6 +81,11 @@ struct WindowEntry {
     bool applying = false;       // SetWindowPos from the runtime's own geometry (not a Windows resize)
     bool suppress_escape_release = false;
     bool menu = false;
+    // Keeping the Mac and the Windows window the same size (window_sync.hpp).
+    sync::SizeSync size_sync;
+    sync::SizeLimits limits;       // what the Mac app accepts (learned from refusals)
+    int64_t windows_size_ms = 0;   // Windows (snap, maximize, drag) last gave the window a size of its own
+    bool letterbox = false;        // the Mac window can't fill the Windows window: drawn 1:1 in the middle
     RECT restored_rect{};
     LONG_PTR restored_style = 0;
     uint64_t frames_presented = 0;
@@ -222,6 +234,27 @@ struct RootlessCompositor::Impl {
         return true;
     }
 
+    // Caller holds the mutex. Windows gave the window a size of its own (Snap, Maximize, drag,
+    // Win+arrows): true if the Mac window should be resized to it (runtime points in w, h).
+    bool windows_sized(WindowEntry& e, int& w, int& h) {
+        RECT c{}; GetClientRect(e.hwnd, &c);
+        const float k = drawn_scale.load();
+        const int64_t now = steady_ms();
+        e.windows_size_ms = now;
+        const auto d = e.size_sync.windows_changed(static_cast<int>(std::lround(c.right / k)), static_cast<int>(std::lround(c.bottom / k)),
+                                                    now, e.bounds.width, e.bounds.height);
+        w = d.w; h = d.h;
+        return d.act;
+    }
+    void send_resize(uint64_t wid, int w, int h) {
+        if (!callbacks.on_window_action) return;
+        proto::WindowActionEvent ev{};
+        ev.window_id = wid;
+        ev.action = static_cast<uint32_t>(proto::WindowActionKind::Resize);
+        ev.arg1 = w; ev.arg2 = h;
+        callbacks.on_window_action(ev);
+    }
+
     // Where the frame is drawn in the client area. Fullscreen: fitted and centred. Otherwise at
     // its runtime size x UI scale, never stretched: while an edge is dragged the Windows window
     // runs ahead of the runtime's, and stretching showed squashed content (or, cut from a
@@ -241,6 +274,12 @@ struct RootlessCompositor::Impl {
             v.height = std::min(v.height, entry.surface_h / d * k);
         }
         if (entry.anchor_right) v.x = client_w - v.width;
+        if (entry.letterbox) {
+            // The Mac window could not take the Windows window's size (its minimum/maximum, a
+            // snapped or maximized Windows window): 1:1 in the middle on black, not stuck in a corner.
+            const auto p = sync::centered_placement(client_w, client_h, static_cast<int>(v.width), static_cast<int>(v.height));
+            v = {p.x, p.y, p.w, p.h};
+        }
         return v;
     }
 
@@ -250,7 +289,7 @@ struct RootlessCompositor::Impl {
         const auto view = frame_view(entry, client.right, client.bottom);
         D2D_MATRIX_3X2_F transform{view.width / entry.surface_w, 0, 0, view.height / entry.surface_h, view.x, view.y};
         entry.dcomp_visual->SetTransform(transform);
-        if (entry.fullscreen && !entry.background_visual) {
+        if ((entry.fullscreen || entry.letterbox) && !entry.background_visual) {
             if (SUCCEEDED(dcomp_device->CreateSurface(1, 1, DXGI_FORMAT_B8G8R8A8_UNORM,
                     DXGI_ALPHA_MODE_PREMULTIPLIED, &entry.background_surface))) {
                 ComPtr<ID3D11Texture2D> texture; POINT offset{};
@@ -270,7 +309,7 @@ struct RootlessCompositor::Impl {
         if (entry.background_visual) {
             D2D_MATRIX_3X2_F background{static_cast<float>(client.right), 0, 0, static_cast<float>(client.bottom), 0, 0};
             entry.background_visual->SetTransform(background);
-            entry.background_visual->SetContent(entry.fullscreen ? entry.background_surface.Get() : nullptr);
+            entry.background_visual->SetContent((entry.fullscreen || entry.letterbox) ? entry.background_surface.Get() : nullptr);
         }
         dcomp_device->Commit();
     }
@@ -424,7 +463,8 @@ struct RootlessCompositor::Impl {
         if (hwnd == self->control_hwnd) {
             if (msg == WM_WSM_CREATE_OR_UPDATE) {
                 std::unique_ptr<CreateUpdatePayload> p(reinterpret_cast<CreateUpdatePayload*>(lParam));
-                self->handle_create_or_update(p->desc, p->title);
+                const auto ask = self->handle_create_or_update(p->desc, p->title);
+                if (ask) self->send_resize(p->desc.window_id, ask->first, ask->second);
                 return 0;
             } else if (msg == WM_WSM_DESTROY) {
                 uint64_t wid = static_cast<uint64_t>(wParam);
@@ -643,6 +683,18 @@ struct RootlessCompositor::Impl {
                         }
                     }
                 }
+                if (msg == WM_EXITSIZEMOVE && !ended_edge) {
+                    // Moved (or snapped by the drag) rather than edge-sized: if Windows left it at a
+                    // size other than the Mac window's, the Mac takes it.
+                    bool ask = false; int aw = 0, ah = 0;
+                    { std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                      auto it = self->windows.find(wid);
+                      if (it != self->windows.end()) {
+                          auto& e = *it->second;
+                          if (!e.applying && !e.fullscreen && !e.menu && !IsIconic(hwnd)) ask = self->windows_sized(e, aw, ah);
+                      } }
+                    if (ask) self->send_resize(wid, aw, ah);
+                }
                 if (ended_edge && self->callbacks.on_resize) {
                     const float k = self->drawn_scale.load();
                     self->callbacks.on_resize(wid, 2, ended_edge, std::lround(last.left / k), std::lround(last.top / k),
@@ -685,25 +737,42 @@ struct RootlessCompositor::Impl {
             case WM_SIZE: {
                 // Sizes Windows chose itself (Snap, Maximize, the window menu, Win+arrows) go
                 // to the runtime, which resizes the Mac window to match (#154). Not the
-                // runtime's own geometry, an edge drag (its own path) or fullscreen.
-                bool windows_size = false;
+                // runtime's own geometry, an edge drag (its own path) or fullscreen. A snap by
+                // dragging the title bar arrives while the move loop runs: WM_EXITSIZEMOVE sends it.
+                bool ask = false; int aw = 0, ah = 0;
                 { std::lock_guard<std::recursive_mutex> lock(self->mutex);
                   auto it = self->windows.find(wid);
                   if (it != self->windows.end()) {
                       self->layout(*it->second);
-                      const auto& e = *it->second;
-                      windows_size = !e.applying && !e.in_move && !e.fullscreen && !e.menu && wParam != SIZE_MINIMIZED;
+                      auto& e = *it->second;
+                      if (!e.applying && !e.in_move && !e.fullscreen && !e.menu && wParam != SIZE_MINIMIZED)
+                          ask = self->windows_sized(e, aw, ah);
                   } }
-                if (windows_size && self->callbacks.on_window_action) {
-                    proto::WindowActionEvent ev{};
-                    ev.window_id = wid;
-                    ev.action = static_cast<uint32_t>(proto::WindowActionKind::Resize);
-                    const float k = self->drawn_scale.load();
-                    ev.arg1 = std::lround(LOWORD(lParam) / k);
-                    ev.arg2 = std::lround(HIWORD(lParam) / k);
-                    self->callbacks.on_window_action(ev);
-                }
+                if (ask) self->send_resize(wid, aw, ah);
                 break;
+            }
+            case WM_GETMINMAXINFO: {
+                // The Mac app's own limits (learned when it refused a size) become the Windows window's
+                // minimum and maximum size, so Snap/drag does not promise a size the Mac cannot have.
+                std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                auto it = self->windows.find(wid);
+                if (it == self->windows.end() || it->second->menu || it->second->fullscreen || !it->second->limits.any()) break;
+                auto* mm = reinterpret_cast<MINMAXINFO*>(lParam);
+                const auto t = sync::track_limits(it->second->limits, self->drawn_scale.load());
+                if (t.min_w > 0) mm->ptMinTrackSize.x = t.min_w;
+                if (t.min_h > 0) mm->ptMinTrackSize.y = t.min_h;
+                if (t.max_w > 0) { mm->ptMaxTrackSize.x = std::max<LONG>(t.max_w, mm->ptMinTrackSize.x); mm->ptMaxSize.x = std::min<LONG>(mm->ptMaxSize.x, mm->ptMaxTrackSize.x); }
+                if (t.max_h > 0) { mm->ptMaxTrackSize.y = std::max<LONG>(t.max_h, mm->ptMinTrackSize.y); mm->ptMaxSize.y = std::min<LONG>(mm->ptMaxSize.y, mm->ptMaxTrackSize.y); }
+                return 0;
+            }
+            case WM_DPICHANGED: {
+                // Moved to a monitor with another DPI. The window's pixel size is the Mac window's
+                // size x the UI scale, whatever the monitor: ignore Windows' suggested rectangle
+                // (taking it would be read as a user resize and resize the Mac window).
+                std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                auto it = self->windows.find(wid);
+                if (it != self->windows.end()) self->layout(*it->second);
+                return 0;
             }
             case WM_MOUSEMOVE:
                 if (self->callbacks.on_mouse_move) {
@@ -818,7 +887,10 @@ struct RootlessCompositor::Impl {
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
-    void handle_create_or_update(const proto::WindowDescriptor& desc, const std::string& title) {
+    // Returns a size the Mac window should be given (Windows' size is the authority), to be sent
+    // by the caller once the lock is released: the runtime answers by moving windows.
+    std::optional<std::pair<int, int>> handle_create_or_update(const proto::WindowDescriptor& desc, const std::string& title) {
+        std::optional<std::pair<int, int>> ask_mac;
         std::lock_guard<std::recursive_mutex> lock(mutex);
         auto it = windows.find(desc.window_id);
         if (it == windows.end()) {
@@ -849,7 +921,7 @@ struct RootlessCompositor::Impl {
                 display.left, display.top, w, h,
                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr
             );
-            if (!hwnd) return;
+            if (!hwnd) return ask_mac;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             if (popup) {
                 // The window's shape comes from its own pixels (transparent corners cut by the
@@ -884,18 +956,55 @@ struct RootlessCompositor::Impl {
             const auto display = display_rect(entry);
             bool same = cur.left == display.left && cur.top == display.top &&
                         cur.right == display.right && cur.bottom == display.bottom;
-            if (!same && !entry.in_move && !entry.fullscreen) {
-                entry.applying = true;
-                SetWindowPos(entry.hwnd, nullptr, display.left, display.top,
-                             display.right - display.left, display.bottom - display.top,
-                             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
-                entry.applying = false;
+            if (!same && !entry.in_move && !entry.fullscreen && !entry.menu) {
+                // Two sides can resize: the Mac app (zoom, its own resize) and Windows (Snap,
+                // Maximize). The one the user just used wins; the other follows. The guard in
+                // SizeSync keeps them from chasing each other.
+                const float k = drawn_scale.load();
+                const int64_t now = steady_ms();
+                RECT c{}; GetClientRect(entry.hwnd, &c);
+                const int cw = static_cast<int>(std::lround(c.right / k)), ch = static_cast<int>(std::lround(c.bottom / k));
+                const bool differs = !sync::sizes_match(entry.bounds.width, entry.bounds.height, cw, ch, 1);
+                const bool zoomed = IsZoomed(entry.hwnd) != FALSE;
+                const bool windows_auth = zoomed || now - entry.windows_size_ms < kWindowsWinsMs;
+                bool apply = true;
+                if (differs) {
+                    const auto d = entry.size_sync.mac_changed(entry.bounds.width, entry.bounds.height, now, windows_auth, cw, ch);
+                    if (windows_auth) {
+                        apply = false;
+                        if (d.act) ask_mac = std::make_pair(d.w, d.h);
+                        if (now - entry.windows_size_ms >= kWindowsWinsMs) {
+                            // The Mac had its chance and did not take Windows' size: it is at its
+                            // minimum/maximum. Remember that, and if Windows is maximized show the
+                            // Mac window 1:1 in the middle; otherwise the Windows window follows the Mac.
+                            entry.size_sync.mac_refused(cw, ch, now);
+                            sync::SizeLimits l;
+                            if (entry.bounds.width < cw - 1) l.max_w = entry.bounds.width; else if (entry.bounds.width > cw + 1) l.min_w = entry.bounds.width;
+                            if (entry.bounds.height < ch - 1) l.max_h = entry.bounds.height; else if (entry.bounds.height > ch + 1) l.min_h = entry.bounds.height;
+                            if (l.any()) entry.limits = l;
+                            if (zoomed) entry.letterbox = true; else apply = true;
+                        }
+                    }
+                } else {
+                    entry.letterbox = false;
+                }
+                if (apply) {
+                    if (!zoomed) entry.letterbox = false;
+                    entry.applying = true;
+                    SetWindowPos(entry.hwnd, nullptr, display.left, display.top,
+                                 display.right - display.left, display.bottom - display.top,
+                                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+                    entry.applying = false;
+                }
+            } else if (same) {
+                entry.letterbox = false;
             }
             if (!entry.in_move) entry.anchor_right = false;   // an edge drag has settled
             layout(entry);
             if (!entry.visible || parked.load()) { if (IsWindowVisible(entry.hwnd)) ShowWindow(entry.hwnd, SW_HIDE); }
             else if (!IsWindowVisible(entry.hwnd)) ShowWindow(entry.hwnd, SW_SHOWNOACTIVATE);
         }
+        return ask_mac;
     }
 
     void handle_destroy(uint64_t wid) {
