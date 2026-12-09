@@ -5,6 +5,12 @@
 // injects host keyboard/mouse/scroll events via CGEventPost,
 // syncs NSPasteboard <-> Windows Clipboard, and launches .app bundles
 // (routing ARM64-only binaries through rebar/maclator when on x86_64 guest).
+//
+// Line-channel subcommands (wsm_bridge.c, docs/guest-host-protocol.md):
+//   wsm-guest-agent bridge | drain | cmd <COMMAND> [ARG]
+// relay the guest helpers' events (Mac notifications `N`, URLs for Windows `U`) to the host and run
+// host commands (NOTIFY_ACK, OPENURL). Any other first argument keeps the original behaviour
+// below (a port number, default 4445).
 
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
@@ -16,6 +22,7 @@
 #include <unistd.h>
 #include <stdint.h>
 #include <string.h>
+#include "wsm_bridge.h"
 
 #define WSM_MAGIC 0x57534D31u
 #define WSM_PROTO_VERSION 1u
@@ -231,6 +238,9 @@ static void sync_visible_windows(int fd) {
 }
 
 int main(int argc, const char *argv[]) {
+    if (argc >= 2 && (!strcmp(argv[1], "bridge") || !strcmp(argv[1], "drain") || !strcmp(argv[1], "cmd"))) {
+        @autoreleasepool { return wsm_bridge_main(argc, argv); }
+    }
     @autoreleasepool {
         int port = 4445;
         if (argc >= 2) port = atoi(argv[1]);
