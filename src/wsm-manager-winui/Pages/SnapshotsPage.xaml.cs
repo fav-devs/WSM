@@ -120,7 +120,14 @@ public sealed partial class SnapshotsPage : Page
         // restore points: a card per point on a horizontal rail, oldest first, then a "Now" stop
         PointList.Children.Clear();
         var ordered = points.OrderBy(p => p.D("created")).ToList();
-        if (ordered.Count == 0) PointList.Children.Add(Stop("\uE722", false, new TextBlock { Text = "No restore points yet", Style = (Style)Application.Current.Resources["TileLabel"] }));
+        RailLine.Visibility = ordered.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (ordered.Count == 0)
+        {
+            var empty = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, VerticalAlignment = VerticalAlignment.Center };
+            empty.Children.Add(new FontIcon { Glyph = "", FontSize = 24, Foreground = Vis.Res("TextFillColorSecondaryBrush") });
+            empty.Children.Add(new TextBlock { Text = "No restore points yet", VerticalAlignment = VerticalAlignment.Center });
+            PointList.Children.Add(new Border { Style = (Style)Application.Current.Resources["Tile"], Padding = new Thickness(16, 14, 16, 14), MinWidth = 320, Child = empty });
+        }
         foreach (var p in ordered)
         {
             bool auto = p.S("kind") == "auto", inImage = p.B("in_image");
@@ -163,10 +170,13 @@ public sealed partial class SnapshotsPage : Page
             if (p.S("notes") is { Length: > 0 } notes) ToolTipService.SetToolTip(card, notes);
             PointList.Children.Add(card);
         }
+        if (ordered.Count > 0)
+        {
         var now = new StackPanel { Width = 40, Spacing = 4, VerticalAlignment = VerticalAlignment.Top };
         now.Children.Add(Dot("\uE7F8", true, true));
         now.Children.Add(new TextBlock { Text = "Now", HorizontalAlignment = HorizontalAlignment.Center, Style = (Style)Application.Current.Resources["TileLabel"] });
         PointList.Children.Add(now);
+        }
         TimelineScroll.UpdateLayout();
         TimelineScroll.ChangeView(TimelineScroll.ScrollableWidth, null, null, true);       // newest in view
 

@@ -21,18 +21,16 @@
         </Border>
 
         <TextBlock Text="Connection mode" Style="{StaticResource SectionHeader}"/>
-        <tk:SettingsExpander x:Name="ModeCard" Header="How macOS connects" IsExpanded="False">
-          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE968;"/></tk:SettingsExpander.HeaderIcon>
+        <tk:SettingsCard x:Name="ModeCard" Header="How macOS connects">
+          <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE968;"/></tk:SettingsCard.HeaderIcon>
           <ComboBox x:Name="ModeBox" MinWidth="180" SelectionChanged="Mode_Changed" AutomationProperties.Name="How macOS connects">
             <ComboBoxItem Content="NAT" Tag="nat" ToolTipService.ToolTip="Default. Private, no setup"/>
             <ComboBoxItem Content="LAN address" Tag="bridged" ToolTipService.ToolTip="Phones and other PCs can reach the Mac"/>
           </ComboBox>
-          <tk:SettingsExpander.Items>
-            <tk:SettingsCard x:Name="AdapterCard" Header="PC network adapter">
-              <ComboBox x:Name="AdapterBox" MinWidth="260" MaxWidth="420" SelectionChanged="Adapter_Changed" AutomationProperties.Name="PC network adapter"/>
-            </tk:SettingsCard>
-          </tk:SettingsExpander.Items>
-        </tk:SettingsExpander>
+        </tk:SettingsCard>
+        <tk:SettingsCard x:Name="AdapterCard" Header="PC network adapter" Visibility="Collapsed">
+          <ComboBox x:Name="AdapterBox" MinWidth="260" MaxWidth="420" SelectionChanged="Adapter_Changed" AutomationProperties.Name="PC network adapter"/>
+        </tk:SettingsCard>
         <InfoBar x:Name="BridgeNotice" IsOpen="False" IsClosable="False" Severity="Warning"/>
         <tk:SettingsCard x:Name="RestartCard" Header="Restart macOS to apply" Visibility="Collapsed" Description="Open Mac apps close.">
           <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE72C;"/></tk:SettingsCard.HeaderIcon>

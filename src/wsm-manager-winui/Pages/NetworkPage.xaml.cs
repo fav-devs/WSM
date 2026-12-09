@@ -44,7 +44,6 @@ public sealed partial class NetworkPage : Page
         {
             ModeBox.SelectedItem = ModeBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == shownMode);
             bool bridged = shownMode == "bridged";
-            ModeCard.IsExpanded = bridged;
             AdapterCard.Visibility = bridged ? Visibility.Visible : Visibility.Collapsed;
 
             var adapters = n.A("adapters").Items().ToList();

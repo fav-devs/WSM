@@ -44,7 +44,7 @@
         <ScrollViewer x:Name="TimelineScroll" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
                       VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Padding="0,0,0,12">
           <Grid>
-            <Rectangle Height="2" VerticalAlignment="Top" Margin="108,15,20,0" Fill="{ThemeResource ControlStrongStrokeColorDefaultBrush}"/>
+            <Rectangle x:Name="RailLine" Height="2" VerticalAlignment="Top" Margin="108,15,20,0" Fill="{ThemeResource ControlStrongStrokeColorDefaultBrush}"/>
             <StackPanel x:Name="PointList" Orientation="Horizontal" Spacing="12" AutomationProperties.Name="Restore points"/>
           </Grid>
         </ScrollViewer>
