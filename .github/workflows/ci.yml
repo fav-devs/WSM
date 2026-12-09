@@ -46,3 +46,24 @@ jobs:
           }
       # These checks do not boot macOS, emulate hardware or validate real app/device behavior.
       # Relevant changes still require manual WSM testing before maintainer approval.
+
+  guest:
+    name: Guest scripts and helpers (Linux, no macOS)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install test tools
+        # ShellCheck pinned (the scripts are checked with 0.11; Ubuntu's package is older).
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-dev
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet shellcheck-py==0.11.0.1
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      # C unit tests (ASan/UBSan), bridge/link/notification/grants/SIP/first-boot tests with mocked
+      # macOS tools, FAT/provisioning builders, plist/JSON parse and ShellCheck. See tests/guest/run-all.sh.
+      - name: Run guest tests
+        run: sh tests/guest/run-all.sh

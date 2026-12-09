@@ -1,0 +1,7 @@
+#!/bin/sh
+# Mock: prints the SIP status chosen by $MOCK_SIP (enabled | disabled | fsoff).
+case "${MOCK_SIP:-enabled}" in
+    enabled) echo "System Integrity Protection status: enabled." ;;
+    disabled) echo "System Integrity Protection status: disabled." ;;
+    fsoff) printf 'System Integrity Protection status: unknown (Custom Configuration).\n\nConfiguration:\n\tFilesystem Protections: disabled\n' ;;
+esac

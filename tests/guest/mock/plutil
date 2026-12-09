@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""Stand-in for macOS plutil (subset used by wsm-sip.sh and the firstboot script), on plistlib.
+  plutil -lint FILE
+  plutil -convert binary1|xml1|json FILE
+  plutil -extract KEYPATH raw|json|xml1 -o - FILE
+  plutil -replace|-insert KEYPATH -data B64|-string S|-bool B|-integer N|-dictionary|-array [-append] FILE
+Reads XML, binary and JSON files. Key paths use '.', array indexes are numbers (like the real tool). Writes keep the input format."""
+import base64
+import json
+import plistlib
+import sys
+
+
+def load(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw.lstrip()[:1] in (b"{", b"["):        # plutil reads JSON too (link-handlers.json)
+        return json.loads(raw), "json"
+    fmt = plistlib.FMT_BINARY if raw.startswith(b"bplist") else plistlib.FMT_XML
+    return plistlib.loads(raw), fmt
+
+
+def walk(root, parts):
+    cur = root
+    for p in parts:
+        if isinstance(cur, list):
+            cur = cur[int(p)]
+        else:
+            cur = cur[p]
+    return cur
+
+
+def main(a):
+    if a[0] == "-lint":
+        try:
+            load(a[1]); print(a[1] + ": OK"); return 0
+        except Exception as e:  # noqa: BLE001
+            print(f"{a[1]}: {e}", file=sys.stderr); return 1
+    if a[0] == "-extract":
+        keypath, fmt_name, path = a[1], a[2], a[-1]
+        root, _ = load(path)
+        try:
+            v = walk(root, keypath.split("."))
+        except (KeyError, IndexError, ValueError, TypeError):
+            print(f"Could not extract value, error: No value at that key path", file=sys.stderr); return 1
+        if fmt_name == "raw":
+            if isinstance(v, (dict, list)):
+                print(f"Could not extract value, error: raw is not supported for collections", file=sys.stderr); return 1
+            if isinstance(v, bytes):
+                sys.stdout.write(base64.b64encode(v).decode())
+            elif isinstance(v, bool):
+                sys.stdout.write("true" if v else "false")
+            else:
+                sys.stdout.write(str(v))
+            return 0
+        if fmt_name == "xml1":
+            sys.stdout.write(plistlib.dumps(v, fmt=plistlib.FMT_XML).decode()); return 0
+        def enc(x):
+            if isinstance(x, bytes):
+                return base64.b64encode(x).decode()
+            raise TypeError
+        sys.stdout.write(json.dumps(v, default=enc)); return 0
+    if a[0] == "-convert":
+        fmt_name, path = a[1], a[-1]
+        try:
+            root, _ = load(path)
+        except Exception as e:  # noqa: BLE001
+            print(f"{path}: Property List error: {e}", file=sys.stderr); return 1
+        if fmt_name == "json":
+            data = json.dumps(root).encode()
+        else:
+            data = plistlib.dumps(root, fmt=plistlib.FMT_BINARY if fmt_name == "binary1" else plistlib.FMT_XML)
+        with open(path, "wb") as f:
+            f.write(data)
+        return 0
+    if a[0] in ("-replace", "-insert"):
+        op, keypath, path = a[0], a[1], a[-1]
+        rest = a[2:-1]
+        append = "-append" in rest
+        rest = [x for x in rest if x != "-append"]
+        t = rest[0]
+        val = {"-dictionary": lambda: {}, "-array": lambda: [],
+               "-data": lambda: base64.b64decode(rest[1]), "-string": lambda: rest[1],
+               "-integer": lambda: int(rest[1]), "-bool": lambda: rest[1] in ("YES", "true", "1")}[t]()
+        root, fmt = load(path)
+        parts = keypath.split(".")
+        try:
+            if append:
+                tgt = walk(root, parts)
+                if not isinstance(tgt, list):
+                    raise TypeError
+                tgt.append(val)
+            else:
+                parent = walk(root, parts[:-1])
+                k = parts[-1]
+                if isinstance(parent, list):
+                    k = int(k)
+                    if op == "-insert":
+                        parent.insert(k, val)
+                    else:
+                        parent[k] = val
+                else:
+                    if op == "-insert" and k in parent:
+                        print("Could not modify plist, error: Value already exists at key path", file=sys.stderr); return 1
+                    parent[k] = val
+        except (KeyError, IndexError, ValueError, TypeError):
+            print("Could not modify plist, error: No value at that key path", file=sys.stderr); return 1
+        with open(path, "wb") as f:
+            f.write(json.dumps(root).encode() if fmt == "json" else plistlib.dumps(root, fmt=fmt))
+        return 0
+    print("unsupported plutil call: " + " ".join(a), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
