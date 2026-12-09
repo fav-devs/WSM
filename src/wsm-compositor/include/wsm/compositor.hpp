@@ -116,6 +116,10 @@ public:
     // Global hotkey "show or hide all Mac windows": minimizes every visible app window, or restores the
     // ones it minimized. Returns true when it just hid them. (Not desktop mode's park.)
     bool toggle_all_minimized();
+    // Taskbar / Alt+Tab thumbnails drawn by us from the last frame (DwmSetIconicThumbnail and
+    // DwmSetIconicLivePreviewBitmap). Off by default: on current Windows 11 DWM already shows live thumbnails of these
+    // windows (docs/shell-integration.md), and forcing iconic ones makes them static. For Windows builds where they are blank.
+    void set_iconic_thumbnails(bool on);
 
 private:
     struct Impl;

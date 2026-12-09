@@ -41,7 +41,8 @@ const DESK = { active: false, monitors: 2, monitor: 0, scale: "fit", fullscreen:
   filter: "auto", source: "2560x1440", client: "3440x1440", frames_rendered: 0, uploads: 0, gpu: "NVIDIA GeForce RTX 3060", vnc: true, guest_resolution_changed: false };
 const HK = { text: "Ctrl+Alt+M" };
 const deskState = () => (DESK.active ? { ...DESK } : { ...DESK, monitor: 0, source: "0x0", client: "0x0", keys_captured: false, focused: false });
-const HOSTUSE = { mode: "balanced", bg: true };
+const HOSTUSE = { mode: "balanced", bg: true };
+
 const HKS = { desktop: "Ctrl+Alt+M", "show-hide": "Ctrl+Alt+H", launcher: "Ctrl+Alt+Space", "pause-resume": "Ctrl+Alt+P" };
 const HKS_BUSY = new Set(["Ctrl+Alt+Space"]);   // pretend another program owns this one (shows the conflict message)
 const deskGet = () => ({ ...deskState(), hotkey: HK.text, hotkey_status: HK.text ? "ok" : "off" });
@@ -273,6 +274,7 @@ function api(req, res, url, body) {
     if (m === "POST") { const v = body.trim(); if (v && !/^((ctrl|alt|shift|win)\+)+[a-z0-9]$|^((ctrl|alt|shift|win)\+)+f\d+$/i.test(v)) return json(res, { ok: false, error: "not a hotkey (use for example Ctrl+Alt+M)" }, 400); HK.text = v; return json(res, { ok: true }); }
     return json(res, { hotkey: HK.text, status: HK.text ? "ok" : "off" });
   }
+  if (p === "/api/settings/iconic-thumbnails") { if (m === "POST") HOSTUSE.iconic = body.trim() === "on"; return json(res, { enabled: !!HOSTUSE.iconic }); }
   if (p === "/api/settings/host-usage") {
     if (m === "POST") { const v = body.trim().toLowerCase(); if (!["balanced", "low", "unlimited"].includes(v)) return json(res, { ok: false, error: "mode must be balanced, low or unlimited" }, 400); HOSTUSE.mode = v; }
     const bg = HOSTUSE.mode !== "unlimited" && state() === "ready" && HOSTUSE.bg;

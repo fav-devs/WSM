@@ -1265,6 +1265,10 @@ int main(int argc, char** argv) {
     desktop_hotkey.start(desktop_toggle_saved);
     { std::string herr; if (!desktop_hotkey.set(desktop_hotkey_text, herr)) { desktop_hotkey_text = "Ctrl+Alt+M"; desktop_hotkey.set(desktop_hotkey_text, herr); } }
 
+    // ---- Taskbar / Alt+Tab thumbnails drawn by WSM (docs/shell-integration.md); off unless this marker exists.
+    const std::string iconic_file = wsm_root + "\\runtime\\config\\iconic-thumbnails";
+    compositor.set_iconic_thumbnails(std::filesystem::exists(iconic_file));
+
     // ---- Global hotkeys (docs/hotkeys.md): show/hide all Mac windows, quick launcher, pause/resume.
     namespace hk = wsm::runtime::hotkeys;
     const std::string hotkeys_file = wsm_root + "\runtime\config\hotkeys.json";
@@ -1791,6 +1795,14 @@ int main(int argc, char** argv) {
             if (resp.empty()) resp = http_response(200, "OK", std::string("{\"ok\":true,\"adjusted\":") + (adjusted ? "true" : "false") + ",\"status\":" + rp_status_json() + "}");
         } else if (method == "GET" && path == "/api/settings/desktop-hotkey") {
             resp = http_response(200, "OK", "{\"hotkey\":\"" + json_text(desktop_hotkey_text) + "\",\"status\":\"" + json_text(desktop_hotkey.status()) + "\"}");
+        } else if (path == "/api/settings/iconic-thumbnails") {
+            if (method == "POST") {
+                const std::string v = extract_http_body(req);
+                std::error_code ec;
+                if (v == "on") { std::filesystem::create_directories(std::filesystem::path(iconic_file).parent_path(), ec); std::ofstream(iconic_file) << "on"; compositor.set_iconic_thumbnails(true); }
+                else if (v == "off") { std::filesystem::remove(iconic_file, ec); compositor.set_iconic_thumbnails(false); }
+            }
+            resp = http_response(200, "OK", std::string("{\"enabled\":") + (std::filesystem::exists(iconic_file) ? "true" : "false") + "}");
         } else if (method == "GET" && path == "/api/settings/host-usage") {
             resp = http_response(200, "OK", host_usage_json());
         } else if (method == "POST" && path == "/api/settings/host-usage") {

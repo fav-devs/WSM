@@ -1,6 +1,7 @@
 #include "wsm/compositor.hpp"
 #include "wsm/window_viewport.hpp"
 #include "wsm/window_sync.hpp"
+#include "wsm/thumbnail.hpp"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -42,6 +43,9 @@ constexpr UINT WM_WSM_DESTROY          = WM_APP + 2;
 constexpr UINT WM_WSM_QUIT             = WM_APP + 3;
 constexpr UINT WM_WSM_RESCALE          = WM_APP + 4;   // UI scale changed: re-place every window
 constexpr UINT WM_WSM_FULLSCREEN       = WM_APP + 5;   // wParam window id, lParam 1 = on (set_fullscreen)
+constexpr UINT WM_WSM_ICONIC           = WM_APP + 7;   // wParam window id: tell DWM the thumbnail bitmaps are stale
+constexpr UINT WM_DWMSENDICONICTHUMBNAIL_ = 0x0323;
+constexpr UINT WM_DWMSENDICONICLIVEPREVIEWBITMAP_ = 0x0326;
 constexpr UINT WM_WSM_PARK             = WM_APP + 6;   // lParam 1 = hide every app window (desktop mode)
 
 std::wstring utf8_to_wide(const std::string& s) {
@@ -87,6 +91,12 @@ struct WindowEntry {
     int64_t windows_size_ms = 0;   // Windows (snap, maximize, drag) last gave the window a size of its own
     bool letterbox = false;        // the Mac window can't fill the Windows window: drawn 1:1 in the middle
     RECT restored_rect{};
+    // Taskbar / Alt+Tab thumbnails: DWM can't capture a WS_EX_NOREDIRECTIONBITMAP window, so it asks us
+    // (DwmSetIconicThumbnail / LivePreviewBitmap) and we answer from this copy of the last frame.
+    std::vector<uint8_t> shadow;
+    uint32_t shadow_w = 0, shadow_h = 0;
+    bool iconic_seen = false;      // DWM has asked for a bitmap at least once
+    int64_t iconic_invalidated_ms = 0;
     LONG_PTR restored_style = 0;
     uint64_t frames_presented = 0;
 
@@ -145,6 +155,7 @@ struct RootlessCompositor::Impl {
     // Text input (UI thread only). A VK_PACKET key-down is followed by exactly one WM_CHAR carrying its
     // UTF-16 unit; that WM_CHAR is text. WM_CHARs produced by ordinary keys are not: those keys are
     // already sent as key events.
+    std::atomic<bool> iconic_enabled{false};   // set_iconic_thumbnails()
     std::atomic<bool> parked{false};   // desktop mode: app windows stay hidden
     std::vector<HWND> hidden_by_hotkey;  // minimized by toggle_all_minimized (guarded by `mutex`)
     bool packet_pending = false;
@@ -178,6 +189,36 @@ struct RootlessCompositor::Impl {
     std::atomic<float> frame_density{1.0f}; // frame pixels per runtime point
     std::unordered_map<uint64_t, std::unique_ptr<WindowEntry>> windows;
     std::unordered_map<HWND, uint64_t> hwnd_to_id;
+
+    // A 32-bit top-down DIB for DWM from the last frame, scaled to fit max_w x max_h (exactly that size
+    // when `exact`, for the live preview which must match the client area). A neutral grey when the window has no frame yet.
+    HBITMAP make_iconic_bitmap(uint64_t wid, int max_w, int max_h, bool exact) {
+        if (max_w <= 0 || max_h <= 0) return nullptr;
+        std::vector<uint8_t> px; int w = 0, h = 0;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mutex);
+            auto it = windows.find(wid);
+            if (it == windows.end()) return nullptr;
+            auto& e = *it->second;
+            e.iconic_seen = true;
+            if (!e.shadow.empty()) {
+                // DWM stretches the bitmap to its own box (the screen aspect), so the frame is fitted by ITS aspect and letterboxed below.
+                const auto sz = exact ? ThumbSize{max_w, max_h} : fit_thumbnail(static_cast<int>(e.shadow_w), static_cast<int>(e.shadow_h), max_w, max_h, true);
+                w = sz.w; h = sz.h;
+                if (GetEnvironmentVariableW(L"WSM_ICONIC_DEBUG", nullptr, 0)) { char b[160]; wsprintfA(b, "iconic request max %dx%d exact=%d -> %dx%d (frame %ux%u)\n", max_w, max_h, exact ? 1 : 0, w, h, e.shadow_w, e.shadow_h); OutputDebugStringA(b); fputs(b, stderr); }
+                px = resample_bgra(e.shadow.data(), static_cast<int>(e.shadow_w), static_cast<int>(e.shadow_h), static_cast<int>(e.shadow_w) * 4, w, h);
+                if (!exact) { px = letterbox_bgra(px, w, h, max_w, max_h); w = max_w; h = max_h; }
+            }
+        }
+        if (px.empty()) { w = std::min(max_w, 320); h = std::min(max_h, 200); px.assign(static_cast<size_t>(w) * h * 4, 0x30); for (size_t i = 3; i < px.size(); i += 4) px[i] = 255; }
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HBITMAP bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (bmp && bits) memcpy(bits, px.data(), px.size());
+        return bmp;
+    }
 
     bool init_d3d_and_dcomp(std::string& err) {
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -474,6 +515,11 @@ struct RootlessCompositor::Impl {
             } else if (msg == WM_WSM_QUIT) {
                 PostQuitMessage(0);
                 return 0;
+            } else if (msg == WM_WSM_ICONIC) {
+                HWND target = nullptr;
+                { std::lock_guard<std::recursive_mutex> lock(self->mutex); auto it = self->windows.find(static_cast<uint64_t>(wParam)); if (it != self->windows.end()) target = it->second->hwnd; }
+                if (target) DwmInvalidateIconicBitmaps(target);
+                return 0;
             } else if (msg == WM_WSM_PARK) {
                 std::lock_guard<std::recursive_mutex> lock(self->mutex);
                 self->parked.store(lParam != 0);
@@ -519,6 +565,19 @@ struct RootlessCompositor::Impl {
         if (wid == 0) return DefWindowProcW(hwnd, msg, wParam, lParam);
 
         switch (msg) {
+            case WM_DWMSENDICONICTHUMBNAIL_: {
+                const int max_w = static_cast<int>(HIWORD(lParam)), max_h = static_cast<int>(LOWORD(lParam));
+                if (HBITMAP bmp = self->make_iconic_bitmap(wid, max_w, max_h, false)) { DwmSetIconicThumbnail(hwnd, bmp, 0); DeleteObject(bmp); }
+                return 0;
+            }
+            case WM_DWMSENDICONICLIVEPREVIEWBITMAP_: {
+                RECT client{}; GetClientRect(hwnd, &client);
+                POINT origin{0, 0}; ClientToScreen(hwnd, &origin);
+                RECT frame{}; GetWindowRect(hwnd, &frame);
+                POINT offset{origin.x - frame.left, origin.y - frame.top};
+                if (HBITMAP bmp = self->make_iconic_bitmap(wid, client.right, client.bottom, true)) { DwmSetIconicLivePreviewBitmap(hwnd, bmp, &offset, 0); DeleteObject(bmp); }
+                return 0;
+            }
             case WM_DROPFILES: {
                 HDROP drop = reinterpret_cast<HDROP>(wParam);
                 std::vector<std::wstring> paths;
@@ -932,6 +991,12 @@ struct RootlessCompositor::Impl {
                 DWORD border = 0xFFFFFFFE /*DWMWA_COLOR_NONE*/;
                 DwmSetWindowAttribute(hwnd, 34 /*DWMWA_BORDER_COLOR*/, &border, sizeof(border));
             }
+            if (!menu && iconic_enabled.load()) {
+                // We draw the thumbnail ourselves (see make_iconic_bitmap).
+                const BOOL yes = TRUE;
+                DwmSetWindowAttribute(hwnd, 10 /*DWMWA_HAS_ICONIC_BITMAP*/, &yes, sizeof(yes));
+                DwmSetWindowAttribute(hwnd, 7 /*DWMWA_FORCE_ICONIC_REPRESENTATION*/, &yes, sizeof(yes));
+            }
             DragAcceptFiles(hwnd, TRUE);
             entry->hwnd = hwnd;
             ensure_swapchain(*entry, static_cast<uint32_t>(w), static_cast<uint32_t>(h));
@@ -1036,6 +1101,20 @@ void RootlessCompositor::set_frame_density(float pixels_per_point) {
 void RootlessCompositor::set_parked(bool parked) {
     impl_->parked.store(parked);
     if (impl_->control_hwnd) PostMessageW(impl_->control_hwnd, WM_WSM_PARK, 0, parked ? 1 : 0);
+}
+
+void RootlessCompositor::set_iconic_thumbnails(bool on) {
+    impl_->iconic_enabled.store(on);
+    // Existing windows: tell DWM whether to ask us for bitmaps.
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    for (auto& kv : impl_->windows) {
+        auto& e = *kv.second;
+        if (!e.hwnd || e.menu) continue;
+        const BOOL v = on ? TRUE : FALSE;
+        DwmSetWindowAttribute(e.hwnd, 10 /*DWMWA_HAS_ICONIC_BITMAP*/, &v, sizeof(v));
+        DwmSetWindowAttribute(e.hwnd, 7 /*DWMWA_FORCE_ICONIC_REPRESENTATION*/, &v, sizeof(v));
+        if (!on) { e.shadow.clear(); e.shadow.shrink_to_fit(); e.shadow_w = e.shadow_h = 0; e.iconic_seen = false; }
+    }
 }
 
 bool RootlessCompositor::toggle_all_minimized() {
@@ -1172,6 +1251,24 @@ bool RootlessCompositor::present_bgra_frame(uint64_t window_id, uint32_t width, 
     bool partial = (dirty_w > 0 && dirty_h > 0 &&
                     dirty_x + dirty_w <= width && dirty_y + dirty_h <= height &&
                     entry.frames_presented > 0);
+
+    // Keep a CPU copy of the frame for the taskbar / Alt+Tab thumbnails.
+    if (!entry.menu && impl_->iconic_enabled.load()) {
+        const bool resized = entry.shadow_w != width || entry.shadow_h != height;
+        if (resized) { entry.shadow.assign(static_cast<size_t>(width) * height * 4, 0); entry.shadow_w = width; entry.shadow_h = height; }
+        if (partial && !resized) {
+            for (uint32_t row = dirty_y; row < dirty_y + dirty_h; ++row)
+                memcpy(&entry.shadow[(static_cast<size_t>(row) * width + dirty_x) * 4], bgra_pixels + static_cast<size_t>(row) * stride + static_cast<size_t>(dirty_x) * 4u, static_cast<size_t>(dirty_w) * 4u);
+        } else {
+            for (uint32_t row = 0; row < height; ++row)
+                memcpy(&entry.shadow[static_cast<size_t>(row) * width * 4], bgra_pixels + static_cast<size_t>(row) * stride, static_cast<size_t>(width) * 4u);
+        }
+        const int64_t now = steady_ms();
+        if (entry.iconic_seen && now - entry.iconic_invalidated_ms > 1000 && impl_->control_hwnd) {
+            entry.iconic_invalidated_ms = now;
+            PostMessageW(impl_->control_hwnd, WM_WSM_ICONIC, static_cast<WPARAM>(window_id), 0);
+        }
+    }
 
     if (partial) {
         D3D11_BOX box{dirty_x, dirty_y, 0, dirty_x + dirty_w, dirty_y + dirty_h, 1};

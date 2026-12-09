@@ -520,7 +520,7 @@ function showView(v, focus = true) {
   if (was === "settings" && v !== "settings") resetPasswordUi();
   if (focus) viewEl(v).querySelector("h1").focus({ preventScroll: true });
   try { history.replaceState(null, "", v === "library" ? location.pathname + location.search : "#" + v); } catch {}
-  if (v === "settings") { refreshHotkeys(); refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
+  if (v === "settings") { refreshHotkeys(); refreshShell(); refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
   if (v === "desktop") { refreshDesktop(); refreshSession(); } else if (was === "desktop") sessHidePassword();
   if (v === "performance") { refreshProfiles(); refreshResources(); refreshHostUse(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
   if (v === "files") refreshShare();
@@ -978,6 +978,17 @@ $("idle-shutdown-toggle").onclick = async () => {
   refreshIdleShutdown();
 };
 
+async function refreshShell() {
+  let r; try { r = await api("/api/settings/iconic-thumbnails"); } catch { r = null; }
+  if (!r || r.enabled === undefined) { $("shell-section").hidden = true; return; }
+  $("shell-section").hidden = false; setSwitch($("iconic-toggle"), !!r.enabled);
+}
+$("iconic-toggle").onclick = async () => {
+  const b = $("iconic-toggle"), on = !isOn(b); b.disabled = true;
+  try { const r = await api("/api/settings/iconic-thumbnails", { method: "POST", body: on ? "on" : "off" }); setSwitch(b, !!r.enabled); toast(r.enabled ? "WSM now draws taskbar previews." : "Windows draws taskbar previews.", "ok"); }
+  catch { toast(NO_SERVICE, "bad"); }
+  b.disabled = false;
+};
 async function refreshAutoStart() {
   try {
     const r = await api("/api/settings/auto-start");
