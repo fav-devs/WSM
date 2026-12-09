@@ -120,6 +120,12 @@ public:
     // DwmSetIconicLivePreviewBitmap). Off by default: on current Windows 11 DWM already shows live thumbnails of these
     // windows (docs/shell-integration.md), and forcing iconic ones makes them static. For Windows builds where they are blank.
     void set_iconic_thumbnails(bool on);
+    // Fractional DPI: draw each frame at the picture's native on-screen pixels with a GPU bicubic pass (Catmull-Rom,
+    // 9 taps) instead of DirectComposition's bilinear scaling. Only for windows shown at a scale other than 1:1.
+    void set_native_resample(bool on);
+    bool native_resample() const;
+    // True while the window is drawn through the native pass; sizes are the swap chain (device pixels) and the frame.
+    bool window_native_info(uint64_t window_id, int& native_w, int& native_h, int& frame_w, int& frame_h) const;
 
 private:
     struct Impl;

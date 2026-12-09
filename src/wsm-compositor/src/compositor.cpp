@@ -7,6 +7,7 @@
 #include <windowsx.h>
 #include <shellapi.h>
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <dxgi1_3.h>
 #include <dcomp.h>
 #include <dwmapi.h>
@@ -26,6 +27,7 @@
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "dcomp.lib")
+#pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "dwmapi.lib")
@@ -71,6 +73,45 @@ int64_t steady_ms() {
 }
 constexpr int64_t kWindowsWinsMs = 2500;   // after Windows sized a window the Mac gets this long to follow
 
+// Catmull-Rom bicubic (9 bilinear taps) for streamed Mac windows shown at a fractional scale (docs/shell-integration.md).
+constexpr const char* kNativeShader = R"HLSL(
+Texture2D tex : register(t0);
+SamplerState smp : register(s0);
+cbuffer cb : register(b0) { float2 tex_size; float2 pad; };
+struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+VSOut vs_main(uint id : SV_VertexID) {
+    VSOut o;
+    o.uv = float2((id << 1) & 2, id & 2);
+    o.pos = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return o;
+}
+float4 ps_main(VSOut i) : SV_Target {
+    float2 sp = i.uv * tex_size;
+    float2 t1 = floor(sp - 0.5) + 0.5;
+    float2 f = sp - t1;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2;
+    float2 t0 = (t1 - 1.0) / tex_size;
+    float2 t3 = (t1 + 2.0) / tex_size;
+    float2 t12 = (t1 + w2 / w12) / tex_size;
+    float4 c = tex.SampleLevel(smp, float2(t0.x, t0.y), 0) * w0.x * w0.y
+             + tex.SampleLevel(smp, float2(t12.x, t0.y), 0) * w12.x * w0.y
+             + tex.SampleLevel(smp, float2(t3.x, t0.y), 0) * w3.x * w0.y
+             + tex.SampleLevel(smp, float2(t0.x, t12.y), 0) * w0.x * w12.y
+             + tex.SampleLevel(smp, float2(t12.x, t12.y), 0) * w12.x * w12.y
+             + tex.SampleLevel(smp, float2(t3.x, t12.y), 0) * w3.x * w12.y
+             + tex.SampleLevel(smp, float2(t0.x, t3.y), 0) * w0.x * w3.y
+             + tex.SampleLevel(smp, float2(t12.x, t3.y), 0) * w12.x * w3.y
+             + tex.SampleLevel(smp, float2(t3.x, t3.y), 0) * w3.x * w3.y;
+    c.a = saturate(c.a);
+    c.rgb = clamp(c.rgb, 0.0, c.a);          // premultiplied: no overshoot past alpha
+    return c;
+}
+)HLSL";
+
 struct WindowEntry {
     uint64_t window_id = 0;
     uint32_t pid = 0;
@@ -93,6 +134,13 @@ struct WindowEntry {
     RECT restored_rect{};
     // Taskbar / Alt+Tab thumbnails: DWM can't capture a WS_EX_NOREDIRECTIONBITMAP window, so it asks us
     // (DwmSetIconicThumbnail / LivePreviewBitmap) and we answer from this copy of the last frame.
+    // GPU resample at native device pixels (set_native_resample): the frame lives in src_tex and is drawn
+    // by a bicubic pass into native_sc, which is exactly the on-screen size of the picture.
+    ComPtr<ID3D11Texture2D> src_tex;
+    ComPtr<ID3D11ShaderResourceView> src_srv;
+    ComPtr<IDXGISwapChain1> native_sc;
+    uint32_t native_w = 0, native_h = 0;
+    bool native_shown = false;     // dcomp_visual currently shows native_sc
     std::vector<uint8_t> shadow;
     uint32_t shadow_w = 0, shadow_h = 0;
     bool iconic_seen = false;      // DWM has asked for a bitmap at least once
@@ -155,6 +203,12 @@ struct RootlessCompositor::Impl {
     // Text input (UI thread only). A VK_PACKET key-down is followed by exactly one WM_CHAR carrying its
     // UTF-16 unit; that WM_CHAR is text. WM_CHARs produced by ordinary keys are not: those keys are
     // already sent as key events.
+    std::atomic<bool> native_resample{false};   // set_native_resample()
+    ComPtr<ID3D11VertexShader> native_vs;
+    ComPtr<ID3D11PixelShader> native_ps;
+    ComPtr<ID3D11SamplerState> native_sampler;
+    ComPtr<ID3D11Buffer> native_cb;
+    bool native_ready = false, native_failed = false;
     std::atomic<bool> iconic_enabled{false};   // set_iconic_thumbnails()
     std::atomic<bool> parked{false};   // desktop mode: app windows stay hidden
     std::vector<HWND> hidden_by_hotkey;  // minimized by toggle_all_minimized (guarded by `mutex`)
@@ -325,12 +379,127 @@ struct RootlessCompositor::Impl {
         return v;
     }
 
+    bool init_native() {
+        if (native_ready) return true;
+        if (native_failed) return false;
+        native_failed = true;
+        ComPtr<ID3DBlob> vsb, psb, err;
+        if (FAILED(D3DCompile(kNativeShader, strlen(kNativeShader), nullptr, nullptr, nullptr, "vs_main", "vs_4_0", 0, 0, &vsb, &err))) return false;
+        if (FAILED(D3DCompile(kNativeShader, strlen(kNativeShader), nullptr, nullptr, nullptr, "ps_main", "ps_4_0", 0, 0, &psb, &err))) return false;
+        if (FAILED(d3d_device->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &native_vs))) return false;
+        if (FAILED(d3d_device->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &native_ps))) return false;
+        D3D11_SAMPLER_DESC sd{}; sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sd.MaxLOD = D3D11_FLOAT32_MAX;
+        if (FAILED(d3d_device->CreateSamplerState(&sd, &native_sampler))) return false;
+        D3D11_BUFFER_DESC bd{}; bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(d3d_device->CreateBuffer(&bd, nullptr, &native_cb))) return false;
+        native_ready = true; native_failed = false;
+        return true;
+    }
+    // Native resample applies when it is on and the picture is shown at a scale other than 1:1.
+    bool wants_native(const WindowEntry& e, const WindowViewport& v) {
+        if (!native_resample.load() || e.menu || !e.surface_w || !e.surface_h || v.width < 1 || v.height < 1) return false;
+        return std::fabs(v.width / e.surface_w - 1.0f) > 0.004f || std::fabs(v.height / e.surface_h - 1.0f) > 0.004f;
+    }
+    // Draws src_tex into native_sc (size = the picture's on-screen size). Caller holds the mutex.
+    bool render_native(WindowEntry& e) {
+        if (!e.src_srv || !e.native_sc || !native_ready) return false;
+        ComPtr<ID3D11Texture2D> back;
+        if (FAILED(e.native_sc->GetBuffer(0, IID_PPV_ARGS(&back)))) return false;
+        ComPtr<ID3D11RenderTargetView> rtv;
+        if (FAILED(d3d_device->CreateRenderTargetView(back.Get(), nullptr, &rtv))) return false;
+        const float size[4] = {static_cast<float>(e.surface_w), static_cast<float>(e.surface_h), 0, 0};
+        d3d_context->UpdateSubresource(native_cb.Get(), 0, nullptr, size, 0, 0);
+        const float clear[4] = {0, 0, 0, 0};
+        d3d_context->ClearRenderTargetView(rtv.Get(), clear);
+        ID3D11RenderTargetView* rtvs[] = {rtv.Get()};
+        d3d_context->OMSetRenderTargets(1, rtvs, nullptr);
+        D3D11_VIEWPORT vp{0, 0, static_cast<float>(e.native_w), static_cast<float>(e.native_h), 0, 1};
+        d3d_context->RSSetViewports(1, &vp);
+        d3d_context->IASetInputLayout(nullptr);
+        d3d_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        d3d_context->VSSetShader(native_vs.Get(), nullptr, 0);
+        d3d_context->PSSetShader(native_ps.Get(), nullptr, 0);
+        ID3D11ShaderResourceView* srvs[] = {e.src_srv.Get()};
+        d3d_context->PSSetShaderResources(0, 1, srvs);
+        ID3D11SamplerState* smps[] = {native_sampler.Get()};
+        d3d_context->PSSetSamplers(0, 1, smps);
+        ID3D11Buffer* cbs[] = {native_cb.Get()};
+        d3d_context->PSSetConstantBuffers(0, 1, cbs);
+        d3d_context->Draw(3, 0);
+        ID3D11ShaderResourceView* none[] = {nullptr};
+        d3d_context->PSSetShaderResources(0, 1, none);
+        d3d_context->OMSetRenderTargets(0, nullptr, nullptr);
+        const HRESULT phr = e.native_sc->Present(0, 0);
+        if (GetEnvironmentVariableW(L"WSM_NATIVE_DEBUG", nullptr, 0)) { char b[200]; wsprintfA(b, "native render %ux%u from %ux%u hr=%08x", e.native_w, e.native_h, e.surface_w, e.surface_h, static_cast<unsigned>(phr)); OutputDebugStringA(b); fputs(b, stderr); fputc(10, stderr); }
+        return SUCCEEDED(phr);
+    }
+    // Makes sure native_sc exists at (w, h). Caller holds the mutex.
+    bool ensure_native_chain(WindowEntry& e, uint32_t w, uint32_t h) {
+        if (e.native_sc && e.native_w == w && e.native_h == h) return true;
+        if (e.native_sc) {
+            if (SUCCEEDED(e.native_sc->ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, 0))) { e.native_w = w; e.native_h = h; return true; }
+            e.native_sc.Reset();
+        }
+        DXGI_SWAP_CHAIN_DESC1 scd{};
+        scd.Width = w; scd.Height = h; scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM; scd.SampleDesc.Count = 1;
+        scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; scd.BufferCount = 2;
+        scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        if (FAILED(dxgi_factory->CreateSwapChainForComposition(d3d_device.Get(), &scd, nullptr, &e.native_sc))) return false;
+        e.native_w = w; e.native_h = h;
+        return true;
+    }
+    // The frame as a shader resource, at the frame's size. Updates the whole texture from `px`.
+    bool upload_native_source(WindowEntry& e, uint32_t w, uint32_t h, uint32_t stride, const uint8_t* px,
+                              uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, bool partial) {
+        if (!e.src_tex || e.surface_w != w || e.surface_h != h || !e.src_srv) { /* handled by caller via recreate */ }
+        D3D11_TEXTURE2D_DESC td{};
+        bool recreate = !e.src_tex;
+        if (e.src_tex) { e.src_tex->GetDesc(&td); recreate = td.Width != w || td.Height != h; }
+        if (recreate) {
+            e.src_tex.Reset(); e.src_srv.Reset();
+            td = {}; td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(d3d_device->CreateTexture2D(&td, nullptr, &e.src_tex))) return false;
+            if (FAILED(d3d_device->CreateShaderResourceView(e.src_tex.Get(), nullptr, &e.src_srv))) return false;
+            partial = false;
+        }
+        if (partial) {
+            D3D11_BOX box{dx, dy, 0, dx + dw, dy + dh, 1};
+            d3d_context->UpdateSubresource(e.src_tex.Get(), 0, &box, px + static_cast<size_t>(dy) * stride + static_cast<size_t>(dx) * 4u, stride, 0);
+        } else {
+            d3d_context->UpdateSubresource(e.src_tex.Get(), 0, nullptr, px, stride, 0);
+        }
+        return true;
+    }
+
     void layout(WindowEntry& entry) {
         if (!entry.dcomp_visual || !entry.surface_w || !entry.surface_h) return;
         RECT client{}; GetClientRect(entry.hwnd, &client);
         const auto view = frame_view(entry, client.right, client.bottom);
-        D2D_MATRIX_3X2_F transform{view.width / entry.surface_w, 0, 0, view.height / entry.surface_h, view.x, view.y};
-        entry.dcomp_visual->SetTransform(transform);
+        if (wants_native(entry, view) && init_native() && entry.src_srv) {
+            // Native device pixels: a swap chain exactly as big as the picture on screen, drawn by the bicubic pass.
+            const uint32_t nw = static_cast<uint32_t>(std::lround(view.width)), nh = static_cast<uint32_t>(std::lround(view.height));
+            if (nw > 0 && nh > 0 && ensure_native_chain(entry, nw, nh)) {
+                entry.dcomp_visual->SetContent(entry.native_sc.Get());
+                entry.dcomp_visual->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+                D2D_MATRIX_3X2_F identity{1, 0, 0, 1, std::round(view.x), std::round(view.y)};
+                entry.dcomp_visual->SetTransform(identity);
+                entry.native_shown = true;
+                render_native(entry);
+                goto background;
+            }
+        }
+        if (entry.native_shown) {                       // back to the frame-sized swap chain scaled by DComp
+            entry.dcomp_visual->SetContent(entry.swap_chain.Get());
+            entry.dcomp_visual->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR);
+            entry.native_shown = false;
+        }
+        {
+            D2D_MATRIX_3X2_F transform{view.width / entry.surface_w, 0, 0, view.height / entry.surface_h, view.x, view.y};
+            entry.dcomp_visual->SetTransform(transform);
+        }
+        background:
         if ((entry.fullscreen || entry.letterbox) && !entry.background_visual) {
             if (SUCCEEDED(dcomp_device->CreateSurface(1, 1, DXGI_FORMAT_B8G8R8A8_UNORM,
                     DXGI_ALPHA_MODE_PREMULTIPLIED, &entry.background_surface))) {
@@ -1103,6 +1272,20 @@ void RootlessCompositor::set_parked(bool parked) {
     if (impl_->control_hwnd) PostMessageW(impl_->control_hwnd, WM_WSM_PARK, 0, parked ? 1 : 0);
 }
 
+void RootlessCompositor::set_native_resample(bool on) {
+    if (impl_->native_resample.exchange(on) == on) return;
+    if (impl_->control_hwnd) PostMessageW(impl_->control_hwnd, WM_WSM_RESCALE, 0, 0);     // re-layout every window
+}
+bool RootlessCompositor::native_resample() const { return impl_->native_resample.load(); }
+bool RootlessCompositor::window_native_info(uint64_t window_id, int& native_w, int& native_h, int& frame_w, int& frame_h) const {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    auto it = impl_->windows.find(window_id);
+    if (it == impl_->windows.end() || !it->second->native_shown) return false;
+    native_w = static_cast<int>(it->second->native_w); native_h = static_cast<int>(it->second->native_h);
+    frame_w = static_cast<int>(it->second->surface_w); frame_h = static_cast<int>(it->second->surface_h);
+    return true;
+}
+
 void RootlessCompositor::set_iconic_thumbnails(bool on) {
     impl_->iconic_enabled.store(on);
     // Existing windows: tell DWM whether to ask us for bitmaps.
@@ -1267,6 +1450,18 @@ bool RootlessCompositor::present_bgra_frame(uint64_t window_id, uint32_t width, 
         if (entry.iconic_seen && now - entry.iconic_invalidated_ms > 1000 && impl_->control_hwnd) {
             entry.iconic_invalidated_ms = now;
             PostMessageW(impl_->control_hwnd, WM_WSM_ICONIC, static_cast<WPARAM>(window_id), 0);
+        }
+    }
+
+    // Native device pixels: draw the frame with the bicubic pass instead of letting DComp bilinear-scale it.
+    if (impl_->native_resample.load() && !entry.menu && impl_->init_native() &&
+        impl_->upload_native_source(entry, width, height, stride, bgra_pixels, dirty_x, dirty_y, dirty_w, dirty_h, partial)) {
+        RECT client{}; GetClientRect(entry.hwnd, &client);
+        const auto view = impl_->frame_view(entry, client.right, client.bottom);
+        if (impl_->wants_native(entry, view)) {
+            const bool same = entry.native_shown && entry.native_sc && entry.native_w == static_cast<uint32_t>(std::lround(view.width)) &&
+                              entry.native_h == static_cast<uint32_t>(std::lround(view.height));
+            if (same ? impl_->render_native(entry) : (impl_->layout(entry), entry.native_shown)) { entry.frames_presented++; return true; }
         }
     }
 

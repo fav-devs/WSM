@@ -42,3 +42,23 @@ Not tested: real Mac windows, the taskbar hover UI, Alt+Tab.
 - **Streamed Mac windows**: deliberately not touched. Their pixels are opaque Mac content (window shape and shadow come from the frame itself,
   `DWMWCP_DONOTROUND` + no border for popup-style windows), so a backdrop would never be visible and Mica would only tint the title bar of the
   frameless ones.
+
+## Fractional DPI and mixed monitors (roadmap #12)
+
+Today a Mac window's frame is one guest pixel per point (the guest display is fixed at VM start), shown at `frame / density x UI scale`.
+At 125/150 % Windows scaling, DirectComposition stretched that bitmap bilinearly, which blurs text and 1 px lines.
+
+**Done: native device pixels with a GPU Catmull-Rom pass** (`set_native_resample`, `runtime\config\native-resample` marker,
+`GET/POST /api/settings/native-resample`, Manager Settings > Windows integration; **off by default**, experimental). The frame lives in a
+shader-resource texture and a 9-tap bicubic pixel shader draws it into a composition swap chain that is exactly the picture's size in device
+pixels (`window_native_info`), placed at an integer offset. Windows shown 1:1 keep the old path. The swap chain follows the window size, so Snap,
+maximize, drag between monitors (`WM_DPICHANGED` re-layouts) all keep one texel to one device pixel after the resample.
+Probe (`wsm_dpi_probe`, real compositor, 400x300 synthetic frame at 150 %, screen read back): worst contrast of a pattern of 1 px lines
+169/255 with DirectComposition's bilinear scaling vs 217/255 with the bicubic pass; a hard edge stays 2 px wide in both.
+Screenshots: `docs/media/shell-integration/dpi-bilinear-vs-bicubic.png` (left bilinear, right bicubic, 4x zoom) and `dpi-native-150.png`.
+
+**Not done: guest-side Retina.** More real pixels per point need a HiDPI guest framebuffer. `wsm_winshot` already captures at the guest's
+`pointPixelScale`, which is 1.0 on the 1x virtual display, so asking it for 2x would only upscale in the guest. The real route is a 2x guest
+display mode (a HiDPI "scaled" resolution on the reims display, fixed at VM start, so it needs a restart and a bigger frame budget); not attempted
+here, and not something this work may do to the owner's VM.
+Not tested live: real Mac windows, two physical monitors with different scaling (the probe runs on one monitor).

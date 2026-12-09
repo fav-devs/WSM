@@ -132,3 +132,7 @@ add_executable(wsm_dwm_thumbnail_probe wsm_dwm_thumbnail_probe.cpp)
 target_link_libraries(wsm_dwm_thumbnail_probe PRIVATE wsm-compositor dwmapi gdi32 user32)
 add_test(NAME wsm_dwm_thumbnail_probe COMMAND wsm_dwm_thumbnail_probe)
 target_link_libraries(wsm_shell_frame_tests PRIVATE dwmapi user32 advapi32)
+
+add_executable(wsm_dpi_probe wsm_dpi_probe.cpp)
+target_link_libraries(wsm_dpi_probe PRIVATE wsm-compositor gdi32 user32)
+add_test(NAME wsm_dpi_probe COMMAND wsm_dpi_probe)

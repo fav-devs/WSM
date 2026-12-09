@@ -982,7 +982,16 @@ async function refreshShell() {
   let r; try { r = await api("/api/settings/iconic-thumbnails"); } catch { r = null; }
   if (!r || r.enabled === undefined) { $("shell-section").hidden = true; return; }
   $("shell-section").hidden = false; setSwitch($("iconic-toggle"), !!r.enabled);
+  let n; try { n = await api("/api/settings/native-resample"); } catch { n = null; }
+  $("native-row").hidden = !n || n.enabled === undefined;
+  if (n && n.enabled !== undefined) setSwitch($("native-toggle"), !!n.enabled);
 }
+$("native-toggle").onclick = async () => {
+  const b = $("native-toggle"), on = !isOn(b); b.disabled = true;
+  try { const r = await api("/api/settings/native-resample", { method: "POST", body: on ? "on" : "off" }); setSwitch(b, !!r.enabled); toast(r.enabled ? "Sharper scaling is on." : "Sharper scaling is off.", "ok"); }
+  catch { toast(NO_SERVICE, "bad"); }
+  b.disabled = false;
+};
 $("iconic-toggle").onclick = async () => {
   const b = $("iconic-toggle"), on = !isOn(b); b.disabled = true;
   try { const r = await api("/api/settings/iconic-thumbnails", { method: "POST", body: on ? "on" : "off" }); setSwitch(b, !!r.enabled); toast(r.enabled ? "WSM now draws taskbar previews." : "Windows draws taskbar previews.", "ok"); }
