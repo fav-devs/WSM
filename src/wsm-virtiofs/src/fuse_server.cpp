@@ -68,7 +68,7 @@ struct FuseServer::Impl {
     std::vector<Invalidation> invq; bool inv_overflow = false;
     uint64_t next_node = 2, next_fh = 1;
     std::unordered_map<uint64_t, HANDLE> files;
-    struct DirEnt { std::wstring name; bool dir; };
+    struct DirEnt { std::wstring name; bool dir; bool link = false; };
     std::unordered_map<uint64_t, std::vector<DirEnt>> dirs;
     uint32_t uid = 0, gid = 0;
 
@@ -127,6 +127,13 @@ struct FuseServer::Impl {
             FInfo fi; fill(fi, fd); dc.ents[lower(fi.name)] = std::move(fi);
         } while (FindNextFileW(f, &fd));
         FindClose(f);
+        for (auto& hk : hcache) {                          // files we hold open for writing: the enumeration may show old sizes/times
+            if (hk.first.size() < 3 || hk.first.compare(hk.first.size() - 2, 2, L"|w") != 0) continue;
+            const std::wstring rl = hk.first.substr(0, hk.first.size() - 2);
+            if (parent_of(rl) != key) continue;
+            auto e = dc.ents.find(base_of(rl));
+            if (e != dc.ents.end()) handle_info(rl, e->second);
+        }
         return &dc;
     }
     void inval_dir(const std::wstring& rel) { dcache.erase(lower(rel)); }
@@ -139,6 +146,21 @@ struct FuseServer::Impl {
         if (it == dcache.end()) return;
         auto e = it->second.ents.find(lower(base_of(rel)));
         if (e != it->second.ents.end()) e->second.stale = true;
+    }
+    // Symlinks are small regular files (magic WSMLNK1 + newline, then the target) with the Windows SYSTEM attribute (no reparse points, no admin rights needed).
+    static bool is_link(const FInfo& f) {
+        return (f.attrs & FILE_ATTRIBUTE_SYSTEM) && !(f.attrs & FILE_ATTRIBUTE_DIRECTORY) && f.size >= 8 && f.size <= 4096 + 8 && lower(f.name) != L"desktop.ini";
+    }
+    static constexpr char kMagic[8] = {'W', 'S', 'M', 'L', 'N', 'K', '1', 10};
+    // NTFS directory entries (FindFirstFile / GetFileAttributesEx) lag behind for files with a still-open handle: ask the handle itself.
+    bool handle_info(const std::wstring& rel, FInfo& f) {
+        auto it = hcache.find(lower(rel) + L"|w");
+        if (it == hcache.end()) return false;
+        BY_HANDLE_FILE_INFORMATION bi;
+        if (!GetFileInformationByHandle(it->second.h, &bi)) return false;
+        f.attrs = bi.dwFileAttributes; f.size = (static_cast<uint64_t>(bi.nFileSizeHigh) << 32) | bi.nFileSizeLow;
+        f.ct = bi.ftCreationTime; f.at = bi.ftLastAccessTime; f.wt = bi.ftLastWriteTime; f.stale = false;
+        return true;
     }
     std::unordered_map<std::wstring, Clock::time_point> self_ev;   // lowercase rel -> until: our own changes, whose watcher echo is ignored
     void note_self(const std::wstring& rel) { self_ev[lower(rel)] = Clock::now() + std::chrono::milliseconds(700); if (self_ev.size() > 4096) self_ev.clear(); }
@@ -179,6 +201,7 @@ struct FuseServer::Impl {
         if (!GetFileAttributesExW(full(rel).c_str(), GetFileExInfoStandard, &d)) { err = errno_from_win(GetLastError()); inval_dir(parent_of(rel)); return false; }
         out.name = base_of(rel); out.attrs = d.dwFileAttributes; out.size = (static_cast<uint64_t>(d.nFileSizeHigh) << 32) | d.nFileSizeLow;
         out.ct = d.ftCreationTime; out.at = d.ftLastAccessTime; out.wt = d.ftLastWriteTime; out.stale = false;
+        handle_info(rel, out);
         if (!rel.empty()) {
             auto di = dcache.find(lower(parent_of(rel)));
             if (di != dcache.end()) di->second.ents[lower(out.name)] = out;
@@ -301,6 +324,7 @@ struct FuseServer::Impl {
         a.mtime = ft_to_unix_ns(d.wt, &a.mtimensec);
         a.ctime = a.mtime; a.ctimensec = a.mtimensec;   // 'change time': follows the last write so the guest notices edits made on Windows
         a.mode = dir ? (S_IFDIR_ | (ro ? 0555 : 0755)) : (S_IFREG_ | (ro ? 0444 : 0644));
+        if (is_link(d)) { a.mode = 0120777; a.size = d.size - 8; a.blocks = 0; }
         a.nlink = dir ? 2 : 1; a.uid = uid; a.gid = gid; a.blksize = 4096;
         return true;
     }
@@ -501,7 +525,7 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         DirCache* dc = get_dir(rel);
         if (!dc) return reply(h.unique, errno_from_win(GetLastError()));
         std::vector<DirEnt> v; v.reserve(dc->ents.size());
-        for (auto& kv : dc->ents) v.push_back({kv.second.name, (kv.second.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0});
+        for (auto& kv : dc->ents) v.push_back({kv.second.name, (kv.second.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0, is_link(kv.second)});
         uint64_t fh = next_fh++; dirs[fh] = std::move(v);
         OpenOut o{}; o.fh = fh; return reply(h.unique, o);
     }
@@ -531,7 +555,7 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
                 if (!entry_for(join(rel, all[i].name), e, err)) { out.resize(at); continue; }   // vanished between listing and now
                 std::memcpy(out.data() + at, &e, sizeof e); ino = e.nodeid;
             } else if (all[i].name != L"." && all[i].name != L"..") ino = node_for(join(rel, all[i].name));
-            Dirent d{ino, i + 1, static_cast<uint32_t>(name.size()), all[i].dir ? 4u : 8u};   // DT_DIR / DT_REG
+            Dirent d{ino, i + 1, static_cast<uint32_t>(name.size()), all[i].dir ? 4u : (all[i].link ? 10u : 8u)};   // DT_DIR / DT_LNK / DT_REG
             std::memcpy(out.data() + at + (plus ? sizeof e : 0), &d, sizeof d);
             std::memcpy(out.data() + at + (plus ? sizeof e : 0) + sizeof d, name.data(), name.size());
         }
@@ -560,6 +584,33 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         if (GetDiskFreeSpaceExW(opt.root.c_str(), &avail, &total, &freeb)) { k.blocks = total.QuadPart / 4096; k.bfree = freeb.QuadPart / 4096; k.bavail = avail.QuadPart / 4096; }
         k.files = 1u << 24; k.ffree = 1u << 23;
         return reply(h.unique, k);
+    }
+    case READLINK: {
+        if (!node_rel(h.nodeid, rel)) return reply(h.unique, E_NOENT);
+        HANDLE hf = CreateFileW(full(rel).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hf == INVALID_HANDLE_VALUE) return reply(h.unique, errno_from_win(GetLastError()));
+        char buf[4096 + 8 + 1]; DWORD got = 0; const BOOL ok = ReadFile(hf, buf, sizeof(buf) - 1, &got, nullptr); CloseHandle(hf);
+        if (!ok || got < 8 || std::memcmp(buf, kMagic, 8) != 0) return reply(h.unique, E_INVAL);   // not one of our symlinks
+        return reply(h.unique, 0, buf + 8, got - 8);
+    }
+    case SYMLINK: {
+        if (!node_rel(h.nodeid, rel)) return reply(h.unique, E_NOENT);
+        if (readonly()) return reply(h.unique, E_ROFS);
+        size_t n1; const char* a = name_of(arg, alen, n1);
+        size_t n2 = 0; const char* b = n1 + 1 < alen ? name_of(arg + n1 + 1, alen - n1 - 1, n2) : nullptr;
+        std::wstring name = utf8_to_w(a, n1);
+        if (bad_name(name) || !b || n2 == 0 || n2 > 4096) return reply(h.unique, E_INVAL);
+        const std::wstring child = join(rel, name);
+        note_self(child);
+        HANDLE hf = CreateFileW(full(child).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_NEW, FILE_ATTRIBUTE_SYSTEM, nullptr);
+        if (hf == INVALID_HANDLE_VALUE) return reply(h.unique, errno_from_win(GetLastError()));
+        std::string content(kMagic, 8); content.append(b, n2);
+        DWORD put = 0; const BOOL ok = WriteFile(hf, content.data(), static_cast<DWORD>(content.size()), &put, nullptr); CloseHandle(hf);
+        if (!ok) { DeleteFileW(full(child).c_str()); return reply(h.unique, E_IO); }
+        put_entry(child);
+        EntryOut e; int err;
+        if (!entry_for(child, e, err)) return reply(h.unique, err);
+        return reply(h.unique, e);
     }
     case ACCESS: return reply(h.unique, 0);
     case INTERRUPT: return {};

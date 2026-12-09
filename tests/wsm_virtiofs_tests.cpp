@@ -87,10 +87,45 @@ int main() {
     CHECK(err_of(send(s, req(RELEASEDIR, 1, &dh, sizeof dh))) == 0);
 
     r = send(s, req(STATFS, 1)); CHECK(err_of(r) == 0 && body<Kstatfs>(r).blocks > 0);
-    CHECK(err_of(send(s, req(SYMLINK, 1, nullptr, 0, "a", "b"))) == -E_NOSYS);
+    CHECK(err_of(send(s, req(LINK, 1, nullptr, 0, "a", "b"))) == -E_NOSYS);
     ForgetIn fo{2};   // looked up twice: LOOKUP and READDIRPLUS
     CHECK(send(s, req(FORGET, hello, &fo, sizeof fo)).empty());
     CHECK(err_of(send(s, req(GETATTR, hello))) == -E_NOENT);   // forgotten node
+
+
+    // size seen by a directory listing right after a write through an open handle (NTFS directory entries lag behind open handles)
+    {
+        CreateIn c2{2, 0644, 0, 0}; auto rc = send(s, req(CREATE, 1, &c2, sizeof c2, "sz.bin")); CHECK(err_of(rc) == 0);
+        auto ce2 = body<EntryOut>(rc); auto co2 = body<OpenOut>(rc, sizeof(EntryOut));
+        std::string ten = "0123456789"; std::vector<uint8_t> wb(sizeof(WriteIn) + ten.size()); WriteIn w2{co2.fh, 0, 10, 0, 0, 0, 0};
+        std::memcpy(wb.data(), &w2, sizeof w2); std::memcpy(wb.data() + sizeof w2, ten.data(), 10);
+        CHECK(err_of(send(s, req(WRITE, ce2.nodeid, wb.data(), wb.size()))) == 0);
+        auto od = send(s, req(OPENDIR, 1, &oi, sizeof oi)); uint64_t dh2 = body<OpenOut>(od).fh;
+        ReadIn rd2{dh2, 0, 1 << 16, 0, 0, 0, 0}; auto pr = send(s, req(READDIRPLUS, 1, &rd2, sizeof rd2)); CHECK(err_of(pr) == 0);
+        bool found = false;
+        for (size_t at = 16; at + sizeof(EntryOut) + sizeof(Dirent) <= pr.size();) {
+            EntryOut e; Dirent d; std::memcpy(&e, pr.data() + at, sizeof e); std::memcpy(&d, pr.data() + at + sizeof e, sizeof d);
+            std::string nm(reinterpret_cast<const char*>(pr.data() + at + sizeof e + sizeof d), d.namelen);
+            if (nm == "sz.bin") { found = true; CHECK(e.attr.size == 10); }
+            at += sizeof e + ((sizeof d + d.namelen + 7) & ~size_t(7));
+        }
+        CHECK(found);
+        auto ga2 = send(s, req(GETATTR, ce2.nodeid, nullptr, 0)); (void)ga2;
+        ReleaseIn rl3{co2.fh, 0, 0, 0}; send(s, req(RELEASE, ce2.nodeid, &rl3, sizeof rl3));
+        send(s, req(RELEASEDIR, 1, &dh2, sizeof dh2));
+    }
+    // symlinks: SYMLINK, READLINK, attributes, listing type
+    {
+        std::string args = std::string("lnk\0../target/file\0", 19); std::vector<uint8_t> sr(sizeof(InHeader) + args.size());
+        InHeader h{}; h.len = (uint32_t)sr.size(); h.opcode = SYMLINK; h.unique = g_unique++; h.nodeid = 1; h.uid = 501; h.gid = 20;
+        std::memcpy(sr.data(), &h, sizeof h); std::memcpy(sr.data() + sizeof h, args.data(), args.size());
+        auto rs = send(s, sr); CHECK(err_of(rs) == 0);
+        auto le = body<EntryOut>(rs); CHECK((le.attr.mode & 0170000) == 0120000 && le.attr.size == 14);
+        auto rr = send(s, req(READLINK, le.nodeid)); CHECK(err_of(rr) == 0 && rr.size() == sizeof(OutHeader) + 14 && std::memcmp(rr.data() + 16, "../target/file", 14) == 0);
+        auto lk = send(s, req(LOOKUP, 1, nullptr, 0, "lnk")); CHECK(err_of(lk) == 0 && (body<EntryOut>(lk).attr.mode & 0170000) == 0120000);
+        CHECK(err_of(send(s, req(READLINK, 1))) != 0);   // a directory is not a link
+        CHECK(err_of(send(s, req(UNLINK, 1, nullptr, 0, "lnk"))) == 0);
+    }
 
     FuseServer ro(ServerOptions{root.wstring(), true, 1.0});
     ro.handle(req(INIT, 0, &ii, sizeof ii).data(), sizeof(InHeader) + sizeof ii);
