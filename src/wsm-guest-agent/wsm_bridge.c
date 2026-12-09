@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wsm_bridge.h"
+#include "common/wsm_apps.h"
 #include "common/wsm_b64.h"
 #include "common/wsm_hostcmd.h"
 #include "common/wsm_outbox.h"
@@ -9,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 int (*wsm_bridge_openurl_hook)(const char *support, const char *url);
@@ -35,8 +37,58 @@ int wsm_bridge_command(const char *support, const char *line, FILE *reply) {
         free(url);
         return rc;
     }
+    // Running-apps mirroring (docs/mac-apps-mirroring.md): queued for `wsm_apps watch`, which runs in
+    // the GUI session. When that agent is not running, ACTIVATE falls back to `open -b`.
+    const char *verbs[] = { "ACTIVATE ", "QUIT ", "HIDE " };
+    for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++) {
+        size_t vl = strlen(verbs[i]);
+        if (n <= vl || strncmp(line, verbs[i], vl) != 0) continue;
+        char verb[16], bundle[300];
+        size_t bl = n - vl;
+        if (bl >= sizeof bundle) return 1;
+        memcpy(verb, line, vl - 1); verb[vl - 1] = 0;
+        memcpy(bundle, line + vl, bl); bundle[bl] = 0;
+        if (wsm_appcmd_put(support, verb, bundle, wsm_now_ms()) != 0) { fprintf(stderr, "bridge: %s refused\n", verb); return 1; }
+        int64_t age = wsm_apps_agent_age_ms(support, wsm_now_ms());
+        if (i == 0 && (age < 0 || age > 15000)) wsm_bridge_activate_fallback(bundle);
+        return 0;
+    }
+    if (n == 9 && !strncmp(line, "APPS_SYNC", 9)) return wsm_appcmd_put(support, "SYNC", NULL, wsm_now_ms()) ? 1 : 0;
+    // Host windows for WSM Companion (docs/companion.md).
+    if (n > 2 && !strncmp(line, "W ", 2)) {
+        uint8_t *js; size_t jl;
+        if (wsm_b64_decode(line + 2, n - 2, &js, &jl) != 0) { fprintf(stderr, "bridge: W: bad base64\n"); return 1; }
+        int rc = wsm_hostwin_store(support, (const char *)js, jl);
+        free(js);
+        if (rc) fprintf(stderr, "bridge: W: not a valid host windows document\n");
+        return rc ? 1 : 0;
+    }
     fprintf(stderr, "bridge: ignored command (%zu bytes)\n", n);
     return 1;
+}
+
+// `open -b <bundle>` in a detached grandchild (never waited for: pump must return at once).
+// WSM_TEST_APPS_LOG: append "open -b <bundle>" to that file instead (tests).
+void wsm_bridge_activate_fallback(const char *bundle) {
+    const char *log = getenv("WSM_TEST_APPS_LOG");
+    if (log && *log) {
+        FILE *f = fopen(log, "a");
+        if (f) { fprintf(f, "open -b %s\n", bundle); fclose(f); }
+        return;
+    }
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        if (fork() == 0) {
+            int nul = open("/dev/null", O_RDWR);
+            if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); if (nul > 2) close(nul); }
+            execl("/usr/bin/open", "open", "-g", "-b", bundle, (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
 }
 
 static FILE *devnull(void) {
@@ -163,6 +215,23 @@ int wsm_bridge_main(int argc, const char **argv) {
         int rc = wsm_bridge_command(support, line, stdout);
         return rc == 0 ? 0 : 1;
     }
-    fprintf(stderr, "usage: wsm-guest-agent pump | bridge | drain | cmd <COMMAND> [ARG]\n");
+    if (!strcmp(sub, "open-on-windows") && argc == 3) {
+        char err[200] = "";
+        if (wsm_open_on_windows(support, argv[2], wsm_now_ms(), err, sizeof err) != 0) {
+            fprintf(stderr, "open-on-windows: %s\n", err);
+            return 1;
+        }
+        return 0;
+    }
+    if (!strcmp(sub, "launch-on-windows") && argc == 4) {
+        char err[200] = "";
+        if (wsm_launch_put(support, argv[2], argv[3], wsm_now_ms(), err, sizeof err) != 0) {
+            fprintf(stderr, "launch-on-windows: %s\n", err);
+            return 1;
+        }
+        return 0;
+    }
+    fprintf(stderr, "usage: wsm-guest-agent pump | bridge | drain | cmd <COMMAND> [ARG] | open-on-windows <path> |\n"
+                    "       launch-on-windows app|file|folder|url <target>\n");
     return 2;
 }

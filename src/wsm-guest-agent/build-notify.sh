@@ -19,7 +19,7 @@ while [ $# -gt 0 ]; do
 done
 run() { if [ "$DRY" = 1 ]; then echo "would run: $*"; else "$@"; fi; }
 
-COMMON="$HERE/common/wsm_b64.c $HERE/common/wsm_json.c $HERE/common/wsm_outbox.c $HERE/common/wsm_hostcmd.c"
+COMMON="$HERE/common/wsm_b64.c $HERE/common/wsm_json.c $HERE/common/wsm_outbox.c $HERE/common/wsm_hostcmd.c $HERE/common/wsm_apps.c"
 NOTIFY="$HERE/notify/wsm_bplist.c $HERE/notify/wsm_notify_core.c $HERE/notify/wsm_notify_tap.c"
 LINK=""
 for f in "$HERE/link_router/wsm_link.c" "$HERE/link_router/wsm_link_open.c"; do

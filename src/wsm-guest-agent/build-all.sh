@@ -36,8 +36,7 @@ failed=""
 fail() { echo "build-all: $1 FAILED" >&2; failed="$failed $1"; }
 
 CFLAGS="-O2 -Wall -Wextra -fobjc-arc -mmacosx-version-min=12.0 -I$HERE"
-COMMON="$HERE/common/wsm_b64.c $HERE/common/wsm_json.c $HERE/common/wsm_outbox.c $HERE/common/wsm_hostcmd.c"
-APPS="$HERE/common/wsm_apps.c"
+COMMON="$HERE/common/wsm_b64.c $HERE/common/wsm_json.c $HERE/common/wsm_outbox.c $HERE/common/wsm_hostcmd.c $HERE/common/wsm_apps.c"
 run mkdir -p "$OUT"
 
 # wsm-guest-agent and wsm_notify: the existing script, unchanged.
@@ -56,7 +55,7 @@ if want wsm_winshot; then
 fi
 # shellcheck disable=SC2086
 if want wsm_apps; then
-    if run clang $CFLAGS "$HERE/wsm_apps.m" $APPS $COMMON -o "$OUT/wsm_apps" \
+    if run clang $CFLAGS "$HERE/wsm_apps.m" $COMMON -o "$OUT/wsm_apps" \
         -framework Foundation -framework AppKit -framework CoreGraphics -framework ApplicationServices; then
         sign "$OUT/wsm_apps" com.wsm.apps
     else fail wsm_apps; fi

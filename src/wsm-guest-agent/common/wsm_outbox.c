@@ -65,9 +65,14 @@ int wsm_id_valid(const char *id) {
     return 1;
 }
 
+int wsm_outbox_kind_valid(char kind) {
+    return kind == 'N' || kind == 'U' || kind == 'A' || kind == 'M' || kind == 'L';
+}
+
 int wsm_line_valid(const char *line, size_t len) {
     if (len < 3 || len > WSM_OUTBOX_MAX_LINE) return 0;
-    if ((line[0] != 'N' && line[0] != 'U') || line[1] != ' ') return 0;
+    if (!wsm_outbox_kind_valid(line[0]) || line[1] != ' ') return 0;
+    if (line[0] == 'A' && len < 6) return 0;          // "A 0" / "A 1" are the reporter's own setup flag
     if ((len - 2) % 4 != 0) return 0;
     for (size_t i = 2; i < len; i++) {
         char c = line[i];
@@ -124,7 +129,7 @@ static int parse_name(const char *nm, int64_t *ms, char *kind, char *id, size_t 
     p = end + 1;
     strtol(p, &end, 10); if (end == p || *end != '-') return -1;          // seq
     p = end + 1;
-    if (*p != 'N' && *p != 'U') return -1;
+    if (!wsm_outbox_kind_valid(*p)) return -1;
     *kind = *p++;
     id[0] = 0;
     if (*p == '-') {
@@ -138,7 +143,14 @@ static int parse_name(const char *nm, int64_t *ms, char *kind, char *id, size_t 
     return 0;
 }
 
-static int64_t ttl_ms(char kind) { return kind == 'N' ? WSM_TTL_NOTIFY_MS : WSM_TTL_URL_MS; }
+static int64_t ttl_ms(char kind) {
+    switch (kind) {
+        case 'N': return WSM_TTL_NOTIFY_MS;
+        case 'A': return WSM_TTL_APPS_MS;
+        case 'M': return WSM_TTL_MENU_MS;
+        default: return WSM_TTL_URL_MS;              // U, L
+    }
+}
 
 // ---------------------------------------------------------------- write side
 
@@ -162,14 +174,26 @@ int wsm_outbox_put(const char *support, char kind, const char *id, const char *l
     static unsigned seq;
     char dir[1024], name[200];
     size_t len = strlen(line);
-    if ((kind != 'N' && kind != 'U') || line[0] != kind || !wsm_line_valid(line, len)) return -1;
+    if (!wsm_outbox_kind_valid(kind) || line[0] != kind || !wsm_line_valid(line, len)) return -1;
     if (kind == 'N' && !wsm_id_valid(id)) return -1;
     if (wsm_outbox_prepare(support) || path3(dir, sizeof dir, support, "outbox", NULL)) return -1;
     if (kind == 'N') snprintf(name, sizeof name, "%013lld-%ld-%u-N-%s.line", (long long)now_ms, (long)getpid(), seq++, id);
-    else snprintf(name, sizeof name, "%013lld-%ld-%u-U.line", (long long)now_ms, (long)getpid(), seq++);
+    else snprintf(name, sizeof name, "%013lld-%ld-%u-%c.line", (long long)now_ms, (long)getpid(), seq++, kind);
     if (write_file_atomic(dir, name, line, len)) return -1;
-    // Bound the queue: a host that never connects must not fill the guest's disk.
     names q;
+    // A (running apps) and M (menu bar) are snapshots: only the newest one is worth sending, so the
+    // older ones still waiting are dropped.
+    if ((kind == 'A' || kind == 'M') && list_dir(dir, ".line", &q) == 0) {
+        for (size_t i = 0; i < q.n; i++) {
+            char k, qid[80], p[1300];
+            int64_t ms;
+            if (strcmp(q.v[i], name) == 0 || parse_name(q.v[i], &ms, &k, qid, sizeof qid) || k != kind) continue;
+            snprintf(p, sizeof p, "%s/%s", dir, q.v[i]);
+            unlink(p);
+        }
+        names_free(&q);
+    }
+    // Bound the queue: a host that never connects must not fill the guest's disk.
     if (list_dir(dir, ".line", &q) == 0) {
         for (size_t i = 0; q.n - i > WSM_OUTBOX_MAX_FILES; i++) {
             char p[1300];

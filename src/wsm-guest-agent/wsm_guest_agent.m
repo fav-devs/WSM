@@ -11,6 +11,8 @@
 // relay the guest helpers' events (Mac notifications `N`, URLs for Windows `U`) to the host and run
 // host commands (NOTIFY_ACK, OPENURL). Link routing (link_router/, docs/link-router.md):
 //   wsm-guest-agent route [--dry-run] <url> | emit-url <url>
+// WSM Companion / Finder "Open on Windows" (docs/companion.md):
+//   wsm-guest-agent open-on-windows <path> | launch-on-windows app|file|folder|url <target>
 // Any other first argument keeps the original behaviour below (a port number, default 4445).
 
 #import <Foundation/Foundation.h>
@@ -240,7 +242,8 @@ static void sync_visible_windows(int fd) {
 }
 
 int main(int argc, const char *argv[]) {
-    if (argc >= 2 && (!strcmp(argv[1], "pump") || !strcmp(argv[1], "bridge") || !strcmp(argv[1], "drain") || !strcmp(argv[1], "cmd"))) {
+    if (argc >= 2 && (!strcmp(argv[1], "pump") || !strcmp(argv[1], "bridge") || !strcmp(argv[1], "drain") || !strcmp(argv[1], "cmd") ||
+                      !strcmp(argv[1], "open-on-windows") || !strcmp(argv[1], "launch-on-windows"))) {
         wsm_link_install_bridge_hook();
         @autoreleasepool { return wsm_bridge_main(argc, argv); }
     }

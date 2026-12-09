@@ -153,7 +153,9 @@ function guestPump() {
     var d = p.fileHandleForReading.readDataToEndOfFile;   // pump returns at once (OPENURL is detached)
     t.waitUntilExit;
     var s = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding)) || "";
-    s.split("\n").forEach(function (x) { if (/^[NU] [A-Za-z0-9+\/=]+$/.test(x)) out(x); });
+    // N/U: notifications, URLs; A/M: running Mac apps, menu bar; L: WSM Companion launches (A payloads
+    // are always longer than this reporter's own "A 0"/"A 1" setup flag).
+    s.split("\n").forEach(function (x) { if (/^[NUAML] [A-Za-z0-9+\/=]{4,}$/.test(x)) out(x); });
   } catch (e) {}
 }
 while (true) {
@@ -448,8 +450,8 @@ void WindowStreamer::set_guest_clipboard(const std::string& text) {
     }).detach();
 }
 
-bool WindowStreamer::send_guest_command(const std::string& line) {
-    if (!watching_.load() || line.empty() || line.size() > 4096) return false;
+bool WindowStreamer::send_guest_command(const std::string& line, size_t max_len) {
+    if (!watching_.load() || line.empty() || line.size() > max_len || max_len > 61440) return false;
     for (unsigned char c : line)       // base64, ids and spaces only: nothing a shell could interpret
         if (!(std::isalnum(c) || c == '+' || c == '/' || c == '=' || c == '_' || c == '-' || c == '.' || c == ' ')) return false;
     return quick("mkdir -p ~/Library/Caches/WSM && printf '%s\\n' '" + line + "' >> ~/Library/Caches/WSM/host-commands", nullptr, 15000, false) == 0;
@@ -932,7 +934,9 @@ void WindowStreamer::watch_loop() {
                     }
                     clip_from_mac_ms_.store(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
                     if (on_guest_clipboard_) on_guest_clipboard_(text);
-                } else if ((line.rfind("N ", 0) == 0 || line.rfind("U ", 0) == 0) && on_guest_event_) {
+                } else if ((line.rfind("N ", 0) == 0 || line.rfind("U ", 0) == 0 || line.rfind("M ", 0) == 0 ||
+                            line.rfind("L ", 0) == 0 || (line.rfind("A ", 0) == 0 && line.size() > 5)) && on_guest_event_) {
+                    // N/U: docs/guest-host-protocol.md; A/M: docs/mac-apps-mirroring.md; L: docs/companion.md.
                     on_guest_event_(line[0], line.substr(2));
                 } else if (line == "A 1") {
                     setup_detection_known_.store(true);

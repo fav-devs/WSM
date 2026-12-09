@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Running Mac apps and menu bar -> Windows (docs/mac-apps-mirroring.md). `wsmg install` writes it to
+     ~/Library/LaunchAgents/com.wsm.apps.plist (paths rewritten to the user's home) and loads it.
+     It must run in the Aqua session: activate/hide/quit and the Accessibility grant (menu bar items)
+     only work for GUI-session processes, never for sshd children. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.wsm.apps</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/wsm/bin/wsm_apps</string>
+        <string>watch</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>Nice</key>
+    <integer>5</integer>
+    <key>StandardOutPath</key>
+    <string>/tmp/wsm-apps.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/wsm-apps.log</string>
+</dict>
+</plist>

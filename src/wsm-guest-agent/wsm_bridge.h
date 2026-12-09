@@ -15,7 +15,10 @@
 //
 // Guest -> host lines: "N <base64(json)>" (notification), "U <base64(url)>" (open on Windows).
 // Host -> guest lines: "NOTIFY_ACK <id>", "OPENURL <base64(url)>", "PING" (answered "PONG" on stdin
-// channels only). Unknown commands are ignored (logged to stderr), so either side can be upgraded first.
+// channels only), "ACTIVATE|QUIT|HIDE <bundle>", "APPS_SYNC" (docs/mac-apps-mirroring.md),
+// "W <base64(json)>" (docs/companion.md).
+//   wsm-guest-agent open-on-windows <path>            queue an L line (docs/companion.md)
+//   wsm-guest-agent launch-on-windows <kind> <target> Unknown commands are ignored (logged to stderr), so either side can be upgraded first.
 #ifndef WSM_BRIDGE_H
 #define WSM_BRIDGE_H
 #include <stdio.h>
@@ -31,6 +34,8 @@ int wsm_bridge_command(const char *support, const char *line, FILE *reply);
 int wsm_bridge_poll_host_commands(const char *support);
 // Entry point for the subcommands above. argv[1] is the subcommand. Returns the exit code.
 int wsm_bridge_main(int argc, const char **argv);
+// ACTIVATE without a running `wsm_apps watch`: `open -g -b <bundle>`, detached.
+void wsm_bridge_activate_fallback(const char *bundle);
 // Hook for OPENURL, provided by the link router module (wsm_link_open.c). NULL = not built in.
 extern int (*wsm_bridge_openurl_hook)(const char *support, const char *url);
 

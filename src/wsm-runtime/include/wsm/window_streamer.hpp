@@ -104,7 +104,8 @@ public:
     void set_on_guest_event(std::function<void(char kind, const std::string& payload)> f) { on_guest_event_ = std::move(f); }
     // Host -> guest command (`OPENURL <b64>`, `NOTIFY_ACK <id>`): appended as a line to
     // ~/Library/Caches/WSM/host-commands in the guest (docs/notifications.md). False if the Mac isn't up.
-    bool send_guest_command(const std::string& line);
+    // max_len: 4096 for commands; up to 61440 for "W <b64>" (docs/companion.md; the guest reads 64 KiB lines).
+    bool send_guest_command(const std::string& line, size_t max_len = 4096);
     // The Windows drives in macOS at ~/Windows (WebDavServer's URL); mounted each time the runtime
     // comes up, unmounted when switched off. Safe to call any time.
     void set_share(const std::string& url, bool on);
