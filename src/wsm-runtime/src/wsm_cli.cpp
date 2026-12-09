@@ -35,6 +35,7 @@ static void print_usage() {
               << "  wsm launch <bundle_id>  Auto-start WSM runtime and launch a registered macOS app\n"
               << "  wsm notify <status|on|off|--test \"title\" \"body\"|mute|unmute <bundle>>   Mac notifications on Windows\n"
               << "  wsm open-url <url> [--mac]   Open a link on the Mac;  wsm links ...  Which links go to the Mac\n"
+              << "  wsm usb list|attach <n>|detach <n>   Hand a USB device (iPhone, Bluetooth, webcam) to the Mac (experimental)\n"
               << "  wsm register-shell      Register .dmg, .pkg, .app double-click handlers in Windows\n"
               << "  wsm desktop [options]   Show the whole macOS desktop in one Windows window (toggle with Ctrl+Alt+M)\n"
               << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"
@@ -302,6 +303,7 @@ int main(int argc, char** argv) {
     if (cmd == "notify") return wsm::cli_extra::notify_command(argc, argv, daemon_call);
     if (cmd == "open-url") return wsm::cli_extra::open_url_command(argc, argv, daemon_call);
     if (cmd == "links") return wsm::cli_extra::links_command(argc, argv, daemon_call);
+    if (cmd == "usb") return wsm::cli_extra::usb_command(argc, argv, daemon_call);
 
     if (cmd == "desktop") {
         // Talks to wsmd (http://127.0.0.1:17421/api/desktop, see docs/desktop-mode.md).

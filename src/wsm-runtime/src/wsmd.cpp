@@ -1460,7 +1460,7 @@ int main(int argc, char** argv) {
             std::string pid = read_file_text(wsm_root + "\\runtime\\reims-ctl\\vms\\wsm-default\\qemu.pid");
             if (pid != usb_vm_pid) { attached_usb.clear(); usb_vm_pid = pid; }
             std::vector<wsm::runtime::UsbAppleDevice> devices;
-            if (!wsm::runtime::enumerate_apple_usb(wsm_root, devices)) {
+            if (!wsm::runtime::enumerate_apple_usb(wsm_root, devices, query.find("video=1") != std::string::npos)) {
                 resp = http_response(503, "Service Unavailable", "{\"ok\":false,\"error\":\"USB support is unavailable in this runtime.\"}");
             } else if (method == "GET") {
                 std::ostringstream out; out << "{\"ok\":true,\"devices\":[";
@@ -1469,7 +1469,7 @@ int main(int argc, char** argv) {
                     const std::string id = std::to_string(d.bus) + "-" + std::to_string(d.address) + "-" + std::to_string(d.product);
                     if (!first) out << ','; first = false;
                     out << "{\"bus\":" << d.bus << ",\"address\":" << d.address << ",\"product\":" << d.product
-                        << ",\"vendor\":" << d.vendor << ",\"kind\":\"" << (d.bluetooth ? "bluetooth" : "apple") << "\""
+                        << ",\"vendor\":" << d.vendor << ",\"kind\":\"" << (d.camera ? "camera" : d.bluetooth ? "bluetooth" : "apple") << "\""
                         << ",\"attached\":" << (attached_usb.count(id) ? "true" : "false") << '}';
                 }
                 out << "]}"; resp = http_response(200, "OK", out.str());
