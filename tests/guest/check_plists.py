@@ -11,6 +11,7 @@ import glob
 import json
 import os
 import plistlib
+import re
 import sys
 
 
@@ -30,6 +31,15 @@ def main(root):
             for k in ("CFBundleIdentifier", "CFBundleExecutable", "CFBundlePackageType", "CFBundleName"):
                 if k not in d:
                     problems.append(f"{p}: missing {k}")
+            # A Services entry needs its handler, "- (void)<NSMessage>:(NSPasteboard *)pb userData:... error:...",
+            # in the app's sources next to the Info.plist.
+            sources = "".join(open(m, encoding="utf-8").read() for m in glob.glob(os.path.join(os.path.dirname(p), "*.m")))
+            for svc in d.get("NSServices", []):
+                msg = svc.get("NSMessage", "")
+                if not re.search(r"-\s*\(void\)\s*" + re.escape(msg) + r"\s*:\s*\(NSPasteboard\s*\*\)\w+\s+userData:.*error:", sources):
+                    problems.append(f"{p}: NSServices message {msg!r} has no handler in the .m sources")
+                if not svc.get("NSSendFileTypes") and not svc.get("NSSendTypes"):
+                    problems.append(f"{p}: NSServices {msg!r} accepts nothing")
         elif name.startswith("com."):
             if d.get("Label") + ".plist" != name:
                 problems.append(f"{p}: Label {d.get('Label')!r} does not match the file name")

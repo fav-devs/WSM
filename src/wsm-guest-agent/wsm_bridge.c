@@ -232,6 +232,6 @@ int wsm_bridge_main(int argc, const char **argv) {
         return 0;
     }
     fprintf(stderr, "usage: wsm-guest-agent pump | bridge | drain | cmd <COMMAND> [ARG] | open-on-windows <path> |\n"
-                    "       launch-on-windows app|file|folder|url <target>\n");
+                    "       launch-on-windows app|window|file|folder|url <target>\n");
     return 2;
 }

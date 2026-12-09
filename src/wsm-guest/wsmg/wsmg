@@ -293,6 +293,17 @@ apply_agents() {   # <payload dir>: write the enabled LaunchAgents, (re)load tho
             say "agent $a: loaded"
         fi
     done
+    register_apps
+}
+
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+PBS=/System/Library/CoreServices/pbs
+register_apps() {   # a new app bundle: tell LaunchServices, and the Services menu (WSM Companion's "Open on Windows")
+    grep -qxE 'companion|linkrouter' "$ROOT/.changed" 2>/dev/null || return 0
+    for app in "$APPS_DIR/WSM Companion.app" "$APPS_DIR/WSM Link Router.app"; do
+        if [ -d "$app" ] && [ -x "$LSREGISTER" ]; then "$LSREGISTER" -f "$app" >/dev/null 2>&1 || true; fi
+    done
+    if [ -x "$PBS" ]; then "$PBS" -update >/dev/null 2>&1 || true; fi
 }
 
 gc() {   # keep current and previous only
