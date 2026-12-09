@@ -300,6 +300,8 @@ function api(req, res, url, body) {
     if (SNAP.job.state === "running") return json(res, { ok: false, error: "Another restore point operation is still running." }, 409);
     if (b.action === "create") { snapJob("create", 2500, () => SNAP.points.unshift({ seq: ++SNAP.seq, name: b.name || "Restore point", notes: b.notes || "", kind: "manual", reason: "", created: Math.floor(now() / 1000), disk_bytes: 48.1 * GB, grown_bytes: 0, in_image: true }), sd); }
     else if (b.action === "restore") { snapJob("restore", 4000, () => { if (SNAP.settings.safety_before_restore && !b.skip_safety) SNAP.points.unshift({ seq: ++SNAP.seq, name: "Before restore", notes: "Taken automatically before restoring an earlier restore point.", kind: "auto", reason: "restore", created: Math.floor(now() / 1000), disk_bytes: 48.1 * GB, grown_bytes: 0, in_image: true }); }, sd); }
+    else if (b.action === "export") { if (!/^([A-Za-z]:[\\/]|\\\\)/.test(b.dest || "")) return json(res, { ok: false, error: "Enter the full path of a folder, for example E:\WSM backups." }, 400); snapJob("export", 4000, () => { SNAP.exports = (SNAP.exports || []).concat([{ seq: b.seq, dest: b.dest }]); }, sd); }
+    else if (b.action === "import") { if (!b.dir) return json(res, { ok: false, error: "Enter the backup folder." }, 400); snapJob("import", 4000, () => SNAP.vms.push({ dir: "wsm-clone-imported", label: "Imported backup", active: false, disk_bytes: 24 * GB, ssh_port: 2230, source: "backup" }), sd); }
     else if (b.action === "delete") { snapJob("delete", 1500, () => { SNAP.points = SNAP.points.filter((q) => q.seq !== b.seq); }, sd); }
     else return json(res, { ok: false, error: "Unknown action." }, 400);
     return json(res, { ok: true, job: SNAP.job }, 202);

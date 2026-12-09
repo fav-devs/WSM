@@ -807,7 +807,7 @@ function renderSnapshots() {
     left.append(t, d);
     const ctl = document.createElement("div"); ctl.className = "ctl";
     const mk = (txt, cls, fn, aria) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn sm " + cls; b.textContent = txt; b.disabled = busy || !p.in_image && txt !== "Delete"; b.setAttribute("aria-label", `${txt} ${p.name}`); b.onclick = fn; return b; };
-    ctl.append(mk("Restore", "", () => snapRestore(p)), mk("Clone", "", () => snapCloneFrom(p)), mk("Delete", "danger", () => snapDelete(p)));
+    ctl.append(mk("Restore", "", () => snapRestore(p)), mk("Clone", "", () => snapCloneFrom(p)), mk("Export", "", () => snapExport(p)), mk("Delete", "danger", () => snapDelete(p)));
     row.append(left, ctl); list.append(row);
   }
   // Macs
@@ -869,6 +869,21 @@ $("snap-clone").onclick = async () => {
   const b = await snapAsk("Clone this Mac?", `A copy of the Mac as it is now is made as "${label}". It needs about ${bytesText(snapSpace.clone_need_bytes)} of free space and takes a while.`, "Clone", { label, from_seq: 0, compress: true });
   if (b) { const r = await snapPost("/api/vm/clone", b); if (r.ok) $("snap-clone-name").value = ""; }
 };
+async function snapExport(p) {
+  const dir = $("snap-bk-dir").value.trim();
+  if (!dir) { toast("Enter a backup folder first (a USB drive or network folder).", "bad"); $("snap-bk-dir").focus(); return; }
+  try { localStorage.setItem("wsm-backup-dir", dir); } catch {}
+  const need = snapSpace && snapSpace.clone_need_bytes ? ` It needs up to ${bytesText(snapSpace.clone_need_bytes)} free there.` : "";
+  const b = await snapAsk(`Export "${p.name}"?`, `A backup of this restore point is written to ${dir}.${need} Keep that drive connected until it finishes. If it stops, run it again and finished files are reused.`, "Export", { action: "export", seq: p.seq, dest: dir, compress: true });
+  if (b) await snapPost("/api/snapshots", b);
+}
+$("snap-imp").onclick = async () => {
+  const dir = $("snap-imp-dir").value.trim();
+  if (!dir) { toast("Enter the backup folder to import.", "bad"); $("snap-imp-dir").focus(); return; }
+  const b = await snapAsk("Import this backup?", `A new Mac is made from ${dir}. WSM checks every file against its checksum and needs about as much free space as the backup holds. Your current Mac is not changed.`, "Import", { action: "import", dir, label: "" });
+  if (b) { const r = await snapPost("/api/snapshots", b); if (r.ok) $("snap-imp-dir").value = ""; }
+};
+try { const d = localStorage.getItem("wsm-backup-dir"); if (d) $("snap-bk-dir").value = d; } catch {}
 async function snapActivate(v) {
   const b = await snapAsk(`Use "${v.label}" as your Mac?`, "WSM switches to this Mac. Your apps, files and the other Mac stay as they are and you can switch back here.", "Switch", { dir: v.dir });
   if (b) await snapPost("/api/vm/activate", b);

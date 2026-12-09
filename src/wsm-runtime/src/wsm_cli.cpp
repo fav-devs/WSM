@@ -518,14 +518,16 @@ int main(int argc, char** argv) {
 
     if (cmd == "snapshot" || cmd == "snapshots") {
         const std::string sub = argc >= 3 ? argv[2] : "list";
-        std::string name, notes, id; bool shutdown = false, no_safety = false;
+        std::string name, notes, id, dest_dir; bool shutdown = false, no_safety = false, no_compress = false;
         for (int i = 3; i < argc; ++i) {
             const std::string a = argv[i];
             if (a == "--name" && i + 1 < argc) name = argv[++i];
             else if (a == "--notes" && i + 1 < argc) notes = argv[++i];
             else if (a == "--shutdown") shutdown = true;
             else if (a == "--no-safety") no_safety = true;
+            else if (a == "--no-compress") no_compress = true;
             else if (a[0] != '-' && id.empty()) id = a;
+            else if (a[0] != '-' && dest_dir.empty()) dest_dir = a;
             else { std::cerr << "wsm snapshot: unknown option " << a << "\n"; return 2; }
         }
         const std::string sd = shutdown ? "true" : "false";
@@ -555,7 +557,14 @@ int main(int argc, char** argv) {
             if (id[0] == '#') id.erase(0, 1);
             return job_command("/api/snapshots", "{\"action\":\"" + sub + "\",\"seq\":" + std::to_string(std::atoi(id.c_str())) + ",\"skip_safety\":" + (no_safety ? "true" : "false") + ",\"shutdown_first\":" + sd + "}", "/api/snapshots");
         }
-        std::cerr << "usage: wsm snapshot list | create [--name N] [--notes T] | restore <id> | delete <id>   (--shutdown stops the Mac first)\n";
+        if (sub == "export" && !id.empty() && !dest_dir.empty()) {
+            if (id[0] == '#') id.erase(0, 1);
+            return job_command("/api/snapshots", "{\"action\":\"export\",\"seq\":" + std::to_string(std::atoi(id.c_str())) + ",\"dest\":" + jq(dest_dir) + ",\"compress\":" + (no_compress ? "false" : "true") + ",\"shutdown_first\":" + sd + "}", "/api/snapshots");
+        }
+        if (sub == "import" && !id.empty()) return job_command("/api/snapshots", "{\"action\":\"import\",\"dir\":" + jq(id) + ",\"label\":" + jq(name) + ",\"shutdown_first\":" + sd + "}", "/api/snapshots");
+        std::cerr << "usage: wsm snapshot list | create [--name N] [--notes T] | restore <id> | delete <id>   (--shutdown stops the Mac first)\n"
+                  << "       wsm snapshot export <id> <folder> [--no-compress]   save a restore point to a USB drive or network share\n"
+                  << "       wsm snapshot import <backup folder> [--name N]      make a new Mac from a backup (switch to it with `wsm vm activate`)\n";
         return 2;
     }
 

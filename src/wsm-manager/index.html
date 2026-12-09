@@ -243,6 +243,25 @@
               </div>
             </div>
 
+            <h2 class="gh">Backups outside this PC</h2>
+            <div class="group">
+              <div class="row stack">
+                <div><div class="t" id="l-snap-bk">Backup folder</div>
+                  <div class="d" id="snap-bk-note">Save a restore point to a USB drive or a network folder, so a dead disk doesn't take it too. Choose "Export" on a restore point above. The backup is a compressed copy of the Mac's disk with checksums, usually 20 to 40 GB, and takes a while. macOS is shut down while it runs.</div></div>
+                <div class="pw-line">
+                  <input type="text" id="snap-bk-dir" maxlength="240" placeholder="Full path, for example E:/WSM backups" aria-labelledby="l-snap-bk" autocomplete="off" />
+                </div>
+              </div>
+              <div class="row stack">
+                <div><div class="t" id="l-snap-imp">Import a backup</div>
+                  <div class="d">Makes a new Mac from a backup folder (the one named wsm-backup-...). The checksums are verified first. Your current Mac is not changed; switch to the imported one with "Make active" below.</div></div>
+                <div class="pw-line">
+                  <input type="text" id="snap-imp-dir" maxlength="240" placeholder="Path of the wsm-backup-... folder" aria-labelledby="l-snap-imp" autocomplete="off" />
+                  <button class="btn" id="snap-imp" type="button">Import</button>
+                </div>
+              </div>
+            </div>
+
             <h2 class="gh">Clones</h2>
             <div class="group">
               <div class="row stack">

@@ -62,6 +62,7 @@ export const SCREENS = [
   ["files", "/?scenario=ready#files", []],
   ["developer", "/?scenario=ready#developer", []],
   ["snapshots", "/?scenario=ready#snapshots", []],
+  ["snapshots-backups", "/?scenario=snapshots#snapshots", [`document.querySelector("#snap-bk-dir").scrollIntoView({block:"center"})`, `document.getElementById("snap-bk-dir").value="E:/WSM backups"`]],
   ["palette", "/?scenario=ready", [click("#open-palette")]],
   ["palette-search", "/?scenario=ready", [click("#open-palette"), `(()=>{const i=document.getElementById("pal-input");i.value="des";i.dispatchEvent(new Event("input"))})()`]],
   ["performance-profiles-on", "/?scenario=profiles#performance", [`document.querySelector("#g-profiles").scrollIntoView()`]],

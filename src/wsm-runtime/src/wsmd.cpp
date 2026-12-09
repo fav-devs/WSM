@@ -1787,6 +1787,13 @@ int main(int argc, char** argv) {
                     resp = begin_job("restore", sd, [&snaps, seq, skip](std::string& e) { return snaps.restore(seq, skip, e); });
                 } else if (action == "delete" && seq) {
                     resp = begin_job("delete", sd, [&snaps, seq](std::string& e) { return snaps.remove(seq, e); });
+                } else if (action == "export" && seq) {
+                    const std::string dest = rpl::json_string(body, "dest");
+                    const bool compress = jflag("compress", true);
+                    resp = begin_job("export", sd, [&snaps, seq, dest, compress](std::string& e) { return snaps.export_point(seq, dest, compress, e); });
+                } else if (action == "import") {
+                    const std::string dir = rpl::json_string(body, "dir"), label = rpl::json_string(body, "label");
+                    resp = begin_job("import", sd, [&snaps, dir, label](std::string& e) { return snaps.import_backup(dir, label, e); });
                 } else if (action == "rename" && seq) {
                     std::string e;
                     resp = snaps.rename(seq, rpl::json_string(body, "name"), rpl::json_string(body, "notes"), e) ? http_response(200, "OK", "{\"ok\":true}") : fail(500, "Internal Server Error", e);
