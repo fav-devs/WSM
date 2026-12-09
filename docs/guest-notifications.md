@@ -13,7 +13,7 @@ guest**. The host side (WinRT toasts) is specified in [guest-host-protocol.md](g
 | `src/wsm-guest-agent/notify/wsm_notify.m` | `wsm_notify` binary: LaunchAgent loop, app names and icons (AppKit) |
 | `src/wsm-guest-agent/notify/com.wsm.notify.plist` | LaunchAgent (Aqua session, background priority) |
 | `src/wsm-guest-agent/build-notify.sh`, `install-notify.sh` | Build + sign in the guest; install / on / off / status / uninstall |
-| `src/wsm-guest-agent/wsm_bridge.c` | `wsm-guest-agent bridge`: relays the queued `N` lines to the host |
+| `src/wsm-guest-agent/wsm_bridge.c` | `wsm-guest-agent pump` (run by the host's window reporter): prints the queued `N` lines, runs `NOTIFY_ACK` from `host-commands` |
 | `src/wsm-guest/agent/wsm-trim.sh` | Keeps Notification Center when the switch is on |
 | `tests/fixtures/notifications/` | Record fixtures (+ generator) used by `tests/guest/test_notify.c` |
 
@@ -48,8 +48,10 @@ targets macOS 26, so only the group-container path is the default (`--db <path>`
 7. Saves the watermark (`~/Library/Application Support/WSM/notify-state`). The first run starts at the
    newest record: history is never replayed. If the database is recreated (fewer rows than the
    watermark) it restarts from the newest record.
-8. `wsm-guest-agent bridge` (run by the host over ssh) relays queued lines and deletes each one when the
-   host answers `NOTIFY_ACK <id>`.
+8. The host's window reporter runs `~/bin/wsm-guest-agent pump` about once a second while lines are
+   waiting. pump prints them; the reporter passes them to the host. Each line is deleted when the host
+   appends `NOTIFY_ACK <id>` to `~/Library/Caches/WSM/host-commands`. Without an ACK it is sent again
+   after 30 s, until its 10 minutes are up ([guest-host-protocol.md](guest-host-protocol.md)).
 
 Failure handling: database missing or no Full Disk Access -> the reason is logged once to
 `/tmp/wsm-notify.log`, retries back off to 60 s, and it recovers by itself once the grant exists.

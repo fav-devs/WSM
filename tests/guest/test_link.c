@@ -77,8 +77,19 @@ static void test_defaults(void) {
     wl_decide(&cfg, "mailto:a@b.c", 0, 1, &d);
     CHECK_INT(d.target, WL_TO_WINDOWS);
     wl_decide(&cfg, "tel:+1", 0, 1, &d);
+    CHECK_INT(d.target, WL_TO_WINDOWS);                // the host opens tel: too
+    // The host refuses U URLs over 2048 characters: those stay in the Mac.
+    static char longurl[WL_MAX_WINDOWS_URL + 2];
+    memcpy(longurl, "https://example.com/", 20);
+    memset(longurl + 20, 'a', sizeof longurl - 21);
+    longurl[sizeof longurl - 1] = 0;
+    CHECK_INT((int)strlen(longurl), WL_MAX_WINDOWS_URL + 1);
+    wl_decide(&cfg, longurl, 0, 1, &d);
     CHECK_INT(d.target, WL_TO_MAC);
-    CHECK_STR(d.bundle, "com.apple.FaceTime");
+    CHECK_STR(d.reason, "longer than Windows accepts");
+    longurl[WL_MAX_WINDOWS_URL] = 0;
+    wl_decide(&cfg, longurl, 0, 1, &d);
+    CHECK_INT(d.target, WL_TO_WINDOWS);
     wl_decide(&cfg, "https://example.com/", 0, 0, &d);
     CHECK_INT(d.target, WL_TO_MAC);
     CHECK_STR(d.bundle, "com.apple.Safari");
@@ -137,11 +148,12 @@ static void test_cases(const char *dir) {
     wl_config_defaults(&cfg);
     CHECK_INT(wl_config_parse(&cfg, rules, n, err, sizeof err), 0);
     free(rules);
-    CHECK_INT(cfg.nrules, 5);
+    CHECK_INT(cfg.nrules, 9);
     CHECK_INT(cfg.loop_guard_seconds, 20);
-    const char *expect_warn[] = { "rule 6: unknown key \"hots\"", "rule 7: bad action", "rule 8: no match field",
-                                  "rule 9: host \"*\"", "rule 10: \"host\" must be one non-empty string",
-                                  "rule 11: not an object", "unknown setting \"colour\"", "mac_handlers: bad entry \"tel\"" };
+    const char *expect_warn[] = { "rule 10: unknown key \"hots\"", "rule 11: bad action", "rule 12: no match field",
+                                  "rule 13: host \"*\"", "rule 14: host \"=\"", "rule 15: host \"*.\"",
+                                  "rule 16: \"host\" must be one non-empty string",
+                                  "rule 17: not an object", "unknown setting \"colour\"", "mac_handlers: bad entry \"tel\"" };
     for (size_t i = 0; i < sizeof expect_warn / sizeof expect_warn[0]; i++) {
         g_checks++;
         if (!strstr(cfg.warnings, expect_warn[i])) {

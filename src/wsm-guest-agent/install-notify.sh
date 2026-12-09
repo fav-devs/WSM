@@ -3,7 +3,7 @@
 # Idempotent; every change is reversible with --uninstall. Run as the runtime user (wsm) in the
 # guest, over ssh or in Terminal.
 #
-#   sh install-notify.sh --install [--from <dir with wsm_notify>]   copy binary + LaunchAgent, start it
+#   sh install-notify.sh --install [--from <dir with wsm_notify>]   copy binaries + LaunchAgent, start it
 #   sh install-notify.sh --on  [--content full|title|none]           switch on (keeps other options)
 #   sh install-notify.sh --off                                       switch off (tap idles, NC trimmed)
 #   sh install-notify.sh --status                                    switch, agent, database access
@@ -12,11 +12,15 @@
 #
 # Full Disk Access for ~/bin/wsm_notify is still needed to read usernoted's database: see
 # docs/unattended-grants.md (grants/wsm-grants.sh) or grant it in System Settings.
+# ~/bin/wsm-guest-agent is installed too: the host's window reporter runs `wsm-guest-agent pump`
+# to collect N/U lines and run host commands (docs/guest-host-protocol.md).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 SUPPORT="$HOME/Library/Application Support/WSM"
 SWITCH="$SUPPORT/notifications"
 BIN="$HOME/bin/wsm_notify"
+AGENT="$HOME/bin/wsm-guest-agent"
+ROUTER_APP="$HOME/Applications/WSM Link Router.app"
 PLIST="$HOME/Library/LaunchAgents/com.wsm.notify.plist"
 LABEL=com.wsm.notify
 NC_JOB=com.apple.notificationcenterui.agent
@@ -31,7 +35,7 @@ while [ $# -gt 0 ]; do
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
-[ -n "$ACTION" ] || { sed -n '2,16p' "$0" >&2; exit 2; }
+[ -n "$ACTION" ] || { sed -n '2,18p' "$0" >&2; exit 2; }
 case "$CONTENT" in ""|full|title|none) ;; *) echo "--content must be full, title or none" >&2; exit 2 ;; esac
 run() { if [ "$DRY" = 1 ]; then echo "would run: $*"; else "$@"; fi; }
 
@@ -64,6 +68,12 @@ case "$ACTION" in
     run mkdir -p "$HOME/bin" "$HOME/Library/LaunchAgents"
     run cp "$FROM/wsm_notify" "$BIN.new"
     run mv "$BIN.new" "$BIN"
+    if [ -x "$FROM/wsm-guest-agent" ]; then
+        run cp "$FROM/wsm-guest-agent" "$AGENT.new"
+        run mv "$AGENT.new" "$AGENT"
+    else
+        echo "warning: no $FROM/wsm-guest-agent: notifications are not sent until it is in ~/bin" >&2
+    fi
     run cp "$HERE/notify/com.wsm.notify.plist" "$PLIST"
     launchctl bootout "gui/$U/$LABEL" 2>/dev/null || true
     run launchctl bootstrap "gui/$U" "$PLIST"
@@ -84,10 +94,13 @@ case "$ACTION" in
     echo "switch: $( [ -f "$SWITCH" ] && head -n 1 "$SWITCH" || echo 'off (no file)')"
     if launchctl print "gui/$U/$LABEL" >/dev/null 2>&1; then echo "agent: loaded"; else echo "agent: not loaded"; fi
     if [ -x "$BIN" ]; then "$BIN" check || true; else echo "database: not checked (no $BIN)"; fi
+    if [ -x "$AGENT" ]; then echo "pump: $AGENT"; else echo "pump: missing ($AGENT): nothing reaches Windows"; fi
     ;;
 --uninstall)
     launchctl bootout "gui/$U/$LABEL" 2>/dev/null || true
     run rm -f "$PLIST" "$BIN" "$SUPPORT/notify-state"
+    # The link router's U lines also go out through the pump: keep it while the router is installed.
+    if [ -d "$ROUTER_APP" ]; then echo "kept $AGENT (WSM Link Router uses it)"; else run rm -f "$AGENT"; fi
     [ -f "$SWITCH" ] && write_switch off
     echo "uninstalled (the switch file is left at 'off'; delete it to forget the options)"
     ;;

@@ -22,7 +22,7 @@ CFLAGS="-std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -fsanitize=ad
 if ! echo 'int main(void){return 0;}' | $CC $CFLAGS -x c - -o "$TMP/probe" 2>/dev/null; then
     CFLAGS="-std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function"
 fi
-COMMON="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c"
+COMMON="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c $SRC/common/wsm_hostcmd.c"
 NOTIFY="$SRC/notify/wsm_bplist.c $SRC/notify/wsm_notify_core.c $SRC/notify/wsm_notify_tap.c"
 
 step "fixtures are up to date"
@@ -66,6 +66,9 @@ run python3 -I "$HERE/test_provision_image.py" "$ROOT" "$TMP"
 
 step "property lists and JSON parse"
 run python3 -I "$HERE/check_plists.py" "$ROOT"
+
+step "host window reporter runs the guest pump"
+run python3 -I "$HERE/check_reporter.py" "$ROOT" "$TMP"
 
 if command -v shellcheck >/dev/null 2>&1; then
     step "shellcheck"

@@ -129,6 +129,22 @@ static void test_config_privacy(void) {
     CHECK(wj_get(v, "icon_png_b64") == NULL);
     CHECK(strstr(j, "secret") == NULL && strstr(j, "Alex") == NULL);
     wj_free(v); free(j);
+    // Icons over the host's 256 KB are left out; the limit itself is still sent.
+    wn_config_parse(&c, "on\n", 3);
+    char *big = (char *)malloc(WN_MAX_ICON_B64 + 5);
+    if (big) {
+        memset(big, 'A', WN_MAX_ICON_B64 + 4);
+        big[WN_MAX_ICON_B64 + 4] = 0;
+        j = wn_build_json(&c, "1", &r, NULL, big, 0);
+        CHECK(j && strstr(j, "icon_png_b64") == NULL);
+        free(j);
+        big[WN_MAX_ICON_B64] = 0;
+        j = wn_build_json(&c, "1", &r, NULL, big, 0);
+        CHECK(j && strstr(j, "icon_png_b64") != NULL);
+        char *line = j ? wn_build_line(j) : NULL;
+        CHECK(line && strlen(line) <= WN_MAX_LINE);                 // biggest icon + text still fits
+        free(line); free(j); free(big);
+    }
     // Long bodies are clipped on a UTF-8 boundary.
     char longbody[5000];
     for (int i = 0; i < 4998; i += 2) { longbody[i] = (char)0xC3; longbody[i + 1] = (char)0xA9; }

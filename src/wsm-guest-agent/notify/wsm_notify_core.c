@@ -276,7 +276,8 @@ char *wn_build_json(const wn_config *c, const char *id, const wn_record *r, cons
     wsm_buf_json_kv(&b, 1, "subtitle", subtitle);
     wsm_buf_json_kv(&b, 1, "body", body);
     wsm_buf_json_kv(&b, 1, "time_iso", iso);
-    if (c->icons && icon_b64 && *icon_b64) wsm_buf_json_kv(&b, 1, "icon_png_b64", icon_b64);
+    if (c->icons && icon_b64 && *icon_b64 && strlen(icon_b64) <= WN_MAX_ICON_B64)
+        wsm_buf_json_kv(&b, 1, "icon_png_b64", icon_b64);
     wsm_buf_puts(&b, "}");
     free(title); free(subtitle); free(body);
     if (b.oom) { wsm_buf_free(&b); return NULL; }

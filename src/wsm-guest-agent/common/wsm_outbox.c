@@ -211,6 +211,13 @@ void wsm_outbox_recover(const char *support, int64_t now_ms) {
             int64_t ms;
             snprintf(p, sizeof p, "%s/%s", sent, l.v[i]);
             if (parse_name(l.v[i], &ms, &kind, id, sizeof id) || now_ms - ms > ttl_ms(kind) || now_ms < ms - 60000) { unlink(p); continue; }
+            // Sent recently: give the host time to acknowledge before sending it again (the
+            // one-shot `pump` runs every few seconds; its mtime is when it was last sent).
+            struct stat st;
+            if (stat(p, &st) == 0) {
+                int64_t sent_ms = (int64_t)st.st_mtime * 1000;
+                if (now_ms >= sent_ms && now_ms - sent_ms < WSM_RESEND_MS) continue;
+            }
             snprintf(to, sizeof to, "%s/%s", dir, l.v[i]);
             rename(p, to);
         }
@@ -262,7 +269,7 @@ int wsm_outbox_drain(const char *support, FILE *out, int64_t now_ms) {
         if (kind == 'N') {
             char keep[1300];
             snprintf(keep, sizeof keep, "%s/%s", sent, q.v[i]);
-            rename(claimed, keep);
+            if (rename(claimed, keep) == 0) utimes(keep, NULL);   // mtime = last sent
         } else unlink(claimed);
     }
     names_free(&q);
@@ -271,19 +278,23 @@ int wsm_outbox_drain(const char *support, FILE *out, int64_t now_ms) {
 
 int wsm_outbox_ack(const char *support, const char *id) {
     if (!wsm_id_valid(id)) return -1;
-    char sent[1024];
-    if (path3(sent, sizeof sent, support, "outbox/sent", NULL)) return -1;
-    names l;
-    if (list_dir(sent, ".line", &l)) return 1;
+    // sent/ normally; the queue too, for an ACK that arrives after recover put the line back.
+    static const char *const where[] = { "outbox/sent", "outbox" };
     int found = 1;
-    for (size_t i = 0; i < l.n; i++) {
-        char kind, nid[80], p[1300];
-        int64_t ms;
-        if (parse_name(l.v[i], &ms, &kind, nid, sizeof nid) || strcmp(nid, id) != 0) continue;
-        snprintf(p, sizeof p, "%s/%s", sent, l.v[i]);
-        if (unlink(p) == 0) found = 0;
+    for (size_t w = 0; w < sizeof where / sizeof where[0]; w++) {
+        char dir[1024];
+        if (path3(dir, sizeof dir, support, where[w], NULL)) return -1;
+        names l;
+        if (list_dir(dir, ".line", &l)) continue;
+        for (size_t i = 0; i < l.n; i++) {
+            char kind, nid[80], p[1300];
+            int64_t ms;
+            if (parse_name(l.v[i], &ms, &kind, nid, sizeof nid) || kind != 'N' || strcmp(nid, id) != 0) continue;
+            snprintf(p, sizeof p, "%s/%s", dir, l.v[i]);
+            if (unlink(p) == 0) found = 0;
+        }
+        names_free(&l);
     }
-    names_free(&l);
     return found;
 }
 
