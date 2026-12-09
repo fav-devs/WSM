@@ -2,6 +2,7 @@
 #include "wsm/runtime_host.hpp"
 #include "wsm/qmp_unix.hpp"
 #include "wsm/qemu_extra_args.hpp"
+#include "wsm/net_config.hpp"
 #include "wsm/process_identity.hpp"
 #include "wsm/vm_health.hpp"
 #include "wsm/ssh_port.hpp"
@@ -177,6 +178,7 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     std::string out;
     if (reims("start " + vm_, &out) != 0) { err = "The macOS runtime didn't start."; return false; }
     if (started_cb_) { int c = 0; uint64_t m = 0; resources(c, m); started_cb_(c, m); }
+    if (after_start_) after_start_();
     return done();
 }
 
@@ -245,11 +247,16 @@ void RuntimeHost::apply_profile() {
     // held open for input and frame capture (QEMU serves one client per QMP socket).
     std::string d = vm_dir_;
     for (auto& c : d) if (c == '\\') c = '/';
+    // The LAN card (Settings > Network > Bridged) rides on the same extra-args string, so the two
+    // checks below keep it in step with the setting: NAT leaves no trace of it in vm.toml.
+    const std::string lan = net_args_ ? net_args_() : std::string();
     if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos ||
-        all.find("l2-cache-size=32M") == std::string::npos) {
+        all.find("l2-cache-size=32M") == std::string::npos ||
+        net::has_lan_card(all) != !lan.empty()) {
         reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
-              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") + "\"");
+              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") +
+              (lan.empty() ? "" : " " + lan) + "\"");
     }
     std::string v = profile_state();
     if (v.empty() || v == "0") {

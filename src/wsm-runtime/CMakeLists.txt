@@ -5,6 +5,7 @@ add_library(wsm-appman STATIC
     src/icon_builder.cpp
     src/provisioner.cpp
     src/runtime_host.cpp
+    src/network_service.cpp
     src/window_streamer.cpp
     src/winshot_client.cpp
     src/desktop_window.cpp
@@ -18,6 +19,7 @@ target_include_directories(wsm-appman PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
 target_link_libraries(wsm-appman PUBLIC
+    iphlpapi
     wsm-core
     wsm-compositor
     wsm-services

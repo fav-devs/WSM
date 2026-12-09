@@ -24,6 +24,7 @@
 #include "wsm/app_installer.hpp"
 #include "wsm/diagnostic_output.hpp"
 #include "wsm/reims_registry.hpp"
+#include "wsm/network_service.hpp"
 #include "wsm/usb_passthrough.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/runtime_idle.hpp"
@@ -692,6 +693,13 @@ int main() {
     wsm::runtime::GuestBridge guest_bridge(compositor, clipboard, audio);
     // Mac app windows on the Windows desktop (window list over SSH, pixels and input over QMP).
     wsm::runtime::WindowStreamer streamer(compositor, wsm_root);
+    // ---- Settings > Network (docs/networking.md): NAT port forwards, optional LAN card
+    wsm::runtime::NetworkService netsvc(wsm_root, runtime, [&](const std::string& cmd, std::string* out, uint32_t ms) {
+        return streamer.quick(cmd, out, ms, false);
+    });
+    runtime.set_net_args_provider([&] { return netsvc.lan_args(); });
+    runtime.set_after_start_callback([&] { netsvc.after_start(); });
+
     std::mutex apps_mu;  // the registry is shared by HTTP requests and the installer thread
     wsm::runtime::AppInstaller installer(wsm_root, runtime, streamer, apps, apps_mu);
     wsm::runtime::Updater updater(wsm_root);
@@ -1528,6 +1536,44 @@ int main() {
             } else {
                 resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_text(herr) + "\"}");
             }
+        } else if (method == "GET" && path == "/api/net/status") {
+            resp = http_response(200, "OK", netsvc.status_json());
+        } else if (method == "POST" && path == "/api/net/mode") {
+            const std::string body = extract_http_body(req);
+            std::string mode, adapter, e;
+            wsm::runtime::net::detail::str_field(body, "mode", 0, body.size(), mode);
+            wsm::runtime::net::detail::str_field(body, "adapter", 0, body.size(), adapter);
+            const bool ok = netsvc.set_mode(mode, adapter, e);
+            resp = ok ? http_response(200, "OK", netsvc.status_json())
+                      : http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(e) + "\"}");
+        } else if (method == "POST" && (path == "/api/net/forward" || path == "/api/net/forward/remove")) {
+            const std::string body = extract_http_body(req);
+            namespace nd = wsm::runtime::net::detail;
+            std::string e; bool ok = false;
+            if (path == "/api/net/forward") {
+                wsm::runtime::net::Forward f; std::string spec;
+                if (nd::str_field(body, "spec", 0, body.size(), spec)) ok = wsm::runtime::net::parse_forward_spec(spec, f, e);
+                else {
+                    int h = 0, g = 0; std::string t;
+                    ok = nd::int_field(body, "host", 0, body.size(), h) && nd::int_field(body, "guest", 0, body.size(), g);
+                    if (!ok) e = "Give a PC port and a Mac port.";
+                    f.host_port = h; f.guest_port = g;
+                    if (nd::str_field(body, "proto", 0, body.size(), t)) f.proto = t;
+                    if (nd::str_field(body, "bind", 0, body.size(), t)) f.bind = t;
+                }
+                nd::str_field(body, "label", 0, body.size(), f.label);
+                if (f.label.size() > 40) f.label.resize(40);
+                if (ok) ok = netsvc.add_forward(f, e);
+            } else {
+                std::string proto = "tcp"; int h = 0;
+                nd::str_field(body, "proto", 0, body.size(), proto);
+                ok = nd::int_field(body, "host", 0, body.size(), h) && netsvc.remove_forward(proto, h, e);
+                if (!ok && e.empty()) e = "No such forward.";
+            }
+            resp = ok ? http_response(200, "OK", netsvc.status_json())
+                      : http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(e) + "\"}");
+        } else if (method == "POST" && path == "/api/net/test") {
+            resp = http_response(200, "OK", netsvc.test_json());
         } else if (method == "GET" && path == "/api/health") {
             resp = http_response(200, "OK", "{\"status\":\"ok\",\"version\":\"0.1.0\",\"service\":\"wsmd\"}");
         } else if (method == "GET" && path == "/api/share") {
@@ -1608,6 +1654,7 @@ int main() {
             // unsaved-document dialog nobody can see, and then the runtime gets powered off.
             if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
             std::string e; bool ok = runtime.shutdown(e);
+            if (ok) netsvc.stopped();
             resp = http_response(ok ? 200 : 500, ok ? "OK" : "Internal Server Error", ok ? "{\"ok\":true,\"state\":\"stopped\"}" : "{\"ok\":false,\"error\":\"" + json_escape_str(e) + "\"}");
         } else if (method == "GET" && path == "/api/settings/auto-start") {
             resp = http_response(200, "OK", std::string("{\"enabled\":") + (std::filesystem::exists(auto_start_file) ? "true" : "false") + "}");

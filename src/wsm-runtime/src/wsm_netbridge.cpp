@@ -7,7 +7,7 @@
 // without it. Frame rules (Ethernet pass-through, Wi-Fi MAC translation) are in l2_macnat.hpp.
 //
 //   wsm-netbridge --adapter {GUID} --guest-mac 52:54:00:30:70:2d --listen 17432 --qemu 17431
-//                 [--wifi] [--status FILE] [--parent PID]
+//                 [--wifi] [--status FILE] [--parent PID] [--qemu-pid PID]
 //   wsm-netbridge --check [--adapter {GUID}]        prints what is missing, exit 0 when ready
 #include "wsm/l2_macnat.hpp"
 #include "wsm/net_config.hpp"
@@ -162,10 +162,13 @@ int main(int argc, char** argv) {
     });
 
     HANDLE parent_h = parent ? OpenProcess(SYNCHRONIZE, FALSE, parent) : nullptr;
+    const DWORD qpid = static_cast<DWORD>(std::atoi(arg_value(argc, argv, "--qemu-pid").c_str()));
+    HANDLE qemu_h = qpid ? OpenProcess(SYNCHRONIZE, FALSE, qpid) : nullptr;   // the Mac's QEMU: leave when it does
     int tick = 0;
     while (run) {
         Sleep(500);
         if (parent_h && WaitForSingleObject(parent_h, 0) == WAIT_OBJECT_0) run = false;
+        if (qemu_h && WaitForSingleObject(qemu_h, 0) == WAIT_OBJECT_0) run = false;
         if (!status_file.empty() && ++tick % 2 == 0) {
             std::lock_guard<std::mutex> l(mu);
             const auto s = bridge.stats();
