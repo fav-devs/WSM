@@ -2699,8 +2699,9 @@ void WindowStreamer::request_place(const Place& p) {
 }
 
 void WindowStreamer::drag_place(const Place& p) {
-    // No Accessibility permission in the runtime: the window is moved by its title bar and sized
-    // by its bottom-right corner with the pointer, as a person would.
+    // With the Accessibility permission, wsm_winshot sets the frame in one step (PLACE): exact, and
+    // done in tens of milliseconds. Without it the window's edges are dragged with the pointer, as
+    // a person would: about half a second per edge, and an app may round or refuse sizes.
     for (int i = 0; i < 40; ++i) {
         std::lock_guard<std::mutex> hk(held_mu_);
         if (!held_buttons_) break;
@@ -2804,6 +2805,41 @@ void WindowStreamer::drag_place(const Place& p) {
         return true;
     };
     const sync::Rect target{p.x, p.y, tr - p.x, tb - p.y};
+    // Wherever macOS let it go (minimum sizes, the screen's edge): the Windows window keeps its
+    // origin and takes the size the app really has.
+    auto finish = [&] {
+        last_press_ms_ = now_ms();   // fast frames while the app redraws
+        std::lock_guard<std::mutex> lk(mu_);
+        auto it = wins_.find(p.wid);
+        if (it == wins_.end()) return;
+        pid_offset_[it->second.pid] = {hx - it->second.x, hy - it->second.y};
+        it->second.last_hash = 0;
+        sync_host_window(it->second);
+    };
+    if (winshot_ && winshot_->ax() && target.w > 0 && target.h > 0) {
+        WinshotClient::Placed got;
+        std::string why;
+        const int64_t t0 = now_ms();
+        const bool ok = winshot_->place(p.wid, target.x, target.y, target.w, target.h, got, &why);
+        {
+            std::ofstream log(root_ + "\\logs\\window-stream.log", std::ios::app);
+            log << "place " << p.wid << ": want " << target.x << "," << target.y << " " << target.w << "x" << target.h;
+            if (ok) log << ", got " << got.x << "," << got.y << " " << got.w << "x" << got.h << " via accessibility in " << (now_ms() - t0) << " ms";
+            else log << ": accessibility failed (" << why << "), dragging the edges";
+            log << "\n";
+        }
+        if (ok) {
+            {
+                // The window list confirms it on its next report; until then the frame is known.
+                std::lock_guard<std::mutex> lk(mu_);
+                if (auto it = wins_.find(p.wid); it != wins_.end()) {
+                    it->second.x = got.x; it->second.y = got.y; it->second.w = got.w; it->second.h = got.h;
+                }
+            }
+            finish();
+            return;
+        }
+    }
     sync::EdgePlanner planner(target, 2, 12);
     for (;;) {
         if (!settle(g)) return;
@@ -2833,15 +2869,7 @@ void WindowStreamer::drag_place(const Place& p) {
             << ", got " << g.x << "," << g.y << " " << g.w << "x" << g.h << " after " << planner.rounds() << " drags"
             << (learned.any() ? " (app limit reached)" : "") << "\n";
     }
-    last_press_ms_ = now_ms();   // fast frames while the app redraws
-    std::lock_guard<std::mutex> lk(mu_);
-    auto it = wins_.find(p.wid);
-    if (it == wins_.end()) return;
-    // Wherever macOS let it go (minimum sizes, the screen's edge): the Windows window keeps its
-    // origin and takes the size the app really has.
-    pid_offset_[it->second.pid] = {hx - it->second.x, hy - it->second.y};
-    it->second.last_hash = 0;
-    sync_host_window(it->second);
+    finish();
 }
 
 // Caller holds mu_.

@@ -55,6 +55,8 @@ void WinshotClient::stop() {
     if (running_.exchange(false)) {
         { std::lock_guard<std::mutex> lk(stop_mu_); }
         stop_cv_.notify_all();
+        { std::lock_guard<std::mutex> lk(mu_); }
+        place_cv_.notify_all();
         const uintptr_t s = sock_.load();
         if (s != kNoSocket) shutdown(static_cast<SOCKET>(s), SD_BOTH);   // unblocks recv; run() closes it
         std::lock_guard<std::mutex> lk(tunnel_mu_);
@@ -171,6 +173,33 @@ bool WinshotClient::send_text(const std::string& utf8) {
     return send_line("TYPE " + text::base64(utf8) + "\n");
 }
 
+bool WinshotClient::place(uint32_t wid, int x, int y, int w, int h, Placed& out, std::string* why, int timeout_ms) {
+    auto fail = [&](const std::string& w_) { if (why) *why = w_; return false; };
+    if (!usable_.load()) return fail("helper not connected");
+    if (!ax_.load()) return fail("helper has no Accessibility permission");
+    const std::string cmd = winshot::place_command(wid, x, y, w, h);
+    if (cmd.empty()) return fail("frame out of range");
+    std::lock_guard<std::mutex> one(place_mu_);
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        place_wid_ = wid; place_kind_ = 0; place_why_.clear();
+    }
+    if (!send_line(cmd + "\n")) {
+        std::lock_guard<std::mutex> lk(mu_);
+        place_wid_ = 0;
+        return fail("send failed");
+    }
+    std::unique_lock<std::mutex> lk(mu_);
+    place_cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms),
+                       [this] { return place_kind_ != 0 || !running_.load() || !usable_.load(); });
+    const int kind = place_kind_;
+    out = place_frame_;
+    const std::string reason = place_why_;
+    place_wid_ = 0; place_kind_ = 0;
+    if (kind == 1) return true;
+    return fail(kind == 2 ? reason : (usable_.load() && running_.load() ? "no answer in time" : "helper disconnected"));
+}
+
 std::string WinshotClient::why_not(uint32_t wid) const {
     if (!usable_.load()) return "not usable (tunnel/helper down or permission denied)";
     std::lock_guard<std::mutex> lk(mu_);
@@ -256,8 +285,19 @@ void WinshotClient::run() {
                     got_hello = true;
                     backoff = 1000;
                     usable_.store(granted);
+                    ax_.store(winshot::hello_ax(e.text));
                     if (granted && !was_usable) resend_subscription();
                     else if (!granted) { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }
+                } else if (const auto pr = winshot::parse_place_reply(e.text); pr.kind != winshot::PlaceReply::None) {
+                    {
+                        std::lock_guard<std::mutex> lk(mu_);
+                        if (pr.wid == place_wid_ && place_kind_ == 0) {
+                            place_kind_ = pr.kind == winshot::PlaceReply::Placed ? 1 : 2;
+                            place_frame_ = {pr.x, pr.y, pr.w, pr.h};
+                            place_why_ = pr.why;
+                        }
+                    }
+                    place_cv_.notify_all();
                 } else if (e.text.rfind("PONG", 0) != 0) {
                     log_("winshot: helper says: " + e.text);          // e.g. "ERR accessibility" after TYPE
                 }
@@ -300,6 +340,9 @@ void WinshotClient::run() {
             if (mono_ms() - last_log > 10000) { last_log = mono_ms(); log_("winshot: " + status()); }
         }
         usable_.store(false);
+        ax_.store(false);
+        { std::lock_guard<std::mutex> lk(mu_); }
+        place_cv_.notify_all();                          // a PLACE waiting for its answer gives up now
         sock_.store(kNoSocket);
         { std::lock_guard<std::mutex> lk(send_mu_); closesocket(s); }
         close_tunnel();
