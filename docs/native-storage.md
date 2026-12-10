@@ -291,3 +291,29 @@ interrupt (the sleep/wake path, IOWorkLoop + msleep, is slow: next fix), 143 us 
 What limits it now, measured with the per-opcode log in the QEMU device (`wsm-fs:` lines in qemu stderr): the first open/read of a file Windows has not scanned yet (Defender real-time
 protection, 10-100 ms per file; native Python shows the same on fresh files) and file creation (~0.8 ms). An antivirus exclusion for the shared folder removes the first-touch cost
 (needs admin: not done). Still to build: change notifications to the guest (so TTLs can be long), faster sleep/wake path, symlinks, full cluster-I/O mmap, real-VM integration/installer.
+
+## Result: the native shared folder runs on the real Mac (2026-12-09)
+
+The Windows folder `C:\Users\itztr\MacShare` is mounted in the Mac at `/Volumes/Windows` by our own kernel extension (`WsmFsClient.kext`, loaded at boot through OpenCore, SIP on)
+over a shared-memory PCI device (`wsm-fs-pci` in a patched QEMU) served by `wsmfuse.dll`. No network, no sync, one copy; Windows keeps native access.
+
+Measured on the real Mac (`tools/storage-bench/gbench.py`, 128 MB / 1000 files, plus `dd`):
+
+| | Apple virtio-fs | NFS (old server) | **wsmfs (real Mac)** | local APFS |
+|---|---|---|---|---|
+| seq read | 9-18 MB/s | 80 | **564 MB/s** | 410-470 |
+| seq write | 8-16 | 63 | **214 MB/s** (256 MB `dd`: 576) | 180-300 |
+| warm stat | 3k/s | 152k | **113,000/s** | 83-120k |
+| create / delete files | 175-230 / ~800 | 173 / 148 | 377 / 709 (up to 575 / 1,880) | 2.1-3.6k / 6-8k |
+| dir walk | | 1.2k | 12-33k files/s | 258k |
+| `git status` warm / clone / commit (dev VM, 300-470 files) | | | 0.42 s / 3.2 s / 0.17 s | 0.22 s |
+
+Works: reads/writes, mmap, rename (POSIX, also over open files), symlinks (marker files), execute bits (side table), no `._` files (xattrs discarded by default), Windows-side changes visible in
+< 1 s (watcher -> invalidation ring, 60 s cache TTL), `git init/clone/commit/checkout/status`, stress (parallel readers/writers, busy unmount, forced unmount) without panics.
+Not done: hard links; first access to files Windows Defender has not scanned yet costs 10-100 ms each (an admin script `real-mac/defender-exclude.ps1` removes that); creates are
+~0.4-0.8 ms each on the Windows side; Spotlight indexes the volume once after mount.
+
+Install / uninstall (reversible; scripts in `packaging/qemu/virtio-fs-wsm/real-mac/`): `install-real-mac.ps1 -Folder <windows folder>` renames `qemu\current` to `current.orig` and
+puts the patched QEMU (+ `wsmfuse.dll`) in `current`, adds the device to `vm.toml` (backup `vm.toml.pre-wsmfs`), backs up `opencore.qcow2` (`opencore.qcow2.pre-wsmfs`), injects the kext
+into the Mac's OpenCore image and installs `/usr/local/libexec/{mount_wsmfs,wsmfs-mount.sh}` + LaunchDaemon `com.wsm.wsmfs.mount` (mounts at every boot). The kext injection must
+run once the Mac has fully booted (it failed once right after boot: re-run the guest part). `uninstall-real-mac.ps1` restores everything. To share another folder, re-run the install with `-Folder`.

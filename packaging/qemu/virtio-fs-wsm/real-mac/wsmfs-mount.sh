@@ -8,4 +8,4 @@ for i in $(seq 1 120); do
 done
 mount | grep -q " on $MP (wsmfs" && exit 0
 mkdir -p "$MP"
-exec /usr/local/libexec/mount_wsmfs -o ttl="${WSMFS_TTL_MS:-60000}" wsmfs "$MP"
+exec /usr/local/libexec/mount_wsmfs -o uid="${WSMFS_UID:-501}",gid="${WSMFS_GID:-20}" wsmfs "$MP"

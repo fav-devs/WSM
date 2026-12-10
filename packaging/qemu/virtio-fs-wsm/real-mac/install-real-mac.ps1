@@ -21,7 +21,7 @@ Copy-Item "$Bundle\wsmfuse.dll" "$Q\current\bin\wsmfuse.dll" -Force
 if (-not (Test-Path "$V\vm.toml.pre-wsmfs")) { Copy-Item "$V\vm.toml" "$V\vm.toml.pre-wsmfs" }
 $toml = Get-Content "$V\vm.toml" -Raw
 if ($toml -notmatch 'wsm-fs-pci') {
-    $dll = ("$Q\current\bin\wsmfuse.dll" -replace '\', '/'); $root = ($Folder -replace '\', '/')
+    $dll = ("$Q\current\bin\wsmfuse.dll").Replace([string][char]92, '/'); $root = $Folder.Replace([string][char]92, '/')
     $add = "    `"-device`",`r`n    `"wsm-fs-pci,dll=$dll,root=$root,attr-ms=$AttrMs,addr=0x9`",`r`n"
     $toml = $toml -replace '(?s)(extra_args\s*=\s*\[.*?)(\r?\n\])', ('$1' + "`r`n" + $add.TrimEnd("`r","`n") + '$2')
     Set-Content "$V\vm.toml" $toml -NoNewline
