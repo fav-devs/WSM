@@ -5,6 +5,7 @@
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
+#include <dxgi1_5.h>   // IDXGIFactory5, DXGI_FEATURE_PRESENT_ALLOW_TEARING
 #include <wrl/client.h>
 #include <wincodec.h>
 #include <shellapi.h>
@@ -151,6 +152,13 @@ struct DesktopWindow::Impl {
     bool span = false;
     bool hq_ok = false;
     bool entry_hint_pending = false;
+    // Mac-Mode present path (window thread; published via info() under mu)
+    bool tearing_supported = false;    // adapter reports DXGI_FEATURE_PRESENT_ALLOW_TEARING
+    bool tearing = false;              // swap chain was created with the tearing flag
+    bool frame_stats_ok = false;       // last GetFrameStatistics succeeded (a real flip/independent path)
+    UINT swap_flags = 0;               // flags the swap chain was created with (kept for ResizeBuffers)
+    UINT present_flags = 0;            // extra flags for Present() (DXGI_PRESENT_ALLOW_TEARING or 0)
+    std::string present_mode_str;
     // Toolbar (window thread only except where noted)
     desktop::ToolbarVisibility tbv;
     desktop::ToolbarLayout tbl;
@@ -254,6 +262,21 @@ struct DesktopWindow::Impl {
             err = "DXGI factory unavailable";
             return false;
         }
+        // Mac Mode: ask for tearing so DWM can promote this to a hardware independent flip (no composition).
+        // Only when the adapter supports it and we are borderless-fullscreen (tearing is invalid windowed).
+        tearing_supported = false;
+        if (opt.exclusive) {
+            ComPtr<IDXGIFactory5> f5;
+            BOOL allow = FALSE;
+            if (SUCCEEDED(factory.As(&f5)) &&
+                SUCCEEDED(f5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allow, sizeof(allow))))
+                tearing_supported = allow != FALSE;
+        }
+        const desktop::PresentPlan pp = desktop::plan_present(opt.exclusive, tearing_supported, opt.fullscreen, true);
+        tearing = pp.allow_tearing;
+        swap_flags = pp.allow_tearing ? static_cast<UINT>(DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) : 0u;
+        present_flags = pp.allow_tearing ? static_cast<UINT>(DXGI_PRESENT_ALLOW_TEARING) : 0u;
+
         DXGI_SWAP_CHAIN_DESC1 d{};
         d.Width = static_cast<UINT>(client_w);
         d.Height = static_cast<UINT>(client_h);
@@ -264,10 +287,17 @@ struct DesktopWindow::Impl {
         d.Scaling = DXGI_SCALING_NONE;
         d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         d.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        d.Flags = swap_flags;
         if (FAILED(factory->CreateSwapChainForHwnd(device.Get(), hwnd, &d, nullptr, nullptr, &swap))) {
-            err = "swap chain creation failed";
-            return false;
+            // Fall back without the tearing flag (e.g. a driver that lied about support).
+            if (swap_flags) {
+                d.Flags = 0; swap_flags = 0; present_flags = 0; tearing = false;
+                if (FAILED(factory->CreateSwapChainForHwnd(device.Get(), hwnd, &d, nullptr, nullptr, &swap))) { err = "swap chain creation failed"; return false; }
+            } else { err = "swap chain creation failed"; return false; }
         }
+        present_mode_str = desktop::present_mode_label(opt.exclusive, true, tearing, opt.fullscreen, true);
+        // No DXGI_MWA_NO_ALT_ENTER override needed; Alt+Enter is already swallowed. Block the Alt+Enter->exclusive
+        // transition DXGI would otherwise do, and keep it from touching the window on mode changes.
         factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
         return make_rtv();
     }
@@ -289,7 +319,7 @@ struct DesktopWindow::Impl {
         client_w = w; client_h = h;
         context->OMSetRenderTargets(0, nullptr, nullptr);
         rtv.Reset();
-        if (FAILED(swap->ResizeBuffers(0, static_cast<UINT>(w), static_cast<UINT>(h), DXGI_FORMAT_UNKNOWN, 0))) return;
+        if (FAILED(swap->ResizeBuffers(0, static_cast<UINT>(w), static_cast<UINT>(h), DXGI_FORMAT_UNKNOWN, swap_flags))) return;
         make_rtv();
         need_render = true;
     }
@@ -366,8 +396,13 @@ struct DesktopWindow::Impl {
             context->PSSetShaderResources(0, 1, &none);
         }
         if (snap_wanted) read_back_locked();
-        swap->Present(0, 0);
+        swap->Present(0, present_flags);
         ++frames;
+        // Frame statistics only come back on a real flip/independent path; a good in-app signal Mac Mode took.
+        if (opt.exclusive) {
+            DXGI_FRAME_STATISTICS fs{};
+            frame_stats_ok = SUCCEEDED(swap->GetFrameStatistics(&fs));
+        }
     }
 
     void read_back_locked() {
@@ -1215,6 +1250,7 @@ DesktopWindow::Info DesktopWindow::info() const {
     i.frames_rendered = impl_->frames; i.uploads = impl_->uploads; i.adapter = impl_->adapter;
     i.filter = impl_->filter; i.filter_used = impl_->filter_used; i.sharpen = impl_->sharpen;
     i.dest_w = impl_->dest_w; i.dest_h = impl_->dest_h; i.span = impl_->span; i.toolbar_visible = impl_->tb_visible_pub; i.hq_filters = impl_->hq_ok;
+    i.exclusive = impl_->opt.exclusive; i.tearing = impl_->tearing; i.frame_stats_ok = impl_->frame_stats_ok; i.present_mode = impl_->present_mode_str;
     return i;
 }
 

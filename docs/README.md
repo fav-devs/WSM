@@ -13,6 +13,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [App library](app-library.md) | The Mac Apps Start-menu folder, "Add to WSM" for `.dmg`/`.pkg`, app updates |
 | [Mac Desktop mode](desktop-mode.md) | The whole macOS desktop in one window or full screen |
 | [Full session](full-session.md) | A separate macOS account, signed in full screen |
+| [Mac Mode](mac-mode.md) | Dedicating the PC to macOS: opt-in, reversible Defender and DWM changes |
 | [Mac files in Explorer](mac-files.md) | The **WSM Mac** folder in Explorer |
 | [Snapshots and backups](snapshots.md) | Restore points, clones, export and import |
 | [Notifications](notifications.md) and [link handoff](link-router.md) | Mac notifications as toasts; links opening on the right side |

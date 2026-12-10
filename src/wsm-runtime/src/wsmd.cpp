@@ -1276,12 +1276,13 @@ int main(int argc, char** argv) {
                 << "\",\"borderless\":" << (r.borderless ? "true" : "false") << ",\"modifiers\":\"" << r.modifiers
                 << "\",\"capture_keys\":" << (r.capture_keys ? "true" : "false") << ",\"guest_cursor\":" << (r.guest_cursor ? "true" : "false")
                 << ",\"match_resolution\":" << (r.match_resolution ? "true" : "false") << ",\"filter\":\"" << r.filter
-                << "\",\"sharpen\":" << r.sharpen << ",\"span\":\"" << r.span << "\",\"toolbar\":" << (r.toolbar ? "true" : "false") << "}\n";
+                << "\",\"sharpen\":" << r.sharpen << ",\"span\":\"" << r.span << "\",\"toolbar\":" << (r.toolbar ? "true" : "false")
+                << ",\"exclusive\":" << (r.exclusive ? "true" : "false") << "}\n";
         }
         wsm::runtime::WindowStreamer::DesktopOptions o;
         o.monitor = r.monitor ? *r.monitor : -1; o.scale = r.scale; o.borderless = r.borderless; o.modifiers = r.modifiers;
         o.capture_keys = r.capture_keys; o.guest_cursor = r.guest_cursor; o.match_resolution = r.match_resolution;
-        o.filter = r.filter; o.sharpen = r.sharpen; o.span = r.span; o.toolbar = r.toolbar;
+        o.filter = r.filter; o.sharpen = r.sharpen; o.span = r.span; o.toolbar = r.toolbar; o.exclusive = r.exclusive;
         return streamer.desktop_open(o, err);
     };
     // One entry for the API, the hotkey, the tray and the CLI. With resource profiles on, a desktop that needs

@@ -187,6 +187,31 @@ int main() {
         CHECK(parse_request("{\"span\":\"all\"}", r, err) && r.span == "all");
         CHECK(!parse_request("{\"filter\":\"sinc\"}", r, err) && !parse_request("{\"sharpen\":2}", r, err) && !parse_request("{\"sharpen\":\"x\"}", r, err));
         CHECK(!parse_request("{\"span\":\"a,b\"}", r, err) && !parse_request("{\"toolbar\":1}", r, err));
+        // Mac Mode: exclusive flag, defaulting off and tolerant of absence.
+        CHECK(parse_request("{}", r, err) && !r.exclusive);
+        CHECK(parse_request("{\"exclusive\":true}", r, err) && r.exclusive);
+        CHECK(parse_request("{\"exclusive\":false}", r, err) && !r.exclusive);
+        CHECK(!parse_request("{\"exclusive\":1}", r, err));
+    }
+
+    // ---- Mac Mode present plan (independent flip) and its label
+    {
+        // Independent flip only when everything lines up: Mac Mode asked, adapter supports tearing,
+        // borderless-fullscreen, back buffer matches the output.
+        auto p = plan_present(true, true, true, true);
+        CHECK(p.flip_model && p.allow_tearing && p.sync_interval == 0);
+        // Any missing precondition drops tearing (so we never pass an invalid flag to DXGI).
+        CHECK(!plan_present(true, false, true, true).allow_tearing);   // adapter has no tearing support
+        CHECK(!plan_present(true, true, false, true).allow_tearing);   // windowed, not fullscreen
+        CHECK(!plan_present(true, true, true, false).allow_tearing);   // back buffer != output
+        CHECK(!plan_present(false, true, true, true).allow_tearing);   // Mac Mode not asked
+        // Even without tearing the path stays flip-model, interval 0.
+        CHECK(plan_present(false, true, true, true).flip_model && plan_present(false, true, true, true).sync_interval == 0);
+
+        CHECK(present_mode_label(false, true, false, true, true) == "flip-discard, composed (DWM)");
+        CHECK(present_mode_label(true, true, true, true, true) == "flip-discard, independent-flip candidate (tearing)");
+        CHECK(present_mode_label(true, true, false, true, true) == "flip-discard, flip candidate (no tearing support)");
+        CHECK(present_mode_label(true, true, false, false, true) == "flip-discard, composed (preconditions unmet)");
     }
 
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }
