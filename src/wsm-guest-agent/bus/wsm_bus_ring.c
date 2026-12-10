@@ -1,11 +1,6 @@
 /* wsm_bus_ring.c - see wsm_bus_ring.h. */
 #include "wsm_bus_ring.h"
 
-#ifdef KERNEL
-#include <string.h>
-#else
-#include <string.h>
-#endif
 
 #define LD_ACQ(p)     __atomic_load_n((p), __ATOMIC_ACQUIRE)
 #define LD_RLX(p)     __atomic_load_n((p), __ATOMIC_RELAXED)

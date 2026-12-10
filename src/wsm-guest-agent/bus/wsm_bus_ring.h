@@ -9,8 +9,8 @@
  */
 #ifndef WSM_BUS_RING_H
 #define WSM_BUS_RING_H
-#include <stddef.h>
 #include <stdint.h>
+#include <string.h>   /* size_t, NULL, memcpy: also present in Kernel.framework */
 #include "wsm_bus_proto.h"
 
 #ifdef __cplusplus
