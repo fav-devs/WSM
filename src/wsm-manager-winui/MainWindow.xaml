@@ -75,6 +75,7 @@
             <NavigationViewItem Content="Network" Tag="Network"><NavigationViewItem.Icon><FontIcon Glyph="&#xE968;"/></NavigationViewItem.Icon></NavigationViewItem>
             <NavigationViewItem Content="Snapshots" Tag="Snapshots"><NavigationViewItem.Icon><FontIcon Glyph="&#xE722;"/></NavigationViewItem.Icon></NavigationViewItem>
             <NavigationViewItem Content="Performance" Tag="Performance"><NavigationViewItem.Icon><FontIcon Glyph="&#xEC4A;"/></NavigationViewItem.Icon></NavigationViewItem>
+            <NavigationViewItem Content="Memory" Tag="Memory"><NavigationViewItem.Icon><FontIcon Glyph="&#xE964;"/></NavigationViewItem.Icon></NavigationViewItem>
             <NavigationViewItem Content="Settings" Tag="MacSettings"><NavigationViewItem.Icon><FontIcon Glyph="&#xE713;"/></NavigationViewItem.Icon></NavigationViewItem>
           </NavigationViewItem.MenuItems>
         </NavigationViewItem>

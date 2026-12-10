@@ -6,6 +6,7 @@
 #include "wsm/local_origin.hpp"
 #include "wsm/wsmfile/cli.hpp"
 #include "wsm/devices/device_settings.hpp"
+#include "wsm/bus/meminfo.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -198,6 +199,7 @@ struct FakeWsmd {
     std::vector<App> apps{{"com.apple.Safari", "Safari", "builtin:/Applications/Safari.app", "", ""}};
     wsm::devices::DeviceSettings devices;                    // /api/settings/devices, parsed by wsmd's own code
     std::map<std::string, std::string> usb_remember;        // device -> mac|windows
+    wsm::bus::mem::Settings memory;                          // /api/settings/memory, merged by wsmd's own code
     std::string state = "ready";
     std::set<std::string> guest_done;   // op lines in place
     std::vector<std::string> log;       // POSTs received
@@ -262,6 +264,10 @@ struct FakeWsmd {
             else if (path == "/api/settings/native-resample") out = "{\"enabled\":" + b(native) + "}";
             else if (path == "/api/session") out = "{\"shortcut\":" + b(shortcut) + "}";
             else if (path == "/api/snapshots") out = "{\"settings\":" + snaps + ",\"points\":[]}";
+            else if (path == "/api/settings/memory") {
+                const std::string js = wsm::bus::mem::settings_json(memory);
+                out = "{\"ok\":true," + js.substr(1, js.size() - 2) + ",\"state\":{\"bus_open\":false}}";
+            }
             else if (path == "/api/settings/devices") {
                 std::string r = "[";
                 for (auto& kv : usb_remember) r += std::string(r.size() > 1 ? "," : "") + "{\"device\":" + mj::quote(kv.first) + ",\"choice\":" + mj::quote(kv.second) + "}";
@@ -303,6 +309,11 @@ struct FakeWsmd {
         if (path == "/api/snapshots") {
             mj::Value p = v; p.o.erase(p.o.begin());   // drop "action"
             snaps = merge(snaps, dump(p)); out = "{\"ok\":true}"; return 200;
+        }
+        if (path == "/api/settings/memory") {
+            const std::string problem = wsm::bus::mem::merge_settings(memory, body);
+            if (!problem.empty()) { out = "{\"ok\":false,\"error\":" + mj::quote(problem) + "}"; return 400; }
+            out = "{\"ok\":true}"; return 200;
         }
         if (path == "/api/settings/devices") {   // like wsmd: usb_remember replaces the list, the rest merges
             const std::string problem = wsm::devices::merge_json(devices, body);
@@ -422,6 +433,34 @@ static void engine_tests(const fs::path& dir) {
         CHECK(files[env.journal_path].find("\"undone\"") != std::string::npos);
         ApplyResult rb2 = rollback(env, err);
         (void)rb2;
+    }
+    // 1a. [memory]: on by default (nothing to do); release needs a restart, adaptive and the limit do not.
+    {
+        FakeWsmd d; std::map<std::string, std::string> files; Env env = make_env(d, files);
+        Plan p = plan_for("schema_version = 1\n[memory]\nadaptive = true\nrelease = \"auto\"\nlimit_mib = 0\n", env);
+        CHECK_MSG(p.empty(), plan_text(p));
+        p = plan_for("schema_version = 1\n[memory]\nlimit_mib = 8192\n", env);
+        CHECK(p.steps.size() == 1 && !p.restart_needed() && p.steps[0].call.body == "{\"limit_mib\":8192}");
+        CHECK(p.steps[0].undo.body == "{\"limit_mib\":0}");
+        p = plan_for("schema_version = 1\n[memory]\nadaptive = false\nrelease = \"off\"\n", env);
+        CHECK(p.steps.size() == 1 && p.restart_needed());
+        ApplyResult r = apply(p, env);
+        CHECK_MSG(r.ok, r.error);
+        CHECK(!d.memory.adaptive && d.memory.release == "off");
+        CHECK_MSG(plan_for("schema_version = 1\n[memory]\nadaptive = false\nrelease = \"off\"\n", env).empty(), "memory is idempotent");
+        // WSM turned release off by itself: the file's "auto" turns it on again and clears the reason
+        d.memory.release = "off"; d.memory.adaptive = true; d.memory.off_reason = "the WSM bus did not open in 5 minutes";
+        p = plan_for("schema_version = 1\n[memory]\nrelease = \"auto\"\n", env);
+        CHECK(p.steps.size() == 1);
+        r = apply(p, env);
+        CHECK_MSG(r.ok, r.error);
+        CHECK(d.memory.release == "auto" && d.memory.off_reason.empty());
+        Loaded bad = load_text("schema_version = 1\n[memory]\nlimit_mib = 1024\nrelease = \"discard\"\n", "m.toml", {});
+        int errs = 0; for (auto& x : bad.diags) errs += x.sev == Diag::Sev::Error;
+        CHECK_MSG(errs == 2, "limit below 2 GB and a private-RAM mode are refused");
+        // export writes the section
+        const std::string out = to_toml(gather(Config{}, env));
+        CHECK_MSG(out.find("[memory]\nadaptive = true\nlimit_mib = 0\nrelease = \"auto\"") != std::string::npos, out);
     }
     // 1b. [devices]: QEMU-level fields need a restart, input and USB choices do not; "ask" means "not remembered".
     {

@@ -52,6 +52,8 @@ public:
     // The settings' "release" (balloon= of wsm-bus-pci) applies at the next qemu_args(), i.e. the next start of macOS.
     void set_memory_settings(const bus::mem::Settings& s);
     std::string memory_json() const;
+    // balloon= the last qemu_args() gave wsm-bus-pci, with "auto" resolved ("" = no wsm-bus-pci): the release guard's input.
+    std::string started_release() const;
     // QEMU's process id (0 = not running), for the host-side check that released memory left QEMU's working set
     // ("verify" in memory_json()). Called from the bus thread once a second.
     void set_qemu_pid_provider(std::function<uint32_t()> f);

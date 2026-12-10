@@ -11,12 +11,24 @@
  *   wsm-memd sample      one reading of the statistics it uses, as JSON
  *
  * SIGTERM / SIGINT give macOS everything back before exiting. If the daemon dies without that, the kext does it.
+ *
+ * Reporting never waits on anything slow. The report to Windows is what lets the host see what macOS uses; it went stale
+ * on the real Mac while Windows' CPU was busy. So:
+ *   - the process runs at a higher priority (nice -10, the loop at user-initiated QoS);
+ *   - a heartbeat thread (user-interactive QoS) re-publishes a fresh reading whenever the loop has not published for
+ *     1.5 s (a balloon step that waits for macOS to free memory, a slow tick): the report stays fresh;
+ *   - memory.json is written by its own thread: a slow disk never holds up the loop (a write it cannot keep up with is
+ *     skipped, the next one has newer numbers);
+ *   - ticks keep a 1 s cadence (sleep to the next second, not 1 s after a slow tick).
  */
 #include "wsm_memd_core.h"
 #include "wsm_bus_client.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <pthread/qos.h>
+#include <sys/resource.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <signal.h>
@@ -35,9 +47,21 @@ static volatile sig_atomic_t g_stop, g_reload;
 static void on_signal(int sig) { if (sig == SIGHUP) g_reload = 1; else g_stop = 1; }
 
 struct mac_ctx {
-    wsmbus_client *bus;
+    wsmbus_client *bus;         /* opened / closed by the loop under `mu` */
     int dry_run;
     uint64_t fake_balloon;      /* --dry-run */
+    /* the report path, shared with the heartbeat thread */
+    pthread_mutex_t mu;
+    struct wsmbus_mem_guest last;   /* the last report published */
+    int have_last;
+    uint64_t last_pub_ms;
+    uint64_t heartbeats;
+    /* memory.json, written by its own thread */
+    pthread_mutex_t st_mu;
+    pthread_cond_t st_cv;
+    char st_buf[2048];
+    int st_dirty, st_stop;
+    const char *st_path;
 };
 
 static uint64_t now_ms(void)
@@ -81,6 +105,7 @@ static int mac_sample(void *vctx, struct wsm_mem_sample *s)
     s->external = (uint64_t)vs.external_page_count * page;
     s->wired = (uint64_t)vs.wire_count * page;
     s->compressor = (uint64_t)vs.compressor_page_count * page;
+    s->compressed_orig = (uint64_t)vs.total_uncompressed_pages_in_compressor * page;
     s->compressions = vs.compressions;
     s->swapouts = vs.swapouts;
     s->decompressions = vs.decompressions;
@@ -110,7 +135,13 @@ static int mac_balloon(void *vctx, uint64_t target, uint64_t step, struct wsm_me
         out->max = UINT64_MAX;
         return 0;
     }
-    if (!ctx->bus && (rc = wsmbus_client_open(&ctx->bus)) != 0) return rc;
+    if (!ctx->bus) {
+        wsmbus_client *c = NULL;
+        if ((rc = wsmbus_client_open(&c)) != 0) return rc;
+        pthread_mutex_lock(&ctx->mu);   /* the heartbeat reads it */
+        ctx->bus = c;
+        pthread_mutex_unlock(&ctx->mu);
+    }
     rc = wsmbus_client_balloon(ctx->bus, target, step, &st);
     if (rc != 0) return rc;
     out->bytes = st.bytes;
@@ -124,9 +155,93 @@ static int mac_balloon(void *vctx, uint64_t target, uint64_t step, struct wsm_me
 static int mac_report(void *vctx, const struct wsmbus_mem_guest *g, struct wsmbus_mem_host *h)
 {
     struct mac_ctx *ctx = vctx;
+    int rc = 0;
     memset(h, 0, sizeof(*h));
-    if (ctx->dry_run || !ctx->bus) return 0;
-    return wsmbus_client_mem_report(ctx->bus, g, h);
+    if (ctx->dry_run) return 0;
+    pthread_mutex_lock(&ctx->mu);
+    if (ctx->bus) {
+        rc = wsmbus_client_mem_report(ctx->bus, g, h);
+        ctx->last = *g;
+        ctx->have_last = 1;
+        ctx->last_pub_ms = now_ms();
+    }
+    pthread_mutex_unlock(&ctx->mu);
+    return rc;
+}
+
+static int mac_hint(void *vctx, uint64_t max_bytes, uint64_t *done)
+{
+    struct mac_ctx *ctx = vctx;
+    *done = 0;
+    if (ctx->dry_run) {   /* what it WOULD hand over */
+        *done = max_bytes;
+        return 0;
+    }
+    if (!ctx->bus) return WSMBUS_E_AGAIN;
+    return wsmbus_client_free_hint(ctx->bus, max_bytes, done);
+}
+
+static uint32_t mib32(uint64_t b) { return (uint32_t)(b >> 20 > 0xFFFFFFFFu ? 0xFFFFFFFFu : b >> 20); }
+
+/* The heartbeat: while the loop is busy (a balloon step waiting for macOS, a slow tick), publish a fresh reading of
+   macOS's memory with the loop's last decision, so Windows never sees a stale report while macOS runs. */
+static void *heartbeat_main(void *arg)
+{
+    struct mac_ctx *ctx = arg;
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    while (!g_stop) {
+        struct timespec ts = { 0, 500 * 1000 * 1000 };
+        nanosleep(&ts, NULL);
+        pthread_mutex_lock(&ctx->mu);
+        if (ctx->bus && ctx->have_last && now_ms() - ctx->last_pub_ms >= 1500) {
+            struct wsm_mem_sample s;
+            struct wsmbus_mem_host h;
+            struct wsmbus_mem_guest g = ctx->last;
+            if (mac_sample(NULL, &s) == 0) {
+                s.balloon = (uint64_t)g.balloon_mib << 20;   /* the kext's count from the last report */
+                g.used_mib = mib32(wsm_mem_used(&s));
+                g.cache_mib = mib32(s.external);
+                g.compressed_mib = mib32(s.compressor);
+                g.free_mib = mib32(s.free_b);
+                g.pressure = (uint32_t)s.pressure;
+            }
+            if (wsmbus_client_mem_report(ctx->bus, &g, &h) == 0) ctx->heartbeats++;
+            ctx->last_pub_ms = now_ms();
+        }
+        pthread_mutex_unlock(&ctx->mu);
+    }
+    return NULL;
+}
+
+static void write_status(const char *path, const char *json);
+
+/* memory.json: the loop hands the text over and goes on; this thread writes it when it can */
+static void *status_main(void *arg)
+{
+    struct mac_ctx *ctx = arg;
+    char buf[sizeof(ctx->st_buf)];
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    for (;;) {
+        pthread_mutex_lock(&ctx->st_mu);
+        while (!ctx->st_dirty && !ctx->st_stop) pthread_cond_wait(&ctx->st_cv, &ctx->st_mu);
+        if (!ctx->st_dirty) {
+            pthread_mutex_unlock(&ctx->st_mu);
+            return NULL;
+        }
+        memcpy(buf, ctx->st_buf, sizeof(buf));
+        ctx->st_dirty = 0;
+        pthread_mutex_unlock(&ctx->st_mu);
+        write_status(ctx->st_path, buf);
+    }
+}
+
+static void status_post(struct mac_ctx *ctx, const char *json)
+{
+    pthread_mutex_lock(&ctx->st_mu);
+    snprintf(ctx->st_buf, sizeof(ctx->st_buf), "%s", json);
+    ctx->st_dirty = 1;
+    pthread_cond_signal(&ctx->st_cv);
+    pthread_mutex_unlock(&ctx->st_mu);
 }
 
 static void load_config(const char *path, struct wsm_mem_config *cfg)
@@ -174,10 +289,13 @@ static int cmd_sample(void)
         fprintf(stderr, "wsm-memd: cannot read the statistics\n");
         return 1;
     }
-    printf("{\"total_mib\":%llu,\"used_mib\":%llu,\"app_mib\":%llu,\"wired_mib\":%llu,\"compressed_mib\":%llu,"
+    printf("{\"total_mib\":%llu,\"used_mib\":%llu,\"need_mib\":%llu,\"reclaimable_mib\":%llu,"
+           "\"compressed_orig_mib\":%llu,\"app_mib\":%llu,\"wired_mib\":%llu,\"compressed_mib\":%llu,"
            "\"cache_mib\":%llu,\"free_mib\":%llu,\"inactive_mib\":%llu,\"purgeable_mib\":%llu,\"pressure\":%d,"
            "\"compressions\":%llu,\"swapouts\":%llu,\"decompressions\":%llu,\"swapins\":%llu,\"pageins\":%llu}\n",
            (unsigned long long)(s.total >> 20), (unsigned long long)(wsm_mem_used(&s) >> 20),
+           (unsigned long long)(wsm_mem_need(&s) >> 20), (unsigned long long)(wsm_mem_reclaimable(&s) >> 20),
+           (unsigned long long)(s.compressed_orig >> 20),
            (unsigned long long)((s.internal - (s.purgeable < s.internal ? s.purgeable : s.internal)) >> 20),
            (unsigned long long)(s.wired >> 20), (unsigned long long)(s.compressor >> 20),
            (unsigned long long)(s.external >> 20), (unsigned long long)(s.free_b >> 20),
@@ -199,7 +317,7 @@ int main(int argc, char **argv)
     struct mac_ctx ctx = {0};
     struct wsm_mem_config cfg;
     struct wsm_memd d;
-    char js[1536];
+    char js[2048];
 
     if (argc < 2) return usage();
     if (!strcmp(argv[1], "sample")) return cmd_sample();
@@ -218,13 +336,26 @@ int main(int argc, char **argv)
     signal(SIGINT, on_signal);
     signal(SIGHUP, on_signal);
     load_config(config, &cfg);
+    /* never starved by what it steers: a higher priority than apps (root may lower its nice value) */
+    if (setpriority(PRIO_PROCESS, 0, -10) != 0) log_line(NULL, "could not raise the priority (nice -10)");
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+    pthread_mutex_init(&ctx.mu, NULL);
+    pthread_mutex_init(&ctx.st_mu, NULL);
+    pthread_cond_init(&ctx.st_cv, NULL);
+    ctx.st_path = status;
 
-    struct wsm_memd_ops ops = { &ctx, mac_sample, mac_balloon, mac_report, log_line };
+    struct wsm_memd_ops ops = { &ctx, mac_sample, mac_balloon, mac_report, log_line, mac_hint };
     wsm_memd_init(&d, &ops, &cfg);
-    snprintf(js, sizeof(js), "started%s: headroom %llu MiB, floor %llu MiB, shrink after %u s",
+    snprintf(js, sizeof(js), "started%s: headroom %llu MiB, floor %llu MiB, hold %u s, free-page hints %s",
              ctx.dry_run ? " (dry run: nothing is taken)" : "", (unsigned long long)(cfg.headroom >> 20),
-             (unsigned long long)(cfg.floor >> 20), cfg.shrink_after_ms / 1000);
+             (unsigned long long)(cfg.floor >> 20), cfg.hold_ms / 1000, cfg.hint_interval_ms ? "on" : "off");
     log_line(NULL, js);
+
+    pthread_t hb, st;
+    int have_hb = pthread_create(&hb, NULL, heartbeat_main, &ctx) == 0;
+    int have_st = pthread_create(&st, NULL, status_main, &ctx) == 0;
+    if (!have_hb) log_line(NULL, "no heartbeat thread: the report waits for each tick");
+    uint64_t next = now_ms();
 
     while (!g_stop) {
         if (g_reload) {
@@ -234,16 +365,39 @@ int main(int argc, char **argv)
             log_line(NULL, "configuration reloaded");
         }
         wsm_memd_tick(&d);
-        if (wsm_memd_status_json(&d, js, sizeof(js)) > 0) write_status(status, js);
+        if (wsm_memd_status_json(&d, js, sizeof(js)) > 0) {
+            if (have_st) status_post(&ctx, js);
+            else write_status(status, js);
+        }
         /* a lost kext connection (kext reloaded): reopen on the next tick */
         if (!ctx.dry_run && ctx.bus && d.balloon_err == WSMBUS_E_IO) {
+            pthread_mutex_lock(&ctx.mu);
             wsmbus_client_close(ctx.bus);
             ctx.bus = NULL;
+            ctx.have_last = 0;
+            pthread_mutex_unlock(&ctx.mu);
         }
-        sleep(1);
+        /* one tick a second on the clock: after a slow tick the next one comes sooner, after a stall at once */
+        next += 1000;
+        uint64_t now = now_ms();
+        if (now >= next + 1000) next = now;   /* far behind (a stall): no burst of catch-up ticks */
+        if (now < next) {
+            uint64_t ms = next - now;
+            struct timespec ts = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000L };
+            nanosleep(&ts, NULL);
+        }
     }
     log_line(NULL, "stopping: giving macOS its memory back");
+    if (have_hb) pthread_join(hb, NULL);   /* g_stop ends it within half a second */
     wsm_memd_release(&d);
+    if (have_st) {
+        pthread_mutex_lock(&ctx.st_mu);
+        ctx.st_stop = 1;
+        ctx.st_dirty = 0;
+        pthread_cond_signal(&ctx.st_cv);
+        pthread_mutex_unlock(&ctx.st_mu);
+        pthread_join(st, NULL);
+    }
     if (ctx.bus) wsmbus_client_close(ctx.bus);
     unlink(status);
     return 0;

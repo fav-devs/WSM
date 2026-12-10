@@ -8,6 +8,8 @@
 #include <atomic>
 #include <cstdio>
 #include <deque>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -91,6 +93,7 @@ struct DeviceHost::Impl : input::HidSink {
     bus::mem::Settings mem_settings;      // adaptive memory: what the host block says
     std::string mem_json;                 // the last state (bus thread, each second); empty = bus not open
     std::string started_release;          // balloon= of the QEMU qemu_args() last built ("" = no wsm-bus-pci); under mu
+    bool ram_shared = true;               // guest RAM is a shared section (vm.toml, read by qemu_args()); under mu
     bus::connect::State bus_state;        // why the bus is (not) open; under mu
     std::function<std::string()> bus_name;   // the device name= in the running VM's vm.toml ("" = none); under mu
     std::atomic<bool> th_done{false};     // the bus thread has returned (only on quit): vm_running may start a new one
@@ -523,6 +526,7 @@ struct DeviceHost::Impl : input::HidSink {
     // Adaptive memory, once a second while the bus is open (docs/adaptive-memory.md).
     bus::mem::Freshness mem_fresh;        // bus thread only
     bus::mem::ReleaseCheck mem_check;     // bus thread only
+    bus::mem::StaleTrim mem_stale;        // bus thread only
     HANDLE qemu_h = nullptr;              // bus thread only: QEMU, opened for PROCESS_QUERY_LIMITED_INFORMATION
     DWORD qemu_h_pid = 0;
 
@@ -537,6 +541,7 @@ struct DeviceHost::Impl : input::HidSink {
         if (pid != qemu_h_pid) {
             if (qemu_h) CloseHandle(qemu_h);
             mem_check.reset();   // another QEMU (a restart, or a clone): a new baseline
+            mem_stale.reset();
             qemu_h = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
             qemu_h_pid = pid;
         }
@@ -546,6 +551,26 @@ struct DeviceHost::Impl : input::HidSink {
         ws_mib = pmc.WorkingSetSize >> 20;
         private_mib = pmc.PrivateUsage >> 20;
         return true;
+    }
+
+    // The Mac stopped reporting: trim QEMU's working set once to `to_mib` (bus::mem::StaleTrim decides how far). A hard
+    // maximum makes Windows trim at once; the old limits go straight back, so QEMU is never held to it: trimmed pages
+    // sit on Windows' standby list and come back on their next touch.
+    bool trim_qemu_working_set(uint64_t to_mib) {
+        if (!qemu_h_pid) return false;
+        HANDLE h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, qemu_h_pid);
+        if (!h) return false;
+        SIZE_T mn = 0, mx = 0;
+        DWORD fl = 0;
+        bool ok = GetProcessWorkingSetSizeEx(h, &mn, &mx, &fl) != 0;
+        if (ok) {
+            const SIZE_T to = static_cast<SIZE_T>(to_mib) << 20;
+            ok = SetProcessWorkingSetSizeEx(h, mn < to / 2 ? mn : to / 2, to,
+                                            QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE) != 0;
+            SetProcessWorkingSetSizeEx(h, mn, mx, fl);
+        }
+        CloseHandle(h);
+        return ok;
     }
 
     void update_memory() {
@@ -584,7 +609,20 @@ struct DeviceHost::Impl : input::HidSink {
         } else {
             mem_check.reset();
         }
-        std::string js = bus::mem::state_json(have, g, age, host, s.release, mem_check.json());
+        bus::mem::StaleInput si;
+        si.t_ms = GetTickCount64();
+        si.have_guest = have && have_qemu;
+        si.age_ms = age;
+        si.g = g;
+        si.qemu_ws_mib = have_qemu ? ws_mib : 0;
+        if (const uint64_t to = mem_stale.step(si)) mem_stale.applied(trim_qemu_working_set(to));
+        bool shared;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            shared = ram_shared;
+        }
+        std::string js = bus::mem::state_json(have, g, age, host, bus::mem::resolve_release(s.release, shared), mem_check.json(),
+                                              mem_stale.json());
         std::lock_guard<std::mutex> lk(mu);
         mem_json = std::move(js);
     }
@@ -622,10 +660,18 @@ std::string DeviceHost::qemu_args(std::vector<std::string>* skipped) {
         std::lock_guard<std::mutex> lk(m.mu);
         s = m.settings;
     }
+    // "auto" becomes a real balloon= here: trim-reset on WSM's shared-section RAM, discard on private RAM
+    std::string vm_toml;
+    {
+        std::ifstream f(m.root + "\\runtime\\reims-ctl\\vms\\" + m.vm + "\\vm.toml", std::ios::binary);
+        vm_toml.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    const bool shared = bus::mem::ram_is_shared(vm_toml);
     std::string release;
     {
         std::lock_guard<std::mutex> lk(m.mu);
-        release = m.mem_settings.release;
+        m.ram_shared = shared;
+        release = bus::mem::resolve_release(m.mem_settings.release, shared);
     }
     if (!s.bus_needed() && s.camera.mode != "uvc" && release == "off") return {};
     const std::string help = qemu_device_help(m.root);
@@ -697,6 +743,11 @@ DeviceHost::Status DeviceHost::status() const {
         for (auto& d : ih->devices())
             st.devices.push_back(std::string(input::kind_name(d.dev.kind)) + " " + input::device_key(d.dev) + ": " + input::forward_name(d.forward));
     return st;
+}
+
+std::string DeviceHost::started_release() const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    return impl_->started_release;
 }
 
 void DeviceHost::set_memory_settings(const bus::mem::Settings& s) {

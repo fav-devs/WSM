@@ -17,7 +17,7 @@
 param(
     [string]$BinDir = "",
     [string]$OutDir = "",
-    [string[]]$Pages = @('Setup', 'Library', 'Settings', 'Desktop', 'Files', 'Network', 'Snapshots', 'Performance', 'MacSettings',
+    [string[]]$Pages = @('Setup', 'Library', 'Settings', 'Desktop', 'Files', 'Network', 'Snapshots', 'Performance', 'Memory', 'MacSettings',
                          'Notifications', 'Links', 'Devices', 'Developer', 'Configuration'),
     [string[]]$States = @('service-down', 'service-starting', 'service-busy', 'mac-off', 'mac-starting', 'ready', 'mac-attention'),
     [string]$Mock = "",

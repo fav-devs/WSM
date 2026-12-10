@@ -62,6 +62,7 @@ with open(os.path.join(stage, "wsm-provision.conf")) as f:
 kv = dict(line.split("=", 1) for line in conf.splitlines() if line and not line.startswith("#"))
 check(kv.get("user_name") == "wsm" and kv.get("user_uid") == "501" and kv.get("version") == "1", "manifest basics")
 check(kv.get("autologin") == "no" and kv.get("sudo_nopasswd") == "no", "opt-ins off by default")
+check(kv.get("memory_adaptive") == "yes" and "memory_limit_mib" not in kv, "adaptive memory on by default, no limit")
 check(kv.get("keyboard_layout_name") == "Swiss French" and kv.get("remote_login") == "yes", "keyboard + remote login")
 with open(os.path.join(stage, "shadowhash.plist"), "rb") as f:
     check(bpi.verify_shadow_hash(f.read(), "s3cret pass"), "password read without its line ending")
@@ -104,6 +105,7 @@ check(subprocess.run([sys.executable, "-I", os.path.join(ROOT, "scripts/build-pr
                       os.path.join(TMP, "x"), "--password-file", pwf, "--iterations", "100"],
                      capture_output=True).returncode != 0, "weak iteration count refused")
 refused(["--autologin"] + ["--computer-name", "x" * 70], "overlong computer name refused")
+refused(["--memory-limit-mib", "1024"], "adaptive memory limit below 2 GB refused")
 os.makedirs(os.path.join(TMP, "notempty"), exist_ok=True)
 open(os.path.join(TMP, "notempty", "f"), "w").close()
 check(bpi.main(["--stage-dir", os.path.join(TMP, "notempty"), "--password-file", pwf]) != 0, "non-empty stage dir refused")

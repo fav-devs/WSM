@@ -13,6 +13,7 @@ struct FakeDaemon {
     int code = 200;
     mem::Settings s;
     std::string state = "{\"bus_open\":false,\"reported\":false}";
+    std::string qmp;   // ",\"qmp\":{...}" as wsmd adds it, or nothing (an older wsmd)
     std::string last_method, last_body;
 
     mem::cli::DaemonCall fn() {
@@ -20,7 +21,7 @@ struct FakeDaemon {
             last_method = method;
             last_body = body;
             if (code != 200) {
-                out = code > 0 ? "{\"ok\":false,\"error\":\"release must be off, trim or trim-reset\"}" : "";
+                out = code > 0 ? "{\"ok\":false,\"error\":\"release must be auto, off, trim or trim-reset\"}" : "";
                 return code;
             }
             if (path != "/api/settings/memory") return 404;
@@ -33,7 +34,7 @@ struct FakeDaemon {
             }
             std::string js = mem::settings_json(s);
             js.pop_back();
-            out = "{\"ok\":true," + js.substr(1) + ",\"state\":" + state + "}";
+            out = "{\"ok\":true," + js.substr(1) + qmp + ",\"state\":" + state + "}";
             return 200;
         };
     }
@@ -99,6 +100,17 @@ static void test_not_connected_says_why() {
     d.state = "{\"bus_open\":false,\"reported\":false}";   // an older wsmd: no reason, no line
     CHECK_EQ(run(d, {"status"}, &out), 0);
     CHECK(out.find("why:") == std::string::npos);
+    CHECK(out.find("QMP") == std::string::npos);
+    // QMP lost (the reims-ctl socket that moved to %TEMP%): said, and that the bus does not need it
+    d.qmp = ",\"qmp\":{\"socket\":\"C:\\\\vm\\\\wsm-ctl.sock\",\"from\":\"expected\",\"reachable\":false,\"qemu_pid\":4242}";
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("QMP) does not answer at C:\\vm\\wsm-ctl.sock (expected); the bus does not need it") != std::string::npos);
+    d.qmp = ",\"qmp\":{\"socket\":\"x\",\"from\":\"expected\",\"reachable\":false,\"qemu_pid\":0}";
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("QEMU is not running") != std::string::npos);
+    d.qmp = ",\"qmp\":{\"socket\":\"x\",\"from\":\"own\",\"reachable\":true,\"qemu_pid\":7}";
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("QMP") == std::string::npos);
 }
 
 static void test_settings_commands() {
@@ -112,7 +124,7 @@ static void test_settings_commands() {
     CHECK(out.find("not connected") != std::string::npos);
 
     CHECK_EQ(run(d, {"release", "discard"}, &out, &err), 4);    // wsmd refuses the private-RAM modes
-    CHECK(err.find("release must be off, trim or trim-reset") != std::string::npos);
+    CHECK(err.find("release must be auto, off, trim or trim-reset") != std::string::npos);
     CHECK_EQ(d.s.release, std::string("trim"));
 
     CHECK_EQ(run(d, {"off"}), 0);
@@ -192,9 +204,62 @@ static void test_status_and_verify() {
     CHECK(out.find("wsm memory release trim") != std::string::npos);
 }
 
+// A stale report: Windows trims QEMU toward the last use and says so; free-page hints are counted.
+static void test_status_stale_trim_and_hints() {
+    FakeDaemon d;
+    std::string out;
+    wsmbus_mem_guest g{};
+    g.flags = WSMBUS_MEMF_ACTIVE | WSMBUS_MEMF_RELEASES;
+    g.total_mib = 10240;
+    g.used_mib = 3983;
+    g.allowance_mib = 9216;
+    g.headroom_mib = 1024;
+    g.hinted_mib = 1536;
+    mem::Settings s;
+    mem::StaleTrim t;
+    mem::StaleInput in;
+    in.have_guest = true;
+    in.g = g;
+    in.qemu_ws_mib = 10900;
+    t.step(in);
+    in.age_ms = 20000;
+    in.t_ms = 20000;
+    t.step(in);
+    const std::string js = mem::state_json(true, g, 20000, mem::make_host(s, 16384, 4000, 9876, 0), "trim-reset", "", t.json());
+    d.state = "{\"bus_open\":true," + js.substr(1);
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("(report is stale)") != std::string::npos);
+    CHECK(out.find("free-page hints: 1536 MiB") != std::string::npos);
+    CHECK(out.find("macOS is not reporting: Windows trims QEMU toward its last use (not below 6691 MiB)") != std::string::npos);
+    CHECK(out.find("trims while macOS was not reporting: 1 (last 10900 -> 9876 MiB)") != std::string::npos);
+}
+
+// release auto: what wsmd resolved it to is shown; wsmd's own "off" says why and how to try again.
+static void test_auto_and_off_reason() {
+    FakeDaemon d;
+    std::string out;
+    d.state = "{\"bus_open\":false,\"reported\":false,\"release\":\"trim-reset\",\"started_release\":\"trim-reset\"}";
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("release on Windows: auto (trim-reset)") != std::string::npos);
+    CHECK(out.find("started with release") == std::string::npos);    // auto started as trim-reset: no change pending
+    CHECK(out.find("turned release off") == std::string::npos);
+    d.s.release = "off";
+    d.s.off_reason = "the WSM bus did not open in 5 minutes";
+    d.state = "{\"bus_open\":false,\"reported\":false,\"release\":\"off\",\"started_release\":\"trim-reset\"}";
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("release on Windows: off   limit") != std::string::npos);
+    CHECK(out.find("WSM turned release off: the WSM bus did not open in 5 minutes. `wsm memory release auto` tries again") != std::string::npos);
+    CHECK(out.find("started with release trim-reset; the change applies at its next start") != std::string::npos);
+    CHECK_EQ(run(d, {"release", "auto"}, &out), 0);
+    CHECK(d.s.off_reason.empty());
+    CHECK_EQ(d.last_body, std::string("{\"release\":\"auto\"}"));
+}
+
 int main() {
+    test_auto_and_off_reason();
     test_settings_commands();
     test_status_and_verify();
+    test_status_stale_trim_and_hints();
     test_started_with_other_release();
     test_not_connected_says_why();
     return finish("wsm_memory_cli_tests");

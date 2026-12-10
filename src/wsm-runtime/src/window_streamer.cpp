@@ -1,3 +1,4 @@
+#include "wsm/runtime_host.hpp"
 #include "wsm/child_processes.hpp"
 #include "wsm/guest_drop.hpp"
 #include "wsm/window_streamer.hpp"
@@ -1111,7 +1112,7 @@ void WindowStreamer::setup_assistant_loop() {
     int matching_frames = 0;
     int64_t unknown_since = 0;
     const std::string ppm = root_ + "\\cache\\tmp\\wsm-setup-guard.ppm";
-    wsm::core::QmpUnixClient q(root_ + "\\runtime\\reims-ctl\\vms\\wsm-default\\qmp.sock");
+    wsm::core::QmpUnixClient q(wsm::runtime::locate_qmp_socket(root_ + "\\runtime\\reims-ctl\\vms\\wsm-default"));
     while (running_.load()) {
         if (!watching_ || !setup_active_) {
             previous = SetupAssistantStep::Unknown; matching_frames = 0; unknown_since = 0;
@@ -2363,7 +2364,7 @@ void WindowStreamer::input_loop() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     // Its own QMP connection, kept open: every key and click paid a connect and handshake.
     const std::string vmd = root_ + "\\runtime\\reims-ctl\\vms\\wsm-default";
-    wsm::core::QmpSession qmp(vmd + "\\wsm-in.sock", vmd + "\\qmp.sock");
+    wsm::core::QmpSession qmp(vmd + "\\wsm-in.sock", wsm::runtime::locate_qmp_socket(vmd));
     std::set<std::string> held_keys;
     InputCadence cadence;
     HANDLE input_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -2616,7 +2617,7 @@ void WindowStreamer::dump_loop() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     // Its own QMP connection, kept open (a new one per screendump cost a handshake per frame).
     const std::string vmd = root_ + "\\runtime\\reims-ctl\\vms\\wsm-default";
-    wsm::core::QmpSession qmp(vmd + "\\wsm-cap.sock", vmd + "\\qmp.sock");
+    wsm::core::QmpSession qmp(vmd + "\\wsm-cap.sock", wsm::runtime::locate_qmp_socket(vmd));
     std::vector<uint8_t> px;
     while (running_.load()) {
         {

@@ -76,6 +76,7 @@ public static class MacSettings
         "companion" => "",
         "restart-helpers" => "",
         "doctor" => "",
+        "memory-headroom" or "memory-shrink" => "\uE964",
         _ => "",
     };
 

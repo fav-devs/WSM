@@ -408,6 +408,7 @@ cmd_install() {
     gc
     log "installed $ver"
     say "installed $ver"
+    memory_auto
 }
 
 do_rollback_to() {   # <version>
@@ -489,6 +490,14 @@ cmd_doctor() {
         else check warn toolchain "no clang (Command Line Tools): updates must ship prebuilt helpers"; fi
         if mkdir -p "$SUPPORT/outbox" 2>/dev/null && [ -w "$SUPPORT/outbox" ]; then check ok outbox "$SUPPORT/outbox"
         else check fail outbox "$SUPPORT/outbox not writable"; fi
+        # adaptive memory (optional): its problems are warnings here; wsmg memory doctor has the fixes
+        ml=$(memory_doctor_lines 2>/dev/null || true)
+        while IFS='|' read -r lv nm dt; do
+            case "$lv" in OK) lv=ok ;; ''|SKIP) continue ;; *) lv=warn ;; esac
+            check "$lv" "memory $nm" "$dt"
+        done <<MEMDOC
+$ml
+MEMDOC
     fi
     if [ "$DOC_FORMAT" = json ]; then
         printf '{"ok":%s,"failures":%d,"warnings":%d,"checks":[%s]}\n' \
@@ -564,7 +573,7 @@ cmd_agents() {
 # also from Windows through `wsm`) and the Settings submenu of WSM Companion. Each switch is read from the place
 # that owns it (the notification switch file, the LaunchServices default, the agent list), so the menu always
 # shows what the helper really does.
-SETTINGS="notifications notify-content links apps companion"
+SETTINGS="notifications notify-content links apps companion memory-headroom memory-shrink"
 ACTIONS="restart-helpers doctor"
 NOTIFY_SWITCH="$SUPPORT/notifications"
 NOTIFY_SH=src/wsm-guest-agent/install-notify.sh
@@ -577,6 +586,8 @@ setting_info() {   # <id>: kind|title|detail (kind: toggle, choice:<a,b,..>, act
         links) echo "toggle|Open links on Windows|Web and mail links clicked on the Mac open on Windows (rules: link-rules.json). macOS asks once." ;;
         apps) echo "toggle|Mac apps on the Windows taskbar|Running apps and Dock badges on Windows, clipboard pictures, dragging files out, screen control for agents." ;;
         companion) echo "toggle|WSM Companion at login|The WSM menu in the Mac menu bar: Windows apps, windows and folders." ;;
+        memory-headroom) echo "choice:small,normal,large|Adaptive memory: room to spare|How much free memory macOS keeps above what it uses: small 512 MB, normal 1 GB, large 2 GB." ;;
+        memory-shrink) echo "choice:slow,normal,fast|Adaptive memory: giving back|How fast macOS gives unused memory back to Windows: slow 256 MB, normal 1 GB, fast 2 GB at most per step." ;;
         restart-helpers) echo "action|Restart WSM helpers|Restarts the helpers that are on." ;;
         doctor) echo "action|Check WSM|Checks the installed tools and says what is wrong." ;;
         *) return 1 ;;
@@ -605,8 +616,18 @@ setting_get() {   # <id>: on, off, a choice, unavailable ("" for actions)
             elif [ -d "$APPS_DIR/WSM Link Router.app" ] || link_router_built; then echo off
             else echo unavailable; fi ;;
         apps|companion) if enabled_agents | grep -qx "$1"; then echo on; else echo off; fi ;;
+        memory-headroom)
+            v=$(mem_conf_get headroom_mib)
+            if [ -z "$v" ]; then echo normal; elif [ "$v" -le 768 ]; then echo small; elif [ "$v" -ge 1536 ]; then echo large; else echo normal; fi ;;
+        memory-shrink)
+            v=$(mem_conf_get shrink_step_max_mib)
+            if [ -z "$v" ]; then echo normal; elif [ "$v" -le 512 ]; then echo slow; elif [ "$v" -ge 1536 ]; then echo fast; else echo normal; fi ;;
         *) echo "" ;;
     esac
+}
+mem_conf_get() {   # <key>: its whole-number value in memory.conf, or nothing
+    [ -f "$(mem_conf)" ] || return 0
+    sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\([0-9][0-9]*\)[[:space:]]*\$/\1/p" "$(mem_conf)" | tail -n 1
 }
 setting_set() {   # <id> <value>
     case "$1" in
@@ -620,6 +641,8 @@ setting_set() {   # <id> <value>
             if [ "$2" = on ]; then pd=$(payload_dir); run_script /bin/sh "$LINK_SH" --install --from "$pd/build"
             else run_script /bin/sh "$LINK_SH" --uninstall; fi ;;
         apps|companion) if [ "$2" = on ]; then cmd_agents enable "$1"; else cmd_agents disable "$1"; fi ;;
+        memory-headroom) case "$2" in small) memory_set headroom_mib 512 ;; large) memory_set headroom_mib 2048 ;; *) memory_set headroom_mib 1024 ;; esac ;;
+        memory-shrink) case "$2" in slow) memory_set shrink_step_max_mib 256 ;; fast) memory_set shrink_step_max_mib 2048 ;; *) memory_set shrink_step_max_mib 1024 ;; esac ;;
     esac
 }
 setting_run() {   # <action id>
@@ -817,8 +840,17 @@ cmd_fs() {
 SYS_DAEMONS=${WSMG_SYSTEM_DAEMONS:-/Library/LaunchDaemons}
 SYS_LOGS=${WSMG_SYSTEM_LOGS:-/Library/Logs/WSM}
 MEMD_LABEL=com.wsm.memd
-MEM_KEYS="enabled headroom_mib floor_mib ceiling_mib granule_mib hysteresis_mib shrink_step_mib shrink_step_max_mib shrink_pct shrink_interval_s shrink_fast_interval_s shrink_after_s clean_wait_s cooldown_s warn_pause_s starve_rate refault_rate"
+MEM_KEYS="enabled headroom_mib floor_mib ceiling_mib granule_mib hysteresis_mib shrink_step_mib shrink_step_max_mib shrink_pct shrink_interval_s shrink_fast_interval_s hold_s backoff_s starve_rate refault_rate hint_s hint_max_mib safe_critical_s safe_stall_s safe_retry_s"
+# the long waits of the first policy: wsm-memd ignores them now; `memory enable` takes them out of an older memory.conf
+MEM_OLD_KEYS="shrink_after_s clean_wait_s cooldown_s warn_pause_s"
 memd_plist() { echo "$SYS_DAEMONS/$MEMD_LABEL.plist"; }
+mem_memd_src() {   # the installed version's wsm-memd (also when run from a staged payload), else this payload's
+    pd=$(payload_dir)
+    if cd_=$(cur_dir); then set -- "$cd_/build/wsm-memd" "$cd_/bin/wsm-memd" "$pd/build/wsm-memd" "$pd/bin/wsm-memd"
+    else set -- "$pd/build/wsm-memd" "$pd/bin/wsm-memd"; fi
+    for c in "$@"; do [ -x "$c" ] && { echo "$c"; return 0; }; done
+    return 1
+}
 mem_conf() { echo "$SYS_DIR/memory.conf"; }
 mem_state() { echo "$SYS_DIR/memory.json"; }
 json_num() { printf '%s' "$1" | sed -n "s/.*\"$2\":\([0-9-]*\).*/\1/p"; }
@@ -827,12 +859,9 @@ gb() { awk -v m="${1:-0}" 'BEGIN { printf "%.1f GB", m / 1024 }'; }
 sudo_put() {   # <file> <dest> <mode>: a root-owned copy, swapped in by a rename
     { sudo -n cp "$1" "$2.new" && sudo -n chown 0:0 "$2.new" && sudo -n chmod "$3" "$2.new" && sudo -n mv -f "$2.new" "$2"; }
 }
-memd_loaded() { sudo -n launchctl print "system/$MEMD_LABEL" >/dev/null 2>&1; }
+memd_loaded() { launchctl print "system/$MEMD_LABEL" >/dev/null 2>&1 || sudo -n launchctl print "system/$MEMD_LABEL" >/dev/null 2>&1; }
 memory_enable() {
-    pd=$(payload_dir)
-    src=""
-    for c in "$pd/build/wsm-memd" "$pd/bin/wsm-memd"; do [ -x "$c" ] && { src=$c; break; }; done
-    [ -n "$src" ] || die "memory: wsm-memd is not built (wsmg build)" 3
+    src=$(mem_memd_src) || die "memory: wsm-memd is not built (wsmg build)" 3
     sudo -n true 2>/dev/null || die "memory: needs passwordless sudo" 5
     sudo -n mkdir -p "$SYS_DIR" "$SYS_DAEMONS" "$SYS_LOGS" || die "memory: cannot create the folders" 1
     bin="$SYS_DIR/wsm-memd" conf=$(mem_conf) pl=$(memd_plist) changed=0
@@ -848,10 +877,19 @@ memory_enable() {
 enabled = 1
 headroom_mib = 1024
 floor_mib = 2048
-shrink_after_s = 60
+hold_s = 10
 CONF
         sudo_put "$new" "$conf" 644 || { rm -f "$new"; die "memory: could not write $conf" 1; }
         rm -f "$new"
+    else
+        old=$(printf '%s' "$MEM_OLD_KEYS" | tr ' ' '|')
+        if grep -Eq "^[[:space:]]*($old)[[:space:]]*=" "$conf"; then
+            new="$ROOT/.memconf.$$"
+            grep -Ev "^[[:space:]]*($old)[[:space:]]*=" "$conf" > "$new" || true
+            sudo_put "$new" "$conf" 644 || { rm -f "$new"; die "memory: could not write $conf" 1; }
+            rm -f "$new"
+            changed=1
+        fi
     fi
     new="$ROOT/.memd-plist.$$"
     cat > "$new" <<PLIST
@@ -868,7 +906,8 @@ CONF
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>ProcessType</key><string>Adaptive</string>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>Nice</key><integer>-10</integer>
   <key>StandardErrorPath</key><string>$(xml_esc "$SYS_LOGS/wsm-memd.log")</string>
 </dict></plist>
 PLIST
@@ -934,6 +973,7 @@ memory_status() {
         *) bal="$mode, Windows freed $(gb "${rel:-0}")" ;;
     esac
     [ "$(json_str "$j" balloon_mode_from)" = windows ] && bal="$bal (as Windows reports it)"
+    case "$j" in *'"safe_mode":true'*) on="given back for safety ($(json_str "$j" safe_why))" ;; esac
     say "adaptive memory: $on (balloon: $bal)"
     if [ "$on" = on ] && [ "$bal" = off ]; then
         say "                 Windows keeps the pages: on Windows run 'wsm memory release trim', then restart macOS"
@@ -944,17 +984,274 @@ memory_status() {
     if [ "${ws:-0}" -gt 0 ]; then ws="; QEMU holds $(gb "$ws") on the PC"; else ws=""; fi
     say "given back:      $(gb "$(json_num "$j" balloon_mib)") (Windows freed $(gb "${rel:-0}")$ws)"
     say "file cache:      $(gb "$(json_num "$j" cache_mib)"), compressed $(gb "$(json_num "$j" compressed_mib)")"
+    hint=$(json_num "$j" hint_total_mib)
+    if [ "${hint:-0}" -gt 0 ]; then say "free-page hints: $(gb "$hint") of free memory handed to Windows so far (it stays macOS's)"; fi
     say "last decision:   $(json_str "$j" action): $(json_str "$j" reason) ($(json_num "$j" grows) grows, $(json_num "$j" shrinks) shrinks)"
     e=$(json_str "$j" error)
     if [ -n "$e" ]; then say "problem:         $e"; fi
 }
+# ---- setup and doctor: is every piece there? (docs/adaptive-memory.md#setup)
+# The pieces, in order: WsmBus.kext loaded (OpenCore puts it there), the wsm-bus-pci device (Windows adds it while its
+# release setting is not off), the device's balloon (BAL_CAPS: WsmBusBalloonCaps in ioreg), wsm-memd built, root
+# through passwordless sudo, a dry run that reads macOS's numbers. `setup` enables only when all are OK and undoes
+# its own half-done enable; `doctor` only looks.
+WSMBUS_KEXT=com.wsm.kext.WsmBus
+WSMBUS_PCI_NAME=pci1234,5748
+MEM_SETUP_WISH() { echo "$SYS_DIR/memory-setup.conf"; }   # written by first boot: adaptive=yes|no, limit_mib=N
+MS_FAIL=0 MS_WARN=0 MS_JSON=""
+ms() {   # <OK|WARN|FAIL|SKIP> <step> <detail> [fix]
+    case "$1" in FAIL) MS_FAIL=$((MS_FAIL + 1)) ;; WARN) MS_WARN=$((MS_WARN + 1)) ;; esac
+    if [ "${MS_FORMAT:-text}" = text ]; then
+        printf '%-4s %-9s %s\n' "$1" "$2" "$3"
+        [ -z "${4:-}" ] || printf '     %-9s fix: %s\n' "" "$4"
+    fi
+    MS_JSON="$MS_JSON${MS_JSON:+,}{\"result\":\"$1\",\"step\":\"$(jesc "$2")\",\"detail\":\"$(jesc "$3")\",\"fix\":\"$(jesc "${4:-}")\"}"
+}
+mem_kext_loaded() {
+    { kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null; } | grep -Eq "${WSMBUS_KEXT}[[:space:]]"
+}
+# WsmBus.kext as the payload ships it (bin/, built on a Mac) and the script that puts a kext into OpenCore's EFI.
+# reims-ctl builds the OpenCore image without it, so `wsmg memory kext install` adds it from inside the Mac.
+mem_kext_shipped() {
+    pd=$(payload_dir)
+    if cd_=$(cur_dir); then set -- "$cd_/bin/WsmBus.kext" "$pd/bin/WsmBus.kext"; else set -- "$pd/bin/WsmBus.kext"; fi
+    for c in "$@"; do [ -f "$c/Contents/Info.plist" ] && { echo "$c"; return 0; }; done
+    return 1
+}
+mem_inject_sh() {
+    [ -n "${WSMG_KEXT_INJECT:-}" ] && { echo "$WSMG_KEXT_INJECT"; return 0; }   # tests
+    pd=$(payload_dir)
+    if cd_=$(cur_dir); then set -- "$cd_/packaging/qemu/virtio-fs-wsm/inject-kext.sh" "$pd/packaging/qemu/virtio-fs-wsm/inject-kext.sh"
+    else set -- "$pd/packaging/qemu/virtio-fs-wsm/inject-kext.sh"; fi
+    for c in "$@"; do [ -f "$c" ] && { echo "$c"; return 0; }; done
+    return 1
+}
+memory_kext() {   # [status [--json]|install]
+    a=${1:-status}
+    case "$a" in
+        status)
+            l=no; mem_kext_loaded && l=yes
+            k=$(mem_kext_shipped) || k=""
+            i=no; [ -f "$ROOT/memory-kext-injected" ] && i=yes
+            if [ "${2:-}" = --json ]; then
+                printf '{"loaded":%s,"shipped":"%s","injected_by_wsmg":%s}\n' \
+                    "$([ $l = yes ] && echo true || echo false)" "$(jesc "$k")" "$([ $i = yes ] && echo true || echo false)"
+            else
+                say "WsmBus.kext loaded:   $l"
+                say "shipped with WSM:     ${k:-no (this payload has no prebuilt bin/WsmBus.kext)}"
+                say "put into OpenCore:    $i$([ $i = yes ] && [ $l = no ] && echo ' (restart macOS to load it)')"
+            fi ;;
+        install)
+            k=$(mem_kext_shipped) || die "memory kext: this WSM payload has no WsmBus.kext (bin/WsmBus.kext, built on a Mac)" 3
+            inj=$(mem_inject_sh) || die "memory kext: inject-kext.sh is missing from the payload" 3
+            if [ "$(id -u)" = 0 ]; then /bin/bash "$inj" "$k" || die "memory kext: inject-kext.sh failed (OpenCore EFI not found?)" 1
+            else sudo -n /bin/bash "$inj" "$k" || die "memory kext: inject-kext.sh failed (needs passwordless sudo and the OpenCore EFI)" 1; fi
+            mkdir -p "$ROOT"
+            date +%s > "$ROOT/memory-kext-injected"
+            log "adaptive memory: WsmBus.kext put into OpenCore ($k)"
+            say "WsmBus.kext is in OpenCore: restart macOS to load it, then wsmg memory setup" ;;
+        *) die "usage: wsmg memory kext [status [--json]|install]" 2 ;;
+    esac
+}
+mem_caps() { ioreg -r -c WsmBusPCI -k WsmBusBalloonCaps -d 1 2>/dev/null | sed -n 's/.*"WsmBusBalloonCaps" = \([0-9][0-9]*\).*/\1/p' | head -n 1; }
+mem_mode_name() {   # <BAL_CAPS> -> the mode in its top 32 bits
+    awk -v c="$1" 'BEGIN { m = int(c / 4294967296); n = split("off discard reset decommit trim trim-reset", a, " ");
+                           if (m >= 0 && m < n) print a[m + 1]; else print "mode-" m }'
+}
+mem_wish() {   # <key>: from first boot's memory-setup.conf (empty when not set)
+    f=$(MEM_SETUP_WISH)
+    [ -f "$f" ] || return 0
+    sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\\([A-Za-z0-9_-]*\\)[[:space:]]*\$/\\1/p" "$f" | tail -n 1
+}
+
+mem_dry_run() {   # <wsm-memd>: a few ticks taking nothing; prints the status it wrote. Fails without numbers.
+    out="$ROOT/memory-setup-dry.json"
+    secs=${WSMG_MEM_DRY_RUN_S:-4}
+    mkdir -p "$ROOT"
+    rm -f "$out"
+    "$1" run --dry-run --config "$(mem_conf)" --status "$out" > "$ROOT/memory-setup-dry.log" 2>&1 &
+    pid=$!
+    n=0 j=""
+    while [ "$n" -lt "$secs" ]; do
+        sleep 1
+        n=$((n + 1))
+        if [ -s "$out" ]; then j=$(cat "$out"); case "$j" in *'"total_mib":'[1-9]*) [ "$n" -ge 2 ] && break ;; esac; fi
+    done
+    [ -s "$out" ] && j=$(cat "$out")
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    rm -f "$out"
+    printf '%s' "$j"
+    case "$j" in *'"total_mib":'[1-9]*) ;; *) return 1 ;; esac
+    case "$j" in *'cannot read macOS memory statistics'*) return 1 ;; esac
+    return 0
+}
+mem_probe() {   # <with_dry_run 0|1>: the checks both commands share; sets MP_OK (all needed pieces there)
+    MP_OK=1
+    if mem_kext_loaded; then ms OK kext "WsmBus.kext loaded"
+    else
+        MP_OK=0
+        ms FAIL kext "WsmBus.kext is not loaded" \
+           "$(if mem_kext_shipped > /dev/null; then echo "wsmg memory kext install, then restart macOS"; else echo "this payload has no WsmBus.kext: put one in with inject-kext.sh (docs/adaptive-memory.md#the-kext), then restart macOS"; fi)"
+    fi
+    if ioreg -r -c IOPCIDevice -d 1 2>/dev/null | grep -q "$WSMBUS_PCI_NAME"; then ms OK device "wsm-bus-pci present"
+    else
+        MP_OK=0
+        ms FAIL device "no wsm-bus-pci device in this Mac" \
+           "on Windows: Manager > Memory, release Auto (or 'wsm memory release auto'), then restart macOS"
+    fi
+    caps=$(mem_caps)
+    if [ -n "$caps" ] && [ "$caps" != 0 ]; then
+        mode=$(mem_mode_name "$caps")
+        if [ "$mode" = off ]; then
+            ms WARN balloon "balloon=off: macOS can give memory back, Windows keeps it" \
+               "on Windows: release Auto (Manager > Memory, or 'wsm memory release auto'), then restart macOS"
+        else ms OK balloon "balloon=$mode (WsmBusBalloonCaps $caps)"; fi
+    elif [ "$MP_OK" = 1 ]; then
+        MP_OK=0
+        ms FAIL balloon "the device has no balloon (no WsmBusBalloonCaps)" \
+           "Windows' QEMU is too old for adaptive memory (wsm-bus-pci version 2 needed): update WSM on Windows"
+    else
+        ms SKIP balloon "not checked (needs the kext and the device)"
+    fi
+    if h=$(mem_memd_src); then ms OK daemon "wsm-memd built"
+    else
+        MP_OK=0; h=""
+        ms FAIL daemon "wsm-memd is not built" "wsmg build (needs the Command Line Tools), or reinstall: wsmg install --rebuild"
+    fi
+    if [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then ms OK root "passwordless sudo"
+    else
+        MP_OK=0
+        ms FAIL root "wsm-memd runs as root and wsmg has no passwordless sudo" "run it once yourself: sudo wsmg memory setup"
+    fi
+    [ "$1" = 1 ] || return 0
+    if [ -z "$h" ]; then ms SKIP dry-run "not run (no wsm-memd)"; return 0; fi
+    if j=$(mem_dry_run "$h"); then
+        ms OK dry-run "reads macOS: uses $(gb "$(json_num "$j" used_mib)") of $(gb "$(json_num "$j" total_mib)"), would allow $(gb "$(json_num "$j" target_mib)")"
+    else
+        MP_OK=0
+        ms FAIL dry-run "wsm-memd could not read macOS's memory numbers${j:+ ($(json_str "$j" error))}" \
+           "see $ROOT/memory-setup-dry.log"
+    fi
+}
+mem_running_check() {   # the daemon after enable / in doctor
+    st=$(mem_state)
+    if ! [ -f "$(memd_plist)" ]; then ms WARN running "adaptive memory is off" "wsmg memory setup"; return 0; fi
+    if ! memd_loaded; then ms FAIL running "installed but not loaded" "wsmg memory setup"; return 0; fi
+    n=0
+    while [ ! -s "$st" ] && [ "$n" -lt "${WSMG_MEM_WAIT_S:-5}" ]; do sleep 1; n=$((n + 1)); done
+    if [ ! -s "$st" ]; then ms WARN running "loaded, no status yet" "see $SYS_LOGS/wsm-memd.log"; return 0; fi
+    j=$(cat "$st")
+    case "$j" in
+        *'"safe_mode":true'*) ms WARN running "gave everything back for safety: $(json_str "$j" safe_why)" \
+                                 "steers again by itself later; now: wsmg memory setup" ;;
+        *'"active":true'*) ms OK running "steering: macOS may use $(gb "$(json_num "$j" allowance_mib)") of $(gb "$(json_num "$j" total_mib)")" ;;
+        *'"enabled":false'*) ms WARN running "turned off ($(json_str "$j" reason))" \
+                                "on Windows: Manager > Memory, Adaptive memory on; here: wsmg memory set enabled 1" ;;
+        *) ms WARN running "watching only: $(json_str "$j" error)" "wsmg memory doctor" ;;
+    esac
+    if [ -z "$(json_str "$j" windows_mode)" ]; then
+        ms WARN windows "no word from Windows through the bus yet" "on Windows: wsm memory status (it says why the bus is not open)"
+    else ms OK windows "Windows started the device with balloon=$(json_str "$j" windows_mode)"; fi
+}
+mem_out() {   # print the JSON form when asked
+    if [ "${MS_FORMAT:-text}" = json ]; then
+        printf '{"ok":%s,"enabled":%s,"failures":%d,"warnings":%d,"steps":[%s]%s}\n' "$([ "$MS_FAIL" = 0 ] && echo true || echo false)" \
+            "$([ -f "$(memd_plist)" ] && echo true || echo false)" "$MS_FAIL" "$MS_WARN" "$MS_JSON" "${MS_EXTRA:-}"
+    fi
+}
+memory_setup() {
+    MS_FORMAT=text force=0 MS_EXTRA=""
+    while [ $# -gt 0 ]; do
+        case "$1" in --json) MS_FORMAT=json ;; --force) force=1 ;; *) die "memory setup: unknown argument $1" 2 ;; esac
+        shift
+    done
+    MS_FAIL=0 MS_WARN=0 MS_JSON=""
+    if [ "$(mem_wish adaptive)" = no ] && [ "$force" = 0 ]; then
+        ms SKIP setup "adaptive memory was turned off at install (adaptive=no in $(MEM_SETUP_WISH))" "wsmg memory setup --force"
+        MS_EXTRA=',"skipped":"opted out"'
+        mem_out
+        return 0
+    fi
+    mem_probe 1
+    if [ "$MP_OK" != 1 ]; then
+        # never half on: what is not ready stays off; an earlier enable (now broken) is left as it was
+        [ "${MS_FORMAT}" = text ] && say "adaptive memory not enabled: fix the FAIL lines above, then run wsmg memory setup again"
+        mem_out
+        return 1
+    fi
+    was=0; [ -f "$(memd_plist)" ] && was=1
+    mkdir -p "$ROOT"
+    if (memory_enable) > "$ROOT/memory-setup-enable.log" 2>&1; then
+        rm -f "$ROOT/memory-off-by-user"
+        lim=$(mem_wish limit_mib)   # first boot's limit: the largest allowance, unless one was set since
+        if printf '%s' "$lim" | grep -Eq '^[1-9][0-9]{3,6}$' && ! grep -q '^[[:space:]]*ceiling_mib' "$(mem_conf)" 2>/dev/null; then
+            (memory_set ceiling_mib "$lim") > /dev/null 2>&1 || true
+        fi
+        case "$(cat "$(mem_state)" 2>/dev/null || true)" in
+            *'"safe_mode":true'*) sudo -n launchctl kickstart -k "system/$MEMD_LABEL" >/dev/null 2>&1 || true
+                                  rm -f "$(mem_state)" 2>/dev/null || sudo -n rm -f "$(mem_state)" || true ;;
+        esac
+        ms OK enable "wsm-memd runs as $MEMD_LABEL$([ "$was" = 1 ] && echo " (was already on)")"
+        mem_running_check
+        if [ -f "$(MEM_SETUP_WISH)" ]; then sudo -n sh -c 'echo "done = 1" >> "$1"' _ "$(MEM_SETUP_WISH)" 2>/dev/null || true; fi
+        [ "${MS_FORMAT}" = text ] && say "adaptive memory on (wsmg memory status)"
+        mem_out
+        return 0
+    fi
+    # the enable stopped half way: take back what it put in place, unless it was on before
+    [ "$was" = 1 ] || (memory_disable) > /dev/null 2>&1 || true
+    ms FAIL enable "$(tail -n 1 "$ROOT/memory-setup-enable.log" | sed 's/^wsmg: //')" "see $ROOT/memory-setup-enable.log"
+    mem_out
+    return 1
+}
+memory_doctor() {
+    MS_FORMAT=text MS_EXTRA=""
+    [ "${1:-}" = --json ] && MS_FORMAT=json
+    MS_FAIL=0 MS_WARN=0 MS_JSON=""
+    mem_probe 0
+    WSMG_MEM_WAIT_S=0 mem_running_check
+    [ "$(mem_wish adaptive)" = no ] && ms WARN opt-out "turned off at install (adaptive=no in $(MEM_SETUP_WISH))" "wsmg memory setup --force"
+    if [ "$MS_FORMAT" = text ]; then say "memory doctor: $MS_FAIL failure(s), $MS_WARN warning(s)"; else mem_out; fi
+    [ "$MS_FAIL" = 0 ]
+}
+# After an install: adaptive memory is on by default. Set up once the pieces are there (the kext is the cheap sign),
+# unless it is on already, the user turned it off (wsmg memory disable), or first boot said adaptive=no.
+memory_auto() {
+    [ "${WSMG_NO_MEMORY_AUTO:-}" = 1 ] && return 0
+    [ -f "$(memd_plist)" ] || [ -f "$ROOT/memory-off-by-user" ] || [ "$(mem_wish adaptive)" = no ] && return 0
+    if ! mem_kext_loaded; then
+        # A provisioned install (first boot wrote the wish) asked for adaptive memory: put the shipped kext into
+        # OpenCore once; it loads at the next start of macOS, and the install after that sets the rest up.
+        if [ -f "$(MEM_SETUP_WISH)" ] && [ ! -f "$ROOT/memory-kext-injected" ] && mem_kext_shipped > /dev/null; then
+            if (memory_kext install) > "$ROOT/memory-kext.log" 2>&1; then
+                say "adaptive memory: WsmBus.kext added to OpenCore; it is set up after the next restart of macOS"
+            else log "adaptive memory: WsmBus.kext could not be added to OpenCore (memory-kext.log)"; fi
+            return 0
+        fi
+        log "adaptive memory: not set up (WsmBus.kext not loaded)"; return 0
+    fi
+    if (memory_setup) > "$ROOT/memory-setup.log" 2>&1; then say "adaptive memory on (wsmg memory status)"; log "adaptive memory set up"
+    else say "adaptive memory not set up: wsmg memory setup says why"; log "adaptive memory: setup failed (memory-setup.log)"; fi
+}
+# For `wsmg doctor`: the same checks, folded into its lines. Adaptive memory is optional: never a failure there.
+memory_doctor_lines() {
+    MS_FORMAT=none MS_JSON="" MS_FAIL=0 MS_WARN=0
+    mem_probe 0 > /dev/null 2>&1
+    if [ -f "$(memd_plist)" ]; then WSMG_MEM_WAIT_S=0 mem_running_check > /dev/null 2>&1; fi
+    printf '%s' "$MS_JSON" | sed 's/},{/}\n{/g' | sed -n 's/.*"result":"\([A-Z]*\)","step":"\([^"]*\)","detail":"\([^"]*\)".*/\1|\2|\3/p'
+}
+
 cmd_memory() {
     a=${1:-status}
     [ $# -gt 0 ] && shift
     case "$a" in
         status) memory_status "$@" ;;
         enable) memory_enable ;;
-        disable) memory_disable ;;
+        disable) memory_disable; mkdir -p "$ROOT"; : > "$ROOT/memory-off-by-user" ;;   # wsmg install will not turn it on again
+        setup) memory_setup "$@" ;;
+        doctor) memory_doctor "$@" ;;
+        kext) memory_kext "$@" ;;
         set) memory_set "$@" ;;
         config) if [ -f "$(mem_conf)" ]; then cat "$(mem_conf)"; else say "(the defaults: no $(mem_conf))"; fi ;;
         sample) h=$(helper "$SYS_DIR/wsm-memd" wsm-memd) || exit 127; exec "$h" sample ;;
@@ -962,7 +1259,7 @@ cmd_memory() {
             h=$(helper "$SYS_DIR/wsm-memd" wsm-memd) || exit 127
             mkdir -p "$ROOT"
             exec "$h" run --dry-run --config "$(mem_conf)" --status "$ROOT/memory-dry-run.json" ;;
-        *) die "usage: wsmg memory [status [--json]|enable|disable|set KEY VALUE|config|sample|dry-run]" 2 ;;
+        *) die "usage: wsmg memory [status [--json]|setup [--json] [--force]|doctor [--json]|kext [status|install]|enable|disable|set KEY VALUE|config|sample|dry-run]" 2 ;;
     esac
 }
 
@@ -999,7 +1296,8 @@ helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | s
            app-check APP | install-app FILE ICONDIR | shrink [--leftovers-only] | sim-tune
            fullsession-account | config check|apply (< ops) | lib-inspect|lib-meta|lib-pkg|lib-update ARGS
            fs [status|mount|unmount]   (the native Windows folder, wsmfs)
-           memory [status [--json]|enable|disable|set KEY VALUE|config|sample|dry-run]   (adaptive memory)
+           memory [status [--json]|setup [--json] [--force]|doctor [--json]|kext [status|install]|enable|disable|set KEY VALUE|config|sample|dry-run]
+                                                      (adaptive memory; setup checks every piece, then enables)
 menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | settings run ACTION
            menu   (numbered, in Terminal) | session-menu [install|remove|status]   (the full-session account's menu)
            grants ARGS | sip ARGS | signing ARGS | sign-file FILE ID

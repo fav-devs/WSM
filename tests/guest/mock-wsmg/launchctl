@@ -1,8 +1,10 @@
 #!/bin/sh
 # Mock launchctl with state: bootstrap loads the plist's Label, bootout unloads, print succeeds for
-# loaded labels, kickstart -k notes the label in $MOCK_LAUNCHD/kicks, asuser runs the command. Every call is logged to $MOCK_LOG.
+# loaded labels, kickstart -k notes the label in $MOCK_LAUNCHD/kicks, asuser runs the command;
+# MOCK_LAUNCHCTL_FAIL=<subcommand> makes that one fail. Every call is logged to $MOCK_LOG.
 echo "launchctl $*" >> "${MOCK_LOG:-/dev/null}"
 d=${MOCK_LAUNCHD:?}
+[ -n "${MOCK_LAUNCHCTL_FAIL:-}" ] && [ "$1" = "$MOCK_LAUNCHCTL_FAIL" ] && { echo "launchctl: mock failure of $1" >&2; exit 5; }
 mkdir -p "$d"
 case "$1" in
     bootstrap) l=$(tr -d '\n' < "$3" | sed -n 's/.*<key>Label<\/key>[[:space:]]*<string>\([^<]*\)<\/string>.*/\1/p')

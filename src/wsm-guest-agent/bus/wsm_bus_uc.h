@@ -17,7 +17,7 @@
 #include <stdint.h>
 
 #define WSMBUS_UC_TYPE      0x57425553u   /* 'WBUS' */
-#define WSMBUS_UC_VERSION   2u   /* 2: BALLOON, MEM_REPORT */
+#define WSMBUS_UC_VERSION   3u   /* 2: BALLOON, MEM_REPORT; 3: FREE_HINT */
 #define WSMBUS_BALLOON_WATCHDOG_S 30u
 #define WSMBUS_BALLOON_CHUNK  (2u * 1024u * 1024u)   /* the kext takes and gives memory in 2 MiB chunks */
 
@@ -42,6 +42,12 @@ enum wsmbus_uc_selector {
     WSMBUS_UC_MEM_REPORT = 10,   /* in struct: struct wsmbus_mem_guest (the kext fills magic, seq, balloon_mib, released_mib,
                                     flags RELEASES and update_ns itself); out struct: struct wsmbus_mem_host (zeroed when the
                                     host has not written one). Admin only. */
+    WSMBUS_UC_FREE_HINT = 11,    /* in scalar: most bytes. out scalars: [bytes handed over now, bytes in all].
+                                    Free-page hint: takes up to that much of macOS's free memory (in WSMBUS_BALLOON_CHUNK
+                                    chunks), has the host RELEASE it, RECLAIMs it and frees it again at once: macOS keeps
+                                    the pages, Windows drops them from QEMU's working set until they are touched again.
+                                    The balloon owner only; kIOReturnUnsupported without RELEASE or in DECOMMIT mode.
+                                    An older kext answers kIOReturnBadArgument (no such selector). */
     WSMBUS_UC_COUNT
 };
 

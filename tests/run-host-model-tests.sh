@@ -10,7 +10,7 @@ FLAGS="-std=c++20 -Wall -Wextra -Werror -O1 -g -I$R/src/wsm-runtime/include"
 if [ "${WSM_NO_SANITIZE:-0}" != 1 ]; then FLAGS="$FLAGS -fsanitize=address,undefined"; fi
 mkdir -p "$OUT"
 fail=0
-for t in mac_apps companion guest_integration guest_tool guest_bundle clip drag progress mac_shell agent_policy mcp_server full_session_model winshot_protocol window_owner window_offsets api_auth; do
+for t in mac_apps companion guest_integration guest_tool guest_bundle clip drag progress mac_shell agent_policy mcp_server full_session_model winshot_protocol window_owner window_offsets api_auth qmp_locate; do
     extra=""
     [ "$t" = guest_bundle ] && extra="$R/src/wsm-runtime/src/guest_bundle.cpp"
     # shellcheck disable=SC2086  # FLAGS and extra are word lists

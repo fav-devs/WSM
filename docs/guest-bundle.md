@@ -57,11 +57,11 @@ warns that grants will not survive updates.
 | `uninstall [--purge]` | Remove the agents, the published copies, `~/bin/wsmg` and the payload. The link router restores the previous default apps. `--purge` also removes the outbox, the command spool and `host-windows.json` |
 | `agents list\|enable NAME\|disable NAME` | `notify`, `winshot`, `apps`, `companion` (default: apps, companion) |
 | `build [--out DIR]` | Compile the helpers (`src/wsm-guest-agent/build-all.sh`) |
-| `settings [list\|--json\|get ID\|set ID VALUE\|run ACTION]` | The switches (notifications, notify-content, links, apps, companion) and actions (restart-helpers, doctor); docs/wsm-menu.md |
+| `settings [list\|--json\|get ID\|set ID VALUE\|run ACTION]` | The switches (notifications, notify-content, links, apps, companion, memory-headroom, memory-shrink) and actions (restart-helpers, doctor); docs/wsm-menu.md |
 | `menu` | The same as a numbered menu in a terminal |
 | `session-menu install\|remove\|status` | WSM Companion for the full-session account (system-wide copy + LaunchAgent); needs passwordless sudo |
 | `fs status [--json]\|mount\|unmount` | The Windows drive over wsmfs (kext, PCI device, mount, LaunchDaemon) |
-| `memory status [--json]\|enable\|disable\|set KEY VALUE\|config\|sample\|dry-run` | Adaptive memory: the `com.wsm.memd` LaunchDaemon (wsm-memd) that sizes WsmBus.kext's balloon; `enable`/`disable` need passwordless sudo; docs/adaptive-memory.md |
+| `memory status [--json]\|setup [--json] [--force]\|doctor [--json]\|kext [status\|install]\|enable\|disable\|set KEY VALUE\|config\|sample\|dry-run` | Adaptive memory: the `com.wsm.memd` LaunchDaemon (wsm-memd) that sizes WsmBus.kext's balloon. `setup` checks every piece and enables when all are OK (run by `wsmg install`); `kext install` puts the shipped WsmBus.kext into OpenCore; `enable`/`disable` need passwordless sudo; docs/adaptive-memory.md#setup |
 | `config`, `lib-inspect`, `lib-meta`, `lib-pkg`, `lib-update` | wsm.toml `[guest]` and the app library scripts, called by the host |
 | `version [--json]`, `commands` | |
 
@@ -259,6 +259,7 @@ Every file WSM runs inside a set-up Mac comes from the payload, so a new Mac get
 | TCC grants, SIP, signing | yes | `wsmg grants/sip/signing/sign-file` |
 | wsmfs boot mount (script + LaunchDaemon) | yes | `wsmg fs` |
 | wsm-memd (adaptive memory) and the bus client it uses | yes (sources; built at install) | `wsmg memory` (root LaunchDaemon `com.wsm.memd`) |
+| WsmBus.kext (prebuilt `bin/WsmBus.kext`) and `inject-kext.sh` | yes (kext only with `--prebuilt`) | `wsmg memory kext` |
 
 Outside it on purpose:
 

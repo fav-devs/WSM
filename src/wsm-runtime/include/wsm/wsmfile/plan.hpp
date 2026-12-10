@@ -103,7 +103,7 @@ inline std::vector<std::string> live_reads() {
             "GET /api/settings/host-usage", "GET /api/settings/resource-profiles", "GET /api/library", "GET /api/settings/links",
             "GET /api/settings/notifications", "GET /api/settings/hotkeys", "GET /api/share", "GET /api/files/status", "GET /api/net/status",
             "GET /api/settings/integration", "GET /api/settings/iconic-thumbnails", "GET /api/settings/native-resample", "GET /api/session",
-            "GET /api/snapshots", "GET /api/settings/devices"};
+            "GET /api/snapshots", "GET /api/settings/devices", "GET /api/settings/memory"};
 }
 
 inline Live read_live(const Reads& r) {
@@ -200,6 +200,12 @@ inline Live read_live(const Reads& r) {
             n.before_wsm_update = s->boolean("auto_update", true); n.before_repair = s->boolean("auto_repair", true);
             n.safety_before_restore = s->boolean("safety_before_restore", true);
         }
+    }
+    if (ok_json(r, "GET /api/settings/memory", v)) {
+        auto& n = L.c.memory;
+        n.adaptive = v.boolean("adaptive", true);
+        n.limit_mib = detail::num(v, "limit_mib", 0);
+        n.release = v.str("release", "auto");
     }
     if (ok_json(r, "GET /api/settings/devices", v)) {
         auto& n = L.c.devices;
@@ -608,6 +614,25 @@ inline Plan diff(const Config& want, const Live& live) {
         }
     }
 
+    // [memory]: adaptive memory at once; release is a QEMU device setting (the next start of macOS).
+    {
+        const auto& w = want.memory; const auto& h = have.memory;
+        Patch pt;
+        if (differs(w.adaptive, h.adaptive)) pt.add("adaptive", yesno(*w.adaptive), yesno(h.adaptive.value_or(true)), "adaptive " + show(h.adaptive) + " -> " + show(w.adaptive));
+        if (differs(w.limit_mib, h.limit_mib)) pt.add("limit_mib", std::to_string(*w.limit_mib), std::to_string(h.limit_mib.value_or(0)), "limit_mib " + show(h.limit_mib) + " -> " + show(w.limit_mib));
+        const bool release = differs(w.release, h.release);
+        if (release) pt.add("release", mj::quote(*w.release), mj::quote(h.release.value_or("auto")), "release " + show(h.release) + " -> " + show(w.release));
+        if (pt.any()) {
+            unread("GET /api/settings/memory", "memory");
+            Step s; s.key = "memory";
+            for (auto& c : pt.changed) s.summary += (s.summary.empty() ? "memory: " : ", ") + c;
+            s.call = {"POST", "/api/settings/memory", "{" + pt.fwd + "}"};
+            if (live.readable("GET /api/settings/memory")) s.undo = {"POST", "/api/settings/memory", "{" + pt.back + "}"};
+            s.restart_needed = release;
+            p.steps.push_back(std::move(s));
+        }
+    }
+
     // [devices]: wsmd merges partial objects. QEMU devices (bus, audio, camera, Wi-Fi status) apply at the next macOS
     // start; input rules and USB choices apply at once, so they are separate steps.
     {
@@ -880,6 +905,11 @@ inline std::string to_toml(const Live& L) {
             for (auto& r : *n.usb_remember) o += "  { device = " + quote(r.device) + ", choice = " + quote(r.choice) + " },\n";
             o += "]\n";
         }
+    }
+
+    if (c.memory.adaptive) {
+        o += "\n[memory]\n";
+        b("adaptive", c.memory.adaptive); i("limit_mib", c.memory.limit_mib); s("release", c.memory.release);
     }
 
     o += "\n# [guest] (Homebrew, defaults, launch agents, scripts) is not exported: WSM applies it but does not read it back.\n";

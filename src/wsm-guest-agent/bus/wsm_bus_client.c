@@ -186,6 +186,19 @@ int wsmbus_client_balloon(wsmbus_client *c, uint64_t target, uint64_t max_step, 
     return 0;
 }
 
+int wsmbus_client_free_hint(wsmbus_client *c, uint64_t max_bytes, uint64_t *done)
+{
+    uint64_t in[1] = { max_bytes }, o[2] = {0};
+    uint32_t n = 2;
+    kern_return_t kr = IOConnectCallScalarMethod(c->conn, WSMBUS_UC_FREE_HINT, in, 1, o, &n);
+    *done = 0;
+    /* an older kext (no such selector) or a mode without hints: the caller stops trying */
+    if (kr == kIOReturnUnsupported || kr == kIOReturnBadArgument) return WSMBUS_E_IO;
+    if (kr != KERN_SUCCESS) return ioret(kr);
+    *done = o[0];
+    return 0;
+}
+
 int wsmbus_client_mem_report(wsmbus_client *c, const struct wsmbus_mem_guest *g, struct wsmbus_mem_host *h)
 {
     size_t sz = sizeof(*h);
