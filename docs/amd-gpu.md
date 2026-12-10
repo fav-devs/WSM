@@ -95,4 +95,9 @@ Our runtime pins metal2vulkan `0b0ac58eb` (2026-11-27), 1815 commits before that
 `2026-12-09.e32ef4a` (reims-vgpu e32ef4a, metal2vulkan ff9c913fa) contains all three.
 Note the newer reims-ctl has `reims-ctl set <vm> --gpu auto|N|name` itself, and needs matching guest kexts: run
 `reims-ctl update-opencore` (the OpenCore image holds the guest driver).
-Not yet verified on this PC: needs the Mac stopped to boot the newer QEMU against the real disk (scratch VM dir prepared).
+**Verified on this PC (2026-12-09):** the nightly QEMU (reims-vgpu e32ef4a, metal2vulkan ff9c913fa) booted the real macOS disk on the
+RX 5700 with a rebuilt OpenCore image (`reims-ctl update-opencore`, new guest kexts + ROM) and `--gpu` set to the AMD card:
+zero `device lost` / `faulted` lines in the log (docs/amd-nightly-test-qemu.log), macOS reports "AMD Radeon RX 5700, Metal 3", ssh up,
+and the desktop renders (docs/media/amd-nightly-desktop.png, a QMP screendump). So the fix is a newer runtime, not a WSM change.
+To ship it: rebuild WSM's QEMU from newer reims-vgpu/qemu sources with WSM's patches (QEMU-SOURCES.txt) and update the guest
+OpenCore image; the NVIDIA path must be re-tested with the same build.
