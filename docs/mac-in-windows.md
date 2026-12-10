@@ -162,3 +162,80 @@ How to test (dev VM first; the real VM's disk is never written by the dev VM):
 
 Then the same on the real VM: add `,rev=on` to the `wsm-fs-pci` line in `vm.toml`. It changes nothing for the Mac until
 stage 3.
+
+## Contracts between the parts
+
+### Kext ↔ daemon
+
+`src/wsm-fs-kext/wsm_fs_uc.h`: the user client type, selectors (INFO, WAIT, KICK, ENABLE) and the memory type.
+
+### Windows service `wsm-macfs.exe` ↔ wsmd / WSM Manager
+
+The executable is installed next to `wsmd.exe`.
+
+**Command line**
+- `wsm-macfs.exe run --config <path> --status <path> [--name Local\WSM-MacFS]`
+  - Runs until stopped, as one instance per user session (named mutex `Local\WSM-MacFS.Service`).
+  - It must run un-elevated: a drive letter mounted by an elevated process is invisible to Explorer.
+- `wsm-macfs.exe stop`: asks the running instance to unmount and exit (named event `Local\WSM-MacFS.Stop`), waiting up
+  to 10 s.
+- `wsm-macfs.exe loopback <windows folder> --mount <X: or empty folder>`: development mode. It serves a Windows folder
+  through the same client stack (existing `FuseServer` behind an in-process ring) and needs no VM.
+- `wsm-macfs.exe check`: prints whether WinFsp is installed and whether the shared region exists.
+
+**Exit codes**
+
+| Code | Meaning |
+|---|---|
+| 0 | stopped normally |
+| 2 | usage error |
+| 3 | WinFsp missing |
+| 4 | another instance runs |
+| 5 | mount failed |
+| 6 | bad config |
+
+**Config file** `<WSM root>\runtime\config\macfs.conf`: UTF-8, one `key=value` per line, `#` for comments. The service
+re-reads it within about a second when it changes.
+
+```
+enabled=1                      # wsmd starts the service when the Mac runs (0: only by hand)
+mount=M:                       # a drive letter "X:" or an existing empty folder
+home=1                         # the Mac user's home as "Home"
+disk=0                         # the whole Mac disk ("/") as "Macintosh HD"
+read_only=0                    # everything read-only
+folder=Projects|/Users/Shared/Projects|rw   # extra folders: Name|absolute Mac path|rw or ro (repeatable)
+hide_mac_files=1               # hide .DS_Store, ._*, .Spotlight-V100, ...
+user=                          # Mac short name to act as; empty = whoever is logged in on the Mac
+```
+
+- `home`, `disk`, `read_only`, `folder` and `user` are passed unchanged to the Mac daemon (`macfs_parse_config`).
+- `mount` and `hide_mac_files` are used on Windows only. A change of `mount` remounts.
+- Defaults when the file is missing: `enabled=1, mount=M:, home=1, disk=0, read_only=0, hide_mac_files=1`.
+
+**Status file** (`--status`, normally `<WSM root>\runtime\state\macfs-status.json`): rewritten atomically (temp file +
+rename) every second and on every change.
+
+```json
+{"version":1,"pid":1234,"updated_ms":1765400000000,
+ "state":"live","mount":"M:","mounted":true,"read_only":false,"exports":["Home"],
+ "guest":{"status":1,"serving":true,"need_fda":false,"no_user":false,"config_bad":false,"message":"","info":"wsm-macfsd 1.0"},
+ "stats":{"requests":0,"bytes_read":0,"bytes_written":0,"cache_hits":0,"sessions":1},
+ "error":""}
+```
+
+`state` is one of the following:
+
+| State | Meaning |
+|---|---|
+| `live` | requests flow |
+| `no_guest` | the VM runs but the Mac daemon does not answer |
+| `offline` | no shared region: the VM is off, or `rev=on` is missing |
+| `resetting` | a new session is starting |
+| `winfsp_missing` | WinFsp is not installed |
+| `mount_failed` | the drive could not be mounted (`error` says why) |
+| `stopping` | the service is shutting down |
+
+A status file older than 5 s, or a dead `pid`, means the service is not running.
+
+**WinFsp detection**: registry `HKLM\SOFTWARE\WOW6432Node\WinFsp`, value `InstallDir`, and the file
+`<InstallDir>\bin\winfsp-x64.dll`.
