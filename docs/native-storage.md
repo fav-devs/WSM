@@ -317,3 +317,11 @@ Install / uninstall (reversible; scripts in `packaging/qemu/virtio-fs-wsm/real-m
 puts the patched QEMU (+ `wsmfuse.dll`) in `current`, adds the device to `vm.toml` (backup `vm.toml.pre-wsmfs`), backs up `opencore.qcow2` (`opencore.qcow2.pre-wsmfs`), injects the kext
 into the Mac's OpenCore image and installs `/usr/local/libexec/{mount_wsmfs,wsmfs-mount.sh}` + LaunchDaemon `com.wsm.wsmfs.mount` (mounts at every boot). The kext injection must
 run once the Mac has fully booted (it failed once right after boot: re-run the guest part). `uninstall-real-mac.ps1` restores everything. To share another folder, re-run the install with `-Folder`.
+
+### All Windows drives on the Mac (drives mode, 2026-12-09)
+
+`wsm-fs-pci,...,root=*` (or `root=*:C,D`) makes the export root virtual: its children are the fixed drive letters (`/Volumes/Windows/C`, `/D`, ...), reached at the same native speed as a single folder.
+Protection: on the system drive `Windows`, `Program Files`, `Program Files (x86)`, `ProgramData`, `$Recycle.Bin`, `System Volume Information` and `Recovery` are read-only for the Mac;
+everything else follows what the Windows user may do. File-change events are watched per drive root (noisy system paths and temp/cache folders are filtered out; overflow is announced at most once a second).
+The real Mac runs in this mode now (`root=*` in vm.toml). To narrow it, edit `root=` in `vm.toml` (a folder path, `*:C`, or `*`) and restart the Mac, or re-run `install-real-mac.ps1 -Folder <...>`.
+Note that this lets software in the Mac read and write your Windows user data (documents, browser profiles, SSH keys): use `*:` plus read-only if that is not wanted.

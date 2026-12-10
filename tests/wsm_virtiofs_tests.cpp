@@ -142,6 +142,22 @@ int main() {
         ReleaseIn rlx{body<OpenOut>(ox).fh, 0, 0, 0}; send(s, req(RELEASE, xn, &rlx, sizeof rlx));
     }
 
+    // drives mode: the root lists drive letters, system folders are read-only, a normal folder is writable
+    {
+        ServerOptions od; od.root = L"*:C"; FuseServer ds(od);
+        ds.handle(req(INIT, 0, &ii, sizeof ii).data(), sizeof(InHeader) + sizeof ii);
+        auto look = [&](uint64_t parent, const std::string& n) { auto q = send(ds, req(LOOKUP, parent, nullptr, 0, n)); return std::make_pair(err_of(q), q.size() >= 16 + sizeof(EntryOut) ? body<EntryOut>(q).nodeid : 0ull); };
+        auto c = look(1, "C"); CHECK(c.first == 0);
+        CHECK(look(1, "Z").first == -E_NOENT);
+        auto win = look(c.second, "Windows"); CHECK(win.first == 0);
+        MkdirIn mkd{0755, 0}; CHECK(err_of(send(ds, req(MKDIR, win.second, &mkd, sizeof mkd, "wsm-nope"))) == -E_ROFS);
+        auto od2 = send(ds, req(OPENDIR, 1, &oi, sizeof oi)); uint64_t dh3 = body<OpenOut>(od2).fh;
+        ReadIn rd3{dh3, 0, 4096, 0, 0, 0, 0}; auto lr = send(ds, req(READDIR, 1, &rd3, sizeof rd3)); CHECK(err_of(lr) == 0);
+        bool sawC = false; for (size_t at = 16; at + sizeof(Dirent) <= lr.size();) { Dirent d; std::memcpy(&d, lr.data() + at, sizeof d); if (d.namelen == 1 && lr[at + sizeof d] == 'C') sawC = true; at += (sizeof d + d.namelen + 7) & ~size_t(7); }
+        CHECK(sawC);
+        auto st = send(ds, req(STATFS, 1)); CHECK(err_of(st) == 0 && body<Kstatfs>(st).blocks > 0);
+    }
+
     FuseServer ro(ServerOptions{root.wstring(), true, 1.0});
     ro.handle(req(INIT, 0, &ii, sizeof ii).data(), sizeof(InHeader) + sizeof ii);
     CHECK(err_of(send(ro, req(MKDIR, 1, &mk, sizeof mk, "x"))) == -E_ROFS);
