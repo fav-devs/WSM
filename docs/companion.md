@@ -9,10 +9,15 @@ section (docs/mac-apps-mirroring.md): it shows the **Windows** side from the Mac
   in Explorer on Windows;
 - "Open on Windows" from Finder > Services, from the app menu, or with `wsmg open-on-windows <path>`;
 - show a status panel with the Windows host name, the WSM version, the VM state and resources, the guest's
-  own load, disk and uptime, and the installed guest payload version.
+  own load, disk and uptime, and the installed guest payload version;
+- **Settings**: the switches of `wsmg settings` (notifications, links, the app mirror, Companion itself) and
+  its actions (restart helpers, check WSM), docs/wsm-menu.md;
+- in the full-session account (`--session`): **Log Out and Go Back to Windows Apps** and **Log Out…**
+  (docs/wsm-menu.md).
 
-It needs no TCC grant. It never runs a program, and it never asks the host to run one: every request goes
-to the host as data, and the host checks it against its allowlist (below) before doing anything.
+It needs no TCC grant. It never asks the host to run a program: every request goes to the host as data,
+and the host checks it against its allowlist (below) before doing anything. On the Mac the only program it
+runs is `~/bin/wsmg` (Settings), as the signed-in user.
 
 | Piece | Where |
 |---|---|
@@ -23,6 +28,7 @@ to the host as data, and the host checks it against its allowlist (below) before
 | Guest C (tested on Linux) | `common/wsm_apps.c`: `wsm_hostwin_store`, `wsm_launch_put`, `wsm_open_on_windows`, `wsm_shared_root`; `tests/guest/test_apps.c` |
 | Host model (tested) | `src/wsm-runtime/include/wsm/companion_model.hpp`; `tests/wsm_companion_tests.cpp` |
 | CLI | `wsmg companion open\|quit\|status`, `wsmg open-on-windows <path>`, `wsmg launch-on-windows <kind> <target>` |
+| Full-session copy | `wsmg session-menu install`: `/Library/Application Support/WSM/WSM Companion.app` + `/Library/LaunchAgents/com.wsm.companion-session.plist` (docs/wsm-menu.md) |
 
 `wsmg agents disable companion` turns the LaunchAgent off. The app stays installed, and its Service still
 works when the app is started by hand.

@@ -57,6 +57,11 @@ warns that grants will not survive updates.
 | `uninstall [--purge]` | Remove the agents, the published copies, `~/bin/wsmg` and the payload. The link router restores the previous default apps. `--purge` also removes the outbox, the command spool and `host-windows.json` |
 | `agents list\|enable NAME\|disable NAME` | `notify`, `winshot`, `apps`, `companion` (default: apps, companion) |
 | `build [--out DIR]` | Compile the helpers (`src/wsm-guest-agent/build-all.sh`) |
+| `settings [list\|--json\|get ID\|set ID VALUE\|run ACTION]` | The switches (notifications, notify-content, links, apps, companion) and actions (restart-helpers, doctor); docs/wsm-menu.md |
+| `menu` | The same as a numbered menu in a terminal |
+| `session-menu install\|remove\|status` | WSM Companion for the full-session account (system-wide copy + LaunchAgent); needs passwordless sudo |
+| `fs status [--json]\|mount\|unmount` | The Windows drive over wsmfs (kext, PCI device, mount, LaunchDaemon) |
+| `config`, `lib-inspect`, `lib-meta`, `lib-pkg`, `lib-update` | wsm.toml `[guest]` and the app library scripts, called by the host |
 | `version [--json]`, `commands` | |
 
 ### Install steps (atomic, with rollback)
