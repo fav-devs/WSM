@@ -721,6 +721,153 @@
           "description": "A safety point before restoring another one."
         }
       }
+    },
+    "devices": {
+      "type": "object",
+      "description": "Virtual devices for the Mac, shared with Windows over the WSM bus (docs/virtual-devices.md). GET/POST /api/settings/devices. bus, wifi_status, audio and camera apply at the next macOS start; input and usb apply at once. Everything is off by default.",
+      "additionalProperties": false,
+      "properties": {
+        "bus": {
+          "type": "boolean",
+          "description": "Add the WSM bus device even with no bus feature on (it is added anyway for audio, the camera extension, input and wifi_status). Needs a QEMU built with packaging/qemu/wsm-bus."
+        },
+        "wifi_status": {
+          "type": "boolean",
+          "description": "Send the PC's Wi-Fi name and signal to the Mac (cosmetic; no Wi-Fi device). The name needs Windows location permission."
+        },
+        "audio": {
+          "type": "object",
+          "description": "WSM Speakers / WSM Microphone on the Mac (the WSM Audio plug-in), bridged to Windows audio devices.",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Turn the WSM Audio devices on."
+            },
+            "output": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "Windows playback device (its name as the Devices page shows it) or \"default\".",
+              "not": {
+                "const": "off"
+              }
+            },
+            "input": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "Windows microphone (its name), \"default\", or \"off\" for no WSM Microphone. Microphone access follows Windows' privacy setting."
+            }
+          }
+        },
+        "camera": {
+          "type": "object",
+          "description": "A Windows webcam for Mac apps.",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "off",
+                "uvc",
+                "extension"
+              ],
+              "description": "off; uvc = a USB webcam that macOS drives itself (QEMU wsm-uvc device, no Mac software); extension = the WSM Camera CMIO extension over the bus (needs a signed extension or SIP off)."
+            },
+            "device": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "Windows camera (its name) or \"default\"."
+            },
+            "transfer": {
+              "type": "string",
+              "enum": [
+                "iso",
+                "bulk"
+              ],
+              "description": "USB transfer type for mode = \"uvc\" (iso is what macOS expects; bulk allows more bandwidth)."
+            }
+          }
+        },
+        "input": {
+          "type": "object",
+          "description": "Windows keyboards, mice and game controllers exposed to macOS as native HID devices (Windows keeps them).",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Share input devices with the Mac."
+            },
+            "rules": {
+              "type": "array",
+              "maxItems": 64,
+              "description": "First match wins; with no rule, game controllers are shared while the WSM window is focused and keyboards/mice are not (the WSM window already types into the Mac).",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "match",
+                  "forward"
+                ],
+                "properties": {
+                  "match": {
+                    "type": "string",
+                    "pattern": "^(keyboard|mouse|gamepad|\\*|[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}|xinput:[0-3]|path:.+)$",
+                    "description": "keyboard, mouse, gamepad, * (any), vvvv:pppp (USB ids), xinput:0..3 (an Xbox controller slot) or path:<Raw Input device path>."
+                  },
+                  "forward": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "focused",
+                      "always"
+                    ],
+                    "description": "off; focused = only while a WSM window is in front; always."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "usb": {
+          "type": "object",
+          "description": "The dedicated USB device flow (`wsm usb devices|give|return`).",
+          "additionalProperties": false,
+          "properties": {
+            "remember": {
+              "type": "array",
+              "description": "Devices that go to the Mac (or stay with Windows) without asking. This list replaces WSM's remembered choices; a device not listed is asked about.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "device",
+                  "choice"
+                ],
+                "properties": {
+                  "device": {
+                    "type": "string",
+                    "pattern": "^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}([/@][^\"\\\\\\u0000-\\u001f]+)?$",
+                    "maxLength": 160,
+                    "description": "vvvv:pppp, vvvv:pppp/<serial> or vvvv:pppp@<port>, as `wsm usb devices` shows it."
+                  },
+                  "choice": {
+                    "type": "string",
+                    "enum": [
+                      "ask",
+                      "mac",
+                      "windows"
+                    ],
+                    "description": "mac = give it to the Mac when macOS starts (never past a warning that needs confirmation); windows = never offer it; ask."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

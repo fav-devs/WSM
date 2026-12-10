@@ -1,0 +1,544 @@
+// device_host.cpp - see include/wsm/devices/device_host.hpp.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <atomic>
+#include <cstdio>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <thread>
+
+#include "wsm/bus/host_bus.hpp"
+#include "wsm/bus/win_transport.hpp"
+#include "wsm/devices/audio/wasapi.hpp"
+#include "wsm/devices/camera/mf_camera.hpp"
+#include "wsm/devices/device_host.hpp"
+#include "wsm/devices/input/raw_input.hpp"
+#include "wsm/devices/status/host_status.hpp"
+
+namespace wsm::devices {
+namespace {
+
+uint64_t qpc_ns() {
+    static const LONGLONG f = [] {
+        LARGE_INTEGER x;
+        QueryPerformanceFrequency(&x);
+        return x.QuadPart;
+    }();
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return static_cast<uint64_t>(c.QuadPart / f) * 1000000000ull + static_cast<uint64_t>(c.QuadPart % f) * 1000000000ull / static_cast<uint64_t>(f);
+}
+
+std::wstring widen(const std::string& s) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+    std::wstring w(n > 0 ? static_cast<size_t>(n - 1) : 0, L'\0');
+    if (n > 1) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
+    return w;
+}
+
+// `qemu-system-x86_64 -device help`, cached per binary (it takes ~1 s). Empty if QEMU cannot be run.
+std::string qemu_device_help(const std::string& root) {
+    static std::mutex mu;
+    static std::string cached_for, cached;
+    const std::string exe = root + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe";
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    if (!GetFileAttributesExA(exe.c_str(), GetFileExInfoStandard, &a)) return {};
+    const std::string key = exe + "|" + std::to_string(a.ftLastWriteTime.dwLowDateTime) + std::to_string(a.ftLastWriteTime.dwHighDateTime);
+    std::lock_guard<std::mutex> lk(mu);
+    if (key == cached_for) return cached;
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return {};
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = si.hStdError = wr;
+    PROCESS_INFORMATION pi{};
+    std::string cmd = "\"" + exe + "\" -nodefaults -machine none -device help";
+    std::string out;
+    if (CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(wr);
+        wr = nullptr;
+        char buf[4096];
+        DWORD n = 0;
+        while (out.size() < (4u << 20) && ReadFile(rd, buf, sizeof(buf), &n, nullptr) && n) out.append(buf, n);
+        WaitForSingleObject(pi.hProcess, 10000);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
+    if (wr) CloseHandle(wr);
+    CloseHandle(rd);
+    cached_for = key;
+    cached = out;
+    return out;
+}
+
+} // namespace
+
+struct DeviceHost::Impl : input::HidSink {
+    std::string root, vm;
+    mutable std::mutex mu;                // settings, status, queue, maps below
+    DeviceSettings settings;
+    std::string last_error;
+    std::vector<std::string> chan_lines;  // open bus channels, refreshed each second by the bus thread (status())
+    std::unique_ptr<camera::UvcFeeder> uvc;
+    // Shared: copied under `mu` and called outside it (InputHost calls back into the sink, which takes `mu`).
+    std::shared_ptr<input::InputHost> input_host;
+    HANDLE wake_h = nullptr;              // a duplicate of the bus doorbell event (under `mu`): wakes the bus thread
+
+    // bus thread
+    std::thread th;
+    std::atomic<bool> quit{false};
+    std::atomic<bool> bus_open{false}, session{false};
+    bus::WinBusTransport transport;
+
+    // Channels the bus thread announced, and what runs on them.
+    enum class Kind { Speakers, Microphone, Camera, Hid, Status };
+    struct Chan {
+        Chan(Kind k = Kind::Status, std::wstring e = {}) : kind(k), endpoint(std::move(e)) {}
+        Kind kind;
+        std::wstring endpoint;            // audio endpoint id / camera symbolic link
+        std::unique_ptr<audio::AudioChannelRunner> audio;
+        std::unique_ptr<camera::CameraChannelRunner> cam;
+        int hid_handle = -1;
+        bool open = false;
+        std::string last_status;
+    };
+    std::map<uint32_t, Chan> chans;       // bus thread only
+
+    // HID sink -> bus thread (InputHost calls from its own threads; HostBus is single-threaded).
+    struct Op {
+        enum { Add, Remove, Report } what;
+        int handle;
+        std::vector<uint8_t> data;        // announce descriptor or report
+        input::InputDevice dev;
+        uint64_t when = 0;
+    };
+    std::deque<Op> ops;
+    int next_handle = 1;
+    std::map<int, uint32_t> handle_chan;  // bus thread only
+
+    Impl(std::string r, std::string v) : root(std::move(r)), vm(std::move(v)) {}
+
+    void wake() {   // `mu` held
+        if (wake_h) SetEvent(wake_h);   // run_once() returns and drains the queue
+    }
+    std::shared_ptr<input::InputHost> input() const {
+        std::lock_guard<std::mutex> lk(mu);
+        return input_host;
+    }
+
+    // ---- HidSink (InputHost threads) ----
+    int add(const input::InputDevice& dev, std::span<const uint8_t> announce) override {
+        std::lock_guard<std::mutex> lk(mu);
+        int h = next_handle++;
+        ops.push_back({Op::Add, h, std::vector<uint8_t>(announce.begin(), announce.end()), dev});
+        wake();
+        return h;
+    }
+    void remove(int handle) override {
+        std::lock_guard<std::mutex> lk(mu);
+        ops.push_back({Op::Remove, handle, {}, {}});
+        wake();
+    }
+    void report(int handle, std::span<const uint8_t> r, uint64_t when) override {
+        std::lock_guard<std::mutex> lk(mu);
+        if (ops.size() > 512) {   // the Mac is not reading (asleep, kext gone): keep the newest state
+            for (auto it = ops.begin(); it != ops.end(); ++it)
+                if (it->what == Op::Report) { ops.erase(it); break; }
+        }
+        ops.push_back({Op::Report, handle, std::vector<uint8_t>(r.begin(), r.end()), {}, when});
+        wake();
+    }
+
+    // ---- bus thread ----
+    void announce_all(bus::HostBus& hb) {
+        DeviceSettings s;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            s = settings;
+        }
+        if (s.audio.enabled) {
+            auto pick = [&](bool capture, const std::string& want) -> const audio::EndpointInfo* {
+                static thread_local std::vector<audio::EndpointInfo> list;
+                list = audio::list_endpoints(capture);
+                std::vector<std::string> names;
+                for (auto& e : list) names.push_back(e.name);
+                std::string n = pick_by_name(want, names);
+                for (auto& e : list)
+                    if (n.empty() ? e.is_default : e.name == n) return &e;
+                return nullptr;
+            };
+            auto add_audio = [&](bool capture, const audio::EndpointInfo* e) {
+                if (!e) return;
+                wsmbus_audio_desc d{};
+                d.version = 1;
+                d.host_rate = e->mix.rate;
+                d.host_channels = e->mix.channels;
+                d.flags = e->is_default ? WSMBUS_AUDIO_DESC_DEFAULT : 0;
+                d.host_period_frames = e->mix.rate / 100;
+                std::snprintf(d.endpoint, sizeof(d.endpoint), "%s", e->name.c_str());
+                bus::DeviceSpec spec;
+                spec.dev_class = capture ? WSMBUS_CLASS_AUDIO_IN : WSMBUS_CLASS_AUDIO_OUT;
+                spec.name = capture ? "WSM Microphone" : "WSM Speakers";
+                spec.descriptor.assign(reinterpret_cast<const uint8_t*>(&d), reinterpret_cast<const uint8_t*>(&d) + sizeof(d));
+                spec.h2g_bytes = spec.g2h_bytes = 256 * 1024;
+                int c = hb.announce(std::move(spec));
+                if (c > 0) chans[static_cast<uint32_t>(c)] = Chan{capture ? Kind::Microphone : Kind::Speakers, e->id};
+            };
+            add_audio(false, pick(false, s.audio.output));
+            if (s.audio.input != "off") add_audio(true, pick(true, s.audio.input));
+        }
+        if (s.camera.mode == "extension") {
+            for (auto& c : camera::list_cameras()) {
+                if (!(s.camera.device == "default" || input::lower(c.name) == input::lower(s.camera.device)) || c.formats.empty()) continue;
+                bus::DeviceSpec spec;
+                spec.dev_class = WSMBUS_CLASS_CAMERA;
+                spec.name = "WSM Camera";
+                spec.descriptor = camera::make_descriptor(c.name, c.formats);
+                spec.h2g_bytes = 16u << 20;   // several 1080p NV12 images
+                spec.g2h_bytes = 64 * 1024;
+                int ch = hb.announce(std::move(spec));
+                if (ch > 0) chans[static_cast<uint32_t>(ch)] = Chan{Kind::Camera, c.symbolic_link};
+                break;
+            }
+        }
+        if (s.wifi_status) {
+            bus::DeviceSpec spec;
+            spec.dev_class = WSMBUS_CLASS_STATUS;
+            spec.name = "WSM Host Status";
+            spec.h2g_bytes = spec.g2h_bytes = 16 * 1024;
+            int ch = hb.announce(std::move(spec));
+            if (ch > 0) chans[static_cast<uint32_t>(ch)] = Chan{Kind::Status, L""};
+        }
+    }
+
+    int32_t on_open(bus::HostBus& hb, uint32_t c, std::span<const uint8_t> params) {
+        auto it = chans.find(c);
+        if (it == chans.end()) return WSMBUS_E_NOENT;
+        Chan& ch = it->second;
+        auto notify = [&hb, c] { hb.notify(c); };
+        switch (ch.kind) {
+        case Kind::Speakers:
+        case Kind::Microphone: {
+            wsmbus_audio_open p{};
+            if (params.size() < sizeof(p)) return WSMBUS_E_INVAL;
+            std::memcpy(&p, params.data(), sizeof(p));
+            if (ch.kind == Kind::Microphone && audio::microphone_consent_denied()) return WSMBUS_E_PERM;
+            ch.audio = std::make_unique<audio::AudioChannelRunner>(
+                ch.kind == Kind::Speakers ? audio::AudioChannelRunner::Direction::MacToWindows : audio::AudioChannelRunner::Direction::WindowsToMac,
+                ch.endpoint, p, hb.tx(c), hb.rx(c), notify);
+            int32_t rc = ch.audio->start();
+            if (rc) ch.audio.reset();
+            ch.open = rc == 0;
+            return rc;
+        }
+        case Kind::Camera: {
+            wsmbus_cam_open p{};
+            if (params.size() < sizeof(p)) return WSMBUS_E_INVAL;
+            std::memcpy(&p, params.data(), sizeof(p));
+            ch.cam = std::make_unique<camera::CameraChannelRunner>(ch.endpoint, p, hb.tx(c), hb.rx(c), notify);
+            int32_t rc = ch.cam->start();
+            if (rc) ch.cam.reset();
+            ch.open = rc == 0;
+            return rc;
+        }
+        case Kind::Hid:
+        case Kind::Status:
+            ch.open = true;
+            ch.last_status.clear();
+            return 0;
+        }
+        return WSMBUS_E_INVAL;
+    }
+
+    void on_close(uint32_t c) {
+        auto it = chans.find(c);
+        if (it == chans.end()) return;
+        if (it->second.audio) it->second.audio->stop();
+        if (it->second.cam) it->second.cam->stop();
+        it->second.audio.reset();
+        it->second.cam.reset();
+        it->second.open = false;
+    }
+
+    void drain_ops(bus::HostBus& hb) {
+        std::deque<Op> todo;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            todo.swap(ops);
+        }
+        for (auto& op : todo) {
+            if (op.what == Op::Add) {
+                bus::DeviceSpec spec;
+                spec.dev_class = WSMBUS_CLASS_HID;
+                spec.dev_id = static_cast<uint32_t>(op.handle);
+                spec.name = op.dev.name.empty() ? std::string(input::kind_name(op.dev.kind)) : op.dev.name;
+                spec.descriptor = std::move(op.data);
+                spec.h2g_bytes = 64 * 1024;
+                spec.g2h_bytes = 16 * 1024;
+                int c = hb.announce(std::move(spec));
+                if (c > 0) {
+                    handle_chan[op.handle] = static_cast<uint32_t>(c);
+                    Chan ch{Kind::Hid, L""};
+                    ch.hid_handle = op.handle;
+                    chans[static_cast<uint32_t>(c)] = std::move(ch);
+                }
+            } else if (op.what == Op::Remove) {
+                auto it = handle_chan.find(op.handle);
+                if (it == handle_chan.end()) continue;
+                hb.remove(it->second);
+                chans.erase(it->second);
+                handle_chan.erase(it);
+            } else {
+                auto it = handle_chan.find(op.handle);
+                if (it == handle_chan.end()) continue;
+                bus::Ring* r = hb.tx(it->second);   // null until the kext opened the channel
+                if (r && r->write(WSMBUS_HID_INPUT, 0, 0, op.when, op.data) == 0) hb.notify(it->second);
+            }
+        }
+    }
+
+    // Guest -> host traffic that no runner reads: HID output reports (rumble, LEDs).
+    void read_hid_output(bus::HostBus& hb, uint32_t c) {
+        auto it = chans.find(c);
+        if (it == chans.end() || it->second.kind != Kind::Hid) return;
+        bus::Ring* rx = hb.rx(c);
+        if (!rx) return;
+        bus::Frame f;
+        while (rx->peek(f) == 1) {
+            if (f.hdr.type == WSMBUS_HID_OUTPUT)
+                if (auto ih = input()) ih->output(it->second.hid_handle, std::span<const uint8_t>(f.payload, f.hdr.len));
+            rx->consume();
+        }
+    }
+
+    void send_status(bus::HostBus& hb) {
+        for (auto& [c, ch] : chans) {
+            if (ch.kind != Kind::Status || !ch.open) continue;
+            std::string js = status::status_json(status::read_wifi_status());
+            if (js == ch.last_status) continue;
+            bus::Ring* r = hb.tx(c);
+            if (r && r->write(WSMBUS_STATUS_JSON, 0, 0, qpc_ns(), std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(js.data()), js.size())) == 0) {
+                ch.last_status = js;
+                hb.notify(c);
+            }
+        }
+    }
+
+    // "speakers: 0 underruns, drift +12 ppm, buffer 1030 frames" for each open audio channel; "camera (bus): open".
+    void publish_lines() {
+        std::vector<std::string> lines;
+        for (auto& [c, ch] : chans) {
+            if (!ch.open) continue;
+            if (ch.audio) {
+                const audio::BridgeStats st = ch.audio->stats();
+                char b[160];
+                std::snprintf(b, sizeof(b), "%s: %llu underruns, %llu overruns, drift %+.0f ppm, buffer %.0f frames",
+                              ch.kind == Kind::Speakers ? "speakers" : "microphone", static_cast<unsigned long long>(st.underruns),
+                              static_cast<unsigned long long>(st.overruns), st.ppm, st.fill);
+                lines.emplace_back(b);
+            } else if (ch.kind == Kind::Camera) {
+                lines.emplace_back("camera (bus): open");
+            } else if (ch.kind == Kind::Status) {
+                lines.emplace_back("status: open");
+            }
+        }
+        std::lock_guard<std::mutex> lk(mu);
+        chan_lines = std::move(lines);
+    }
+
+    void bus_thread() {
+        const std::wstring name = widen(vm);
+        while (!quit) {
+            if (transport.open(name) != 0) {   // QEMU not up yet, or built without wsm-bus-pci
+                for (int i = 0; i < 10 && !quit; i++) Sleep(100);
+                continue;
+            }
+            bus_open = true;
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                DuplicateHandle(GetCurrentProcess(), transport.doorbell_event(), GetCurrentProcess(), &wake_h, 0, FALSE, DUPLICATE_SAME_ACCESS);
+            }
+            bus::HostBus::Callbacks cb;
+            bus::HostBus* hbp = nullptr;
+            cb.on_open = [&](uint32_t c, std::span<const uint8_t> p) { return on_open(*hbp, c, p); };
+            cb.on_close = [&](uint32_t c, int32_t) { on_close(c); };
+            cb.on_session = [&](bool up) { session = up; };
+            cb.on_data = [&](uint32_t c) { read_hid_output(*hbp, c); };
+            bus::HostBus hb(transport, qpc_ns, cb);
+            hbp = &hb;
+            chans.clear();
+            handle_chan.clear();
+            if (hb.attach(static_cast<uint32_t>(GetTickCount64() & 0x7FFFFFFF) | 1u) != 0) {
+                transport.close();
+                bus_open = false;
+                std::lock_guard<std::mutex> lk(mu);
+                last_error = "the WSM bus memory is too small or unreadable";
+                break;
+            }
+            announce_all(hb);
+            if (!input()) {   // input devices are announced through the sink as InputHost finds them
+                bool enabled;
+                std::vector<input::InputRule> rules;
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    enabled = settings.input.enabled;
+                    rules = settings.input.rules;
+                }
+                if (enabled) {
+                    auto ih = std::make_shared<input::InputHost>(*this, rules);
+                    if (ih->start() == 0) {   // outside `mu`: start() already announces devices through the sink
+                        std::lock_guard<std::mutex> lk(mu);
+                        input_host = ih;
+                    } else {
+                        std::lock_guard<std::mutex> lk(mu);
+                        last_error = "Raw Input could not start; input devices are not shared";
+                    }
+                }
+            }
+            ULONGLONG last_status = 0, last_lines = 0;
+            while (!quit) {
+                if (hb.run_once(50) < 0) break;   // corrupt control ring: start over with a new epoch
+                drain_ops(hb);
+                if (GetTickCount64() - last_status > 5000) {
+                    last_status = GetTickCount64();
+                    send_status(hb);
+                }
+                if (GetTickCount64() - last_lines > 1000) {
+                    last_lines = GetTickCount64();
+                    publish_lines();
+                }
+            }
+            for (auto& [c, ch] : chans) on_close(c);
+            publish_lines();
+            hb.detach();
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                if (wake_h) CloseHandle(wake_h);
+                wake_h = nullptr;
+            }
+            transport.close();
+            bus_open = session = false;
+        }
+    }
+
+    void stop_all() {
+        quit = true;
+        std::shared_ptr<input::InputHost> ih;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            ih = std::move(input_host);
+        }
+        if (ih) ih->stop();   // before the bus thread ends: no more sink calls
+        if (th.joinable()) th.join();
+        if (uvc) uvc->stop();
+        std::lock_guard<std::mutex> lk(mu);
+        ops.clear();
+    }
+};
+
+DeviceHost::DeviceHost(std::string root, std::string vm_name) : impl_(std::make_unique<Impl>(std::move(root), std::move(vm_name))) {}
+DeviceHost::~DeviceHost() { impl_->stop_all(); }
+
+void DeviceHost::set_settings(const DeviceSettings& s) {
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        impl_->settings = s;
+    }
+    if (auto ih = impl_->input()) ih->set_rules(s.input.rules);
+}
+
+std::string DeviceHost::qemu_args(std::vector<std::string>* skipped) {
+    Impl& m = *impl_;
+    DeviceSettings s;
+    {
+        std::lock_guard<std::mutex> lk(m.mu);
+        s = m.settings;
+    }
+    if (!s.bus_needed() && s.camera.mode != "uvc") return {};
+    const std::string help = qemu_device_help(m.root);
+    bool uvc_ready = false;
+    if (s.camera.mode == "uvc" && device_help_has(help, "wsm-uvc")) {
+        if (m.uvc) m.uvc->stop();
+        m.uvc.reset();   // a fresh mailbox for this start (the old QEMU is gone)
+        for (auto& c : camera::list_cameras()) {
+            if (!(s.camera.device == "default" || input::lower(c.name) == input::lower(s.camera.device))) continue;
+            auto f = std::make_unique<camera::UvcFeeder>(c.symbolic_link, m.vm, s.camera.transfer == "bulk");
+            if (f->create() == 0) {
+                f->start();
+                m.uvc = std::move(f);
+                uvc_ready = true;
+            }
+            break;
+        }
+    }
+    return devices::qemu_args(s, m.vm, help, uvc_ready, skipped);
+}
+
+void DeviceHost::vm_running(bool running) {
+    Impl& m = *impl_;
+    if (running) {
+        if (m.th.joinable()) return;
+        bool want;
+        {
+            std::lock_guard<std::mutex> lk(m.mu);
+            want = m.settings.bus_needed();
+        }
+        if (!want) return;
+        m.quit = false;
+        m.th = std::thread([&m] { m.bus_thread(); });
+    } else {
+        m.stop_all();
+        if (m.uvc) m.uvc.reset();
+    }
+}
+
+void DeviceHost::set_vm_focused(bool focused) {
+    if (auto ih = impl_->input()) ih->set_vm_focused(focused);
+}
+
+DeviceHost::Status DeviceHost::status() const {
+    const Impl& m = *impl_;
+    Status st;
+    st.bus_open = m.bus_open;
+    st.session = m.session;
+    auto ih = m.input();
+    std::lock_guard<std::mutex> lk(m.mu);
+    st.last_error = m.last_error;
+    st.devices = m.chan_lines;
+    if (m.uvc) st.devices.push_back("camera (uvc): " + std::to_string(m.uvc->images()) + " images, QEMU " + (m.uvc->qemu_alive() ? "reading" : "not reading"));
+    if (ih)
+        for (auto& d : ih->devices())
+            st.devices.push_back(std::string(input::kind_name(d.dev.kind)) + " " + input::device_key(d.dev) + ": " + input::forward_name(d.forward));
+    return st;
+}
+
+std::string DeviceHost::endpoints_json() {
+    using runtime::mj::quote;
+    auto list = [](bool capture) {
+        std::string o = "[";
+        bool first = true;
+        for (const auto& e : audio::list_endpoints(capture)) {
+            o += std::string(first ? "" : ",") + "{\"name\":" + quote(e.name) + ",\"default\":" + (e.is_default ? "true" : "false") + "}";
+            first = false;
+        }
+        return o + "]";
+    };
+    std::string cams = "[";
+    bool first = true;
+    for (const auto& c : camera::list_cameras()) {
+        cams += std::string(first ? "" : ",") + "{\"name\":" + quote(c.name) + "}";
+        first = false;
+    }
+    return "{\"ok\":true,\"outputs\":" + list(false) + ",\"inputs\":" + list(true) + ",\"cameras\":" + cams +
+           "],\"mic_denied\":" + (audio::microphone_consent_denied() ? "true" : "false") +
+           ",\"camera_denied\":" + (camera::camera_consent_denied() ? "true" : "false") + "}";
+}
+
+} // namespace wsm::devices

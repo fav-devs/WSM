@@ -420,6 +420,22 @@ schema_version = 1
 
 [snapshots]
 # keep_auto_points = 3
+
+[devices]                      # virtual devices for the Mac, shared with Windows (docs/virtual-devices.md)
+# wifi_status = false          # the PC's Wi-Fi name/signal for the Mac (cosmetic)
+# [devices.audio]
+# enabled = false              # WSM Speakers / WSM Microphone (next macOS start)
+# output = "default"
+# input = "default"            # or "off", or a microphone's name
+# [devices.camera]
+# mode = "off"                 # off | uvc | extension
+# device = "default"
+# [devices.input]
+# enabled = false
+# rules = [ { match = "gamepad", forward = "focused" } ]
+# [[devices.usb.remember]]
+# device = "0a12:0001@1-4"     # `wsm usb devices` shows the key
+# choice = "mac"               # ask | mac | windows
 )";
 }
 

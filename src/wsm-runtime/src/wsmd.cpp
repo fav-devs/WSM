@@ -38,6 +38,8 @@
 #include "wsm/reims_registry.hpp"
 #include "wsm/network_service.hpp"
 #include "wsm/usb_passthrough.hpp"
+#include "usb_dedicated_backend.hpp"
+#include "wsm/devices/device_host.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/runtime_idle.hpp"
 #include "wsm/updater.hpp"
@@ -1616,6 +1618,49 @@ int main(int argc, char** argv) {
         }
     }).detach();
 
+    // ---- Dedicated USB devices (docs/virtual-devices.md, "USB and Bluetooth"): give a whole device to macOS and get
+    // it back; remembered choices; everything returns to Windows when macOS stops. Own thread: QMP can take seconds.
+    const std::string usb_choices_file = wsm_root + "\\runtime\\config\\usb-choices.json";
+    const bool wsm_root_on_usb = probe_storage(wsm_root).bus == "usb";
+    wsm::runtime::WinUsbBackend usb_backend(
+        wsm_root, [&] { return runtime.qmp_socket(); },
+        [&] { return vm_state_cache.load() == static_cast<int>(wsm::runtime::TrayVm::Running); },
+        [wsm_root_on_usb] { return wsm_root_on_usb; });
+    wsm::devices::usb::DedicatedUsb usb_dedicated(
+        usb_backend, wsm::devices::usb::load_choices(read_file_text(usb_choices_file)),
+        [usb_choices_file](const std::string& json) { std::ofstream(usb_choices_file, std::ios::trunc) << json << "\n"; });
+    // ---- Virtual devices over the WSM bus (docs/virtual-devices.md): audio, camera, input, host status. Off unless
+    // enabled in runtime\config\devices.json (Manager > Devices, or the Wsmfile's [devices]).
+    const std::string devices_file = wsm_root + "\\runtime\\config\\devices.json";
+    std::mutex devices_mu;
+    wsm::devices::DeviceSettings device_settings;
+    if (std::filesystem::exists(devices_file)) {
+        const std::string problem = wsm::devices::merge_json(device_settings, read_file_text(devices_file));
+        if (!problem.empty()) std::cerr << "[wsmd] devices.json ignored: " << problem << "\n";
+    }
+    wsm::devices::DeviceHost device_host(wsm_root, "wsm-default");
+    device_host.set_settings(device_settings);
+    runtime.set_devices_args_provider([&] {
+        std::vector<std::string> skipped;
+        std::string args = device_host.qemu_args(&skipped);
+        for (auto& s : skipped) std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app) << "virtual devices: left out " << s << "\n";
+        return args;
+    });
+    std::thread([&] {
+        for (int tick = 0; g_running.load(); ++tick) {
+            if (tick % 20 == 0) {   // every 2 s: macOS up or down
+                const bool running = usb_backend.vm_running();
+                usb_dedicated.vm_state(running);       // stopped: every given USB device is Windows' again
+                device_host.vm_running(running);       // stopped: every virtual device closed
+                if (running && tick % 60 == 0) usb_dedicated.refresh();   // plugged-in devices with a "mac" choice
+            }
+            DWORD fg_pid = 0;                          // the Mac's windows live in this process
+            GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid);
+            device_host.set_vm_focused(fg_pid == GetCurrentProcessId());
+            Sleep(100);
+        }
+    }).detach();
+
     // ---- Host resource usage (docs/host-resources.md): live CPU cap / priority / EcoQoS on QEMU, no restart.
     namespace hr = wsm::runtime::hostres;
     const std::string host_usage_file = wsm_root + "\\runtime\\config\\host-usage";
@@ -1819,6 +1864,58 @@ int main(int argc, char** argv) {
             resp = http_response(na_code, na_code == 200 ? "OK" : "Error", na_json);
         } else if (gx) {
             resp = http_response(gx->first, status_text(gx->first), gx->second);
+        } else if (path == "/api/settings/devices" && (method == "GET" || method == "POST")) {
+            std::lock_guard<std::mutex> lk(devices_mu);
+            std::string problem;
+            if (method == "POST") {
+                const std::string body = extract_http_body(req);
+                wsm::devices::DeviceSettings next = device_settings;
+                wsm::runtime::mj::Value v;
+                std::map<std::string, wsm::devices::usb::Choice> remember;
+                bool has_remember = false;
+                if (!wsm::runtime::mj::parse(body, v) || !v.is_obj()) problem = "expected a JSON object";
+                for (const auto& [k, val] : v.o) {
+                    if (!problem.empty()) break;
+                    if (k == "usb_remember") {   // [{device, choice}], replaces the remembered list
+                        has_remember = true;
+                        if (!val.is_arr()) { problem = "usb_remember must be an array"; break; }
+                        for (const auto& e : val.a) {
+                            wsm::devices::usb::Choice c;
+                            if (!e.is_obj() || e.str("device").empty() || e.str("device").size() > 160 || !wsm::devices::usb::parse_choice(e.str("choice"), c)) {
+                                problem = "usb_remember entries are {\"device\": \"vvvv:pppp@port\", \"choice\": \"mac\"|\"windows\"|\"ask\"}";
+                                break;
+                            }
+                            remember[e.str("device")] = c;
+                        }
+                    }
+                }
+                if (problem.empty()) problem = wsm::devices::merge_json(next, body);   // skips usb_remember
+                if (problem.empty()) {
+                    device_settings = next;
+                    std::ofstream(devices_file, std::ios::trunc) << wsm::devices::to_json(device_settings) << "\n";
+                    device_host.set_settings(device_settings);
+                    if (has_remember) usb_dedicated.set_choices(remember);
+                }
+            }
+            if (!problem.empty()) {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":" + wsm::runtime::mj::quote(problem) + "}");
+            } else {
+                const auto st = device_host.status();
+                std::string js = wsm::devices::to_json(device_settings);
+                js.pop_back();
+                js = "{\"ok\":true," + js.substr(1) + ",\"usb_remember\":" + wsm::devices::usb_remember_json(usb_dedicated.choices()) +
+                     ",\"status\":{\"bus_open\":" + (st.bus_open ? "true" : "false") + ",\"session\":" + (st.session ? "true" : "false") +
+                     ",\"last_error\":" + wsm::runtime::mj::quote(st.last_error) + ",\"devices\":[";
+                for (size_t i = 0; i < st.devices.size(); ++i) js += (i ? "," : "") + wsm::runtime::mj::quote(st.devices[i]);
+                resp = http_response(200, "OK", js + "]}}");
+            }
+        } else if (method == "GET" && path == "/api/devices/endpoints") {
+            resp = http_response(200, "OK", wsm::devices::DeviceHost::endpoints_json());
+        } else if (path == "/api/devices/usb" || path.rfind("/api/devices/usb/", 0) == 0) {
+            auto [code, body] = usb_dedicated.handle(method, path, extract_http_body(req));
+            resp = http_response(code, code == 200 ? "OK" : code == 400 ? "Bad Request" : code == 404 ? "Not Found" :
+                                       code == 405 ? "Method Not Allowed" : code == 409 ? "Conflict" : code == 412 ? "Precondition Failed" :
+                                       code == 403 ? "Forbidden" : "Bad Gateway", body);
         } else if ((method == "GET" && path == "/api/usb/devices") ||
                    (method == "POST" && (path == "/api/usb/attach" || path == "/api/usb/detach"))) {
             // These QMP devices last only for the current QEMU process.

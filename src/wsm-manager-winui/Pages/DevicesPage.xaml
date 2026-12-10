@@ -20,6 +20,90 @@
         </StackPanel>
       </tk:SettingsCard>
 
+      <!-- Virtual devices over the WSM bus (docs/virtual-devices.md). Hidden on a wsmd without /api/settings/devices. -->
+      <StackPanel x:Name="VirtualPanel" Spacing="4" Visibility="Collapsed">
+        <TextBlock Text="Shared with Windows" Style="{StaticResource SectionHeader}"/>
+        <tk:SettingsCard x:Name="BusCard" Header="Virtual devices" Description="Windows keeps its devices; macOS gets virtual ones connected to them.">
+          <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8B7;"/></tk:SettingsCard.HeaderIcon>
+          <StackPanel Orientation="Horizontal" Spacing="12">
+            <local:Badge x:Name="RestartBadge" Text="Restart macOS" Tone="busy" Glyph="&#xE72C;" Visibility="Collapsed"
+                         ToolTipService.ToolTip="Some changes apply the next time macOS starts."/>
+            <local:Badge x:Name="BusBadge" Text="Off" Tone="neutral" Glyph="&#xE8B7;"/>
+          </StackPanel>
+        </tk:SettingsCard>
+
+        <tk:SettingsExpander x:Name="AudioCard" Description="Mac apps play through a Windows speaker and record from a Windows microphone. Applies the next time macOS starts.">
+          <tk:SettingsExpander.Header>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="WSM Speakers and WSM Microphone"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
+          </StackPanel>
+          </tk:SettingsExpander.Header>
+          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE767;"/></tk:SettingsExpander.HeaderIcon>
+          <StackPanel Orientation="Horizontal" Spacing="12">
+            <local:Badge x:Name="AudioMicBadge" Text="Microphone blocked by Windows" Tone="bad" Glyph="&#xE72E;" Visibility="Collapsed"
+                         ToolTipService.ToolTip="Windows Settings, Privacy, Microphone: let desktop apps use the microphone."/>
+            <ToggleSwitch x:Name="AudioSwitch" Toggled="Audio_Toggled" AutomationProperties.Name="WSM Speakers and WSM Microphone"/>
+          </StackPanel>
+          <tk:SettingsExpander.Items>
+            <tk:SettingsCard Header="Plays through">
+              <ComboBox x:Name="AudioOutBox" MinWidth="260" SelectionChanged="AudioOut_Changed" AutomationProperties.Name="Windows speaker for macOS"/>
+            </tk:SettingsCard>
+            <tk:SettingsCard Header="Records from" Description="Mac apps still ask for microphone permission.">
+              <ComboBox x:Name="AudioInBox" MinWidth="260" SelectionChanged="AudioIn_Changed" AutomationProperties.Name="Windows microphone for macOS"/>
+            </tk:SettingsCard>
+          </tk:SettingsExpander.Items>
+        </tk:SettingsExpander>
+
+        <tk:SettingsExpander x:Name="InputCard" Description="Game controllers, keyboards and mice keep working in Windows and also appear in macOS as its own devices.">
+          <tk:SettingsExpander.Header>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="Controllers, keyboards and mice"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
+          </StackPanel>
+          </tk:SettingsExpander.Header>
+          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE7FC;"/></tk:SettingsExpander.HeaderIcon>
+          <ToggleSwitch x:Name="InputSwitch" Toggled="Input_Toggled" AutomationProperties.Name="Share controllers, keyboards and mice with macOS"/>
+          <tk:SettingsExpander.Items>
+            <tk:SettingsCard Header="Game controllers">
+              <ComboBox x:Name="PadBox" Tag="gamepad" MinWidth="220" SelectionChanged="InputKind_Changed" AutomationProperties.Name="Share game controllers">
+                <ComboBoxItem Content="Off" Tag="off"/>
+                <ComboBoxItem Content="While WSM is in front" Tag="focused"/>
+                <ComboBoxItem Content="Always" Tag="always"/>
+              </ComboBox>
+            </tk:SettingsCard>
+            <tk:SettingsCard Header="Keyboards" Description="The WSM window already types into macOS. Sharing too types twice while it's in front.">
+              <ComboBox x:Name="KeyboardBox" Tag="keyboard" MinWidth="220" SelectionChanged="InputKind_Changed" AutomationProperties.Name="Share keyboards">
+                <ComboBoxItem Content="Off" Tag="off"/>
+                <ComboBoxItem Content="While WSM is in front" Tag="focused"/>
+                <ComboBoxItem Content="Always" Tag="always"/>
+              </ComboBox>
+            </tk:SettingsCard>
+            <tk:SettingsCard Header="Mice" Description="The WSM window already moves the Mac pointer.">
+              <ComboBox x:Name="MouseBox" Tag="mouse" MinWidth="220" SelectionChanged="InputKind_Changed" AutomationProperties.Name="Share mice">
+                <ComboBoxItem Content="Off" Tag="off"/>
+                <ComboBoxItem Content="While WSM is in front" Tag="focused"/>
+                <ComboBoxItem Content="Always" Tag="always"/>
+              </ComboBox>
+            </tk:SettingsCard>
+            <tk:SettingsCard x:Name="InputRulesCard" Header="Rules for single devices" Visibility="Collapsed">
+              <TextBlock x:Name="InputRulesText" Style="{StaticResource Note}" TextWrapping="Wrap" MaxWidth="360"/>
+            </tk:SettingsCard>
+          </tk:SettingsExpander.Items>
+        </tk:SettingsExpander>
+
+        <tk:SettingsCard x:Name="WifiCard" Description="Shows the PC's Wi-Fi name and signal in macOS. macOS still connects through WSM's network, not Wi-Fi.">
+          <tk:SettingsCard.Header>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="Wi-Fi status for macOS"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
+          </StackPanel>
+          </tk:SettingsCard.Header>
+          <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE701;"/></tk:SettingsCard.HeaderIcon>
+          <ToggleSwitch x:Name="WifiSwitch" Toggled="Wifi_Toggled" AutomationProperties.Name="Wi-Fi status for macOS"/>
+        </tk:SettingsCard>
+      </StackPanel>
+
       <TextBlock Text="USB" Style="{StaticResource SectionHeader}"/>
       <tk:SettingsExpander x:Name="UsbCard" Description="Windows can't use a device while macOS has it.">
         <tk:SettingsExpander.Header>
@@ -40,6 +124,26 @@
         </tk:SettingsExpander.ItemsHeader>
       </tk:SettingsExpander>
 
+      <tk:SettingsExpander x:Name="UsbDedCard" Visibility="Collapsed" Description="Give a spare USB device, such as a Bluetooth adapter, to macOS. Windows gets it back when macOS stops.">
+        <tk:SettingsExpander.Header>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="Devices for macOS only"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
+          </StackPanel>
+        </tk:SettingsExpander.Header>
+        <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xECF0;"/></tk:SettingsExpander.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="UsbDedBadge" Visibility="Collapsed"/>
+          <Button x:Name="UsbDedRefresh" Click="UsbDedRefresh_Click">
+            <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE72C;" FontSize="14"/><TextBlock Text="Show devices"/></StackPanel>
+          </Button>
+        </StackPanel>
+        <tk:SettingsExpander.ItemsHeader>
+          <TextBlock x:Name="UsbDedMessage" Margin="58,12,16,12" Style="{StaticResource Note}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                     Text="Choose Show devices. WSM warns before giving away a device Windows needs, such as the only keyboard."/>
+        </tk:SettingsExpander.ItemsHeader>
+      </tk:SettingsExpander>
+
       <TextBlock Text="Camera and microphone" Style="{StaticResource SectionHeader}"/>
       <tk:SettingsCard x:Name="MicCard" Visibility="Collapsed" Description="Applies the next time macOS starts.">
         <tk:SettingsCard.Header>
@@ -55,10 +159,33 @@
           <ToggleSwitch x:Name="MicSwitch" Toggled="Mic_Toggled" AutomationProperties.Name="Microphone for macOS"/>
         </StackPanel>
       </tk:SettingsCard>
-      <tk:SettingsCard Header="Webcam in macOS" IsEnabled="False">
+      <tk:SettingsCard x:Name="CameraSoonCard" Header="Webcam in macOS" IsEnabled="False">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE714;"/></tk:SettingsCard.HeaderIcon>
         <local:Badge Text="Coming soon" Glyph="&#xE823;"/>
       </tk:SettingsCard>
+      <tk:SettingsExpander x:Name="CameraCard" Visibility="Collapsed" Description="A Windows webcam for FaceTime and other Mac apps. Windows apps can't use it at the same time. Applies the next time macOS starts.">
+        <tk:SettingsExpander.Header>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="Webcam in macOS"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
+          </StackPanel>
+        </tk:SettingsExpander.Header>
+        <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE714;"/></tk:SettingsExpander.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="CameraBlockedBadge" Text="Blocked by Windows" Tone="bad" Glyph="&#xE72E;" Visibility="Collapsed"
+                       ToolTipService.ToolTip="Windows Settings, Privacy, Camera: let desktop apps use the camera."/>
+          <ComboBox x:Name="CameraModeBox" MinWidth="220" SelectionChanged="CameraMode_Changed" AutomationProperties.Name="Webcam in macOS">
+            <ComboBoxItem Content="Off" Tag="off"/>
+            <ComboBoxItem Content="USB webcam" Tag="uvc"/>
+            <ComboBoxItem Content="Camera extension (advanced)" Tag="extension"/>
+          </ComboBox>
+        </StackPanel>
+        <tk:SettingsExpander.Items>
+          <tk:SettingsCard Header="Camera">
+            <ComboBox x:Name="CameraDeviceBox" MinWidth="260" SelectionChanged="CameraDevice_Changed" AutomationProperties.Name="Windows camera for macOS"/>
+          </tk:SettingsCard>
+        </tk:SettingsExpander.Items>
+      </tk:SettingsExpander>
     </StackPanel>
   </local:PageShell>
 </Page>

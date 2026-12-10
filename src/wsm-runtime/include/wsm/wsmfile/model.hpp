@@ -3,6 +3,7 @@
 // Pure code (no OS calls; file access goes through a loader callback), unit tested on Linux.
 // Every key is optional: a key that is not written is not managed, and `wsm config apply` leaves it alone.
 // The key list here, docs/wsmfile.md and docs/wsmfile.schema.json must agree (checked by the tests).
+#include "wsm/devices/input/policy.hpp"
 #include "wsm/hotkeys.hpp"
 #include "wsm/wsmfile/toml.hpp"
 
@@ -116,6 +117,17 @@ struct Shell { Opt<bool> iconic_thumbnails, sharper_scaling, full_session_shortc
 
 struct Snapshots { Opt<int> keep_auto_points, reserve_gb; Opt<bool> before_wsm_update, before_repair, safety_before_restore; };
 
+// [devices]: virtual devices for the Mac (docs/virtual-devices.md), wsmd's GET/POST /api/settings/devices.
+struct InputRuleEntry { std::string match, forward; bool operator==(const InputRuleEntry&) const = default; };
+struct UsbRemember { std::string device, choice; bool operator==(const UsbRemember&) const = default; };
+struct Devices {
+    Opt<bool> bus, wifi_status;
+    Opt<bool> audio_enabled; Opt<std::string> audio_output, audio_input;
+    Opt<std::string> camera_mode, camera_device, camera_transfer;
+    Opt<bool> input_enabled; Opt<std::vector<InputRuleEntry>> input_rules;
+    Opt<std::vector<UsbRemember>> usb_remember;
+};
+
 struct Config {
     int schema_version = kSchemaVersion;
     Vm vm;
@@ -130,6 +142,7 @@ struct Config {
     Guest guest;
     Shell shell;
     Snapshots snapshots;
+    Devices devices;
 };
 
 // ---------------------------------------------------------------- helpers
@@ -699,6 +712,107 @@ inline void read_snapshots(const toml::Value& t, Config& c, std::vector<Diag>& d
     r.finish();
 }
 
+// A Windows device's friendly name as the Devices page shows it, or "default".
+inline bool device_name_ok(const std::string& s) {
+    if (s.empty() || s.size() > 200) return false;
+    for (unsigned char ch : s) if (ch < 32) return false;
+    return true;
+}
+// A USB device key as `wsm usb devices` prints it: vvvv:pppp, vvvv:pppp/<serial> or vvvv:pppp@<port>.
+inline bool usb_key_ok(const std::string& s) {
+    if (s.size() < 9 || s.size() > 160 || s[4] != ':') return false;
+    for (size_t i = 0; i < 9; ++i) if (i != 4 && !std::isxdigit(static_cast<unsigned char>(s[i]))) return false;
+    if (s.size() == 9) return true;
+    if ((s[9] != '/' && s[9] != '@') || s.size() == 10) return false;
+    for (unsigned char ch : s) if (ch < 32 || ch == '"' || ch == '\\') return false;
+    return true;
+}
+
+inline void read_devices(const toml::Value& t, Config& c, std::vector<Diag>& d) {
+    Reader r(t, "devices", d);
+    auto& dv = c.devices;
+    r.boolean("bus", dv.bus);
+    r.boolean("wifi_status", dv.wifi_status);
+    auto name = [&](Reader& rr, const char* k, Opt<std::string>& out, bool allow_off) {
+        auto* v = rr.raw(k);
+        if (!v) return;
+        if (!v->is_str()) { rr.type_error(*v, k, "a string"); return; }
+        if (!device_name_ok(v->s)) { rr.error(*v, k, "must be a device name as the Devices page shows it, or \"default\""); return; }
+        if (!allow_off && v->s == "off") { rr.error(*v, k, "cannot be \"off\"; set enabled = false instead"); return; }
+        out = v->s;
+    };
+    if (const toml::Value* a = r.table("audio")) {
+        Reader ar(*a, "devices.audio", d);
+        ar.boolean("enabled", dv.audio_enabled);
+        name(ar, "output", dv.audio_output, false);
+        name(ar, "input", dv.audio_input, true);
+        ar.finish();
+    }
+    if (const toml::Value* cam = r.table("camera")) {
+        Reader cr(*cam, "devices.camera", d);
+        cr.choice("mode", dv.camera_mode, {"off", "uvc", "extension"});
+        name(cr, "device", dv.camera_device, false);
+        cr.choice("transfer", dv.camera_transfer, {"iso", "bulk"});
+        cr.finish();
+        if (dv.camera_transfer && dv.camera_mode && *dv.camera_mode != "uvc")
+            d.push_back({Diag::Sev::Warning, cam->get("transfer")->pos, "devices.camera.transfer", "is only used when mode = \"uvc\""});
+    }
+    if (const toml::Value* in = r.table("input")) {
+        Reader ir(*in, "devices.input", d);
+        ir.boolean("enabled", dv.input_enabled);
+        if (const toml::Value* arr = ir.tables("rules")) {
+            std::vector<InputRuleEntry> list;
+            bool good = arr->a.size() <= 64;
+            if (!good) d.push_back({Diag::Sev::Error, arr->pos, "devices.input.rules", "has more than 64 entries"});
+            for (size_t i = 0; good && i < arr->a.size(); ++i) {
+                const std::string p = "devices.input.rules[" + std::to_string(i) + "]";
+                const size_t mark = d.size();
+                Reader er(arr->a[i], p, d);
+                Opt<std::string> m, f;
+                er.string("match", m, 200);
+                er.choice("forward", f, {"off", "focused", "always"});
+                er.finish();
+                if (errors_since(d, mark)) { good = false; continue; }
+                if (!m || !f) { d.push_back({Diag::Sev::Error, arr->a[i].pos, p, "needs match (keyboard, mouse, gamepad, *, vvvv:pppp, xinput:0..3 or path:...) and forward (off, focused or always)"}); good = false; continue; }
+                if (!wsm::devices::input::valid_match(*m)) { d.push_back({Diag::Sev::Error, arr->a[i].get("match")->pos, p + ".match", "\"" + *m + "\" is not keyboard, mouse, gamepad, *, vvvv:pppp, xinput:0..3 or path:..."}); good = false; continue; }
+                list.push_back({*m, *f});
+            }
+            if (good) dv.input_rules = std::move(list);
+        }
+        ir.finish();
+        if (dv.input_rules && !dv.input_rules->empty() && dv.input_enabled && !*dv.input_enabled)
+            d.push_back({Diag::Sev::Warning, in->get("rules")->pos, "devices.input.rules", "are kept but not used while devices.input.enabled = false"});
+    }
+    if (const toml::Value* u = r.table("usb")) {
+        Reader ur(*u, "devices.usb", d);
+        if (const toml::Value* arr = ur.tables("remember")) {
+            std::vector<UsbRemember> list;
+            bool good = true;
+            for (size_t i = 0; i < arr->a.size(); ++i) {
+                const std::string p = "devices.usb.remember[" + std::to_string(i) + "]";
+                const size_t mark = d.size();
+                Reader er(arr->a[i], p, d);
+                Opt<std::string> dev, ch;
+                er.string("device", dev, 160);
+                er.choice("choice", ch, {"ask", "mac", "windows"});
+                er.finish();
+                if (errors_since(d, mark)) { good = false; continue; }
+                if (!dev || !ch) { d.push_back({Diag::Sev::Error, arr->a[i].pos, p, "needs device (as `wsm usb devices` shows it) and choice (ask, mac or windows)"}); good = false; continue; }
+                if (!usb_key_ok(*dev)) { d.push_back({Diag::Sev::Error, arr->a[i].get("device")->pos, p + ".device", "must look like 0a12:0001, 0a12:0001/<serial> or 0a12:0001@<port> (see `wsm usb devices`)"}); good = false; continue; }
+                std::string key = *dev;
+                for (size_t k = 0; k < 9; ++k) key[k] = static_cast<char>(std::tolower(static_cast<unsigned char>(key[k])));
+                bool dup = false;
+                for (auto& o : list) if (o.device == key) dup = true;
+                if (dup) { d.push_back({Diag::Sev::Error, arr->a[i].pos, p, key + " is listed twice"}); good = false; continue; }
+                list.push_back({key, *ch});
+            }
+            if (good) dv.usb_remember = std::move(list);
+        }
+        ur.finish();
+    }
+    r.finish();
+}
+
 // Values that look secret, anywhere in the file (keys are checked by Reader::finish and here).
 inline void scan_secrets(const toml::Value& v, const std::string& path, std::vector<Diag>& d) {
     if (v.is_str() && secret_value(v.s)) d.push_back({Diag::Sev::Error, v.pos, path, "contains a private key; secrets never go in wsm.toml"});
@@ -727,7 +841,7 @@ inline Config from_toml(const toml::Value& root, std::vector<Diag>& d) {
         {"vm", detail::read_vm}, {"resources", detail::read_resources}, {"apps", detail::read_apps}, {"links", detail::read_links},
         {"notifications", detail::read_notifications}, {"hotkeys", detail::read_hotkeys}, {"files", detail::read_files},
         {"network", detail::read_network}, {"integration", detail::read_integration}, {"guest", detail::read_guest},
-        {"shell", detail::read_shell}, {"snapshots", detail::read_snapshots},
+        {"shell", detail::read_shell}, {"snapshots", detail::read_snapshots}, {"devices", detail::read_devices},
     };
     for (auto& s : sections) if (const toml::Value* t = r.table(s.name)) s.fn(*t, c, d);
     r.finish();
@@ -741,6 +855,11 @@ inline Config from_toml(const toml::Value& root, std::vector<Diag>& d) {
     if (c.vm.cpus.has_value() != c.vm.memory_mib.has_value()) {
         const toml::Value* vm = root.get("vm");
         d.push_back({Diag::Sev::Error, vm ? vm->pos : root.pos, c.vm.cpus ? "vm.memory_mib" : "vm.cpus", "set vm.cpus and vm.memory_mib together (WSM changes them in one step)"});
+    }
+    if (c.vm.audio_input.value_or(false) && c.devices.audio_enabled.value_or(false) && c.devices.audio_input.value_or("default") != "off") {
+        const toml::Value* dv = root.get("devices");
+        d.push_back({Diag::Sev::Warning, dv ? dv->pos : root.pos, "devices.audio.input",
+                     "the Mac gets two microphones (vm.audio_input's virtio-sound one and WSM Microphone); set vm.audio_input = false or devices.audio.input = \"off\""});
     }
     return c;
 }
@@ -769,6 +888,9 @@ inline std::vector<std::string> known_keys() {
         "guest.scripts[].name", "guest.scripts[].run", "guest.scripts[].shell",
         "shell.iconic_thumbnails", "shell.sharper_scaling", "shell.full_session_shortcut",
         "snapshots.keep_auto_points", "snapshots.reserve_gb", "snapshots.before_wsm_update", "snapshots.before_repair", "snapshots.safety_before_restore",
+        "devices.bus", "devices.wifi_status", "devices.audio.enabled", "devices.audio.output", "devices.audio.input",
+        "devices.camera.mode", "devices.camera.device", "devices.camera.transfer", "devices.input.enabled",
+        "devices.input.rules[].match", "devices.input.rules[].forward", "devices.usb.remember[].device", "devices.usb.remember[].choice",
     };
 }
 

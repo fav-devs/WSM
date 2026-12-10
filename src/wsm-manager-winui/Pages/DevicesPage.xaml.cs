@@ -11,7 +11,7 @@ public sealed partial class DevicesPage : Page
     bool rendering;
 
     public DevicesPage() => InitializeComponent();
-    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Task.WhenAll(RefreshSecond(), RefreshMic());
+    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Task.WhenAll(RefreshSecond(), RefreshMic(), RefreshVirtual());   // RefreshVirtual: DevicesPage.Virtual.cs
 
     // ---------- microphone: GET/POST /api/settings/audio-input (body on/off) {enabled, windows_consent}. Hidden on an older wsmd. ----------
     async Task RefreshMic()

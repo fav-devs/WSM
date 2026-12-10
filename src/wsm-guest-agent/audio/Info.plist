@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>WSMAudio</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.wsm.audio</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>WSM Audio</string>
+	<key>CFBundlePackageType</key>
+	<string>BNDL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>CFPlugInFactories</key>
+	<dict>
+		<key>6C0E6A3B-5C5B-4C1D-9B0E-57534D415544</key>
+		<string>WsmAudio_Create</string>
+	</dict>
+	<key>CFPlugInTypes</key>
+	<dict>
+		<!-- kAudioServerPlugInTypeUUID -->
+		<key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key>
+		<array>
+			<string>6C0E6A3B-5C5B-4C1D-9B0E-57534D415544</string>
+		</array>
+	</dict>
+	<!-- The plug-in runs in a sandboxed driver-service process: it may only open custom IOKit user clients listed here
+	     (AudioServerPlugIn.h). WsmBusUserClient is WsmBus.kext's (src/wsm-guest-agent/bus/kext). -->
+	<key>AudioServerPlugIn_IOKitUserClients</key>
+	<array>
+		<string>WsmBusUserClient</string>
+	</array>
+</dict>
+</plist>

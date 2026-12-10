@@ -76,5 +76,10 @@ repair WSM. `--winui`, `--webview`, `WSM_MANAGER_UI` and `runtime\config\manager
   in macOS: Show, Hide, Quit, Dock badges, and the WSM Companion log; polled every 3 s while shown), Desktop (with the full session), Files, Network, Snapshots,
   Performance, Developer, Notifications, Links, Devices.
 
+Devices (`DevicesPage.Virtual.cs`) adds the virtual devices shared with Windows (docs/virtual-devices.md): WSM
+Speakers/Microphone with Windows device pickers, the webcam (USB webcam or camera extension), controllers/keyboards/mice
+rules, Wi-Fi status, and "Devices for macOS only" (the dedicated USB flow with its warnings and remembered choices). It
+is hidden on a wsmd without `/api/settings/devices`, and the older "Coming soon" webcam card shows instead.
+
 Developer shows read-only Xcode, Command Line Tools, simulators and signing identities from inside macOS; WSM never starts macOS for it. Every POST body is written as plain UTF-8 JSON (`Api.Text`):
 wsmd's JSON readers don't decode `\uXXXX`, which .NET's default encoder uses for `'`, `&`, `+` and non-ASCII text.

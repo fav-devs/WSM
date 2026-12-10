@@ -1,0 +1,57 @@
+/*
+ * wsm_bus_client.h - libwsmbus: user-space access to WSM bus channels on the Mac (through WsmBus.kext's user client).
+ * Used by the WSM Audio plug-in, the camera extension, the Companion (status) and wsmbusctl. A channel, once open, is
+ * plain shared memory in the caller's address space: reads and writes are lock-free ring operations (wsm_bus_ring.h)
+ * with no system call; only wsmbus_client_notify (after a write, if the host sleeps) and _wait enter the kernel.
+ * Thread safety: a client may be used from several threads; one channel's rx ring by one thread, its tx ring by one thread.
+ */
+#ifndef WSM_BUS_CLIENT_H
+#define WSM_BUS_CLIENT_H
+#include <stdint.h>
+#include "wsm_bus_proto.h"
+#include "wsm_bus_ring.h"
+#include "wsm_bus_uc.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct wsmbus_client wsmbus_client;
+
+struct wsmbus_client_info {
+    uint32_t version, session;       /* session 2 = connected to the Windows host */
+    uint32_t host_epoch, guest_epoch;
+    uint64_t proto_errors, present_mask;
+};
+
+struct wsmbus_channel {
+    uint32_t chan, gen, dev_class;
+    struct wsmbus_ring_view rx;      /* host -> guest */
+    struct wsmbus_ring_view tx;      /* guest -> host */
+    void *base;                      /* mapping (owned by the kext; revoked when the channel closes) */
+    uint64_t size;
+};
+
+/* Returns 0 or a negative WSMBUS_E_* (WSMBUS_E_NOENT: no WsmBus.kext / no wsm-bus-pci device in this Mac). */
+int  wsmbus_client_open(wsmbus_client **out);
+void wsmbus_client_close(wsmbus_client *c);
+int  wsmbus_client_info(wsmbus_client *c, struct wsmbus_client_info *info);
+int  wsmbus_client_device(wsmbus_client *c, uint32_t chan, struct wsmbus_uc_device *d);
+int  wsmbus_client_descriptor(wsmbus_client *c, uint32_t chan, void *buf, uint32_t *len);
+/* First present device of a class whose name contains `name_part` (NULL = any). Returns its channel or < 0. */
+int  wsmbus_client_find(wsmbus_client *c, uint32_t dev_class, const char *name_part, struct wsmbus_uc_device *d);
+/* Open (blocks up to 3 s for the host), map and attach the rings. *status gets the host's answer (0 = live). */
+int  wsmbus_client_open_channel(wsmbus_client *c, const struct wsmbus_uc_device *d, const void *params, uint32_t plen,
+                                struct wsmbus_channel *ch, int32_t *status);
+void wsmbus_client_close_channel(wsmbus_client *c, struct wsmbus_channel *ch);
+/* After writing to ch->tx: tell the host (cheap when the host is polling: the kext only rings the doorbell if needed). */
+int  wsmbus_client_notify(wsmbus_client *c, const struct wsmbus_channel *ch);
+/* Block until one of `mask`'s channels has news (data, or closed) or timeout_ms passes. *got = channels with news. */
+int  wsmbus_client_wait(wsmbus_client *c, uint64_t mask, uint32_t timeout_ms, uint64_t *got);
+/* Clock mapping: host_ns = guest_ns + *offset_ns (valid when *rtt_ns != 0). */
+int  wsmbus_client_clock(wsmbus_client *c, int64_t *offset_ns, uint64_t *rtt_ns);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* WSM_BUS_CLIENT_H */

@@ -103,7 +103,7 @@ inline std::vector<std::string> live_reads() {
             "GET /api/settings/host-usage", "GET /api/settings/resource-profiles", "GET /api/library", "GET /api/settings/links",
             "GET /api/settings/notifications", "GET /api/settings/hotkeys", "GET /api/share", "GET /api/files/status", "GET /api/net/status",
             "GET /api/settings/integration", "GET /api/settings/iconic-thumbnails", "GET /api/settings/native-resample", "GET /api/session",
-            "GET /api/snapshots"};
+            "GET /api/snapshots", "GET /api/settings/devices"};
 }
 
 inline Live read_live(const Reads& r) {
@@ -201,6 +201,28 @@ inline Live read_live(const Reads& r) {
             n.safety_before_restore = s->boolean("safety_before_restore", true);
         }
     }
+    if (ok_json(r, "GET /api/settings/devices", v)) {
+        auto& n = L.c.devices;
+        n.bus = v.boolean("bus", false); n.wifi_status = v.boolean("wifi_status", false);
+        const mj::Value* a = v.get("audio");
+        n.audio_enabled = a && a->is_obj() && a->boolean("enabled", false);
+        n.audio_output = a && a->is_obj() ? a->str("output", "default") : "default";
+        n.audio_input = a && a->is_obj() ? a->str("input", "default") : "default";
+        const mj::Value* cam = v.get("camera");
+        n.camera_mode = cam && cam->is_obj() ? cam->str("mode", "off") : "off";
+        n.camera_device = cam && cam->is_obj() ? cam->str("device", "default") : "default";
+        n.camera_transfer = cam && cam->is_obj() ? cam->str("transfer", "iso") : "iso";
+        const mj::Value* in = v.get("input");
+        n.input_enabled = in && in->is_obj() && in->boolean("enabled", false);
+        std::vector<InputRuleEntry> rules;
+        if (const mj::Value* ra = in && in->is_obj() ? in->get("rules") : nullptr; ra && ra->is_arr())
+            for (auto& x : ra->a) if (x.is_obj()) rules.push_back({x.str("match"), x.str("forward")});
+        n.input_rules = rules;
+        std::vector<UsbRemember> rem;
+        if (const mj::Value* ua = v.get("usb_remember"); ua && ua->is_arr())
+            for (auto& x : ua->a) if (x.is_obj() && x.str("choice") != "ask") rem.push_back({x.str("device"), x.str("choice")});
+        n.usb_remember = rem;
+    }
     return L;
 }
 
@@ -274,6 +296,23 @@ inline std::string forward_json(const Forward& f) {
            ",\"bind\":" + mj::quote(f.bind) + ",\"label\":" + mj::quote(f.label) + "}";
 }
 inline std::string forward_name(const Forward& f) { return std::to_string(f.host) + "/" + f.proto; }
+inline std::string input_rules_json(const std::vector<InputRuleEntry>& v) {
+    std::string o = "[";
+    for (size_t i = 0; i < v.size(); ++i) o += std::string(i ? "," : "") + "{\"match\":" + mj::quote(v[i].match) + ",\"forward\":" + mj::quote(v[i].forward) + "}";
+    return o + "]";
+}
+// devices.usb.remember compared as a set; "ask" entries mean "not remembered" (wsmd does not list them).
+inline std::vector<UsbRemember> remembered(const std::vector<UsbRemember>& v) {
+    std::vector<UsbRemember> o;
+    for (auto& e : v) if (e.choice != "ask") o.push_back(e);
+    std::sort(o.begin(), o.end(), [](const UsbRemember& a, const UsbRemember& b) { return a.device < b.device; });
+    return o;
+}
+inline std::string remember_json(const std::vector<UsbRemember>& v) {
+    std::string o = "[";
+    for (size_t i = 0; i < v.size(); ++i) o += std::string(i ? "," : "") + "{\"device\":" + mj::quote(v[i].device) + ",\"choice\":" + mj::quote(v[i].choice) + "}";
+    return o + "]";
+}
 
 // A boolean setting with an "on"/"off" body.
 inline void onoff_step(Plan& p, const std::string& key, const Opt<bool>& want, const Opt<bool>& have, const std::string& path, bool restart = false) {
@@ -569,6 +608,58 @@ inline Plan diff(const Config& want, const Live& live) {
         }
     }
 
+    // [devices]: wsmd merges partial objects. QEMU devices (bus, audio, camera, Wi-Fi status) apply at the next macOS
+    // start; input rules and USB choices apply at once, so they are separate steps.
+    {
+        const auto& w = want.devices; const auto& h = have.devices;
+        const bool readable = live.readable("GET /api/settings/devices");
+        Patch pt;
+        if (differs(w.bus, h.bus)) pt.add("bus", yesno(*w.bus), yesno(h.bus.value_or(false)), "bus " + show(h.bus) + " -> " + show(w.bus));
+        if (differs(w.wifi_status, h.wifi_status)) pt.add("wifi_status", yesno(*w.wifi_status), yesno(h.wifi_status.value_or(false)), "wifi_status " + show(h.wifi_status) + " -> " + show(w.wifi_status));
+        Patch au, cam;
+        if (differs(w.audio_enabled, h.audio_enabled)) au.add("enabled", yesno(*w.audio_enabled), yesno(h.audio_enabled.value_or(false)), "audio.enabled " + show(h.audio_enabled) + " -> " + show(w.audio_enabled));
+        if (differs(w.audio_output, h.audio_output)) au.add("output", mj::quote(*w.audio_output), mj::quote(h.audio_output.value_or("default")), "audio.output " + show(h.audio_output) + " -> " + show(w.audio_output));
+        if (differs(w.audio_input, h.audio_input)) au.add("input", mj::quote(*w.audio_input), mj::quote(h.audio_input.value_or("default")), "audio.input " + show(h.audio_input) + " -> " + show(w.audio_input));
+        if (differs(w.camera_mode, h.camera_mode)) cam.add("mode", mj::quote(*w.camera_mode), mj::quote(h.camera_mode.value_or("off")), "camera.mode " + show(h.camera_mode) + " -> " + show(w.camera_mode));
+        if (differs(w.camera_device, h.camera_device)) cam.add("device", mj::quote(*w.camera_device), mj::quote(h.camera_device.value_or("default")), "camera.device " + show(h.camera_device) + " -> " + show(w.camera_device));
+        if (differs(w.camera_transfer, h.camera_transfer)) cam.add("transfer", mj::quote(*w.camera_transfer), mj::quote(h.camera_transfer.value_or("iso")), "camera.transfer " + show(h.camera_transfer) + " -> " + show(w.camera_transfer));
+        if (au.any()) { pt.fwd += (pt.fwd.empty() ? "" : ",") + ("\"audio\":{" + au.fwd + "}"); pt.back += (pt.back.empty() ? "" : ",") + ("\"audio\":{" + au.back + "}"); for (auto& c : au.changed) pt.changed.push_back(c); }
+        if (cam.any()) { pt.fwd += (pt.fwd.empty() ? "" : ",") + ("\"camera\":{" + cam.fwd + "}"); pt.back += (pt.back.empty() ? "" : ",") + ("\"camera\":{" + cam.back + "}"); for (auto& c : cam.changed) pt.changed.push_back(c); }
+        if (pt.any()) {
+            unread("GET /api/settings/devices", "devices");
+            Step s; s.key = "devices";
+            for (auto& c : pt.changed) s.summary += (s.summary.empty() ? "devices: " : ", ") + c;
+            s.call = {"POST", "/api/settings/devices", "{" + pt.fwd + "}"};
+            if (readable) s.undo = {"POST", "/api/settings/devices", "{" + pt.back + "}"};
+            s.restart_needed = true;
+            p.steps.push_back(std::move(s));
+        }
+        Patch ip;
+        if (differs(w.input_enabled, h.input_enabled)) ip.add("enabled", yesno(*w.input_enabled), yesno(h.input_enabled.value_or(false)), "enabled " + show(h.input_enabled) + " -> " + show(w.input_enabled));
+        if (w.input_rules && (!h.input_rules || *w.input_rules != *h.input_rules))
+            ip.add("rules", input_rules_json(*w.input_rules), input_rules_json(h.input_rules.value_or(std::vector<InputRuleEntry>{})), std::to_string(w.input_rules->size()) + " rule(s)");
+        if (ip.any()) {
+            unread("GET /api/settings/devices", "devices.input");
+            Step s; s.key = "devices.input";
+            for (auto& c : ip.changed) s.summary += (s.summary.empty() ? "devices.input: " : ", ") + c;
+            s.call = {"POST", "/api/settings/devices", "{\"input\":{" + ip.fwd + "}}"};
+            if (readable) s.undo = {"POST", "/api/settings/devices", "{\"input\":{" + ip.back + "}}"};
+            p.steps.push_back(std::move(s));
+        }
+        if (w.usb_remember) {
+            const auto want_r = remembered(*w.usb_remember);
+            const auto have_r = remembered(h.usb_remember.value_or(std::vector<UsbRemember>{}));
+            if (!h.usb_remember || want_r != have_r) {
+                unread("GET /api/settings/devices", "devices.usb.remember");
+                Step s; s.key = "devices.usb.remember";
+                s.summary = "devices.usb.remember: " + std::to_string(have_r.size()) + " -> " + std::to_string(want_r.size()) + " remembered USB device(s)";
+                s.call = {"POST", "/api/settings/devices", "{\"usb_remember\":" + remember_json(want_r) + "}"};
+                if (readable) s.undo = {"POST", "/api/settings/devices", "{\"usb_remember\":" + remember_json(have_r) + "}"};
+                p.steps.push_back(std::move(s));
+            }
+        }
+    }
+
     // [apps]: library settings, then installs, policies, and (only with remove_unlisted) removals.
     {
         const auto& w = want.apps; const auto& h = have.apps;
@@ -770,6 +861,25 @@ inline std::string to_toml(const Live& L) {
         o += "\n[snapshots]\n";
         i("keep_auto_points", n.keep_auto_points); i("reserve_gb", n.reserve_gb); b("before_wsm_update", n.before_wsm_update);
         b("before_repair", n.before_repair); b("safety_before_restore", n.safety_before_restore);
+    }
+
+    if (c.devices.bus) {
+        const auto& n = c.devices;
+        o += "\n[devices]\n";
+        b("bus", n.bus); b("wifi_status", n.wifi_status);
+        o += "\n[devices.audio]\n"; b("enabled", n.audio_enabled); s("output", n.audio_output); s("input", n.audio_input);
+        o += "\n[devices.camera]\n"; s("mode", n.camera_mode); s("device", n.camera_device); s("transfer", n.camera_transfer);
+        o += "\n[devices.input]\n"; b("enabled", n.input_enabled);
+        if (n.input_rules) {
+            o += "rules = [\n";
+            for (auto& r : *n.input_rules) o += "  { match = " + quote(r.match) + ", forward = " + quote(r.forward) + " },\n";
+            o += "]\n";
+        }
+        if (n.usb_remember) {
+            o += "\n[devices.usb]\nremember = [\n";
+            for (auto& r : *n.usb_remember) o += "  { device = " + quote(r.device) + ", choice = " + quote(r.choice) + " },\n";
+            o += "]\n";
+        }
     }
 
     o += "\n# [guest] (Homebrew, defaults, launch agents, scripts) is not exported: WSM applies it but does not read it back.\n";
