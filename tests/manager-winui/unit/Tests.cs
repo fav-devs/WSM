@@ -5,8 +5,8 @@ using WsmManager;
 
 namespace WsmManager
 {
-    // The real Wsm (Wsm.cs) needs WinUI; MacApps only reads this.
-    public static class Wsm { public const string NoService = "WSM's background service isn't responding. Close and reopen WSM."; }
+    // The real Wsm (Wsm.cs) needs WinUI; MacApps only reads this (LifeView.Waiting in the app).
+    public static class Wsm { public const string Waiting = "Starting WSM…"; }
 }
 
 static class Tests
@@ -58,7 +58,7 @@ static class Tests
         Eq(MacApps.Note(J("""{"known":true,"apps":[]}"""), false), "No apps are open on the Mac.");
         Eq(MacApps.Note(J("""{"apps":[]}"""), false), "Not available in this version of WSM.");
         Eq(MacApps.Note(null, false), "Not available in this version of WSM.");
-        Eq(MacApps.Note(null, true), Wsm.NoService);
+        Eq(MacApps.Note(null, true), Wsm.Waiting);
         Eq(MacApps.Count(J("""{"known":"yes","apps":"x"}""")), 0);   // wrong types never throw
         Eq(MacApps.Shown(J("""{"known":true,"apps":"x"}""")).Count, 0);
 
@@ -96,7 +96,7 @@ static class Tests
         Eq(MacApps.Log(new JsonObject { ["now_ms"] = 20, ["log"] = many }).Count, 8);
         Eq(MacApps.LogUnavailable(J("""{"ok":false,"error":"companion off"}"""), false), "WSM Companion is turned off on this PC.");
         Eq(MacApps.LogUnavailable(J("{}"), false), "Not available in this version of WSM.");
-        Eq(MacApps.LogUnavailable(null, true), Wsm.NoService);
+        Eq(MacApps.LogUnavailable(null, true), Wsm.Waiting);
 
         // ---- WSM tools in macOS (GET /api/guest/status)
         string Date(long ms) => $"<{ms}>";
@@ -195,7 +195,166 @@ static class Tests
         var bad = MacSettings.StatusOf(new ApiResult { Status = 500, Json = J("""{"ok":false,"error":"the Mac's answer is not JSON"}""") }, null, "x");
         Check(bad.Tone == "bad" && bad.Note == "the Mac's answer is not JSON", "other errors shown as they are");
 
+        Lifecycle();
+
         Console.WriteLine($"winui unit tests: {checks} checks, {failures} failures");
         return failures == 0 ? 0 : 1;
+    }
+
+    // ---- the lifecycle model (src/wsm-manager-winui/Lifecycle.cs): a fake wsmd launcher and a fake clock
+    sealed class FakeLauncher : IServiceLauncher
+    {
+        public bool Running;                // a wsmd process exists
+        public int Launches, Stops;
+        public Func<LaunchResult> Next = () => LaunchResult.Ok;
+        public bool StaysUp;                // a launched wsmd keeps running (but whether it answers is the test's choice)
+        public bool IsRunning() => Running;
+        public LaunchResult Launch() { Launches++; var r = Next(); if (r.Started && StaysUp) Running = true; return r; }
+        public void Stop() { Stops++; Running = false; }
+    }
+    static readonly DateTime T0 = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+    static DateTime At(double s) => T0.AddSeconds(s);
+
+    static void Lifecycle()
+    {
+        // Up from the first poll: nothing is launched, no banner.
+        var f = new FakeLauncher();
+        var sv = new ServiceSupervisor(f);
+        Eq(sv.Phase, ServicePhase.Checking);
+        Check(sv.Observe(Reach.Up, At(0)), "first answer is a change");
+        Eq(sv.Phase, ServicePhase.Up); Eq(f.Launches, 0);
+        Check(!sv.Observe(Reach.Up, At(1)), "same answer, no change");
+        var mac = new MacMachine();
+        Check(LifeView.BannerFor(sv, mac) == null, "no banner while up");
+
+        // Busy (connected, no answer in time: wsmd is in a long request) is alive: never launch a second wsmd.
+        f = new FakeLauncher(); sv = new ServiceSupervisor(f);
+        for (int i = 0; i < 20; ++i) sv.Observe(Reach.Busy, At(i * 10));
+        Eq(sv.Phase, ServicePhase.Up); Eq(f.Launches, 0);
+        Eq(LifeView.Waiting(sv), "WSM is busy with another request. Try again in a moment.");
+
+        // Refused with no wsmd: start it at once, then back off 2, 4, 8, 16 s; 5 tries, then Failed with why.
+        f = new FakeLauncher(); sv = new ServiceSupervisor(f);
+        sv.Observe(Reach.Refused, At(0));
+        Eq(sv.Phase, ServicePhase.Starting); Eq(f.Launches, 1); Eq(sv.Attempts, 1);
+        Eq(LifeView.ChipFor(sv, mac).Text, "Starting WSM");
+        Check(LifeView.BannerFor(sv, mac) is { Error: false, Progress: true, Title: "Starting WSM…" }, "calm starting banner with progress");
+        sv.Observe(Reach.Refused, At(1));
+        Eq(f.Launches, 1);                                   // waiting out the 2 s backoff
+        sv.Observe(Reach.Refused, At(2));
+        Eq(f.Launches, 2);
+        sv.Observe(Reach.Refused, At(5)); Eq(f.Launches, 2); // next at 2 + 4 = 6
+        sv.Observe(Reach.Refused, At(6)); Eq(f.Launches, 3);
+        sv.Observe(Reach.Refused, At(14)); Eq(f.Launches, 4);
+        sv.Observe(Reach.Refused, At(29)); Eq(f.Launches, 4);
+        sv.Observe(Reach.Refused, At(30)); Eq(f.Launches, 5); Eq(sv.Phase, ServicePhase.Starting);
+        sv.Observe(Reach.Refused, At(45)); Eq(f.Launches, 5); Eq(sv.Phase, ServicePhase.Starting);
+        sv.Observe(Reach.Refused, At(46));
+        Eq(sv.Phase, ServicePhase.Failed); Eq(f.Launches, 5);
+        Eq(sv.Error, "WSM's background service stopped right after starting (5 tries).");
+        var b = LifeView.BannerFor(sv, mac);
+        Check(b is { Error: true, Action: "Restart service", SecondAction: "Open logs" }, "failed: one real action and the logs");
+        Check(b!.Message == sv.Error && !b.Message!.Contains("reopen"), "says what failed, never close and reopen");
+        Eq(LifeView.ChipFor(sv, mac).Tone, "bad");
+        sv.Observe(Reach.Refused, At(200)); Eq(f.Launches, 5);   // failed stays failed: no more tries until Restart
+        Eq(LifeView.Waiting(sv), "WSM's background service didn't start.");
+
+        // A later answer still recovers (started by the launcher's watchdog, say).
+        Check(sv.Observe(Reach.Up, At(210)), "recovers");
+        Eq(sv.Phase, ServicePhase.Up); Eq(sv.Attempts, 0); Check(sv.Error == null, "error cleared");
+
+        // Restart service: stops a running (hung) wsmd, forgets the tries, starts at the next poll.
+        f = new FakeLauncher { Running = true }; sv = new ServiceSupervisor(f, hangLimit: TimeSpan.FromSeconds(45));
+        sv.Observe(Reach.Refused, At(0));
+        Eq(sv.Phase, ServicePhase.Starting); Eq(f.Launches, 0);          // a wsmd exists: wait for it, don't start another
+        sv.Observe(Reach.Refused, At(44)); Eq(sv.Phase, ServicePhase.Starting);
+        sv.Observe(Reach.Refused, At(45));
+        Eq(sv.Phase, ServicePhase.Failed); Eq(sv.Error, "WSM's background service is running but doesn't answer.");
+        sv.Restart(At(50));
+        Eq(f.Stops, 1); Eq(sv.Phase, ServicePhase.Starting); Eq(sv.Attempts, 0);
+        sv.Observe(Reach.Refused, At(50)); Eq(f.Launches, 1);
+        sv.Observe(Reach.Up, At(52)); Eq(sv.Phase, ServicePhase.Up);
+
+        // A launched wsmd that is starting (process exists, port not bound yet) is waited for, not launched again.
+        f = new FakeLauncher { StaysUp = true }; sv = new ServiceSupervisor(f);
+        sv.Observe(Reach.Refused, At(0)); Eq(f.Launches, 1);
+        sv.Observe(Reach.Refused, At(3)); sv.Observe(Reach.Refused, At(10)); Eq(f.Launches, 1);
+        sv.Observe(Reach.Up, At(11)); Eq(sv.Phase, ServicePhase.Up);
+
+        // wsmd.exe missing: no retries, fail at once with the launcher's words.
+        f = new FakeLauncher { Next = () => new LaunchResult(false, "wsmd.exe isn't in C:\\WSM\\bin.", Permanent: true) }; sv = new ServiceSupervisor(f);
+        sv.Observe(Reach.Refused, At(0));
+        Eq(sv.Phase, ServicePhase.Failed); Eq(f.Launches, 1); Eq(sv.Error, "wsmd.exe isn't in C:\\WSM\\bin.");
+        // A launch error that may pass: retried, and the last error is what the banner says.
+        f = new FakeLauncher { Next = () => new LaunchResult(false, "Access is denied.") }; sv = new ServiceSupervisor(f, backoff: new[] { TimeSpan.FromSeconds(1) });
+        sv.Observe(Reach.Refused, At(0)); sv.Observe(Reach.Refused, At(1)); sv.Observe(Reach.Refused, At(2));
+        Eq(f.Launches, 2); Eq(sv.Phase, ServicePhase.Failed); Eq(sv.Error, "Access is denied.");
+
+        // Never up yet and checking: the chip says Connecting, no banner (the first poll decides).
+        sv = new ServiceSupervisor(new FakeLauncher());
+        Eq(LifeView.ChipFor(sv, mac).Text, "Connecting"); Check(LifeView.BannerFor(sv, mac) == null, "no banner while checking");
+
+        // ---- macOS: one state machine from /api/vm/status
+        JsonNode Vm(string state, bool guest = false) => J($$"""{"state":"{{state}}","qmp_reachable":true,"guest_connected":{{(guest ? "true" : "false")}}}""");
+        sv = new ServiceSupervisor(new FakeLauncher()); sv.Observe(Reach.Up, At(0));
+        mac = new MacMachine();
+        mac.Observe(Vm("stopped"), false, At(0));
+        Eq(mac.Phase, MacPhase.Off); Eq(LifeView.ChipFor(sv, mac).Text, "Mac off");
+        Check(LifeView.BannerFor(sv, mac) == null, "Mac off: no banner, the chip and tiles say it");
+        Eq(LifeView.OpeningNote(mac), "Starting macOS…");
+        // Start: the chip moves at once, before wsmd's state does.
+        mac.Request(MacRequest.Start, At(1));
+        Eq(mac.Phase, MacPhase.Starting); Eq(mac.Step, 1);
+        mac.Observe(Vm("stopped"), false, At(3)); Eq(mac.Phase, MacPhase.Starting);
+        mac.Observe(Vm("starting"), false, At(4)); Eq(mac.Stage, "Starting the virtual machine"); Eq(mac.Step, 1);
+        mac.Observe(Vm("waiting_for_guest"), false, At(20)); Eq(mac.Stage, "Booting macOS"); Eq(mac.Step, 2);
+        Eq(LifeView.ChipFor(sv, mac).Tip, "Booting macOS (step 2 of 3)");
+        mac.Observe(Vm("waiting_for_guest", guest: true), false, At(40)); Eq(mac.Stage, "Connecting to macOS"); Eq(mac.Step, 3);
+        mac.Observe(Vm("ready", guest: true), false, At(45));
+        Eq(mac.Phase, MacPhase.Ready); Eq(mac.Pending, MacRequest.None); Eq(LifeView.ChipFor(sv, mac).Text, "Mac ready");
+        Eq(LifeView.OpeningNote(mac), "Opening");
+        // A start that wsmd never acts on stops pretending after the grace period.
+        mac = new MacMachine(); mac.Observe(Vm("stopped"), false, At(0));
+        mac.Request(MacRequest.Start, At(0));
+        mac.Observe(Vm("stopped"), false, At(89)); Eq(mac.Phase, MacPhase.Starting);
+        mac.Observe(Vm("stopped"), false, At(91)); Eq(mac.Phase, MacPhase.NeedsAttention); Eq(mac.Detail, "macOS didn't start.");
+        // wsmd answers the start with an error: Needs attention with its words, and a Restart macOS action.
+        mac = new MacMachine(); mac.Observe(Vm("stopped"), false, At(0));
+        mac.Request(MacRequest.Start, At(0));
+        mac.RequestFailed("QEMU exited: not enough memory", At(2));
+        Eq(mac.Phase, MacPhase.NeedsAttention); Eq(mac.Detail, "QEMU exited: not enough memory");
+        Check(LifeView.BannerFor(sv, mac) is { Error: true, Action: "Restart macOS", Message: "QEMU exited: not enough memory" }, "Mac failure banner");
+        mac.Observe(Vm("starting"), false, At(10)); Eq(mac.Phase, MacPhase.Starting);   // a later start clears it
+        // Sleep and wake, shut down.
+        mac = new MacMachine(); mac.Observe(Vm("ready"), false, At(0));
+        mac.Request(MacRequest.Sleep, At(1)); Eq(mac.Phase, MacPhase.Sleeping);
+        mac.Observe(Vm("paused"), false, At(2)); Eq(mac.Phase, MacPhase.Sleeping); Eq(mac.Pending, MacRequest.None);
+        Eq(LifeView.OpeningNote(mac), "Waking macOS…"); Eq(LifeView.ChipFor(sv, mac).Text, "Mac sleeping");
+        mac.Request(MacRequest.Stop, At(3)); Eq(mac.Phase, MacPhase.ShuttingDown);
+        mac.Observe(Vm("paused"), false, At(5)); Eq(mac.Phase, MacPhase.ShuttingDown);
+        mac.Observe(Vm("stopping"), false, At(8)); Eq(mac.Phase, MacPhase.ShuttingDown);
+        mac.Observe(Vm("stopped"), false, At(20)); Eq(mac.Phase, MacPhase.Off); Eq(mac.Pending, MacRequest.None);
+        // Restart: shutting down, then starting, then ready.
+        mac = new MacMachine(); mac.Observe(Vm("ready"), false, At(0));
+        mac.Request(MacRequest.Restart, At(1)); Eq(mac.Phase, MacPhase.ShuttingDown);
+        mac.Observe(Vm("stopping"), false, At(3)); Eq(mac.Phase, MacPhase.ShuttingDown);
+        mac.Observe(Vm("stopped"), false, At(10)); Eq(mac.Phase, MacPhase.Starting);
+        mac.Observe(Vm("starting"), false, At(12)); Eq(mac.Phase, MacPhase.Starting);
+        mac.Observe(Vm("ready"), false, At(60)); Eq(mac.Phase, MacPhase.Ready); Eq(mac.Pending, MacRequest.None);
+        // The rest of wsmd's states, and the installer.
+        Eq(MacMachine.Map("setup_attention", true, false, false).Phase, MacPhase.NeedsAttention);
+        Eq(MacMachine.Map("crashed", false, false, false).Detail, "macOS stopped unexpectedly.");
+        Eq(MacMachine.Map("not_installed", false, false, false).Phase, MacPhase.NotInstalled);
+        Eq(MacMachine.Map("starting", true, false, true).Stage, "Installing macOS");
+        Eq(MacMachine.Map("something_new", false, false, false).Phase, MacPhase.Unknown);
+        // While wsmd itself is starting, the chip is about WSM, whatever macOS was last.
+        var down = new ServiceSupervisor(new FakeLauncher()); down.Observe(Reach.Refused, At(0));
+        mac = new MacMachine(); mac.Observe(Vm("ready"), false, At(0));
+        Eq(LifeView.ChipFor(down, mac).Text, "Starting WSM");
+        Eq(LifeView.WaitingBadge(down), ("Starting WSM", "busy"));
+        // ApiResult: why a request went unanswered.
+        Eq(new ApiResult { Offline = true, Refused = true }.Reach, Reach.Refused);
+        Eq(new ApiResult { Offline = true }.Reach, Reach.Busy);
+        Eq(new ApiResult { Status = 200 }.Reach, Reach.Up);
     }
 }

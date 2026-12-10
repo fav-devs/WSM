@@ -60,7 +60,7 @@ public sealed partial class SettingsPage : Page
         if (rendering) return;
         AutoStartSwitch.IsEnabled = false;
         var r = await Api.Post("/api/settings/auto-start", AutoStartSwitch.IsOn ? "on" : "off");
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
         AutoStartSwitch.IsEnabled = true;
         await RefreshAutoStart();
     }
@@ -88,7 +88,7 @@ public sealed partial class SettingsPage : Page
     {
         GuestCheck.IsEnabled = false;
         var r = body == null ? await Api.Post(path) : await Api.Post(path, body);
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : MacApps.GuestJobError(r), InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, MacApps.GuestJobError(r));
         await RefreshGuest();
     }
     async void GuestCheck_Click(object s, RoutedEventArgs e) => await GuestJob("/api/guest/check");
@@ -115,7 +115,7 @@ public sealed partial class SettingsPage : Page
         if (rendering || ScaleBox.SelectedItem is not ComboBoxItem { Tag: string v }) return;
         ScaleBox.IsEnabled = false;
         var r = await Api.Post("/api/settings/ui-scale", v);
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the size.", InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, "Couldn't change the size.");
         ScaleBox.IsEnabled = true;
         await RefreshScale();
     }
@@ -172,7 +172,7 @@ public sealed partial class SettingsPage : Page
         { await RefreshGpu(); return; }
         var r = await Api.Post("/api/settings/gpu", want.Length > 0 ? want : "auto");
         await RefreshGpu();
-        if (!r.Ok) { Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't change the graphics card.", InfoBarSeverity.Error); return; }
+        if (!r.Ok) { Ui.Fail(r, r.Error ?? "Couldn't change the graphics card."); return; }
         if (r.Json.B("restart_needed"))
         {
             if (await Ui.Confirm("Restart macOS now?", "The new graphics card is used after a restart. Open Mac apps will close.", "Restart")) await Wsm.RestartAsync("macOS is restarting.");
@@ -209,7 +209,7 @@ public sealed partial class SettingsPage : Page
     {
         if (rendering) return;
         var r = await Api.Post("/api/update/auto", AutoUpdateSwitch.IsOn ? "on" : "off");
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the update setting.", InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, "Couldn't change the update setting.");
         await RefreshUpdate();
     }
 
@@ -284,7 +284,7 @@ public sealed partial class SettingsPage : Page
         if (rendering) return;
         sw.IsEnabled = false;
         var r = await Api.Post(path, sw.IsOn ? "on" : "off");
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
         sw.IsEnabled = true;
         await RefreshShell();
     }
@@ -329,7 +329,7 @@ public sealed partial class SettingsPage : Page
     async Task<string?> SaveShortcut(string action, string chord)
     {
         var r = await Api.Post("/api/settings/hotkeys", new JsonObject { ["action"] = action, ["chord"] = chord });
-        if (r.Offline) return Wsm.NoService;
+        if (r.Offline) return Wsm.Waiting;
         if (!r.Ok || r.Json.A("hotkeys") is null) return r.Error ?? "That shortcut can't be used.";
         RenderShortcuts(r.Json);
         return null;

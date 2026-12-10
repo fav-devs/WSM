@@ -10,6 +10,16 @@ public static class Ui
 
     // A short message at the bottom of the window. Errors stay longer.
     public static void Toast(string message, InfoBarSeverity severity = InfoBarSeverity.Informational) => Main.ShowToast(message, severity);
+    // A request that didn't work. Unanswered while WSM is starting (or didn't start): say nothing, the header chip and
+    // the banner already show it and the lifecycle host is starting wsmd. Unanswered while it is up: it is busy with
+    // another long request. Otherwise: what went wrong.
+    public static void Fail(ApiResult r, string message)
+    {
+        if (!r.Offline) { Toast(message, InfoBarSeverity.Error); return; }
+        Lifecycle.Nudge();
+        // Refused: wsmd just went away; the next poll shows "Starting WSM" and starts it. Timed out: it is busy.
+        if (!r.Refused && Lifecycle.ServiceUp) Toast(LifeView.Waiting(Lifecycle.Service), InfoBarSeverity.Warning);
+    }
 
     // Only one ContentDialog may be open at a time: later ones wait for earlier ones.
     public static async Task<ContentDialogResult> ShowDialog(ContentDialog d)

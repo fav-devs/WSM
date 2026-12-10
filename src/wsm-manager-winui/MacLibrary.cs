@@ -39,13 +39,13 @@ public static class MacLibrary
         try
         {
             var r = await Api.Post(path, body);
-            if (!r.Ok) { Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "That didn't work.", InfoBarSeverity.Error); return null; }
+            if (!r.Ok) { Ui.Fail(r, r.Error ?? "That didn't work."); return null; }
             var job = r.Json.I("job");
             for (int waited = 0; waited < 3 * 3600; ++waited)
             {
                 await Task.Delay(1000);
                 var s = await Api.Get($"/api/library/job?id={job}");
-                if (s.Offline) { Ui.Toast(Wsm.NoService, InfoBarSeverity.Error); return null; }
+                if (s.Offline) { Lifecycle.Nudge(); return null; }
                 if (s.Json.S("stage") is { Length: > 0 } st && st != Stage) { Stage = st; Changed?.Invoke(); }
                 if (!s.Json.B("done")) continue;
                 if (!s.Json.B("ok")) { Ui.Toast(s.Error ?? "That didn't work.", InfoBarSeverity.Error); return null; }
@@ -92,7 +92,7 @@ public static class MacLibrary
     public static async Task SetPolicy(string id, string policy)
     {
         var r = await Api.Post("/api/library/policy", new JsonObject { ["id"] = id, ["policy"] = policy });
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "That didn't work.", InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, r.Error ?? "That didn't work.");
         await Refresh();
     }
 
@@ -103,7 +103,7 @@ public static class MacLibrary
         await Refresh();
         if (a.Ok && b.Ok) return true;
         var bad = a.Ok ? b : a;
-        Ui.Toast(bad.Offline ? Wsm.NoService : bad.Error ?? "The settings were not saved.", InfoBarSeverity.Error);
+        Ui.Fail(bad, bad.Error ?? "The settings were not saved.");
         return false;
     }
 

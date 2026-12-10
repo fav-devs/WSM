@@ -110,7 +110,7 @@ public sealed partial class DevicesPage
     {
         source.IsEnabled = false;
         var r = await Api.Post("/api/settings/devices", patch);
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't change the setting.", InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, r.Error ?? "Couldn't change the setting.");
         else
         {
             // A setting that needs the bus also needs it in QEMU: true at once only when macOS already has it.
@@ -201,7 +201,7 @@ public sealed partial class DevicesPage
             UsbDedCard.Items.Clear();
             if (!r.Ok)
             {
-                UsbDedMessage.Text = r.Offline ? Wsm.NoService : r.Error ?? "Couldn't list USB devices. USB sharing needs the UsbDk driver.";
+                UsbDedMessage.Text = r.Offline ? Wsm.Waiting : r.Error ?? "Couldn't list USB devices. USB sharing needs the UsbDk driver.";
                 UsbDedBadge.Set("Unavailable", "bad"); UsbDedBadge.Visibility = Visibility.Visible;
                 return;
             }
@@ -236,7 +236,7 @@ public sealed partial class DevicesPage
             if (Selected(choice) is not string c) return;
             choice.IsEnabled = false;
             var res = await Api.Post("/api/devices/usb/choice", new JsonObject { ["key"] = key, ["choice"] = c });
-            if (!res.Ok) Ui.Toast(res.Offline ? Wsm.NoService : res.Error ?? "Couldn't save the choice.", InfoBarSeverity.Error);
+            if (!res.Ok) Ui.Fail(res, res.Error ?? "Couldn't save the choice.");
             choice.IsEnabled = true;
         };
 
@@ -254,7 +254,7 @@ public sealed partial class DevicesPage
                     res = await Api.Post("/api/devices/usb/give", new JsonObject { ["key"] = key, ["force"] = true }, Api.Slow);
                 else { await RefreshDedicated(); return; }
             }
-            if (!res.Ok) Ui.Toast(res.Offline ? Wsm.NoService : res.Error ?? "Couldn't move the device.", InfoBarSeverity.Error);
+            if (!res.Ok) Ui.Fail(res, res.Error ?? "Couldn't move the device.");
             await RefreshDedicated();
         };
 

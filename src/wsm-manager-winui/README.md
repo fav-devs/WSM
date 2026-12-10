@@ -6,6 +6,26 @@ It is the only WSM Manager: the WebView2/HTML Manager (`src/wsm-manager`) was re
 `docs/webview-removal-parity.md` for where each of its features is here. It talks to wsmd on 127.0.0.1:17421 (`/api/*`).
 Design rules: `docs/ui-winui.md`.
 
+## WSM and macOS: one owner, one state
+
+The Manager owns WSM. Pages never report connectivity themselves:
+
+- `Lifecycle.cs` (no WinUI, unit-tested): `ServiceSupervisor` starts wsmd when nothing listens on 17421 (connection
+  refused; a timeout means busy, never a second wsmd), retries after 2, 4, 8 and 16 s, and only after 5 tries (or a
+  hung wsmd, or a missing `wsmd.exe`) says what failed. `MacMachine` turns `/api/vm/status` plus what the user just asked
+  for into Off / Starting (stage 1-3: starting the virtual machine, booting macOS, connecting to macOS) / Ready /
+  Sleeping / Shutting down / Needs attention. `LifeView` gives the one chip and the one banner.
+- `LifecycleHost.cs`: the app's copy (`Lifecycle.Service`, `Lifecycle.Mac`), the real `wsmd.exe` launcher, and the
+  actions (start, sleep, shut down, restart macOS; restart the service; open `<root>\logs`). Any unanswered request
+  checks on wsmd at once (`Api.Offline`), and a change sent while WSM starts waits for it (`Api.BeforeAction`).
+- The status chip beside "WSM" in the title bar is the only status; its menu starts, sleeps, shuts down and restarts
+  macOS. App tiles and "Open Mac desktop" start macOS when it is off ("Starting macOS…" on the tile or button). The Apps
+  page shows the cached library (`%LOCALAPPDATA%\WSM\apps-cache.json`) before wsmd answers. A failed request while WSM
+  is starting shows nothing (`Ui.Fail`): the chip and banner already do.
+- `--state service-down|service-starting|mac-off|mac-starting|ready|mac-attention` pins the chip and banner for a
+  screenshot and never starts wsmd; `scripts/smoke-winui.ps1` takes one of each (`state-<name>.png`).
+  `WSM_NO_SERVICE_AUTOSTART=1` stops the Manager from starting wsmd (the smoke script sets it with `-Mock`).
+
 ## Build
 
 Needs the .NET 9 SDK (x64), nothing else:

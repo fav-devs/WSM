@@ -36,7 +36,7 @@ public static class MacApps
     // The line above the list; "" when the list itself says it all.
     public static string Note(JsonNode? r, bool offline)
     {
-        if (offline) return Wsm.NoService;
+        if (offline) return Wsm.Waiting;
         if (!Supported(r)) return "Not available in this version of WSM.";
         if (!Known(r)) return "macOS isn't running, or WSM hasn't heard from it yet. Apps appear here a few seconds after macOS starts.";
         if (All(r).Any()) return "";
@@ -72,7 +72,7 @@ public static class MacApps
     public static string Outcome(JsonNode e) => Allowed(e) ? "Done" : $"Refused: {e.S("outcome") ?? "unknown"}";
     // null when the log is there; else why not.
     public static string? LogUnavailable(JsonNode? r, bool offline) =>
-        offline ? Wsm.NoService : r.A("log") != null ? null
+        offline ? Wsm.Waiting : r.A("log") != null ? null
         : r.S("error") == "companion off" ? "WSM Companion is turned off on this PC." : "Not available in this version of WSM.";
     // The newest first, at most `max`. "when" is empty when wsmd sent no now_ms.
     public static List<(string When, string What, string Outcome, bool Ok)> Log(JsonNode? r, int max = 8)

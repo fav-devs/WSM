@@ -63,8 +63,9 @@ public sealed partial class DesktopPage : Page
             var d = Desk.State;
             var c = Desk.Cfg;
             Unavailable.IsOpen = off;
-            ToggleButton.Content = on ? "Back to app windows" : "Open Mac desktop";
-            ToggleButton.IsEnabled = !blocked && Profiles.JobText == null;
+            // macOS off or asleep: opening starts it first (Desk.OpenAsync) and the button says so meanwhile.
+            ToggleButton.Content = Desk.StartingMac ? LifeView.OpeningNote(Lifecycle.Mac) : on ? "Back to app windows" : "Open Mac desktop";
+            ToggleButton.IsEnabled = !blocked && Profiles.JobText == null && !Desk.StartingMac;
             foreach (var ctl in new Control[] { MonitorBox, ScaleBox, StyleBox, FilterBox, CursorSwitch, MatchSwitch, CmdSwitch, CaptureSwitch, HotkeyChange, HotkeyOff }) ctl.IsEnabled = !blocked;
             PendingNote.Visibility = on || blocked ? Visibility.Collapsed : Visibility.Visible;
 
@@ -176,7 +177,7 @@ public sealed partial class DesktopPage : Page
     async Task<bool> PostHotkey(string value, string okMessage)
     {
         var r = await Api.Post("/api/settings/desktop-hotkey", value);
-        if (r.Offline) { Ui.Toast(Wsm.NoService, InfoBarSeverity.Error); return false; }
+        if (r.Offline) { Lifecycle.Nudge(); return false; }
         if (!r.Ok) { ShowHotkeyMsg(r.Error ?? "That shortcut can't be used."); return false; }
         Ui.Toast(okMessage);
         return true;

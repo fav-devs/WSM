@@ -42,8 +42,9 @@ public sealed partial class SnapshotsPage : Page
         {
             snap = null;
             Group.Visibility = Visibility.Collapsed;
-            Unavailable.Message = s.Offline ? Wsm.NoService : "This version of WSM's background service doesn't support restore points yet, or macOS isn't installed. Update WSM, then check here again.";
-            Unavailable.IsOpen = true;
+            // Unanswered: WSM is starting (the header says so) and this page reloads when it answers.
+            Unavailable.Message = "This version of WSM's background service doesn't support restore points yet, or macOS isn't installed. Update WSM, then check here again.";
+            Unavailable.IsOpen = !s.Offline;
             CreateHeader.IsEnabled = false;
             return;
         }
@@ -224,7 +225,7 @@ public sealed partial class SnapshotsPage : Page
     {
         if (body == null) return false;
         var r = await Api.Post(path, body, Api.Slow);
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "That didn't work.", InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, r.Error ?? "That didn't work.");
         await Refresh();
         return r.Ok;
     }
@@ -287,7 +288,7 @@ public sealed partial class SnapshotsPage : Page
     {
         patch["action"] = "settings";
         var r = await Api.Post("/api/snapshots", patch);
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't save the setting.", InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, r.Error ?? "Couldn't save the setting.");
         await Refresh();
     }
     async void Keep_Changed(object s, SelectionChangedEventArgs e)

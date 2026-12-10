@@ -9,6 +9,10 @@ public sealed class ApiResult
     public int Status;
     public JsonNode? Json;
     public bool Offline;
+    // Why Offline: Refused, nothing listens on 17421 (wsmd isn't running); otherwise it connected but no answer
+    // came in time (wsmd is busy with a long request). Lifecycle.cs starts wsmd only on Refused.
+    public bool Refused;
+    public Reach Reach => !Offline ? Reach.Up : Refused ? Reach.Refused : Reach.Busy;
     public string Raw = "";
     // Like the web Manager: a body without "ok" counts as ok when the HTTP status is 2xx.
     public bool Ok => !Offline && (Json is JsonObject o && o.TryGetPropertyValue("ok", out var v) && v is JsonValue jv && jv.TryGetValue(out bool b) ? b : Status is >= 200 and < 300);
@@ -33,9 +37,14 @@ public static class Api
     // (The default encoder would send ' & + < > and every non-ASCII letter as \uXXXX: "Mac's backup" would arrive as "Macu0027s backup".)
     static readonly System.Text.Json.JsonSerializerOptions Raw = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
+    // Set by the lifecycle host: a change (anything but GET) sent while wsmd is still starting waits for it first.
+    // GETs never wait: they are how the Manager finds out whether wsmd is up.
+    public static Func<Task>? BeforeAction;
+
     static async Task<ApiResult> Send(HttpMethod method, string path, string? body, int timeoutMs)
     {
         var res = new ApiResult();
+        if (method != HttpMethod.Get && BeforeAction != null) await BeforeAction();
         try
         {
             using var cts = new CancellationTokenSource(timeoutMs);
@@ -46,9 +55,15 @@ public static class Api
             res.Raw = await r.Content.ReadAsStringAsync(cts.Token);
             try { res.Json = JsonNode.Parse(res.Raw); } catch { res.Json = null; }
         }
-        catch { res.Offline = true; }
+        catch (HttpRequestException) { res.Offline = true; res.Refused = true; }      // no connection (refused, reset)
+        catch { res.Offline = true; }                                                     // timed out waiting for the answer
+        if (res.Offline) Offline?.Invoke(res);
         return res;
     }
+
+    // Every unanswered request, from any page: the lifecycle host (LifecycleHost.cs) checks on wsmd at once,
+    // so pages never have to say the service is down.
+    public static event Action<ApiResult>? Offline;
 
     public static string IconUrl(string id, int px, string extra = "") =>
         $"{Base}/api/apps/icon?id={Uri.EscapeDataString(id)}&size={Math.Clamp(px, 16, 256)}{extra}";

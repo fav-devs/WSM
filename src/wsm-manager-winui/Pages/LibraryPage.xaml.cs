@@ -70,14 +70,14 @@ public sealed partial class LibraryPage : Page
     }
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
-        Wsm.Changed += Render; Wsm.AppsChanged += Render; AppActions.Changed += Render; Desk.Changed += Render;
+        Wsm.Changed += Render; Wsm.AppsChanged += Render; AppActions.Changed += Render; Desk.Changed += Render; Lifecycle.Changed += Render;
         AppActions.Watch();
         StartLibrary();
         RenderLibrary();
     }
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
-        Wsm.Changed -= Render; Wsm.AppsChanged -= Render; AppActions.Changed -= Render; Desk.Changed -= Render;
+        Wsm.Changed -= Render; Wsm.AppsChanged -= Render; AppActions.Changed -= Render; Desk.Changed -= Render; Lifecycle.Changed -= Render;
         StopLibrary();
     }
 
@@ -91,28 +91,28 @@ public sealed partial class LibraryPage : Page
 
     void Render()
     {
-        // Status: a badge, with the longer sentence as its tooltip
-        var s = Wsm.Status;
-        var label = Wsm.Runtime == "ready" && Wsm.Running.Count > 0 ? $"Running · {Wsm.Running.Count} open" : Wsm.Setup.B("running") ? "Installing" : Wsm.StateLabel;
-        StatusBadge.Set(label, Badge.ToneOf(s.Tone));
-        ToolTipService.SetToolTip(StatusBadge, s.Text);
-        (string Label, Action Run)? action = Wsm.Runtime switch
-        {
-            "crashed" => ("Restart", async () => { await Api.Post("/api/vm/start", "", Api.Slow); await Wsm.RefreshRuntimeAsync(); }),
-            "not_installed" => ("Set up now", () => App.Main!.ShowSetup()),
-            _ => null,
-        };
-        StatusAction.Visibility = action == null ? Visibility.Collapsed : Visibility.Visible;
-        if (action is { } a) { StatusAction.Content = a.Label; StatusAction.Tag = a.Run; }
-        Unreachable.IsOpen = Wsm.Runtime == "unreachable";
+        // WSM's and macOS's state is the header chip's (and the banner's) alone. Here: how many apps are open, and the
+        // one thing the chip can't do, setting macOS up.
+        var mac = Lifecycle.Mac.Phase;
+        var open = mac == MacPhase.Ready ? Wsm.Running.Count : 0;
+        StatusBadge.Set($"{open} open", "good");
+        StatusBadge.Visibility = open > 0 ? Visibility.Visible : Visibility.Collapsed;
+        StatusAction.Content = "Set up macOS";
+        StatusAction.Visibility = mac == MacPhase.NotInstalled ? Visibility.Visible : Visibility.Collapsed;
+        StatusRow.Visibility = open > 0 || mac == MacPhase.NotInstalled ? Visibility.Visible : Visibility.Collapsed;
         var deskOff = Desk.Available == false;
-        DesktopButtonText.Text = Desk.Active ? "Back to app windows" : "Open Mac desktop";
-        DesktopButton.IsEnabled = !deskOff && !Wsm.Blocked;
+        // Off or asleep: the button starts macOS and then opens the desktop (Desk.OpenAsync), saying so while it waits.
+        DesktopButtonText.Text = Desk.StartingMac ? LifeView.OpeningNote(Lifecycle.Mac) : Desk.Active ? "Back to app windows" : "Open Mac desktop";
+        DesktopButtonRing.IsActive = Desk.StartingMac;
+        DesktopButtonRing.Visibility = Desk.StartingMac ? Visibility.Visible : Visibility.Collapsed;
+        DesktopButtonIcon.Visibility = Desk.StartingMac ? Visibility.Collapsed : Visibility.Visible;
+        DesktopButton.IsEnabled = !deskOff && !Wsm.Blocked && !Desk.StartingMac;
 
         var library = Wsm.Apps.Where(x => !SystemApps.Ids.Contains(x.S("id") ?? "")).ToList();
         var install = AppActions.Install;
         var installing = install.B("running");
-        Empty.Visibility = library.Count == 0 && !installing && Wsm.Runtime != "unreachable" ? Visibility.Visible : Visibility.Collapsed;
+        // "No apps yet" only from wsmd itself: until it answers, the list is the cached one (or not known yet).
+        Empty.Visibility = library.Count == 0 && !installing && Lifecycle.ServiceUp && !Wsm.AppsFromCache ? Visibility.Visible : Visibility.Collapsed;
 
         var want = new List<Tile>();
         foreach (var app in library)
@@ -171,8 +171,8 @@ public sealed partial class LibraryPage : Page
         var busy = AppActions.Opening.Contains(t.Id);
         var running = Wsm.Running.Contains(t.Name);
         t.Running = running && !busy;
-        t.Note = busy ? "Opening" : running ? "Open" : t.Builtin ? "Add from macOS" : app.B("requires_arm64_translation") ? "Apple silicon only" : app.S("version") ?? "";
-        t.Label = t.Name + (busy ? ", opening" : running ? ", open" : "");
+        t.Note = busy ? LifeView.OpeningNote(Lifecycle.Mac) : running ? "Open" : t.Builtin ? "Add from macOS" : app.B("requires_arm64_translation") ? "Apple silicon only" : app.S("version") ?? "";
+        t.Label = t.Name + (busy ? ", " + LifeView.OpeningNote(Lifecycle.Mac).TrimEnd('…').ToLowerInvariant() : running ? ", open" : "");
         t.Tip = $"{t.Name} {app.S("version")}".Trim();
         if (!t.Builtin) SyncUpdate(t);
         if (AppActions.JustInstalled.Remove(t.Id)) t.Note = "Just installed";
@@ -239,8 +239,7 @@ public sealed partial class LibraryPage : Page
 
     async void Install_Click(object s, RoutedEventArgs e) => await AppActions.PickAndInstall();
     async void Desktop_Click(object s, RoutedEventArgs e) { DesktopButton.IsEnabled = false; await Desk.ToggleAsync(); Render(); }
-    async void Retry_Click(object s, RoutedEventArgs e) { await Wsm.RefreshRuntimeAsync(); await Wsm.RefreshAppsAsync(); }
-    void StatusAction_Click(object s, RoutedEventArgs e) { if (StatusAction.Tag is Action a) a(); }
+    void StatusAction_Click(object s, RoutedEventArgs e) => App.Main!.ShowSetup();
 
     // ---------- drop a Mac app anywhere on the page to install it ----------
     void Page_DragOver(object s, DragEventArgs e)

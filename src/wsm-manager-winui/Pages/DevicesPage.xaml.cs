@@ -27,7 +27,7 @@ public sealed partial class DevicesPage : Page
         if (rendering) return;
         MicSwitch.IsEnabled = false;
         var r = await Api.Post("/api/settings/audio-input", MicSwitch.IsOn ? "on" : "off");
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
         else Ui.Toast(MicSwitch.IsOn ? "Microphone on. Restart macOS to use it." : "Microphone off after macOS restarts.", InfoBarSeverity.Success);
         MicSwitch.IsEnabled = true;
         await RefreshMic();
@@ -46,7 +46,7 @@ public sealed partial class DevicesPage : Page
         if (rendering) return;
         SecondSwitch.IsEnabled = false;
         var r = await Api.Post("/api/settings/second-display", new JsonObject { ["enabled"] = SecondSwitch.IsOn });
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
         else SecondBadge.Visibility = Visibility.Visible;
         SecondSwitch.IsEnabled = true;
         await RefreshSecond();
@@ -63,7 +63,7 @@ public sealed partial class DevicesPage : Page
         try
         {
             var r = await Api.Get("/api/usb/devices", Api.Slow);
-            if (r.Offline) { UsbMessage.Text = "Couldn't list USB devices."; UsbBadge.Set("No connection", "bad"); UsbBadge.Visibility = Visibility.Visible; return; }
+            if (r.Offline) { UsbMessage.Text = Wsm.Waiting; UsbBadge.SetWaiting(); UsbBadge.Visibility = Visibility.Visible; return; }
             if (!r.Ok) { UsbMessage.Text = r.Error ?? "USB support is unavailable."; UsbBadge.Set("Unavailable", "bad"); UsbBadge.Visibility = Visibility.Visible; return; }
             var devices = r.Json.A("devices").Items().ToList();
             int inMac = devices.Count(d => d.B("attached"));
@@ -84,7 +84,7 @@ public sealed partial class DevicesPage : Page
                 {
                     button.IsEnabled = false;
                     var res = await Api.Post(attached ? "/api/usb/detach" : "/api/usb/attach", $"{bus} {address} {product} {vendor}", Api.Slow);
-                    if (!res.Ok) Ui.Toast(res.Offline ? Wsm.NoService : res.Error ?? "Couldn't change the USB connection.", InfoBarSeverity.Error);
+                    if (!res.Ok) Ui.Fail(res, res.Error ?? "Couldn't change the USB connection.");
                     await RefreshUsb();
                 };
                 var card = new SettingsCard
