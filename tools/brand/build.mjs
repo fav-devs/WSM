@@ -1,7 +1,7 @@
 // Brand tooling (development only). Needs Edge or Chrome.
 //   node tools/brand/build.mjs candidates   -> docs/media/logo-candidates.png
 //   node tools/brand/build.mjs icons        -> assets/brand/*.png, wsm.ico, tray, manager favicon and wsm.png, docs/media/logo.png
-import { launchBrowser } from "../ui-mock/browser.mjs";
+import { launchBrowser } from "./browser.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
