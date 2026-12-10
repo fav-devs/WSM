@@ -400,6 +400,8 @@ cmd_install() {
         err "install: $ver installed but the self-check reports problems (wsmg doctor)"
         log "install $ver: doctor reports problems"
     fi
+    # The full-session account's copy of WSM Companion follows this version (only where it was set up).
+    if [ -f "$(session_plist)" ]; then session_menu_install >/dev/null 2>&1 || err "session menu: not updated (wsmg session-menu install)"; fi
     rm -f "$ROOT/.changed"
     gc
     log "installed $ver"
@@ -527,6 +529,7 @@ cmd_uninstall() {
     if [ -e "$APPS_DIR/WSM Link Router.app" ] && vd=$(cur_dir) && [ -f "$vd/src/wsm-guest-agent/link_router/install-link-router.sh" ]; then
         sh "$vd/src/wsm-guest-agent/link_router/install-link-router.sh" --uninstall || err "link router: restore of the default apps failed"
     fi
+    if [ -f "$(session_plist)" ]; then session_menu_remove >/dev/null 2>&1 || err "session menu: not removed (needs sudo)"; fi
     if [ -f "$ROOT/published" ]; then
         while IFS='|' read -r _ dst; do [ -n "$dst" ] && [ -e "$dst" ] && rm -rf "$dst" && say "removed $dst"; done < "$ROOT/published"
     fi
@@ -550,6 +553,226 @@ cmd_agents() {
             mkdir -p "$ROOT"; printf '%s\n' "$en" | grep . | sort -u > "$ROOT/agents" || : > "$ROOT/agents"
             apply_agents "$vd" ;;
         *) die "usage: wsmg agents [list | enable <name> | disable <name>]" 2 ;;
+    esac
+}
+
+# ------------------------------------------------------------------ settings: the WSM menu (docs/wsm-menu.md)
+# One list of switches and actions for every front end: `wsmg settings` (text or JSON), `wsmg menu` (Terminal,
+# also from Windows through `wsm`) and the Settings submenu of WSM Companion. Each switch is read from the place
+# that owns it (the notification switch file, the LaunchServices default, the agent list), so the menu always
+# shows what the helper really does.
+SETTINGS="notifications notify-content links apps companion"
+ACTIONS="restart-helpers doctor"
+NOTIFY_SWITCH="$SUPPORT/notifications"
+NOTIFY_SH=src/wsm-guest-agent/install-notify.sh
+LINK_SH=src/wsm-guest-agent/link_router/install-link-router.sh
+
+setting_info() {   # <id>: kind|title|detail (kind: toggle, choice:<a,b,..>, action)
+    case "$1" in
+        notifications) echo "toggle|Mac notifications on Windows|Mac notifications show up as Windows notifications. wsm_notify needs Full Disk Access." ;;
+        notify-content) echo "choice:full,title,none|What notifications show|full: title and text. title: the title only. none: only the app's name." ;;
+        links) echo "toggle|Open links on Windows|Web and mail links clicked on the Mac open on Windows (rules: link-rules.json). macOS asks once." ;;
+        apps) echo "toggle|Mac apps on the Windows taskbar|Running apps and Dock badges on Windows, clipboard pictures, dragging files out, screen control for agents." ;;
+        companion) echo "toggle|WSM Companion at login|The WSM menu in the Mac menu bar: Windows apps, windows and folders." ;;
+        restart-helpers) echo "action|Restart WSM helpers|Restarts the helpers that are on." ;;
+        doctor) echo "action|Check WSM|Checks the installed tools and says what is wrong." ;;
+        *) return 1 ;;
+    esac
+}
+run_script() {   # like script(), without exec: <shell> <path relative to the payload> [args...]
+    sh_=$1 rel=$2; shift 2
+    pd=$(payload_dir)
+    [ -f "$pd/$rel" ] || die "missing $rel in $pd" 127
+    "$sh_" "$pd/$rel" "$@"
+}
+notify_switch() { if [ -f "$NOTIFY_SWITCH" ]; then sed -n '/^[[:space:]]*[^#[:space:]]/{s/[[:space:]]//g;p;q;}' "$NOTIFY_SWITCH"; fi; }
+notify_content() {
+    c=$( { [ -f "$NOTIFY_SWITCH" ] && sed -n 's/^[[:space:]]*content[[:space:]]*=[[:space:]]*\([a-z]*\).*/\1/p' "$NOTIFY_SWITCH" | tail -n 1; } || true)
+    case "$c" in title|none) echo "$c" ;; *) echo full ;; esac
+}
+link_router_built() { pd=$(payload_dir 2>/dev/null) && { [ -d "$pd/build/WSM Link Router.app" ] || [ -d "$pd/bin/WSM+Link+Router.app" ]; }; }
+setting_get() {   # <id>: on, off, a choice, unavailable ("" for actions)
+    case "$1" in
+        notifications)
+            if [ "$(notify_switch)" = on ] && enabled_agents | grep -qx notify; then echo on; else echo off; fi ;;
+        notify-content) notify_content ;;
+        links)
+            if [ -d "$APPS_DIR/WSM Link Router.app" ] &&
+               run_script /bin/sh "$LINK_SH" --status 2>/dev/null | grep -q '^link-router: https -> com.wsm.linkrouter'; then echo on
+            elif [ -d "$APPS_DIR/WSM Link Router.app" ] || link_router_built; then echo off
+            else echo unavailable; fi ;;
+        apps|companion) if enabled_agents | grep -qx "$1"; then echo on; else echo off; fi ;;
+        *) echo "" ;;
+    esac
+}
+setting_set() {   # <id> <value>
+    case "$1" in
+        notifications)
+            if [ "$2" = on ]; then cmd_agents enable notify && run_script /bin/sh "$NOTIFY_SH" --on
+            else run_script /bin/sh "$NOTIFY_SH" --off; fi ;;
+        notify-content)
+            sw=--off; [ "$(notify_switch)" = on ] && sw=--on
+            run_script /bin/sh "$NOTIFY_SH" "$sw" --content "$2" ;;
+        links)
+            if [ "$2" = on ]; then pd=$(payload_dir); run_script /bin/sh "$LINK_SH" --install --from "$pd/build"
+            else run_script /bin/sh "$LINK_SH" --uninstall; fi ;;
+        apps|companion) if [ "$2" = on ]; then cmd_agents enable "$1"; else cmd_agents disable "$1"; fi ;;
+    esac
+}
+setting_run() {   # <action id>
+    case "$1" in
+        restart-helpers)
+            for a in $(enabled_agents); do
+                if launchctl kickstart -k "gui/$UID_NUM/$(agent_label "$a")" >/dev/null 2>&1; then say "restarted $a"; else err "could not restart $a"; fi
+            done ;;
+        doctor) cmd_doctor ;;
+    esac
+}
+setting_choices() { k=$(setting_info "$1" | cut -d'|' -f1); case "$k" in choice:*) echo "${k#choice:}" | tr ',' ' ' ;; toggle) echo "on off" ;; esac; }
+
+cmd_settings() {
+    case "${1:-list}" in
+        list|--json)
+            json=0; { [ "${1:-}" = --json ] || [ "${2:-}" = --json ]; } && json=1
+            if [ "$json" = 0 ]; then
+                for id in $SETTINGS; do
+                    IFS='|' read -r k t _ <<EOF
+$(setting_info "$id")
+EOF
+                    v=$(setting_get "$id")
+                    case "$k" in choice:*) t="$t ($(setting_choices "$id" | tr ' ' ','))" ;; esac
+                    printf '%-15s %-11s %s\n' "$id" "$v" "$t"
+                done
+                printf 'actions: %s   (wsmg settings run ID)\n' "$(echo "$ACTIONS" | tr ' ' ',')"
+                return 0
+            fi
+            o='{"settings":[' first=1
+            for id in $SETTINGS; do
+                IFS='|' read -r k t d <<EOF
+$(setting_info "$id")
+EOF
+                ch=$(setting_choices "$id" | awk 'BEGIN{ORS=""} {for (i = 1; i <= NF; i++) printf "%s\"%s\"", (i>1?",":""), $i}')
+                kind=toggle; case "$k" in choice:*) kind=choice ;; esac
+                [ "$first" = 1 ] || o="$o,"; first=0
+                o="$o{\"id\":\"$id\",\"kind\":\"$kind\",\"title\":\"$(jesc "$t")\",\"detail\":\"$(jesc "$d")\",\"value\":\"$(setting_get "$id")\",\"choices\":[$ch]}"
+            done
+            o="$o],\"actions\":[" first=1
+            for id in $ACTIONS; do
+                IFS='|' read -r _ t d <<EOF
+$(setting_info "$id")
+EOF
+                [ "$first" = 1 ] || o="$o,"; first=0
+                o="$o{\"id\":\"$id\",\"title\":\"$(jesc "$t")\",\"detail\":\"$(jesc "$d")\"}"
+            done
+            printf '%s]}\n' "$o" ;;
+        get) case " $SETTINGS " in *" ${2:-?} "*) setting_get "$2" ;; *) die "settings: unknown setting '${2:-}'" 2 ;; esac ;;
+        set)
+            id=${2:-} v=${3:-}
+            case " $SETTINGS " in *" $id "*) ;; *) die "settings: unknown setting '$id' ($SETTINGS)" 2 ;; esac
+            case " $(setting_choices "$id") " in *" $v "*) ;; *) die "settings: $id takes $(setting_choices "$id" | tr ' ' '|')" 2 ;; esac
+            [ "$(setting_get "$id")" = unavailable ] && die "settings: $id is not available in this build" 3
+            [ "$(setting_get "$id")" = "$v" ] && { say "$id is already $v"; return 0; }
+            setting_set "$id" "$v" || die "settings: $id could not be set to $v" 1
+            say "$id: $v" ;;
+        run)
+            case " $ACTIONS " in *" ${2:-?} "*) setting_run "$2" ;; *) die "settings: unknown action '${2:-}' ($ACTIONS)" 2 ;; esac ;;
+        *) die "usage: wsmg settings [list] [--json] | get ID | set ID VALUE | run ACTION" 2 ;;
+    esac
+}
+
+# A numbered menu for Terminal (and for `wsm -- wsmg menu` from Windows): a number flips a switch, steps a
+# choice to its next value or runs an action. Reads its answers from stdin, so it is scriptable too.
+cmd_menu() {
+    while :; do
+        say ""; say "WSM on this Mac ($(cur_version 2>/dev/null || echo 'not installed'))"
+        n=0
+        for id in $SETTINGS $ACTIONS; do
+            n=$((n + 1))
+            t=$(setting_info "$id" | cut -d'|' -f2) v=$(setting_get "$id")
+            if [ -n "$v" ]; then printf '  %2d) %-12s %s\n' "$n" "[$v]" "$t"; else printf '  %2d) %-12s %s\n' "$n" "" "$t"; fi
+        done
+        printf '   q) Quit\nChoose: '
+        IFS= read -r a || { say ""; return 0; }
+        case "$a" in q|Q|quit|"") return 0 ;; *[!0-9]*) say "Type a number or q."; continue ;; esac
+        n=0 pick=""
+        for id in $SETTINGS $ACTIONS; do n=$((n + 1)); [ "$n" = "$a" ] && pick=$id; done
+        [ -n "$pick" ] || { say "No item $a."; continue; }
+        case " $ACTIONS " in *" $pick "*) (setting_run "$pick") || true; continue ;; esac
+        cur=$(setting_get "$pick")
+        [ "$cur" = unavailable ] && { say "Not available in this build."; continue; }
+        next="" first="" take=0
+        for c in $(setting_choices "$pick"); do
+            [ -z "$first" ] && first=$c
+            if [ "$take" = 1 ]; then next=$c; break; fi
+            [ "$c" = "$cur" ] && take=1
+        done
+        [ -n "$next" ] || next=$first
+        if (setting_set "$pick" "$next") >/dev/null 2>&1; then say "$pick: $next"; else say "$pick: that did not work (wsmg settings set $pick $next shows why)"; fi
+    done
+}
+
+# ------------------------------------------------------------------ the menu in the full session (docs/full-session.md)
+# The full session runs as another macOS account, which can't read this one's ~/Library. So WSM Companion is
+# copied to a system folder and started for every other account by a LaunchAgent in /Library/LaunchAgents; it
+# quits by itself in this account (--rootless-user). There it shows "Log Out and Go Back to Windows Apps",
+# which leaves a request in /Users/Shared/WSM that wsmd's full-session monitor picks up. Needs passwordless sudo.
+SYS_DIR=${WSMG_SYSTEM_DIR:-/Library/Application Support/WSM}
+SYS_AGENTS=${WSMG_SYSTEM_AGENTS:-/Library/LaunchAgents}
+REQ_DIR=${WSMG_REQUEST_DIR:-/Users/Shared/WSM}
+SESSION_LABEL=com.wsm.companion-session
+session_plist() { echo "$SYS_AGENTS/$SESSION_LABEL.plist"; }
+xml_esc() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+session_menu_install() {
+    src="$APPS_DIR/WSM Companion.app"
+    [ -x "$src/Contents/MacOS/WSMCompanion" ] || die "session-menu: WSM Companion is not installed (wsmg install)" 3
+    sudo -n true 2>/dev/null || die "session-menu: needs passwordless sudo" 5
+    app="$SYS_DIR/WSM Companion.app" tmp="$SYS_DIR/.WSM Companion.app.new"
+    sudo -n mkdir -p "$SYS_DIR" "$SYS_AGENTS" "$REQ_DIR" || die "session-menu: cannot create the folders" 1
+    sudo -n chmod 1777 "$REQ_DIR"
+    if ! same_tree "$src" "$app"; then
+        sudo -n rm -rf "$tmp"
+        sudo -n cp -R "$src" "$tmp" || die "session-menu: copy failed" 1
+        sudo -n chown -R 0:0 "$tmp"
+        { sudo -n rm -rf "$app" && sudo -n mv "$tmp" "$app"; } || die "session-menu: could not replace $app" 1
+    fi
+    pl=$(session_plist) new="$ROOT/.session-plist.$$"
+    mkdir -p "$ROOT"
+    cat > "$new" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- generated by wsmg session-menu -->
+<plist version="1.0"><dict>
+  <key>Label</key><string>$SESSION_LABEL</string>
+  <key>ProgramArguments</key><array>
+    <string>$(xml_esc "$app/Contents/MacOS/WSMCompanion")</string><string>--session</string>
+    <string>--rootless-user</string><string>$(xml_esc "$(id -un)")</string>
+  </array>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ProcessType</key><string>Interactive</string>
+</dict></plist>
+EOF
+    if ! cmp -s "$new" "$pl"; then
+        if ! { sudo -n cp "$new" "$pl" && sudo -n chown 0:0 "$pl" && sudo -n chmod 644 "$pl"; }; then rm -f "$new"; die "session-menu: could not write $pl" 1; fi
+    fi
+    rm -f "$new"
+    say "session menu installed (other accounts get WSM Companion at login)"
+}
+session_menu_remove() {
+    pl=$(session_plist)
+    [ -f "$pl" ] || [ -d "$SYS_DIR/WSM Companion.app" ] || { say "session menu: not installed"; return 0; }
+    sudo -n true 2>/dev/null || die "session-menu: needs passwordless sudo" 5
+    sudo -n rm -f "$pl"
+    sudo -n rm -rf "$SYS_DIR/WSM Companion.app"
+    say "session menu removed"
+}
+cmd_session_menu() {
+    case "${1:-status}" in
+        install) session_menu_install ;;
+        remove) session_menu_remove ;;
+        status) if [ -f "$(session_plist)" ]; then say installed; else say "not installed"; fi ;;
+        *) die "usage: wsmg session-menu [install|remove|status]" 2 ;;
     esac
 }
 
@@ -617,6 +840,8 @@ helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | s
            app-check APP | install-app FILE ICONDIR | shrink [--leftovers-only] | sim-tune
            fullsession-account | config check|apply (< ops) | lib-inspect|lib-meta|lib-pkg|lib-update ARGS
            fs [status|mount|unmount]   (the native Windows folder, wsmfs)
+menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | settings run ACTION
+           menu   (numbered, in Terminal) | session-menu [install|remove|status]   (the full-session account's menu)
            grants ARGS | sip ARGS | signing ARGS | sign-file FILE ID
            firstboot | stage-firstboot ARGS | network-setup ARGS
            notify ARGS (install-notify.sh) | notify-tap ARGS (wsm_notify) | link ARGS (install-link-router.sh)
@@ -663,6 +888,9 @@ main() {
         config) script /bin/sh src/wsm-guest/agent/wsm-guest-config.sh "$@" ;;
         lib-inspect|lib-meta|lib-pkg|lib-update) script /bin/sh "src/wsm-guest/agent/wsm-$c.sh" "$@" ;;
         fs) cmd_fs "$@" ;;
+        settings) cmd_settings "$@" ;;
+        menu) cmd_menu "$@" ;;
+        session-menu) cmd_session_menu "$@" ;;
         # --- sh scripts
         grants) script /bin/sh src/wsm-guest-agent/grants/wsm-grants.sh "$@" ;;
         sip) script /bin/sh src/wsm-guest-agent/grants/wsm-sip.sh "$@" ;;

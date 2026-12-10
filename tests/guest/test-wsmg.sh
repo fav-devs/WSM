@@ -1,7 +1,7 @@
 #!/bin/sh
 # wsmg (src/wsm-guest/wsmg/wsmg): payload check, atomic install, publish, LaunchAgents, idempotence,
 # upgrade, rollback (manual and after a failed self-check), dispatch, shims, agents, uninstall.
-# Mocks: clang (writes fake helpers), launchctl (state in files), zsh, codesign/plutil from mock/.
+# Mocks: clang (writes fake helpers), launchctl (state in files), zsh, sudo, codesign/plutil/WSMLinkRouter from mock/.
 # shellcheck disable=SC2016  # sh -c bodies take their values as "$1" on purpose
 # HOME contains a space on purpose (~/Library/Application Support has one on every Mac).
 #   sh test-wsmg.sh <repo root> <tmp dir>
@@ -9,7 +9,7 @@ set -eu
 R=$1
 T=$2/wsmg-test
 rm -rf "$T"; mkdir -p "$T/bin"
-cp "$R/tests/guest/mock-wsmg/clang" "$R/tests/guest/mock-wsmg/launchctl" "$R/tests/guest/mock-wsmg/zsh" \
+cp "$R/tests/guest/mock-wsmg/clang" "$R/tests/guest/mock-wsmg/launchctl" "$R/tests/guest/mock-wsmg/zsh" "$R/tests/guest/mock-wsmg/sudo" \
    "$R/tests/guest/mock/codesign" "$R/tests/guest/mock/plutil" "$T/bin/"
 chmod +x "$T/bin/"*
 H="$T/my home"
@@ -136,6 +136,69 @@ sh "$T/s3/wsmg" install > /dev/null 2>&1
 expect "choice kept across installs" sh -c '! grep -qx apps "$1/agents" && grep -qx winshot "$1/agents"' _ "$G"
 refuse "unknown agent" sh "$H/bin/wsmg" agents enable nope
 
+# Settings: the WSM menu (docs/wsm-menu.md).
+W="$H/bin/wsmg"
+SW="$H/Library/Application Support/WSM/notifications"
+export MOCK_LS="$T/ls" WSM_LSREGISTER=true
+cp "$R/tests/guest/mock/WSMLinkRouter" "$G/current/build/WSM Link Router.app/Contents/MacOS/WSMLinkRouter"
+out=$(sh "$W" settings)
+expect "settings: notifications off at first" contains "$out" "notifications   off"
+expect "settings: content defaults to full" contains "$out" "notify-content  full"
+expect "settings: apps follows the agent list (off above)" contains "$out" "apps            off"
+expect "settings: actions listed" contains "$out" "restart-helpers,doctor"
+js=$(sh "$W" settings --json)
+expect "settings --json parses" sh -c 'printf "%s" "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); assert [s[\"id\"] for s in d[\"settings\"]]==[\"notifications\",\"notify-content\",\"links\",\"apps\",\"companion\"]; assert d[\"settings\"][1][\"choices\"]==[\"full\",\"title\",\"none\"]; assert [a[\"id\"] for a in d[\"actions\"]]==[\"restart-helpers\",\"doctor\"]"' _ "$js"
+sh "$W" settings set notifications on > /dev/null
+expect "notifications on: switch file" [ "$(sed -n 1p "$SW")" = on ]
+expect "notifications on: tap agent loaded" [ -f "$MOCK_LAUNCHD/com.wsm.notify" ]
+expect "notifications reads on" [ "$(sh "$W" settings get notifications)" = on ]
+sh "$W" settings set notify-content title > /dev/null
+expect "content written, switch kept on" sh -c '[ "$(sed -n 1p "$1")" = on ] && grep -qx "content=title" "$1"' _ "$SW"
+sh "$W" settings set notifications off > /dev/null
+sh "$W" settings set notify-content none > /dev/null
+expect "content change keeps it off" sh -c '[ "$(sed -n 1p "$1")" = off ] && grep -qx "content=none" "$1" && ! grep -qx "content=title" "$1"' _ "$SW"
+expect "bad value refused" rc_is 2 sh "$W" settings set apps maybe
+expect "unknown setting refused" rc_is 2 sh "$W" settings set frob on
+expect "unknown action refused" rc_is 2 sh "$W" settings run frob
+expect "same value: nothing to do" contains "$(sh "$W" settings set notifications off)" "already off"
+sh "$W" settings set apps on > /dev/null
+expect "apps on: agent back" [ -f "$MOCK_LAUNCHD/com.wsm.apps" ]
+expect "links off before" [ "$(sh "$W" settings get links)" = off ]
+sh "$W" settings set links on > /dev/null 2>&1
+expect "links on: router is the https default" [ "$(cat "$MOCK_LS/https")" = com.wsm.linkrouter ]
+expect "links reads on" [ "$(sh "$W" settings get links)" = on ]
+sh "$W" settings set links off > /dev/null 2>&1
+expect "links off: router no longer the default" [ "$(sh "$W" settings get links)" = off ]
+rm -f "$MOCK_LAUNCHD/kicks"
+sh "$W" settings run restart-helpers > /dev/null
+expect "restart-helpers kicks each enabled agent" sh -c 'for a in apps winshot companion notify; do grep -qx "kickstart com.wsm.$a" "$1" || exit 1; done' _ "$MOCK_LAUNCHD/kicks"
+# The numbered menu: 4 flips apps (off), 2 steps the content (none -> full), 99 is refused, then q.
+out=$(printf '4\n2\n99\nx\nq\n' | sh "$W" menu)
+expect "menu lists the items" contains "$out" "[on]         Mac apps on the Windows taskbar"
+expect "menu flipped apps" [ ! -f "$MOCK_LAUNCHD/com.wsm.apps" ]
+expect "menu stepped the content" grep -qx "content=full" "$SW"
+expect "menu: no such item" contains "$out" "No item 99."
+expect "menu: not a number" contains "$out" "Type a number or q."
+expect "menu ends at end of input" rc_is 0 sh -c 'printf "" | sh "$1" menu' _ "$W"
+sh "$W" settings set apps on > /dev/null
+
+# The full-session account's menu: WSM Companion in a system folder, a LaunchAgent for the other accounts.
+export WSMG_SYSTEM_DIR="$T/sys/WSM" WSMG_SYSTEM_AGENTS="$T/sys/LaunchAgents" WSMG_REQUEST_DIR="$T/sys/Shared"
+expect "session menu: not installed" [ "$(sh "$W" session-menu status)" = "not installed" ]
+sh "$W" session-menu install > /dev/null
+SP="$WSMG_SYSTEM_AGENTS/com.wsm.companion-session.plist"
+expect "session menu: app copied" [ -x "$WSMG_SYSTEM_DIR/WSM Companion.app/Contents/MacOS/WSMCompanion" ]
+expect "session menu: agent for other accounts" grep -q "<string>--rootless-user</string><string>$(id -un)</string>" "$SP"
+expect "session menu: Aqua only" grep -q "<key>LimitLoadToSessionType</key><string>Aqua</string>" "$SP"
+expect "session menu: request folder open to all, sticky" [ "$(stat -c %a "$WSMG_REQUEST_DIR" 2>/dev/null || stat -f %Lp "$WSMG_REQUEST_DIR")" = 1777 ]
+expect "session menu: status" [ "$(sh "$W" session-menu status)" = installed ]
+echo changed > "$WSMG_SYSTEM_DIR/WSM Companion.app/Contents/MacOS/WSMCompanion"
+sh "$T/s3/wsmg" install --force > /dev/null 2>&1
+expect "an install refreshes the system copy" cmp -s "$H/Applications/WSM Companion.app/Contents/MacOS/WSMCompanion" "$WSMG_SYSTEM_DIR/WSM Companion.app/Contents/MacOS/WSMCompanion"
+sh "$W" session-menu remove > /dev/null
+expect "session menu removed" sh -c '[ ! -e "$1" ] && [ ! -e "$2/WSM Companion.app" ]' _ "$SP" "$WSMG_SYSTEM_DIR"
+sh "$W" session-menu install > /dev/null
+
 # A payload with helpers prebuilt on a Mac: used as they are, app names with spaces restored.
 pb="$T/prebuilt"
 mkdir -p "$pb/WSM Companion.app/Contents/MacOS"
@@ -160,6 +223,7 @@ sh "$H/bin/wsmg" uninstall > /dev/null
 expect "payload removed" [ ! -e "$G" ]
 expect "wsmg link removed" [ ! -e "$H/bin/wsmg" ] && [ ! -L "$H/bin/wsmg" ]
 expect "published helpers removed" [ ! -e "$H/bin/wsm_apps" ]
+expect "uninstall removes the session menu" [ ! -e "$WSMG_SYSTEM_AGENTS/com.wsm.companion-session.plist" ]
 expect "agents removed" sh -c '! ls "$1"/Library/LaunchAgents/com.wsm.*.plist >/dev/null 2>&1' _ "$H"
 expect "status after uninstall" [ "$(sh "$T/s1/wsmg" status --json)" = '{"installed":false}' ]
 exit $fail

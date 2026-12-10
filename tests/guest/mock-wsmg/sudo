@@ -1,0 +1,14 @@
+#!/bin/sh
+# Mock sudo: runs the command as the caller (-n and -u USER dropped); chown is skipped (tests do not run as
+# root). Every call is logged to $MOCK_LOG.
+echo "sudo $*" >> "${MOCK_LOG:-/dev/null}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -n) shift ;;
+        -u) shift 2 ;;
+        *) break ;;
+    esac
+done
+[ $# -gt 0 ] || exit 0
+case "$1" in chown|*/chown) exit 0 ;; esac
+exec "$@"
