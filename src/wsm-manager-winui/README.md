@@ -21,6 +21,16 @@ The runtime and full-session passwords never go over wsmd's HTTP API (it answers
 changed through `wsm_manager_bridge.dll`, a small C++ DLL built by CMake from the same code the WebView2 launcher runs
 in-process (`src/wsm-runtime/src/wsm_manager_bridge.cpp`). Without the DLL the password rows stay hidden.
 
+## Check without Windows
+
+    sh tests/manager-winui/check.sh
+
+Compiles every `.cs` against the real WinUI and CommunityToolkit assemblies (from NuGet, as references only) with
+the XAML compiler replaced by `tests/manager-winui/xaml_stubs.py`. That script declares the `x:Name` fields and
+`InitializeComponent`, and subscribes each XAML event handler to its event, so C# errors, unknown names and wrong
+handlers fail. It then runs the unit tests in `tests/manager-winui/unit`. It needs the .NET 8 SDK or later; the
+XAML markup itself is only parsed, not compiled, so it doesn't replace a Windows build.
+
 ## Run
 
     WsmManager.exe --winui
@@ -43,14 +53,17 @@ WebView2 window opens as before.
 - `Visuals.cs`: `Badge` (colored status pill with a glyph), `MonitorPreview` (drawn monitor showing the Mac desktop's
   scaling and fullscreen state), the node and link pieces of the Network diagram, and `Note()`, which sets or clears a
   card's description.
+- `MacApps.cs`: what the Running page and General's "WSM tools in macOS" row show, decided from wsmd's JSON. No
+  WinUI in it, so `tests/manager-winui` unit-tests it on any OS.
 - `Integration.cs`: Windows Terminal, the Mac Files provider and the developer tools check (shared by pages and Ctrl+K),
   `KeyCaps` (a shortcut drawn as keys) and the shortcut capture dialog. Key names follow wsmd's chord parser.
 - `MainWindow.xaml`: title bar with the search box and a command palette button (Ctrl+K) centered on the window
   (passthrough regions, so they take clicks inside the drag area), and the navigation pane: Apps and General; a Mac
-  group (Desktop, Files, Network, Snapshots, Performance); an Integration group (Notifications, Links, Devices);
+  group (Running, Desktop, Files, Network, Snapshots, Performance); an Integration group (Notifications, Links, Devices);
   Developer. The pane ends with a compact runtime panel (status, sleep/wake and shut down buttons, memory meter).
   Repair and bug report details live on General only.
-- `Pages/`: Setup wizard, Apps, General (`SettingsPage`), Desktop (with the full session), Files, Network, Snapshots,
+- `Pages/`: Setup wizard, Apps, General (`SettingsPage`, with the "WSM tools in macOS" row), Running (every app open
+  in macOS: Show, Hide, Quit, Dock badges, and the WSM Companion log; polled every 3 s while shown), Desktop (with the full session), Files, Network, Snapshots,
   Performance, Developer, Notifications, Links, Devices.
 
 Developer shows read-only Xcode, Command Line Tools, simulators and signing identities from inside macOS; WSM never starts macOS for it. Every POST body is written as plain UTF-8 JSON (`Api.Text`):
