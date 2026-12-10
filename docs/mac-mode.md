@@ -184,6 +184,51 @@ fullscreen Mac desktop present through a path DWM is not in:
 If the goal is strictly "no DWM composition on the Mac output", this reaches it without
 any of the risk below. **This is the recommended path.**
 
+### Implemented: the independent-flip present path
+
+This recommended path is now in `desktop_window.cpp`, behind a flag, so the Mac Mode
+launcher (built separately) can turn it on without any DWM change:
+
+* **How it works.** With the flag set, and only for a single borderless-fullscreen
+  output (not a normal window, not a multi-monitor span), the flip-discard swap chain
+  is created with `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` when the adapter reports
+  `DXGI_FEATURE_PRESENT_ALLOW_TEARING` (`IDXGIFactory5::CheckFeatureSupport`). The back
+  buffer is the monitor's native size (the borderless window covers `rcMonitor`),
+  `DXGI_SCALING_NONE`, and `Present(0, DXGI_PRESENT_ALLOW_TEARING)` — sync interval 0.
+  `ResizeBuffers` keeps the tearing flag. If creation with the flag fails (a driver that
+  misreports), it falls back to the ordinary flip path, so Mac Mode never fails to open.
+  No `SetFullscreenState` (legacy exclusive) is used: borderless independent flip is
+  robust across Alt-Tab and multi-monitor, and still gets DWM to hand the plane straight
+  to the display.
+* **The API the launcher calls** (pure present concern; the launcher owns the account,
+  services and RAM profile, which live elsewhere):
+  * HTTP: `POST /api/desktop` with `{"exclusive":true}` (plus the usual desktop fields).
+  * CLI: `wsm desktop --exclusive` (alias `--mac-mode`), which also sets
+    `match_resolution` so the guest display follows the monitor's resolution (the guest
+    `DISPLAY` helper; see `desktop_prepare_guest`). If a dedicated
+    `/api/vm/guest-display` endpoint lands, the launcher can drive the guest resolution
+    through that instead — the present path does not depend on how the guest resolution
+    is set.
+  * In-process: `WindowStreamer::DesktopOptions::exclusive` →
+    `DesktopWindow::Options::exclusive`. `exclusive` is honoured only when `borderless`
+    and not `span`.
+* **Leaving.** The existing desktop hotkeys apply: `Ctrl+Alt+Win` releases keyboard
+  capture, hold `Esc` or `Ctrl+Alt+Enter` leaves fullscreen (which drops the tearing
+  present), and `Ctrl+Alt+M` toggles the whole desktop. The launcher adds its own
+  shut-down / sign-out hotkeys on top.
+* **Stats, for the owner's PresentMon check.** `wsm desktop --status` (and
+  `GET /api/desktop`) now report `exclusive`, `tearing` (the flag was accepted),
+  `frame_stats` (`GetFrameStatistics` succeeds — a real flip/independent path is active)
+  and a `present_mode` label such as `flip-discard, independent-flip candidate
+  (tearing)`. The app cannot see DWM's final verdict; **confirm "Hardware: Independent
+  Flip" with PresentMon / the DXGI frame stats on the PC**. The label says "candidate"
+  precisely because only the OS-level trace confirms it.
+* **Note on wsmd auth.** When wsmd starts requiring the bearer token in
+  `%LOCALAPPDATA%\WSM\api-token` (see `docs/architecture.md`, "Talking to wsmd"), the
+  present path is unaffected, but any client of `/api/desktop` — `wsm desktop` and the
+  launcher included — must send `Authorization: Bearer <token>`. The launcher and wsmd
+  run in the same Mac-Mode account, so they share that `%LOCALAPPDATA%`.
+
 ### Why WSM will not automate replacing `dwm.exe`
 
 There is no supported Windows switch to disable DWM; `DwmEnableComposition(DWM_EC_DISABLECOMPOSITION)`
@@ -245,6 +290,14 @@ it goes anywhere near the real PC — but the supported presenter is the better 
 * Defender: `Set-MacModeDefender.ps1` written; reviewed on Linux (no `pwsh` here to parse
   it). **Not yet run on the PC.** The scoped-task behaviour, and whether Windows
   re-enables protection under it, must be verified on the real machine.
-* DWM: findings and design only. The exclusive-fullscreen presenter is **not yet
-  implemented** in `desktop_window.cpp`; `dwm.exe` replacement is intentionally not
+* DWM: the independent-flip present path is **implemented** in `desktop_window.cpp`
+  behind the `exclusive` flag (`wsm desktop --exclusive`) and host-tested (pure present
+  logic unit-tested; DXGI calls MinGW-checked). The owner confirms "Hardware:
+  Independent Flip" on the PC with PresentMon. `dwm.exe` replacement is intentionally not
   shipped.
+* The Mac Mode account, shell launcher, service trimming and RAM profile are built
+  separately (not in this change); the launcher turns the presenter on through the
+  `exclusive` API above.
+* wsmd bearer token: when wsmd requires it, every `/api/desktop` client (including
+  `wsm desktop`) must send `Authorization: Bearer <token>` from
+  `%LOCALAPPDATA%\WSM\api-token`. The present path itself is unaffected.
