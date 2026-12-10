@@ -145,6 +145,20 @@ int64_t steady_ms() {
 }
 constexpr int64_t kWindowsWinsMs = 2500;   // after Windows sized a window the Mac gets this long to follow
 
+// Maximized, or snapped/tiled by Windows (Win+arrows, Snap Layouts, dragging to a screen edge): the
+// Windows size is the user's choice and stays; a Mac window that can't take it is shown 1:1 in the
+// middle. IsWindowArranged (user32, newer Windows 10/11) is looked up at run time: older builds only
+// have the maximized test.
+bool windows_placed_it(HWND hwnd) {
+    if (IsZoomed(hwnd)) return true;
+    using ArrangedFn = BOOL(WINAPI*)(HWND);
+    static const ArrangedFn arranged = [] {
+        HMODULE u = GetModuleHandleW(L"user32.dll");
+        return u ? reinterpret_cast<ArrangedFn>(reinterpret_cast<void*>(GetProcAddress(u, "IsWindowArranged"))) : nullptr;
+    }();
+    return arranged && arranged(hwnd) != FALSE;
+}
+
 // Catmull-Rom bicubic (9 bilinear taps) for streamed Mac windows shown at a fractional scale (docs/shell-integration.md).
 constexpr const char* kNativeShader = R"HLSL(
 Texture2D tex : register(t0);
@@ -1508,7 +1522,7 @@ struct RootlessCompositor::Impl {
                 RECT c{}; GetClientRect(entry.hwnd, &c);
                 const int cw = static_cast<int>(std::lround(c.right / k)), ch = static_cast<int>(std::lround(c.bottom / k));
                 const bool differs = !sync::sizes_match(entry.bounds.width, entry.bounds.height, cw, ch, 1);
-                const bool zoomed = IsZoomed(entry.hwnd) != FALSE;
+                const bool zoomed = windows_placed_it(entry.hwnd);   // maximized or snapped
                 const bool windows_auth = zoomed || now - entry.windows_size_ms < kWindowsWinsMs;
                 bool apply = true;
                 if (differs) {
@@ -1518,8 +1532,8 @@ struct RootlessCompositor::Impl {
                         if (d.act) ask_mac = std::make_pair(d.w, d.h);
                         if (now - entry.windows_size_ms >= kWindowsWinsMs) {
                             // The Mac had its chance and did not take Windows' size: it is at its
-                            // minimum/maximum. Remember that, and if Windows is maximized show the
-                            // Mac window 1:1 in the middle; otherwise the Windows window follows the Mac.
+                            // minimum/maximum. Remember that, and if Windows maximized or snapped it show
+                            // the Mac window 1:1 in the middle; otherwise the Windows window follows the Mac.
                             entry.size_sync.mac_refused(cw, ch, now);
                             sync::SizeLimits l;
                             if (entry.bounds.width < cw - 1) l.max_w = entry.bounds.width; else if (entry.bounds.width > cw + 1) l.min_w = entry.bounds.width;
