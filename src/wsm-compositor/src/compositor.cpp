@@ -971,7 +971,7 @@ struct RootlessCompositor::Impl {
             }
             const uint32_t aw = sizing ? (w + 255) / 256 * 256 : w, ah = sizing ? (h + 255) / 256 * 256 : h;
             HRESULT hr = entry.swap_chain->ResizeBuffers(2, aw, ah, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
-            if (SUCCEEDED(hr) && (aw == w && ah == h || (SUCCEEDED(entry.swap_chain.As(&sc2)) && SUCCEEDED(sc2->SetSourceSize(w, h))))) {
+            if (SUCCEEDED(hr) && ((aw == w && ah == h) || (SUCCEEDED(entry.swap_chain.As(&sc2)) && SUCCEEDED(sc2->SetSourceSize(w, h))))) {
                 entry.alloc_w = aw;
                 entry.alloc_h = ah;
                 entry.surface_w = w;

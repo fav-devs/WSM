@@ -50,7 +50,7 @@ if want wsm_winshot; then
     if run clang $CFLAGS "$HERE/wsm_winshot.m" -o "$OUT/wsm_winshot" \
         -framework Foundation -framework AppKit -framework CoreGraphics -framework ImageIO \
         -framework UniformTypeIdentifiers -framework ScreenCaptureKit -framework ApplicationServices \
-        -framework CoreMedia -framework CoreVideo; then sign "$OUT/wsm_winshot" com.wsm.winshot
+        -framework CoreMedia -framework CoreVideo -lcompression; then sign "$OUT/wsm_winshot" com.wsm.winshot
     else fail wsm_winshot; fi
 fi
 # shellcheck disable=SC2086

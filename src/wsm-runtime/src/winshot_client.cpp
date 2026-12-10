@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 
 namespace wsm::runtime {
@@ -150,8 +151,14 @@ bool WinshotClient::send_line(const std::string& line) {
 void WinshotClient::resend_subscription() {
     std::string line;
     { std::lock_guard<std::mutex> lk(mu_); line = last_sub_; }
+    if (stats_.load()) send_line("STATS 1\n");
     send_line("FULL\n");
     if (!line.empty()) send_line(line);
+}
+
+void WinshotClient::set_stats(bool on) {
+    if (stats_.exchange(on) == on) return;
+    if (usable_.load()) send_line(on ? "STATS 1\n" : "STATS 0\n");   // an old helper answers ERR: harmless
 }
 
 bool WinshotClient::serving(uint32_t wid) const {
@@ -215,6 +222,9 @@ bool WinshotClient::take(uint32_t wid, Frame& out) {
     if (it == slots_.end() || !it->second.ok || !it->second.fresh) return false;
     out.w = it->second.frame.w; out.h = it->second.frame.h; out.seq = it->second.frame.seq;
     out.bgra = it->second.frame.bgra;               // copy: the slot keeps its picture as the base for partial frames
+    const Frame& f = it->second.frame;
+    out.transfer_ms = f.transfer_ms; out.arrived_ms = f.arrived_ms; out.capture_ms = f.capture_ms; out.encode_ms = f.encode_ms;
+    out.wire_bytes = f.wire_bytes; out.raw_bytes = f.raw_bytes; out.merged = f.merged;
     it->second.taken_seq = out.seq;
     it->second.fresh = false;
     taken_.fetch_add(1);
@@ -268,14 +278,34 @@ void WinshotClient::run() {
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
         sock_.store(static_cast<uintptr_t>(s));
         if (!running_.load()) { shutdown(s, SD_BOTH); }
-        send_line("PROTO 2\n");                         // partial (changed rows) frames; before SUB, TCP keeps the order
+        // PROTO 3: partial frames, LZ4-compressed when that is smaller (formats 3/4). A helper that only knows
+        // PROTO 2 takes it as 2 (it clamps), so this works with old and new guests. Before SUB: TCP keeps the order.
+        static const bool lz4_env_off = [] { char v[4]{}; return GetEnvironmentVariableA("WSM_WINSHOT_LZ4", v, sizeof(v)) > 0 && v[0] == '0'; }();
+        send_line(no_lz4_.load() || lz4_env_off ? "PROTO 2\n" : "PROTO 3\n");
 
         winshot::FrameDecoder dec;
         bool got_hello = false;
         int64_t last_log = mono_ms();
         std::vector<uint8_t> chunk(256 * 1024);
+        double frame_start = -1;                         // first byte of the frame being received (steady ms)
+        auto ms_now = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
         auto sink = [&](const winshot::Event& e) {
             using K = winshot::Event;
+            const double done = ms_now();
+            const double transfer = frame_start >= 0 ? done - frame_start : 0;
+            frame_start = -1;
+            if (e.kind == K::Control && e.text.rfind("STAT ", 0) == 0) {
+                // STAT <wid> <seq> <capture_us> <encode_us>: the helper's times for a frame it sent.
+                unsigned wid = 0, seq = 0; long cap = -1, enc = -1;
+                if (std::sscanf(e.text.c_str() + 5, "%u %u %ld %ld", &wid, &seq, &cap, &enc) >= 3) {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    if (auto it = slots_.find(wid); it != slots_.end()) {
+                        it->second.frame.capture_ms = cap >= 0 ? cap / 1000.0 : -1;
+                        it->second.frame.encode_ms = enc >= 0 ? enc / 1000.0 : -1;
+                    }
+                }
+                return;
+            }
             if (e.kind == K::Control) {
                 if (e.text.rfind("HELLO", 0) == 0) {
                     const bool granted = e.text.find("perm=granted") != std::string::npos;
@@ -286,6 +316,7 @@ void WinshotClient::run() {
                     backoff = 1000;
                     usable_.store(granted);
                     ax_.store(winshot::hello_ax(e.text));
+                    lz4_.store(e.text.find(" lz4") != std::string::npos);
                     if (granted && !was_usable) resend_subscription();
                     else if (!granted) { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }
                 } else if (const auto pr = winshot::parse_place_reply(e.text); pr.kind != winshot::PlaceReply::None) {
@@ -310,6 +341,11 @@ void WinshotClient::run() {
                 if (it == slots_.end()) return;          // not (or no longer) subscribed
                 Slot& sl = it->second;
                 Frame& fr = sl.frame;
+                if (e.kind != K::Gone) {
+                    if (!sl.fresh) { fr.wire_bytes = fr.raw_bytes = 0; fr.merged = 0; }   // taken since: start counting again
+                    fr.transfer_ms = transfer; fr.arrived_ms = done;
+                    fr.wire_bytes += e.wire_len; fr.raw_bytes += e.px_len; ++fr.merged;
+                }
                 if (e.kind == K::Gone) { sl.ok = false; sl.fresh = false; }
                 else if (e.kind == K::Full) {
                     fr.w = static_cast<int>(e.width); fr.h = static_cast<int>(e.height); fr.seq = e.seq;
@@ -334,8 +370,14 @@ void WinshotClient::run() {
         for (;;) {
             int r = recv(s, reinterpret_cast<char*>(chunk.data()), static_cast<int>(chunk.size()), 0);
             if (r <= 0) break;
+            if (frame_start < 0) frame_start = ms_now();   // approximately the first byte of the next frame
             bytes_.fetch_add(static_cast<uint64_t>(r));
-            if (!dec.feed(chunk.data(), static_cast<size_t>(r), sink)) { log_("winshot: protocol error: " + dec.error()); break; }
+            if (!dec.feed(chunk.data(), static_cast<size_t>(r), sink)) {
+                log_("winshot: protocol error: " + dec.error());
+                // The helper's LZ4 does not decode here: uncompressed frames from the next connection on.
+                if (dec.error().find("LZ4") != std::string::npos && !no_lz4_.exchange(true)) log_("winshot: LZ4 frames off (PROTO 2)");
+                break;
+            }
             if (on_activity_) on_activity_();
             if (mono_ms() - last_log > 10000) { last_log = mono_ms(); log_("winshot: " + status()); }
         }

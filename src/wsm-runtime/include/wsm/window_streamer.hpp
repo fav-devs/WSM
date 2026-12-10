@@ -17,6 +17,7 @@
 #include "wsm/desktop_window.hpp"
 #include "wsm/protocol.hpp"
 #include "wsm/window_offsets.hpp"
+#include "wsm/window_resize.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -148,6 +149,11 @@ public:
     std::string debug_json() const;   // runtime windows as the streamer sees them (diagnostics)
     bool debug_dump_frame(uint32_t wid, const std::string& path);  // last presented frame, .bmp
     uint64_t frames_presented() const noexcept { return frames_.load(); }
+    // Per-window pipeline statistics (docs/window-mode-resize.md): fps, guest capture/encode, transfer,
+    // queue, prepare, present and resize round trip, one report a second. WSM_WINDOW_STATS=1 logs them to
+    // logs\window-stats.log all the time; this call turns collection on for the next `keep_s` seconds and
+    // returns the newest report as JSON ({"enabled":..,"windows":[..]}).
+    std::string window_stats_json(int keep_s = 30);
 
     static constexpr uint64_t kIdBase = 1ull << 40;
     // QEMU's VNC server for the runtime's screen (localhost only): -vnc 127.0.0.1:15
@@ -314,9 +320,26 @@ private:
         bool has_host = false;               // Windows window origin to keep (points), else where it is now
         int host_x = 0, host_y = 0;
     };
-    std::map<uint32_t, Place> place_req_;   // newest request per window (mu_)
+    std::map<uint32_t, Place> place_req_;   // newest request per window (mu_): a newer one replaces it, never a queue
     bool place_busy_ = false;              // (mu_)
     void request_place(const Place& p);
+    // WSM_LIVE_RESIZE=ax: during an edge drag the Mac window is set by Accessibility (PLACE) instead of a
+    // pointer drag on its edge: one request in flight, only the newest size waits (never a queue).
+    resize::LatestOnly<Place> live_place_;   // (mu_)
+    void live_place_loop(Place first);
+    // Statistics (window_resize.hpp). stats_on() is cheap and checked before measuring anything.
+    bool stats_on() const noexcept;
+    void stats_frame(uint32_t wid, const std::function<void(resize::WindowStats&)>& f);
+    void stats_asked(uint32_t wid, int w, int h, bool dropped = false);   // a size sent to (or coalesced for) the Mac
+    void stats_shown(uint32_t wid, int w, int h);                         // a frame of w x h points was shown
+    void stats_tick();                                                    // capture_loop: report once a second
+    mutable std::mutex stats_mu_;
+    std::map<uint32_t, resize::WindowStats> stats_;
+    std::map<uint32_t, resize::RoundTrip> rt_;
+    int64_t stats_since_ms_ = 0;
+    std::string stats_json_;                // the newest report
+    std::atomic<int64_t> stats_until_ms_{0};
+    bool stats_env_ = false;
     void drag_place(const Place& p);
     struct SavedFrame { int x = 0, y = 0, w = 0, h = 0, host_x = 0, host_y = 0; };
     std::map<uint32_t, SavedFrame> host_fullscreen_;   // windows in WSM fullscreen: frame before (mu_)

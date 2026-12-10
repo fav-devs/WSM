@@ -4,7 +4,7 @@
 //   clang -O2 -Wall -fobjc-arc wsm_winshot.m -o wsm_winshot \
 //     -framework Foundation -framework AppKit -framework CoreGraphics \
 //     -framework ImageIO -framework UniformTypeIdentifiers -framework ScreenCaptureKit \
-//     -framework ApplicationServices -framework CoreMedia -framework CoreVideo
+//     -framework ApplicationServices -framework CoreMedia -framework CoreVideo -lcompression
 //
 // Usage:
 //   wsm_winshot check [--request]            print Screen Recording + Accessibility status; exit 0 if
@@ -37,13 +37,20 @@
 //   SUB <wid,wid,...> [interval_ms]   replace the subscription (10..2000 ms, default --interval)
 //   UNSUB | FULL (resend every window, whole frames) | BACKEND cg|sck | PING
 //   PROTO 2   opt in to partial frames; the server answers with a "HELLO v2 ..." control frame
+//   PROTO 3   also LZ4 (raw block, Compression.framework) frames when that is smaller: format 3 = whole frame,
+//             payload u32 raw size + block; format 4 = partial, payload u32 x, y, w, h, u32 raw size + block.
+//             HELLO then says "v3 ... lz4". UI pixels shrink 5-20x; the ssh tunnel carried them raw before
+//             (8 MB per 1080p frame; tens of MB/s through encryption while a window is resized).
+//   STATS 1|0 after each frame, a control frame "STAT <wid> <seq> <capture_us> <encode_us>" (host statistics)
 //   DISPLAY <w> <h> | DISPLAY RESTORE | MODES   switch the guest display mode (Desktop mode); replies
 //        "DISPLAY set WxH" / "DISPLAY restored" / "MODES ..." / "ERR display ..." (session-only change)
 //   TYPE <base64 utf8>   type text into the frontmost app (CGEventKeyboardSetUnicodeString); needs the
 //        Accessibility permission, else the reply is the control frame "ERR accessibility: ..."
 //   PLACE <wid> <x> <y> <w> <h>   set a window's frame (screen points, top-left origin) through
 //        Accessibility; replies "PLACED <wid> <x> <y> <w> <h>" (the frame it really has) or
-//        "ERR place <wid> <reason>" (common/wsm_place.h)
+//        "ERR place <wid> <reason>" (common/wsm_place.h). Runs on its own queue (frames keep flowing while an
+//        app takes its time to re-layout), with the window's AX element cached between calls (a resize sends
+//        many PLACEs for one window; enumerating the app's windows each time was the slow part).
 // Server -> client: the frames above, plus control frames (window_id 0, format 1, payload = text):
 // Change detection is a per-row memcmp against the last frame sent for that window, so only the
 // changed row band is copied/sent in v2. Protocol v1 (default, and `stream`): whole frames only.
@@ -65,6 +72,8 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
+#include <compression.h>
+#include <pthread.h>
 #include <dlfcn.h>
 #include <sys/resource.h>
 #include <errno.h>
@@ -227,6 +236,10 @@ static BOOL diff_update(WinState *ws, const Pix *px, uint32_t *y0, uint32_t *y1)
     *y0 = a; *y1 = b;
     return YES;
 }
+
+// Frames (pump thread) and PLACE replies (place queue) share the socket: whole messages under one lock.
+static pthread_mutex_t g_write_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_conn_fd = -1;           // the client the place queue may answer (-1: gone), under g_write_mu
 
 static BOOL write_all(int fd, const void *b, size_t n) {
     const uint8_t *p = b;
@@ -456,7 +469,9 @@ static int stream_get(CGWindowID wid, NSMutableData *scratch, Pix *px) {
     NSMutableDictionary<NSNumber *, WinState *> *wins;
     NSMutableSet<NSNumber *> *dead;
     NSMutableData *scratch;
-    int proto;                       // 1: whole frames only, 2: partial (changed-rows) frames allowed
+    int proto;                       // 1: whole frames only, 2: partial (changed-rows) frames allowed, 3: + LZ4
+    BOOL stats;                      // STATS 1: STAT control frames after each frame
+    NSMutableData *zbuf, *zscratch;  // LZ4 output and the encoder's scratch space
 }
 @end
 @implementation PumpState
@@ -468,6 +483,8 @@ static PumpState *pump_new(void) {
     st->dead = [NSMutableSet set];
     st->scratch = [NSMutableData data];
     st->proto = 1;
+    st->zbuf = [NSMutableData data];
+    st->zscratch = [NSMutableData dataWithLength:compression_encode_scratch_buffer_size(COMPRESSION_LZ4_RAW)];
     return st;
 }
 
@@ -480,6 +497,7 @@ static BOOL pump_once(int fd, NSArray<NSNumber *> *wids, PumpState *st) {
     @autoreleasepool {
         for (NSNumber *n in wids) {
             CGWindowID wid = n.unsignedIntValue;
+            const uint64_t t_cap = mono_ns();
             CGImageRef img = NULL;
             Pix px = {0};
             BOOL got = NO;
@@ -497,7 +515,10 @@ static BOOL pump_once(int fd, NSArray<NSNumber *> *wids, PumpState *st) {
                     [st->dead addObject:n];
                     [st->wins removeObjectForKey:n];
                     WinshotHeader z = {WINSHOT_MAGIC, wid, 0, 0, 0, 0, 0, 0};
-                    if (!write_all(fd, &z, sizeof z)) return NO;
+                    pthread_mutex_lock(&g_write_mu);
+                    const BOOL zok = write_all(fd, &z, sizeof z);
+                    pthread_mutex_unlock(&g_write_mu);
+                    if (!zok) return NO;
                 }
                 continue;
             }
@@ -512,18 +533,46 @@ static BOOL pump_once(int fd, NSArray<NSNumber *> *wids, PumpState *st) {
             if (!changed) continue;                           // unchanged: send nothing
             ws->seq++;
             g_pump_sent++;
+            const uint64_t t_enc = mono_ns();
             const size_t rb = (size_t)w * 4;
             const uint8_t *base = ws->prev.bytes;
-            BOOL ok;
-            if (st->proto >= 2 && (y0 != 0 || y1 != h - 1)) {
-                const uint32_t rows = y1 - y0 + 1;
-                WinshotPartial pp = {{WINSHOT_MAGIC, wid, w, h, (uint32_t)rb, 2, ws->seq, 16 + (uint32_t)(rb * rows)},
-                                     0, y0, w, rows};
-                ok = write_all(fd, &pp, sizeof pp) && write_all(fd, base + (size_t)y0 * rb, rb * rows);
-            } else {
-                WinshotHeader hd = {WINSHOT_MAGIC, wid, w, h, (uint32_t)rb, 0, ws->seq, (uint32_t)(rb * h)};
-                ok = write_all(fd, &hd, sizeof hd) && write_all(fd, base, rb * h);
+            const BOOL partial = st->proto >= 2 && (y0 != 0 || y1 != h - 1);
+            const uint32_t rows = partial ? y1 - y0 + 1 : h;
+            const uint8_t *band = base + (partial ? (size_t)y0 * rb : 0);
+            const size_t raw = rb * rows;
+            // PROTO 3: LZ4 when it saves at least a tenth (flat UI pixels: 5-20x; photos and video: sent raw).
+            size_t zlen = 0;
+            if (st->proto >= 3 && raw >= 4096) {
+                if (st->zbuf.length < raw) st->zbuf.length = raw;
+                zlen = compression_encode_buffer(st->zbuf.mutableBytes, raw - raw / 10, band, raw, st->zscratch.mutableBytes, COMPRESSION_LZ4_RAW);
             }
+            const uint64_t t_sent = mono_ns();
+            BOOL ok;
+            pthread_mutex_lock(&g_write_mu);
+            if (zlen > 0) {
+                const uint32_t raw32 = (uint32_t)raw;
+                if (partial) {
+                    WinshotPartial pp = {{WINSHOT_MAGIC, wid, w, h, (uint32_t)rb, 4, ws->seq, 20 + (uint32_t)zlen}, 0, y0, w, rows};
+                    ok = write_all(fd, &pp, sizeof pp) && write_all(fd, &raw32, 4) && write_all(fd, st->zbuf.bytes, zlen);
+                } else {
+                    WinshotHeader hd = {WINSHOT_MAGIC, wid, w, h, (uint32_t)rb, 3, ws->seq, 4 + (uint32_t)zlen};
+                    ok = write_all(fd, &hd, sizeof hd) && write_all(fd, &raw32, 4) && write_all(fd, st->zbuf.bytes, zlen);
+                }
+            } else if (partial) {
+                WinshotPartial pp = {{WINSHOT_MAGIC, wid, w, h, (uint32_t)rb, 2, ws->seq, 16 + (uint32_t)raw}, 0, y0, w, rows};
+                ok = write_all(fd, &pp, sizeof pp) && write_all(fd, band, raw);
+            } else {
+                WinshotHeader hd = {WINSHOT_MAGIC, wid, w, h, (uint32_t)rb, 0, ws->seq, (uint32_t)raw};
+                ok = write_all(fd, &hd, sizeof hd) && write_all(fd, base, raw);
+            }
+            if (ok && st->stats) {
+                char line[96];
+                const int n2 = snprintf(line, sizeof line, "STAT %u %u %llu %llu", wid, ws->seq,
+                                        (unsigned long long)((t_enc - t_cap) / 1000), (unsigned long long)(zlen ? (t_sent - t_enc) / 1000 : 0));
+                WinshotHeader ch = {WINSHOT_MAGIC, 0, 0, 0, 0, 1, 0, (uint32_t)n2};
+                ok = write_all(fd, &ch, sizeof ch) && write_all(fd, line, (size_t)n2);
+            }
+            pthread_mutex_unlock(&g_write_mu);
             if (!ok) return NO;
         }
     }
@@ -545,13 +594,16 @@ static int cmd_stream(NSArray<NSNumber *> *wids, int interval_ms, BOOL once) {
 static BOOL send_control(int fd, NSString *text) {
     const char *u = text.UTF8String;
     WinshotHeader h = {WINSHOT_MAGIC, 0, 0, 0, 0, 1, 0, (uint32_t)strlen(u)};
-    return write_all(fd, &h, sizeof h) && write_all(fd, u, h.payload);
+    pthread_mutex_lock(&g_write_mu);
+    const BOOL ok = write_all(fd, &h, sizeof h) && write_all(fd, u, h.payload);
+    pthread_mutex_unlock(&g_write_mu);
+    return ok;
 }
 
 static NSString *hello_text(int proto) {
-    return [NSString stringWithFormat:@"HELLO v%d perm=%s backend=%s ax=%s", proto,
+    return [NSString stringWithFormat:@"HELLO v%d perm=%s backend=%s ax=%s%s", proto,
             CGPreflightScreenCaptureAccess() ? "granted" : "denied", backend_name(),
-            AXIsProcessTrusted() ? "granted" : "denied"];
+            AXIsProcessTrusted() ? "granted" : "denied", proto >= 3 ? " lz4" : ""];
 }
 
 // Types UTF-8 text into the frontmost app: Unicode key events (any character, any layout), at most
@@ -733,13 +785,42 @@ static AXUIElementRef ax_window_for(pid_t pid, CGWindowID wid, wsm_place_rect cg
     return found;
 }
 
+// Window id -> its AX element (retained), so the many PLACEs of one resize skip enumerating the app's windows.
+// Only touched on the place queue. Checked before use (_AXUIElementGetWindow, or the owner pid): a closed window's
+// element fails and is looked up again.
+static CFMutableDictionaryRef g_ax_cache;
+static AXUIElementRef ax_cached(pid_t pid, CGWindowID wid, wsm_place_rect cg) {
+    static AXGetWindowFn get_window;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        get_window = (AXGetWindowFn)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
+        g_ax_cache = CFDictionaryCreateMutable(NULL, 0, NULL, &kCFTypeDictionaryValueCallBacks);
+    });
+    const void *key = (const void *)(uintptr_t)wid;
+    AXUIElementRef w = (AXUIElementRef)CFDictionaryGetValue(g_ax_cache, key);
+    if (w) {
+        CGWindowID id = 0;
+        pid_t p = 0;
+        const BOOL valid = get_window ? (get_window(w, &id) == kAXErrorSuccess && id == wid)
+                                      : (AXUIElementGetPid(w, &p) == kAXErrorSuccess && p == pid);
+        if (valid) { CFRetain(w); return w; }
+        CFDictionaryRemoveValue(g_ax_cache, key);
+    }
+    w = ax_window_for(pid, wid, cg);
+    if (w) {
+        if (CFDictionaryGetCount(g_ax_cache) > 256) CFDictionaryRemoveAllValues(g_ax_cache);
+        CFDictionarySetValue(g_ax_cache, key, w);
+    }
+    return w;
+}
+
 static NSString *place_window(wsm_place_req q) {
     const CGWindowID wid = (CGWindowID)q.wid;
     if (!AXIsProcessTrusted()) return [NSString stringWithFormat:@"ERR place %u accessibility not granted", wid];
     pid_t pid = 0;
     wsm_place_rect cg;
     if (!cg_window(wid, &pid, &cg)) return [NSString stringWithFormat:@"ERR place %u no such window", wid];
-    AXUIElementRef w = ax_window_for(pid, wid, cg);
+    AXUIElementRef w = ax_cached(pid, wid, cg);
     if (!w) return [NSString stringWithFormat:@"ERR place %u not found by accessibility", wid];
     AXUIElementSetMessagingTimeout(w, 0.5f);
     // Size first (a window growing at its old place may be held back by the screen's edge), then the
@@ -775,10 +856,12 @@ static BOOL serve_command(int fd, NSString *line, NSMutableArray<NSNumber *> *wi
     }
     if ([c isEqualToString:@"UNSUB"]) { [wids removeAllObjects]; [st->wins removeAllObjects]; stream_prune(nil); return YES; }
     if ([c isEqualToString:@"FULL"]) { [st->wins removeAllObjects]; stream_resend_all(); return YES; }   // resend everything, whole frames
-    if ([c isEqualToString:@"PROTO"] && tok.count >= 2) {      // PROTO 2: allow partial (changed rows) frames
-        st->proto = tok[1].intValue >= 2 ? 2 : 1;
+    if ([c isEqualToString:@"PROTO"] && tok.count >= 2) {      // PROTO 2: partial (changed rows) frames; 3: + LZ4
+        st->proto = MAX(1, MIN(3, tok[1].intValue));
+        [st->wins removeAllObjects];                            // whole frames first, in the new format
         return send_control(fd, hello_text(st->proto));
     }
+    if ([c isEqualToString:@"STATS"] && tok.count >= 2) { st->stats = tok[1].intValue != 0; return YES; }
     if ([c isEqualToString:@"TYPE"] && tok.count >= 2) {       // TYPE <base64 utf8>: text into the frontmost app
         NSData *d = [[NSData alloc] initWithBase64EncodedString:tok[1] options:0];
         NSString *txt = d && d.length <= 4096 ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
@@ -793,7 +876,21 @@ static BOOL serve_command(int fd, NSString *line, NSMutableArray<NSNumber *> *wi
         const char *argv[5] = {0};
         for (NSUInteger i = 1; i < tok.count && i <= 5; i++) argv[i - 1] = tok[i].UTF8String;
         if (tok.count != 6 || wsm_place_parse(argv, 5, &q) != 0) return send_control(fd, @"ERR place bad arguments");
-        return send_control(fd, place_window(q));
+        // Off the pump thread: frames keep flowing while the app re-lays itself out. One at a time, in order.
+        static dispatch_queue_t place_q;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ place_q = dispatch_queue_create("com.wsm.winshot.place", DISPATCH_QUEUE_SERIAL); });
+        dispatch_async(place_q, ^{
+            @autoreleasepool {
+                NSString *reply = place_window(q);
+                const char *u = reply.UTF8String;
+                WinshotHeader h = {WINSHOT_MAGIC, 0, 0, 0, 0, 1, 0, (uint32_t)strlen(u)};
+                pthread_mutex_lock(&g_write_mu);
+                if (g_conn_fd == fd) { if (write_all(fd, &h, sizeof h)) write_all(fd, u, h.payload); }   // still this client
+                pthread_mutex_unlock(&g_write_mu);
+            }
+        });
+        return YES;
     }
     if ([c isEqualToString:@"BACKEND"] && tok.count >= 2) {   // BACKEND cg|sck|sckstream
         NSString *b = tok[1].lowercaseString;
@@ -825,6 +922,9 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
         int fd = accept(lfd, NULL, NULL);
         if (fd < 0) continue;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        pthread_mutex_lock(&g_write_mu);
+        g_conn_fd = fd;
+        pthread_mutex_unlock(&g_write_mu);
         PumpState *st = pump_new();
         NSMutableArray<NSNumber *> *wids = [NSMutableArray array];
         NSMutableData *in = [NSMutableData data];
@@ -869,7 +969,10 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
                 idle_passes = (g_pump_sent != before) ? 0 : idle_passes + 1;
             }
         }
+        pthread_mutex_lock(&g_write_mu);
+        g_conn_fd = -1;                         // a PLACE still running answers nobody (the fd number may be reused)
         close(fd);
+        pthread_mutex_unlock(&g_write_mu);
         stream_prune(nil);                      // no client: no streams (the helper then costs nothing)
     }
 }

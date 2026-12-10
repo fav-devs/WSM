@@ -59,6 +59,8 @@ static void print_usage() {
               << "                          Mac networking: NAT (default) or a LAN address; see docs/networking.md\n"
               << "  wsm storage create|attach|detach|format|status|cold-args  [path] [--size GiB] [--format raw|qcow2|vhdx]\n"
               << "                          Native dev disk the Mac mounts as a local APFS volume (experimental; docs/native-storage.md)\n"
+              << "  wsm window-stats [--watch] [--keep S]   Window mode per-stage timings: fps, capture, transfer, present, resize round trip\n"
+              << "  wsm guest-display [auto|device|1080p|1440p|4k|hidpi|WxH]   The Mac's screen size for window mode (next macOS start)\n"
               << "  wsm bench               Measure real DirectComposition full-frame & dirty-rect latency\n"
               << "  wsm compositor-verify   Verify hardware DirectComposition rootless surface\n"
               << "  wsm audio-verify        Verify WASAPI low-latency audio endpoint\n"
@@ -315,6 +317,40 @@ int main(int argc, char** argv) {
     std::string cmd = argv[1];
 
     if (cmd == "net") return net_command(argc, argv);
+    if (cmd == "window-stats") {   // docs/window-mode-resize.md
+        bool watch = false; int keep = 30;
+        for (int i = 2; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "--watch") watch = true;
+            else if (a == "--keep" && i + 1 < argc) keep = std::atoi(argv[++i]);
+        }
+        for (int round = 0;; ++round) {
+            std::string out;
+            if (daemon_call("GET", "/api/window-stats?keep=" + std::to_string(keep > 0 ? keep : 30), "", out) != 200) {
+                std::cerr << "wsmd is not running (or too old for window-stats)\n";
+                return 1;
+            }
+            std::cout << out << "\n" << std::flush;
+            if (!watch) {
+                if (round == 0 && out.find("\"collecting") != std::string::npos) { Sleep(1500); continue; }
+                return 0;
+            }
+            Sleep(1000);
+        }
+    }
+    if (cmd == "guest-display") {   // docs/window-mode-resize.md
+        std::string out, body;
+        if (argc >= 3) {
+            const std::string a = argv[2];
+            int w = 0, h = 0;
+            if (std::sscanf(a.c_str(), "%dx%d", &w, &h) == 2) body = "{\"mode\":\"custom\",\"width\":" + std::to_string(w) + ",\"height\":" + std::to_string(h) + "}";
+            else body = "{\"mode\":\"" + a + "\"}";
+        }
+        const int code = daemon_call(body.empty() ? "GET" : "POST", "/api/vm/guest-display", body, out);
+        std::cout << out << "\n";
+        if (code == 200 && !body.empty()) std::cout << "Applies at the next start of macOS.\n";
+        return code == 200 ? 0 : 1;
+    }
     if (cmd == "storage") return storage_command(argc, argv);
     if (cmd == "notify") return wsm::cli_extra::notify_command(argc, argv, daemon_call);
     if (cmd == "open-url") return wsm::cli_extra::open_url_command(argc, argv, daemon_call);

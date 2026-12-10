@@ -21,6 +21,7 @@
 #include "wsm/runtime_host.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/notify_api.hpp"
+#include "wsm/guest_display_api.hpp"
 #include "wsmfile_service.hpp"
 #include "app_library_wiring.hpp"
 #include "wsm/notify_service.hpp"
@@ -1875,6 +1876,18 @@ int main(int argc, char** argv) {
             resp = http_response(na_code, na_code == 200 ? "OK" : "Error", na_json);
         } else if (gx) {
             resp = http_response(gx->first, status_text(gx->first), gx->second);
+        } else if (path == "/api/vm/guest-display" || path == "/api/settings/guest-display") {
+            // Settings > Mac display (docs/window-mode-resize.md); applies at the next start of macOS.
+            std::string toml;
+            { std::ifstream f(runtime.vm_dir() + "\\vm.toml", std::ios::binary); std::stringstream ss; ss << f.rdbuf(); toml = ss.str(); }
+            int c = 0; std::string j;
+            wsm::runtime::gd::handle_api(method, path, extract_http_body(req), wsm_root, toml, wsm::runtime::gd::windows_monitors(), c, j);
+            resp = http_response(c, status_text(c), j);
+        } else if (method == "GET" && path == "/api/window-stats") {
+            // Window mode pipeline statistics (docs/window-mode-resize.md): collection runs for `?keep=` seconds (default 30).
+            int keep = 30;
+            if (auto k = query.find("keep="); k != std::string::npos) keep = std::atoi(query.c_str() + k + 5);
+            resp = http_response(200, "OK", streamer.window_stats_json(keep > 0 ? keep : 30));
         } else if (path == "/api/settings/devices" && (method == "GET" || method == "POST")) {
             std::lock_guard<std::mutex> lk(devices_mu);
             std::string problem;
