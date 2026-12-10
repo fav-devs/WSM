@@ -212,6 +212,7 @@ struct MacReport {
 };
 struct MacOutcome {
     bool apply_windows = false;        // resize the Windows window to the Mac's size (once; an echo for SizeSync)
+    bool place_windows = false;        // move/size the Windows window to the Mac's geometry (also when only the place differs)
     bool ask_mac = false;              // ask the Mac for ask_w x ask_h
     int ask_w = 0, ask_h = 0;
     bool letterbox = false;            // Windows keeps its size: the Mac window drawn 1:1 in the middle
@@ -245,6 +246,7 @@ inline MacOutcome reconcile_mac_report(SizeSync& sync, const MacReport& r, bool 
         if (!r.zoomed) o.letterbox = false;
         if (differs) sync.windows_follows(r.mac_w, r.mac_h, r.now_ms);
         o.apply_windows = differs;
+        o.place_windows = true;
     }
     return o;
 }

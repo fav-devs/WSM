@@ -132,6 +132,13 @@ public:
     // own size, never stretched to the window: a window partly outside the runtime's screen
     // only has that part's pixels, and stretching them over the whole window squashed it.
     void set_frame_density(float pixels_per_point);
+    // The Mac's usable screen in runtime points (its screen minus the menu bar), 0 = unknown: an edge drag
+    // stops there instead of asking for a size the Mac clamps (the window used to jump back).
+    void set_guest_screen(int width_points, int height_points);
+    // What an edge drag shows before the Mac's frame of the new size arrives: 0 the frame at its true size,
+    // 1 the last frame scaled to the window (default; WSM_RESIZE_PREVIEW=stretch), 2 the frame on its own
+    // background colour (fill). WSM_RESIZE_PREVIEW=none|stretch|fill sets it at start.
+    void set_resize_preview(int mode);
     // The window's rectangle on the Windows desktop (pixels) as it is now, wherever the user
     // dragged it; false if there is no such window.
     bool window_screen_rect(uint64_t window_id, int& left, int& top, int& right, int& bottom) const;
