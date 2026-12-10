@@ -16,6 +16,7 @@
 #include "../../bus/ring.hpp"
 #include "../../bus/wsm_bus_devices.h"
 #include "frames.hpp"
+#include "uvc_feed.hpp"
 
 namespace wsm::devices::camera {
 
@@ -40,6 +41,31 @@ public:
     int32_t start();
     void stop();
     SendStats stats() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// The UVC route (default; the camera extension above needs a Developer ID): feeds QEMU's wsm-uvc USB camera through
+// the frame mailbox "Local\WSM.Uvc.<vm>.shm". create() must run before QEMU starts (QEMU refuses to start the device
+// without the mailbox); the capture thread then follows want_format: the Windows camera is open only while a Mac app
+// streams from it.
+class UvcFeeder {
+public:
+    UvcFeeder(std::wstring symbolic_link, std::string vm_name, bool bulk);
+    ~UvcFeeder();
+    UvcFeeder(const UvcFeeder&) = delete;
+    UvcFeeder& operator=(const UvcFeeder&) = delete;
+    // Reads the camera's native types (opens it briefly), picks the offer, creates the section. 0 or WSMBUS_E_*:
+    // E_PERM camera consent denied, E_NOENT camera gone, E_INVAL bad name / nothing to offer, E_BUSY another mailbox
+    // of that name with a different layout exists, E_IO section failure.
+    int32_t create();
+    void start();
+    void stop();
+    const UvcOffer& offer() const;
+    uint64_t images() const;   // images published since start
+    bool qemu_alive() const;   // reader_alive moved in the last ~3 s
 
 private:
     struct Impl;

@@ -17,7 +17,7 @@ SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"
 # shellcheck disable=SC2086
 if ! echo 'int main(void){return 0;}' | $CC $SAN -x c - -o "$TMP/probe" 2>/dev/null; then SAN=""; fi
 WARN="-Wall -Wextra -Werror"
-INC="-I$ROOT/src/wsm-runtime/include -I$ROOT/src/wsm-runtime/include/wsm/bus -I$ROOT/src/wsm-guest-agent/bus -I$ROOT/src/wsm-guest-agent/audio -I$ROOT/src/wsm-guest-agent/camera -I$ROOT/packaging/qemu/wsm-uvc -I$HERE"
+INC="-I$ROOT/src/wsm-runtime/include -I$ROOT/src/wsm-runtime/include/wsm/bus -I$ROOT/src/wsm-guest-agent/bus -I$ROOT/src/wsm-guest-agent/audio -I$ROOT/src/wsm-guest-agent/camera -I$ROOT/packaging/qemu/wsm-uvc -I$ROOT/src/wsm-runtime/include/wsm/devices/camera -I$HERE"
 fail=0
 run() { if "$@"; then :; else echo "FAILED: $*"; fail=1; fi; }
 

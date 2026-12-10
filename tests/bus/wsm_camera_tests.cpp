@@ -1,9 +1,10 @@
 // wsm_camera_tests.cpp - pure camera parts of the host (wsm/devices/camera/frames.hpp): JPEG checks, raw sizes, format
-// choice, descriptor, fragmenting. Runs on Linux (tests/bus/run.sh) and in the Windows CMake build.
+// choice, descriptor, fragmenting, and the UVC route (uvc_feed.hpp: format offer, mailbox writer). Runs on Linux (tests/bus/run.sh) and in the Windows CMake build.
 #include <cstdio>
 #include <vector>
 
 #include "wsm/devices/camera/frames.hpp"
+#include "wsm/devices/camera/uvc_feed.hpp"
 #include "test_util.hpp"
 
 using namespace wsm;
@@ -128,10 +129,92 @@ static void test_pack_nv12() {
     CHECK_EQ(out[w * h + 6], uint8_t{108});
 }
 
+static void test_uvc_offer() {
+    // A typical 1080p webcam: MJPEG at every size, raw YUY2 at a few, NV12 from a driver that exposes it, junk.
+    std::vector<NativeType> n = {
+        {WSMBUS_FMT_MJPG, 1920, 1080, 30, 1}, {WSMBUS_FMT_MJPG, 1280, 720, 30, 1}, {WSMBUS_FMT_MJPG, 1280, 720, 15, 1},
+        {WSMBUS_FMT_MJPG, 640, 480, 30, 1},   {WSMBUS_FMT_YUY2, 1920, 1080, 5, 1}, {WSMBUS_FMT_YUY2, 1280, 720, 10, 1},
+        {WSMBUS_FMT_YUY2, 640, 480, 30, 1},   {WSMBUS_FMT_NV12, 320, 240, 30, 1},  {WSMBUS_FMT_YUY2, 640, 480, 2, 1},
+        {0x12345678, 640, 480, 30, 1},        {WSMBUS_FMT_MJPG, 0, 480, 30, 1},    {WSMBUS_FMT_MJPG, 641, 480, 30, 1},
+        {WSMBUS_FMT_MJPG, 800, 600, 30000, 1001},
+    };
+    UvcOffer o = uvc_offer(n);
+    // MJPEG: 1920x1080, 1280x720 (30 fps kept over 15), 800x600, 640x480. YUY2 within 24.5 MB/s: 1280x720@10 (18.4 MB/s),
+    // 640x480@30 (18.4), 320x240@30 from NV12; 1920x1080@5 is 20.7 MB/s: fits too.
+    CHECK_EQ(o.formats.size(), size_t{8});
+    CHECK(o.formats[0].fourcc == WSMUVC_FMT_MJPG && o.formats[0].width == 1920);
+    CHECK(o.formats[1].width == 1280 && o.formats[1].interval_100ns == 333333);
+    CHECK(o.formats[2].width == 800 && o.formats[2].interval_100ns == 333667);   // 29.97 fps
+    CHECK(o.formats[3].width == 640 && o.formats[3].fourcc == WSMUVC_FMT_MJPG);
+    CHECK(o.formats[4].fourcc == WSMUVC_FMT_YUY2 && o.formats[4].width == 1920 && o.formats[4].interval_100ns == 2000000);
+    CHECK(o.formats[7].fourcc == WSMUVC_FMT_YUY2 && o.formats[7].width == 320 && o.formats[7].max_bytes == 320u * 240 * 2);
+    CHECK_EQ(o.slot_bytes, 1920u * 1080 * 2 + 4096);
+    CHECK_EQ(o.source.size(), o.formats.size());
+    CHECK(o.source[7].fourcc == WSMBUS_FMT_NV12 && o.source[1].fps_num == 30);   // captured from NV12, converted
+    // 1280x720 YUY2 at 30 fps does not fit iso (55 MB/s) nor bulk: dropped; 640x480 at 30 fits both.
+    std::vector<NativeType> raw = {{WSMBUS_FMT_YUY2, 1280, 720, 30, 1}, {WSMBUS_FMT_YUY2, 640, 480, 30, 1}};
+    CHECK_EQ(uvc_offer(raw).formats.size(), size_t{1});
+    CHECK_EQ(uvc_offer(raw, true).formats.size(), size_t{1});
+    // Many sizes: at most 16, and YUY2 keeps 4 places even when MJPEG alone would fill the table.
+    std::vector<NativeType> many;
+    for (uint16_t i = 1; i <= 20; i++) {
+        many.push_back({WSMBUS_FMT_MJPG, uint16_t(160 + 32 * i), uint16_t(120 + 16 * i), 30, 1});
+        many.push_back({WSMBUS_FMT_YUY2, uint16_t(32 * i), uint16_t(24 * i), 30, 1});
+    }
+    UvcOffer m = uvc_offer(many);
+    CHECK_EQ(m.formats.size(), size_t{16});
+    size_t yuy2 = 0;
+    for (const auto& f : m.formats) yuy2 += f.fourcc == WSMUVC_FMT_YUY2;
+    CHECK_EQ(yuy2, size_t{4});
+    CHECK(uvc_offer(std::vector<NativeType>{}).formats.empty());
+}
+
+static void test_uvc_mailbox_writer() {
+    std::vector<NativeType> n = {{WSMBUS_FMT_MJPG, 640, 480, 30, 1}, {WSMBUS_FMT_YUY2, 320, 240, 30, 1}};
+    UvcOffer o = uvc_offer(n);
+    std::vector<uint64_t> mem(UvcMailboxWriter::bytes_needed(o.slot_bytes) / 8 + 1);
+    UvcMailboxWriter w(mem.data(), o, "Integrated Camera");
+    CHECK_EQ(w.header().magic, WSMUVC_MAGIC);
+    CHECK_EQ(w.header().nformats, 2u);
+    CHECK(std::string(w.header().model) == "Integrated Camera");
+    CHECK_EQ(w.want_format(), 0u);
+    auto* h = reinterpret_cast<wsmuvc_hdr*>(mem.data());
+    h->want_format = 2;
+    CHECK_EQ(w.want_format(), 2u);
+    h->want_format = 99;                                       // garbage from the reader side
+    CHECK_EQ(w.want_format(), 0u);
+    auto j = fake_jpeg(640, 480);
+    CHECK(mjpeg_frame_ok(j, o.formats[0]));
+    CHECK(!mjpeg_frame_ok(fake_jpeg(1280, 720), o.formats[0]));   // size changed mid-stream
+    CHECK(!mjpeg_frame_ok(fake_jpeg(640, 480, false), o.formats[0]));
+    CHECK(!w.write(0, j, 1) && !w.write(3, j, 1));
+    UvcMailboxWriter again = UvcMailboxWriter::attach(mem.data());   // a restarted wsmd keeps the layout
+    CHECK_EQ(again.header().nformats, 2u);
+    CHECK_EQ(again.want_format(), 0u);
+    std::vector<uint8_t> huge(o.slot_bytes + 1);
+    CHECK(!w.write(1, huge, 1));
+#if defined(__GNUC__) || defined(__clang__)
+    // The C reader QEMU uses (wsm_uvc_mailbox.h) reads what this C++ writer wrote, never twice.
+    std::vector<uint8_t> out(o.slot_bytes);
+    uint32_t fmt = 0;
+    uint64_t ts = 0, last = 0;
+    CHECK_EQ(wsmuvc_read_latest(mem.data(), mem.size() * 8, out.data(), o.slot_bytes, &fmt, &ts, &last), 0u);
+    for (int k = 0; k < 7; k++) {
+        std::vector<uint8_t> img(320 * 240 * 2, uint8_t(k));
+        CHECK(w.write(2, img, 1000u + k));
+        uint32_t got = wsmuvc_read_latest(mem.data(), mem.size() * 8, out.data(), o.slot_bytes, &fmt, &ts, &last);
+        CHECK(got == img.size() && fmt == 2 && ts == 1000u + k && out[0] == uint8_t(k) && out[got - 1] == uint8_t(k));
+        CHECK_EQ(wsmuvc_read_latest(mem.data(), mem.size() * 8, out.data(), o.slot_bytes, &fmt, &ts, &last), 0u);
+    }
+#endif
+}
+
 int main() {
     test_jpeg();
     test_sizes_and_choice();
     test_sender();
     test_pack_nv12();
+    test_uvc_offer();
+    test_uvc_mailbox_writer();
     return finish("wsm_camera_tests");
 }

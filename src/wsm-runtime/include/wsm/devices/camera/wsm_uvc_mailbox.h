@@ -1,7 +1,8 @@
 /*
  * wsm_uvc_mailbox.h - the frame mailbox between wsmd (writer: Media Foundation capture on Windows) and QEMU's wsm-uvc
  * USB camera device (reader). A named Windows section "Local\WSM.Uvc.<name>.shm" made by wsmd before the VM starts.
- * Plain C, header-only; used by packaging/qemu/wsm-uvc/wsm-uvc.c, src/wsm-runtime (host feeder) and the Linux tests.
+ * Plain C, header-only; used by packaging/qemu/wsm-uvc/wsm-uvc.c (add-to-tree.sh copies it next to it), the Linux tests,
+ * and (struct layout only) by the host feeder uvc_feed.hpp, which writes with std::atomic_ref so MSVC can build it.
  *
  *   [header 4 KiB][slot 0][slot 1][slot 2]      each slot: struct wsmuvc_slot (64 B) + slot_bytes of image
  * The writer fills the slot after `latest`, then publishes `latest`. Every slot has a sequence number that is odd while
@@ -62,6 +63,8 @@ static inline struct wsmuvc_slot *wsmuvc_slot_at(void *base, uint32_t slot_bytes
     return (struct wsmuvc_slot *)((uint8_t *)base + WSMUVC_HDR + (uint64_t)i * (sizeof(struct wsmuvc_slot) + slot_bytes));
 }
 
+/* The functions below use GCC/Clang atomics (QEMU and the Linux tests); MSVC code uses uvc_feed.hpp instead. */
+#if defined(__GNUC__) || defined(__clang__)
 #define WSMUVC_LD(p) __atomic_load_n((p), __ATOMIC_ACQUIRE)
 #define WSMUVC_ST(p, v) __atomic_store_n((p), (v), __ATOMIC_RELEASE)
 
@@ -130,6 +133,7 @@ static inline void wsmuvc_init(void *base, uint32_t slot_bytes, const struct wsm
     h->latest = 0xFFFFFFFFu;
     WSMUVC_ST(&h->magic, WSMUVC_MAGIC);
 }
+#endif /* __GNUC__ || __clang__ */
 
 #ifdef __cplusplus
 static_assert(sizeof(struct wsmuvc_slot) == 64, "slot header");
