@@ -88,7 +88,17 @@ Rules that matter:
 - **Generations.** Each announce bumps `gen`. OPEN/CLOSE naming an old generation is refused (`E_STALE`), so a device replugged on Windows is never mixed up
   with its predecessor.
 - **Removal while open.** The host sends CLOSE and waits for CLOSE_ACK, then releases the region and sends DEV_REMOVE. The kext **revokes the user mapping before
-  it acknowledges**, so no Mac process can still be writing into memory that the host reuses.
+  it acknowledges**, so no Mac process can still be writing into memory that the host reuses. See the next point for how long it waits.
+- <a id="closing-a-channel-a-process-has-mapped"></a>**Closing a channel a process has mapped.** Unmapping at once would make a real-time thread fault
+  (coreaudiod's IO thread is in the middle of a copy, and coreaudiod would crash). So for a host CLOSE of a channel a process holds:
+  1. The core reports `WSMBUS_EV_CLOSED` with `in_host_close` set, and the kext answers by setting `defer_ack`.
+  2. The core holds the CLOSE_ACK (`ack_pending`) and the kext wakes the process.
+  3. The process stops its threads' use of the rings and calls CLOSE. Only then does the kext unmap and send the ACK (`wsmbus_guest_ack_close`).
+     After 1-2 s it does both anyway.
+  4. Until the ACK, the host keeps the region (state Closing) and the channel cannot be reopened.
+
+  When the session itself is lost (host restart, new epoch), there is no ACK to hold back and the mapping is revoked at once. This only happens on a
+  Windows-side restart. Tested by `test_c_guest_deferred_close_ack`.
 - **Restarts.**
   - A new `host_epoch`: the guest drops everything and says HELLO again.
   - A new `guest_epoch` or `guest_state = GONE` (VM reset, kext reload): the host closes everything that guest held.
@@ -125,7 +135,8 @@ Rules that matter:
   - **HID channels are consumed inside the kext** and become IOHIDDevices, so keystrokes never pass through a user process.
   - `WSMBUS_CHF_GUEST_ROOT_ONLY` channels need an administrator client.
   - `MAP` maps **only that channel's pages** (`IODeviceMemory::withSubRange`), never the control ring or other channels.
-  - Mappings are created by the kext (`createMappingInTask`) so they can be revoked (`unmap`) on close, removal or client death.
+  - Mappings are created by the kext (`createMappingInTask`) so they can be revoked (`unmap`) on close, removal or client death. A host-side close
+    lingers 1-2 s first, as described in [Closing a channel a process has mapped](#closing-a-channel-a-process-has-mapped).
 
 ## Performance expectations (not measured: no VM here)
 

@@ -72,6 +72,7 @@ static void drop_all(struct wsmbus_guest *g)
     uint32_t c;
     for (c = 1; c < WSMBUS_MAX_CHANNELS; c++) {
         struct wsmbus_guest_dev *d = &g->dev[c];
+        d->ack_pending = 0;   /* belonged to the old host session */
         if (d->open_state != WSMBUS_OS_CLOSED) {
             d->open_state = WSMBUS_OS_CLOSED;
             d->owner = 0;
@@ -177,6 +178,7 @@ static void on_announce(struct wsmbus_guest *g, const uint8_t *p, uint32_t n)
     }
     d = &g->dev[a.chan];
     if (d->present && d->gen != a.gen) {   /* replaced without a REMOVE: treat the old one as gone */
+        d->ack_pending = 0;
         if (d->open_state != WSMBUS_OS_CLOSED) {
             d->open_state = WSMBUS_OS_CLOSED;
             d->owner = 0;
@@ -266,13 +268,23 @@ static void handle(struct wsmbus_guest *g, const struct wsmbus_frame *f, const u
     case WSMBUS_CTL_CLOSE:
         if (!chan_msg(g, p, f->len, &m)) break;
         d = &g->dev[m.chan];
-        /* Report first: the kext revokes the user mapping of the channel inside the event, so by the time the host
-           reads CLOSE_ACK nobody in the guest can touch the rings any more (the host may then reuse the region). */
+        /* Report first: by the time the host reads CLOSE_ACK nobody in the guest may touch the rings any more (the host
+           may then reuse the region). The event handler either stops all use inside the event, or sets defer_ack and
+           calls wsmbus_guest_ack_close() once the user of the channel has let go. */
+        g->defer_ack = 0;
         if (d->open_state != WSMBUS_OS_CLOSED) {
             d->open_state = WSMBUS_OS_CLOSED;
             d->owner = 0;
             d->last_status = m.status;
+            g->in_host_close = 1;
             emit(g, WSMBUS_EV_CLOSED, m.chan, m.status);
+            g->in_host_close = 0;
+        }
+        if (g->defer_ack) {
+            g->defer_ack = 0;
+            d->ack_pending = 1;
+            d->ack_gen = m.gen;
+            break;
         }
         m.params_len = 0;
         ctl_send(g, WSMBUS_CTL_CLOSE_ACK, &m, sizeof(m), NULL, 0);
@@ -364,7 +376,7 @@ int wsmbus_guest_open(struct wsmbus_guest *g, uint32_t chan, uint64_t owner, con
     if (g->session != 2) return WSMBUS_E_AGAIN;
     if (chan == 0 || chan >= WSMBUS_MAX_CHANNELS || !g->dev[chan].present) return WSMBUS_E_NOENT;
     d = &g->dev[chan];
-    if (d->open_state != WSMBUS_OS_CLOSED) return WSMBUS_E_BUSY;
+    if (d->open_state != WSMBUS_OS_CLOSED || d->ack_pending) return WSMBUS_E_BUSY;
     if (params_len > 1024) return WSMBUS_E_INVAL;
     memset(&m, 0, sizeof(m));
     m.chan = chan;
@@ -375,6 +387,19 @@ int wsmbus_guest_open(struct wsmbus_guest *g, uint32_t chan, uint64_t owner, con
     d->open_state = WSMBUS_OS_OPENING;
     d->owner = owner;
     return 0;
+}
+
+int wsmbus_guest_ack_close(struct wsmbus_guest *g, uint32_t chan)
+{
+    struct wsmbus_ctl_chan m;
+    struct wsmbus_guest_dev *d;
+    if (chan == 0 || chan >= WSMBUS_MAX_CHANNELS || !g->dev[chan].ack_pending) return WSMBUS_E_NOENT;
+    d = &g->dev[chan];
+    d->ack_pending = 0;
+    memset(&m, 0, sizeof(m));
+    m.chan = chan;
+    m.gen = d->ack_gen;
+    return ctl_send(g, WSMBUS_CTL_CLOSE_ACK, &m, sizeof(m), NULL, 0);
 }
 
 int wsmbus_guest_close(struct wsmbus_guest *g, uint32_t chan, int32_t reason)

@@ -33,6 +33,8 @@ struct wsmbus_guest_dev {
     int32_t  open_state;       /* enum wsmbus_open_state */
     int32_t  last_status;      /* OPEN_ACK status / CLOSE reason */
     uint64_t owner;            /* opaque id of the opener (user client), 0 = none */
+    uint32_t ack_pending;      /* host CLOSE seen, CLOSE_ACK held back (wsmbus_guest_ack_close); the channel cannot reopen */
+    uint32_t ack_gen;
 };
 
 enum wsmbus_event_kind {
@@ -70,6 +72,11 @@ struct wsmbus_guest {
     uint32_t clock_samples;
     uint32_t ping_id;
     uint64_t proto_errors;
+    /* Set by the event callback while handling WSMBUS_EV_CLOSED with in_host_close != 0: the core then holds the
+       CLOSE_ACK until wsmbus_guest_ack_close(). The kext uses it to give a user process (coreaudiod's IO thread) time to
+       stop touching the rings before their mapping is revoked and the host may reuse the region. */
+    int      in_host_close;
+    int      defer_ack;
     struct wsmbus_guest_dev dev[WSMBUS_MAX_CHANNELS];
 };
 
@@ -85,6 +92,8 @@ int wsmbus_guest_service(struct wsmbus_guest *g);
 /* Ask the host to open `chan` (must be announced and closed). params: class-specific (wsm_bus_devices.h). */
 int wsmbus_guest_open(struct wsmbus_guest *g, uint32_t chan, uint64_t owner, const void *params, uint32_t params_len);
 int wsmbus_guest_close(struct wsmbus_guest *g, uint32_t chan, int32_t reason);
+/* Send the CLOSE_ACK held back for `chan` (see defer_ack). Returns 0, or WSMBUS_E_NOENT if none was pending. */
+int wsmbus_guest_ack_close(struct wsmbus_guest *g, uint32_t chan);
 /* Close every channel that `owner` holds (its process died). Returns how many. */
 int wsmbus_guest_close_owner(struct wsmbus_guest *g, uint64_t owner);
 int wsmbus_guest_ping(struct wsmbus_guest *g);

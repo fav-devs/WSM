@@ -307,13 +307,15 @@ struct GuestCtx {
     LoopbackTransport* t;
     std::vector<std::pair<int, uint32_t>> events;
     int32_t last_status = 0;
+    bool defer_host_close = false;   // act like the kext with a process mapping the channel
 };
 static uint64_t guest_now(void*) { return fake_now += 700; }
 static void guest_doorbell(void* ctx, uint32_t) { static_cast<GuestCtx*>(ctx)->t->doorbell(); }
-static void guest_event(void* ctx, wsmbus_guest*, int kind, uint32_t chan, int32_t status) {
+static void guest_event(void* ctx, wsmbus_guest* g, int kind, uint32_t chan, int32_t status) {
     auto* c = static_cast<GuestCtx*>(ctx);
     c->events.emplace_back(kind, chan);
     c->last_status = status;
+    if (kind == WSMBUS_EV_CLOSED && c->defer_host_close && g->in_host_close) g->defer_ack = 1;
 }
 static bool has_event(const GuestCtx& c, int kind, uint32_t chan) {
     for (auto& e : c.events) if (e.first == kind && e.second == chan) return true;
@@ -322,6 +324,45 @@ static bool has_event(const GuestCtx& c, int kind, uint32_t chan) {
 
 static void pump(HostBus& bus, wsmbus_guest* g, int rounds = 4) {
     for (int i = 0; i < rounds; i++) { bus.service(); wsmbus_guest_service(g); }
+}
+
+// A host CLOSE while a process still maps the channel: the guest holds the CLOSE_ACK; the host keeps the region and does
+// not announce the removal until the ACK; the channel cannot be reopened meanwhile.
+static void test_c_guest_deferred_close_ack() {
+    LoopbackTransport t(8u << 20);
+    HostBus::Callbacks cb;
+    cb.on_open = [](uint32_t, std::span<const uint8_t>) { return 0; };
+    HostBus bus(t, clock_now, cb);
+    static wsmbus_guest g;
+    GuestCtx ctx{&t, {}, 0};
+    ctx.defer_host_close = true;
+    wsmbus_guest_ops ops{guest_doorbell, guest_now, guest_event};
+    CHECK_EQ(wsmbus_guest_start(&g, t.shm(), t.size(), &ops, &ctx, 21), 0);
+    CHECK_EQ(bus.attach(5), 0);
+    DeviceSpec spk;
+    spk.dev_class = WSMBUS_CLASS_AUDIO_OUT;
+    spk.name = "Speakers";
+    int ch = bus.announce(spk);
+    pump(bus, &g);
+    CHECK_EQ(wsmbus_guest_open(&g, ch, 3, nullptr, 0), 0);
+    pump(bus, &g);
+    CHECK(bus.state(ch) == ChanState::Open);
+    const uint32_t free_before = bus.layout().free_pages();
+    CHECK_EQ(bus.remove(ch), 0);
+    pump(bus, &g, 8);
+    CHECK(has_event(ctx, WSMBUS_EV_CLOSED, static_cast<uint32_t>(ch)));
+    CHECK(g.dev[ch].ack_pending == 1);
+    CHECK(bus.state(ch) == ChanState::Closing);            // host still waits
+    CHECK(g.dev[ch].present);                               // no DEV_REMOVE yet
+    CHECK_EQ(bus.layout().free_pages(), free_before);       // region not reused
+    CHECK_EQ(wsmbus_guest_open(&g, ch, 3, nullptr, 0), WSMBUS_E_BUSY);
+    CHECK_EQ(wsmbus_guest_ack_close(&g, ch), 0);            // the process let go
+    CHECK_EQ(wsmbus_guest_ack_close(&g, ch), WSMBUS_E_NOENT);
+    pump(bus, &g, 8);
+    CHECK(bus.state(ch) == ChanState::Free);
+    CHECK(!g.dev[ch].present);
+    CHECK(bus.layout().free_pages() > free_before);
+    wsmbus_guest_stop(&g);
 }
 
 static void test_c_guest_session() {
@@ -512,6 +553,7 @@ int main() {
     test_host_bus_cpp_guest();
 #ifdef WSM_BUS_WITH_C_GUEST
     test_c_guest_session();
+    test_c_guest_deferred_close_ack();
     test_c_guest_rejects_bad_table();
     test_c_cpp_ring_threads();
 #endif

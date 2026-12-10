@@ -74,6 +74,12 @@ private:
 
     struct wsmbus_guest *fCore = nullptr;        // ~280 KiB, IOMallocZero'd
     WsmBusUserClient *fOwner[WSMBUS_MAX_CHANNELS] = {};   // user client holding each channel (not retained: ucGone clears)
+    // Channels the HOST closed while a user client had them mapped: the mapping stays (and the core holds the CLOSE_ACK)
+    // until that client closes the channel or kLingerTicks pass, so a real-time thread (coreaudiod) never faults on a
+    // mapping that vanished under it. See docs/wsm-bus.md, "Closing a channel a process has mapped".
+    WsmBusUserClient *fLinger[WSMBUS_MAX_CHANNELS] = {};
+    uint32_t fLingerUntil[WSMBUS_MAX_CHANNELS] = {};
+    void endLinger(uint32_t chan);
     WsmBusHIDDevice *fHid[WSMBUS_MAX_CHANNELS] = {};      // retained
     bool fKernelOwned[WSMBUS_MAX_CHANNELS] = {};
 
