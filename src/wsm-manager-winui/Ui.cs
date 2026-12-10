@@ -15,7 +15,10 @@ public static class Ui
     // another long request. Otherwise: what went wrong.
     public static void Fail(ApiResult r, string message)
     {
-        if (!r.Offline) { Toast(message, InfoBarSeverity.Error); return; }
+        if (r.Superseded) return;                                            // a newer value for the same setting followed
+        if (r.Queued) { Toast("Saved. WSM is busy and applies it as soon as it answers.", InfoBarSeverity.Informational); return; }
+        // What wsmd said (its error, or its HTTP status), not just "couldn't".
+        if (!r.Offline) { Toast(message == r.Error ? message : SettingWriter.Describe(r, message.TrimEnd('.')), InfoBarSeverity.Error); return; }
         Lifecycle.Nudge();
         // Refused: wsmd just went away; the next poll shows "Starting WSM" and starts it. Timed out: it is busy.
         if (!r.Refused && Lifecycle.ServiceUp) Toast(LifeView.Waiting(Lifecycle.Service), InfoBarSeverity.Warning);

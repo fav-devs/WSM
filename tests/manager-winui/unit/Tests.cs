@@ -227,59 +227,80 @@ static class Tests
         var mac = new MacMachine();
         Check(LifeView.BannerFor(sv, mac) == null, "no banner while up");
 
-        // Busy (connected, no answer in time: wsmd is in a long request) is alive: never launch a second wsmd.
-        f = new FakeLauncher(); sv = new ServiceSupervisor(f);
-        for (int i = 0; i < 20; ++i) sv.Observe(Reach.Busy, At(i * 10));
-        Eq(sv.Phase, ServicePhase.Up); Eq(f.Launches, 0);
-        Eq(LifeView.Waiting(sv), "WSM is busy with another request. Try again in a moment.");
+        // ---- slow is not down (the PC under load: Xcode starting, 100 % CPU, wsmd silent for 24 s and 35 s)
+        // Timeouts while wsmd.exe runs: Busy, never a launch, never an error, however long.
+        f = new FakeLauncher { Running = true }; sv = new ServiceSupervisor(f);
+        sv.Observe(Reach.Up, At(0));
+        mac = new MacMachine(); mac.Observe(J("""{"state":"ready"}"""), false, At(0));
+        for (int t = 5; t <= 35; t += 5) sv.Observe(Reach.Busy, At(t));
+        Eq(sv.Phase, ServicePhase.Busy); Eq(f.Launches, 0); Check(sv.Error == null, "no error while busy");
+        Check(sv.IsAlive && !sv.IsUp, "busy is alive (pages keep their state), not up");
+        var chip = LifeView.ChipFor(sv, mac);
+        Eq(chip.Text, "Mac is busy…"); Eq(chip.Tone, "neutral");
+        Check(chip.Tip.Contains("Last known: Mac ready"), "busy chip keeps the last known state");
+        Check(LifeView.BannerFor(sv, mac) == null, "no banner for a short stall");
+        Eq(LifeView.OpeningNote(sv, mac), "Waiting for macOS…");
+        Eq(LifeView.WaitingBadge(sv), ("Busy", "neutral"));
+        // Refused while it runs (a full accept queue) is busy too.
+        sv.Observe(Reach.Refused, At(40)); Eq(sv.Phase, ServicePhase.Busy); Eq(f.Launches, 0);
+        // An answer: up again, at once.
+        Check(sv.Observe(Reach.Up, At(41)), "busy -> up is a change"); Eq(sv.Phase, ServicePhase.Up);
+        // Busy for two minutes without one answer: a calm banner that offers Restart service; still no error.
+        for (int t = 50; t <= 170; t += 10) sv.Observe(Reach.Busy, At(t));
+        Eq(sv.Phase, ServicePhase.Busy); Check(sv.LongBusy, "long busy");
+        Check(LifeView.BannerFor(sv, mac) is { Error: false, Action: "Restart service" }, "long stall: calm banner with Restart service");
+        Eq(f.Launches, 0);
 
-        // Refused with no wsmd: start it at once, then back off 2, 4, 8, 16 s; 5 tries, then Failed with why.
+        // ---- process gone: start it again, with backoff; an error only after about a minute of failed starts
         f = new FakeLauncher(); sv = new ServiceSupervisor(f);
-        sv.Observe(Reach.Refused, At(0));
+        sv.Observe(Reach.Up, At(0));
+        sv.Observe(Reach.Busy, At(5));                       // a timeout, and wsmd.exe is gone (it crashed mid-request)
         Eq(sv.Phase, ServicePhase.Starting); Eq(f.Launches, 1); Eq(sv.Attempts, 1);
         Eq(LifeView.ChipFor(sv, mac).Text, "Starting WSM");
         Check(LifeView.BannerFor(sv, mac) is { Error: false, Progress: true, Title: "Starting WSM…" }, "calm starting banner with progress");
-        sv.Observe(Reach.Refused, At(1));
-        Eq(f.Launches, 1);                                   // waiting out the 2 s backoff
-        sv.Observe(Reach.Refused, At(2));
-        Eq(f.Launches, 2);
-        sv.Observe(Reach.Refused, At(5)); Eq(f.Launches, 2); // next at 2 + 4 = 6
-        sv.Observe(Reach.Refused, At(6)); Eq(f.Launches, 3);
-        sv.Observe(Reach.Refused, At(14)); Eq(f.Launches, 4);
-        sv.Observe(Reach.Refused, At(29)); Eq(f.Launches, 4);
-        sv.Observe(Reach.Refused, At(30)); Eq(f.Launches, 5); Eq(sv.Phase, ServicePhase.Starting);
-        sv.Observe(Reach.Refused, At(45)); Eq(f.Launches, 5); Eq(sv.Phase, ServicePhase.Starting);
-        sv.Observe(Reach.Refused, At(46));
-        Eq(sv.Phase, ServicePhase.Failed); Eq(f.Launches, 5);
-        Eq(sv.Error, "WSM's background service stopped right after starting (5 tries).");
+        sv.Observe(Reach.Refused, At(6)); Eq(f.Launches, 1);   // waiting out the 2 s backoff
+        sv.Observe(Reach.Refused, At(7)); Eq(f.Launches, 2);
+        sv.Observe(Reach.Refused, At(10)); Eq(f.Launches, 2); // next at 7 + 4 = 11
+        sv.Observe(Reach.Refused, At(11)); Eq(f.Launches, 3);
+        sv.Observe(Reach.Refused, At(19)); Eq(f.Launches, 4);
+        sv.Observe(Reach.Refused, At(35)); Eq(f.Launches, 5);
+        sv.Observe(Reach.Refused, At(64)); Eq(f.Launches, 5); Eq(sv.Phase, ServicePhase.Starting);
+        sv.Observe(Reach.Refused, At(65)); Eq(f.Launches, 6); Eq(sv.Phase, ServicePhase.Starting);
+        Check(LifeView.BannerFor(sv, mac) is { Error: false }, "no error banner during a minute of retries");
+        sv.Observe(Reach.Refused, At(94)); Eq(sv.Phase, ServicePhase.Starting);
+        sv.Observe(Reach.Refused, At(95));
+        Eq(sv.Phase, ServicePhase.Failed); Eq(f.Launches, 6);
+        Check(At(95) - At(5) >= TimeSpan.FromSeconds(60), "error only after 60+ s of failures with the process gone");
+        Eq(sv.Error, "WSM's background service stopped right after starting (6 tries).");
         var b = LifeView.BannerFor(sv, mac);
         Check(b is { Error: true, Action: "Restart service", SecondAction: "Open logs" }, "failed: one real action and the logs");
         Check(b!.Message == sv.Error && !b.Message!.Contains("reopen"), "says what failed, never close and reopen");
         Eq(LifeView.ChipFor(sv, mac).Tone, "bad");
-        sv.Observe(Reach.Refused, At(200)); Eq(f.Launches, 5);   // failed stays failed: no more tries until Restart
+        sv.Observe(Reach.Refused, At(200)); Eq(f.Launches, 6);   // failed stays failed: no more tries until Restart
         Eq(LifeView.Waiting(sv), "WSM's background service didn't start.");
-
         // A later answer still recovers (started by the launcher's watchdog, say).
         Check(sv.Observe(Reach.Up, At(210)), "recovers");
         Eq(sv.Phase, ServicePhase.Up); Eq(sv.Attempts, 0); Check(sv.Error == null, "error cleared");
 
-        // Restart service: stops a running (hung) wsmd, forgets the tries, starts at the next poll.
-        f = new FakeLauncher { Running = true }; sv = new ServiceSupervisor(f, hangLimit: TimeSpan.FromSeconds(45));
-        sv.Observe(Reach.Refused, At(0));
-        Eq(sv.Phase, ServicePhase.Starting); Eq(f.Launches, 0);          // a wsmd exists: wait for it, don't start another
-        sv.Observe(Reach.Refused, At(44)); Eq(sv.Phase, ServicePhase.Starting);
-        sv.Observe(Reach.Refused, At(45));
-        Eq(sv.Phase, ServicePhase.Failed); Eq(sv.Error, "WSM's background service is running but doesn't answer.");
+        // A wsmd we just started (process exists, port not bound yet) is Starting, not Busy, and isn't started twice.
+        f = new FakeLauncher { StaysUp = true }; sv = new ServiceSupervisor(f);
+        sv.Observe(Reach.Refused, At(0)); Eq(f.Launches, 1);
+        sv.Observe(Reach.Refused, At(3)); sv.Observe(Reach.Refused, At(10)); Eq(f.Launches, 1);
+        Eq(sv.Phase, ServicePhase.Starting);
+        sv.Observe(Reach.Refused, At(61)); Eq(sv.Phase, ServicePhase.Busy);   // still silent a minute later: it runs, so busy
+        sv.Observe(Reach.Up, At(62)); Eq(sv.Phase, ServicePhase.Up);
+
+        // A wsmd that already ran when the Manager opened but doesn't answer: busy, not "starting", no launch.
+        f = new FakeLauncher { Running = true }; sv = new ServiceSupervisor(f);
+        sv.Observe(Reach.Busy, At(0)); Eq(sv.Phase, ServicePhase.Busy); Eq(f.Launches, 0);
+
+        // Restart service: stops the running wsmd, forgets the tries, starts at the next poll.
+        f = new FakeLauncher { Running = true }; sv = new ServiceSupervisor(f);
+        sv.Observe(Reach.Busy, At(0));
         sv.Restart(At(50));
         Eq(f.Stops, 1); Eq(sv.Phase, ServicePhase.Starting); Eq(sv.Attempts, 0);
         sv.Observe(Reach.Refused, At(50)); Eq(f.Launches, 1);
         sv.Observe(Reach.Up, At(52)); Eq(sv.Phase, ServicePhase.Up);
-
-        // A launched wsmd that is starting (process exists, port not bound yet) is waited for, not launched again.
-        f = new FakeLauncher { StaysUp = true }; sv = new ServiceSupervisor(f);
-        sv.Observe(Reach.Refused, At(0)); Eq(f.Launches, 1);
-        sv.Observe(Reach.Refused, At(3)); sv.Observe(Reach.Refused, At(10)); Eq(f.Launches, 1);
-        sv.Observe(Reach.Up, At(11)); Eq(sv.Phase, ServicePhase.Up);
 
         // wsmd.exe missing: no retries, fail at once with the launcher's words.
         f = new FakeLauncher { Next = () => new LaunchResult(false, "wsmd.exe isn't in C:\\WSM\\bin.", Permanent: true) }; sv = new ServiceSupervisor(f);
@@ -301,7 +322,7 @@ static class Tests
         mac.Observe(Vm("stopped"), false, At(0));
         Eq(mac.Phase, MacPhase.Off); Eq(LifeView.ChipFor(sv, mac).Text, "Mac off");
         Check(LifeView.BannerFor(sv, mac) == null, "Mac off: no banner, the chip and tiles say it");
-        Eq(LifeView.OpeningNote(mac), "Starting macOS…");
+        Eq(LifeView.OpeningNote(sv, mac), "Starting macOS…");
         // Start: the chip moves at once, before wsmd's state does.
         mac.Request(MacRequest.Start, At(1));
         Eq(mac.Phase, MacPhase.Starting); Eq(mac.Step, 1);
@@ -312,12 +333,14 @@ static class Tests
         mac.Observe(Vm("waiting_for_guest", guest: true), false, At(40)); Eq(mac.Stage, "Connecting to macOS"); Eq(mac.Step, 3);
         mac.Observe(Vm("ready", guest: true), false, At(45));
         Eq(mac.Phase, MacPhase.Ready); Eq(mac.Pending, MacRequest.None); Eq(LifeView.ChipFor(sv, mac).Text, "Mac ready");
-        Eq(LifeView.OpeningNote(mac), "Opening");
+        Eq(LifeView.OpeningNote(sv, mac), "Opening");
         // A start that wsmd never acts on stops pretending after the grace period.
         mac = new MacMachine(); mac.Observe(Vm("stopped"), false, At(0));
         mac.Request(MacRequest.Start, At(0));
-        mac.Observe(Vm("stopped"), false, At(89)); Eq(mac.Phase, MacPhase.Starting);
-        mac.Observe(Vm("stopped"), false, At(91)); Eq(mac.Phase, MacPhase.NeedsAttention); Eq(mac.Detail, "macOS didn't start.");
+        for (int t = 2; t <= 88; t += 2) mac.Observe(Vm("stopped"), false, At(t));    // answered every 2 s
+        Eq(mac.Phase, MacPhase.Starting);
+        mac.Observe(Vm("stopped"), false, At(90)); mac.Observe(Vm("stopped"), false, At(92));
+        Eq(mac.Phase, MacPhase.NeedsAttention); Eq(mac.Detail, "macOS didn't start.");
         // wsmd answers the start with an error: Needs attention with its words, and a Restart macOS action.
         mac = new MacMachine(); mac.Observe(Vm("stopped"), false, At(0));
         mac.Request(MacRequest.Start, At(0));
@@ -329,7 +352,7 @@ static class Tests
         mac = new MacMachine(); mac.Observe(Vm("ready"), false, At(0));
         mac.Request(MacRequest.Sleep, At(1)); Eq(mac.Phase, MacPhase.Sleeping);
         mac.Observe(Vm("paused"), false, At(2)); Eq(mac.Phase, MacPhase.Sleeping); Eq(mac.Pending, MacRequest.None);
-        Eq(LifeView.OpeningNote(mac), "Waking macOS…"); Eq(LifeView.ChipFor(sv, mac).Text, "Mac sleeping");
+        Eq(LifeView.OpeningNote(sv, mac), "Waking macOS…"); Eq(LifeView.ChipFor(sv, mac).Text, "Mac sleeping");
         mac.Request(MacRequest.Stop, At(3)); Eq(mac.Phase, MacPhase.ShuttingDown);
         mac.Observe(Vm("paused"), false, At(5)); Eq(mac.Phase, MacPhase.ShuttingDown);
         mac.Observe(Vm("stopping"), false, At(8)); Eq(mac.Phase, MacPhase.ShuttingDown);
@@ -356,5 +379,91 @@ static class Tests
         Eq(new ApiResult { Offline = true, Refused = true }.Reach, Reach.Refused);
         Eq(new ApiResult { Offline = true }.Reach, Reach.Busy);
         Eq(new ApiResult { Status = 200 }.Reach, Reach.Up);
+
+        // A start request's grace period doesn't run out while wsmd is busy: only fresh answers count.
+        mac = new MacMachine(); mac.Observe(Vm("stopped"), false, At(0));
+        mac.Request(MacRequest.Start, At(1));
+        mac.Observe(Vm("stopped"), false, At(2));
+        mac.Observe(Vm("stopped"), false, At(80));             // 78 s without an answer, then one
+        Eq(mac.Phase, MacPhase.Starting);
+        mac.Observe(Vm("starting"), false, At(82)); Eq(mac.Phase, MacPhase.Starting);
+
+        SettingWriterTests();
+    }
+
+    // ---- setting changes against a fake wsmd: stalls (timeouts), refusals, errors, read-back
+    sealed class FakeApi
+    {
+        public readonly Queue<ApiResult> Answers = new();
+        public readonly List<(string Path, string Body, int Timeout)> Sent = new();
+        public ApiResult Send(string path, string body, int timeout)
+        {
+            Sent.Add((path, body, timeout));
+            return Answers.Count > 0 ? Answers.Dequeue() : new ApiResult { Status = 200, Json = J("""{"ok":true}""") };
+        }
+    }
+    static ApiResult Stall() => new() { Offline = true };                   // no answer in time
+    static ApiResult Refuse() => new() { Offline = true, Refused = true };  // nothing listening
+    static ApiResult Ok() => new() { Status = 200, Json = J("""{"ok":true}""") };
+
+    static void SettingWriterTests()
+    {
+        var waits = new List<TimeSpan>();
+        Task NoDelay(TimeSpan t) { waits.Add(t); return Task.CompletedTask; }
+
+        // Stalls twice under load, then answers: sent three times with the generous timeout, ok, nothing queued.
+        var api = new FakeApi(); api.Answers.Enqueue(Stall()); api.Answers.Enqueue(Stall()); api.Answers.Enqueue(Ok());
+        var w = new SettingWriter((p, b, t) => Task.FromResult(api.Send(p, b, t)), _ => Task.FromResult(true), NoDelay);
+        var r = w.Apply("/api/settings/notifications", """{"enabled":true}""").Result;
+        Check(r.Ok, "ok after two stalls"); Eq(api.Sent.Count, 3);
+        Check(api.Sent.All(x => x.Timeout == SettingWriter.SendTimeoutMs && x.Timeout >= 30_000), "generous timeout");
+        Eq(string.Join(",", waits.Select(x => x.TotalSeconds)), "2,5");
+        Eq(w.Applying, 0); Eq(w.Queued, 0);
+
+        // Stalls every time: kept (queued), not an error; Resume applies it when wsmd answers again.
+        api = new FakeApi(); for (int i = 0; i < 3; ++i) api.Answers.Enqueue(Stall());
+        w = new SettingWriter((p, b, t) => Task.FromResult(api.Send(p, b, t)), _ => Task.FromResult(true), NoDelay);
+        r = w.Apply("/api/settings/notifications", """{"enabled":true}""").Result;
+        Check(!r.Ok && r.Queued, "queued after it kept stalling"); Eq(w.Queued, 1); Check(w.IsQueued("/api/settings/notifications"), "queued by endpoint");
+        // A newer value for the same endpoint replaces the queued one.
+        api.Answers.Enqueue(Stall()); api.Answers.Enqueue(Stall()); api.Answers.Enqueue(Stall());
+        r = w.Apply("/api/settings/notifications", """{"enabled":false}""").Result;
+        Eq(w.Queued, 1);
+        w.Resume().Wait();
+        Eq(w.Queued, 0); Eq(api.Sent.Last().Body, """{"enabled":false}""");
+
+        // Refused (wsmd restarting): waits for WSM, then sends again.
+        api = new FakeApi(); api.Answers.Enqueue(Refuse()); api.Answers.Enqueue(Ok());
+        var waited = 0;
+        w = new SettingWriter((p, b, t) => Task.FromResult(api.Send(p, b, t)), _ => { waited++; return Task.FromResult(true); }, NoDelay);
+        r = w.Apply("/api/settings/links", """{"default":"mac"}""").Result;
+        Check(r.Ok, "ok once wsmd is back"); Eq(waited, 1); Eq(api.Sent.Count, 2);
+        // ... and if WSM didn't come back: queued, not an error.
+        api = new FakeApi(); api.Answers.Enqueue(Refuse());
+        w = new SettingWriter((p, b, t) => Task.FromResult(api.Send(p, b, t)), _ => Task.FromResult(false), NoDelay);
+        r = w.Apply("/api/settings/links", "{}").Result;
+        Check(r.Queued, "queued while WSM is down"); Eq(api.Sent.Count, 1);
+
+        // An answer with an error: not retried, and the words are wsmd's own (or its HTTP status).
+        api = new FakeApi(); api.Answers.Enqueue(new ApiResult { Status = 409, Json = J("""{"ok":false,"error":"macOS is not running"}""") });
+        w = new SettingWriter((p, b, t) => Task.FromResult(api.Send(p, b, t)), _ => Task.FromResult(true), NoDelay);
+        r = w.Apply("/api/settings/devices", "{}").Result;
+        Check(!r.Ok && !r.Queued, "error answer"); Eq(api.Sent.Count, 1);
+        Eq(SettingWriter.Describe(r, "Couldn't change the setting"), "Couldn't change the setting: macOS is not running");
+        Eq(SettingWriter.Describe(new ApiResult { Status = 500, Raw = "boom" }, "Couldn't change the setting"), "Couldn't change the setting: WSM answered HTTP 500 (boom).");
+
+        // Read back: a value that didn't stick is an error with what came back; one that did is ok.
+        var patch = new JsonObject { ["enabled"] = true };
+        api = new FakeApi();
+        Task<ApiResult> Get(string path) => Task.FromResult(new ApiResult { Status = 200, Json = J("""{"enabled":false,"show_body":true}""") });
+        w = new SettingWriter((p, b, t) => Task.FromResult(api.Send(p, b, t)), _ => Task.FromResult(true), NoDelay);
+        r = w.Apply("/api/settings/notifications", patch, SettingWriter.ReadBack(Get, "/api/settings/notifications", patch)).Result;
+        Check(!r.Ok, "read back caught it"); Eq(r.Error, "WSM took the change, but enabled reads back as false instead of true.");
+        Task<ApiResult> GetOk(string path) => Task.FromResult(new ApiResult { Status = 200, Json = J("""{"enabled":true}""") });
+        r = w.Apply("/api/settings/notifications", patch, SettingWriter.ReadBack(GetOk, "/api/settings/notifications", patch)).Result;
+        Check(r.Ok, "read back ok");
+        Task<ApiResult> GetStall(string path) => Task.FromResult(Stall());
+        r = w.Apply("/api/settings/notifications", patch, SettingWriter.ReadBack(GetStall, "/api/settings/notifications", patch)).Result;
+        Check(r.Ok, "a read-back without an answer doesn't claim a failure");
     }
 }

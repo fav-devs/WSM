@@ -148,7 +148,7 @@ public sealed partial class DeveloperPage : Page
     {
         if (rendering || s is not ToggleSwitch { Tag: string key } t) return;
         t.IsEnabled = false;
-        var r = await Api.Post("/api/agent/settings", Agents.Toggle(key, t.IsOn));
+        var r = await Lifecycle.Settings.Apply("/api/agent/settings", Agents.Toggle(key, t.IsOn));
         if (!r.Ok) Ui.Fail(r, r.Error ?? "That didn't save.");
         await RefreshAgents();
     }

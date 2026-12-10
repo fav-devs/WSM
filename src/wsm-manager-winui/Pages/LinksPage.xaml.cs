@@ -65,7 +65,7 @@ public sealed partial class LinksPage : Page
     }
     async Task<bool> Save(JsonObject patch)
     {
-        var r = await Api.Post("/api/settings/links", patch);
+        var r = await Lifecycle.Settings.Apply("/api/settings/links", patch, SettingWriter.ReadBack(p => Api.Get(p), "/api/settings/links", patch));
         if (!r.Ok) Ui.Fail(r, r.Error ?? "Couldn't change the setting.");
         await Refresh();
         return r.Ok;

@@ -10,8 +10,8 @@
 # 2. Pages: for each page, WsmManagerWinUI.exe --page <name> --screenshot <OutDir>\<name>.png must exit 0 within
 #    -PageTimeout seconds and leave a PNG. A crash leaves <name>.png.error.txt with the reason.
 # 3. Lifecycle states: for each -States name, the Apps page with --state <name> (the header chip and banner pinned to
-#    that state, wsmd never started) to <OutDir>\state-<name>.png: service-down, service-starting, mac-off,
-#    mac-starting, ready, mac-attention.
+#    that state, wsmd never started) to <OutDir>\state-<name>.png: service-down, service-starting, service-busy,
+#    mac-off, mac-starting, ready, mac-attention.
 # The PNGs are for a page-by-page look against docs/webview-removal-parity.md. Exit code: 0 all passed, 1 otherwise.
 # The app is started directly (not through WsmManager.exe) so a Manager already open doesn't swallow the run.
 param(
@@ -19,7 +19,7 @@ param(
     [string]$OutDir = "",
     [string[]]$Pages = @('Setup', 'Library', 'Settings', 'Desktop', 'Files', 'Network', 'Snapshots', 'Performance', 'MacSettings',
                          'Notifications', 'Links', 'Devices', 'Developer', 'Configuration'),
-    [string[]]$States = @('service-down', 'service-starting', 'mac-off', 'mac-starting', 'ready', 'mac-attention'),
+    [string[]]$States = @('service-down', 'service-starting', 'service-busy', 'mac-off', 'mac-starting', 'ready', 'mac-attention'),
     [string]$Mock = "",
     [int]$AliveSeconds = 10,
     [int]$PageTimeout = 60

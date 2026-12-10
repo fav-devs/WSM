@@ -26,7 +26,7 @@ public sealed partial class DevicesPage : Page
     {
         if (rendering) return;
         MicSwitch.IsEnabled = false;
-        var r = await Api.Post("/api/settings/audio-input", MicSwitch.IsOn ? "on" : "off");
+        var r = await Lifecycle.Settings.Apply("/api/settings/audio-input", MicSwitch.IsOn ? "on" : "off");
         if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
         else Ui.Toast(MicSwitch.IsOn ? "Microphone on. Restart macOS to use it." : "Microphone off after macOS restarts.", InfoBarSeverity.Success);
         MicSwitch.IsEnabled = true;
@@ -45,7 +45,7 @@ public sealed partial class DevicesPage : Page
     {
         if (rendering) return;
         SecondSwitch.IsEnabled = false;
-        var r = await Api.Post("/api/settings/second-display", new JsonObject { ["enabled"] = SecondSwitch.IsOn });
+        var r = await Lifecycle.Settings.Apply("/api/settings/second-display", new JsonObject { ["enabled"] = SecondSwitch.IsOn });
         if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
         else SecondBadge.Visibility = Visibility.Visible;
         SecondSwitch.IsEnabled = true;

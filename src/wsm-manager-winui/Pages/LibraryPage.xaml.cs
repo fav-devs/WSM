@@ -102,7 +102,7 @@ public sealed partial class LibraryPage : Page
         StatusRow.Visibility = open > 0 || mac == MacPhase.NotInstalled ? Visibility.Visible : Visibility.Collapsed;
         var deskOff = Desk.Available == false;
         // Off or asleep: the button starts macOS and then opens the desktop (Desk.OpenAsync), saying so while it waits.
-        DesktopButtonText.Text = Desk.StartingMac ? LifeView.OpeningNote(Lifecycle.Mac) : Desk.Active ? "Back to app windows" : "Open Mac desktop";
+        DesktopButtonText.Text = Desk.StartingMac ? LifeView.OpeningNote(Lifecycle.Service, Lifecycle.Mac) : Desk.Active ? "Back to app windows" : "Open Mac desktop";
         DesktopButtonRing.IsActive = Desk.StartingMac;
         DesktopButtonRing.Visibility = Desk.StartingMac ? Visibility.Visible : Visibility.Collapsed;
         DesktopButtonIcon.Visibility = Desk.StartingMac ? Visibility.Collapsed : Visibility.Visible;
@@ -171,8 +171,8 @@ public sealed partial class LibraryPage : Page
         var busy = AppActions.Opening.Contains(t.Id);
         var running = Wsm.Running.Contains(t.Name);
         t.Running = running && !busy;
-        t.Note = busy ? LifeView.OpeningNote(Lifecycle.Mac) : running ? "Open" : t.Builtin ? "Add from macOS" : app.B("requires_arm64_translation") ? "Apple silicon only" : app.S("version") ?? "";
-        t.Label = t.Name + (busy ? ", " + LifeView.OpeningNote(Lifecycle.Mac).TrimEnd('…').ToLowerInvariant() : running ? ", open" : "");
+        t.Note = busy ? LifeView.OpeningNote(Lifecycle.Service, Lifecycle.Mac) : running ? "Open" : t.Builtin ? "Add from macOS" : app.B("requires_arm64_translation") ? "Apple silicon only" : app.S("version") ?? "";
+        t.Label = t.Name + (busy ? ", " + LifeView.OpeningNote(Lifecycle.Service, Lifecycle.Mac).TrimEnd('…').ToLowerInvariant() : running ? ", open" : "");
         t.Tip = $"{t.Name} {app.S("version")}".Trim();
         if (!t.Builtin) SyncUpdate(t);
         if (AppActions.JustInstalled.Remove(t.Id)) t.Note = "Just installed";

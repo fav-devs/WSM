@@ -3,16 +3,20 @@ namespace WsmManager;
 
 // The Manager owns WSM: it keeps the background service (wsmd) running and shows the Mac as one state machine.
 // This file has no WinUI in it, so tests/manager-winui/unit runs it with a fake service and a fake clock.
-//   ServiceSupervisor: is wsmd answering? If not, start it, retry with backoff, and only after MaxAttempts say why.
+//   ServiceSupervisor: is wsmd answering? Slow is not down: while a wsmd.exe process exists, an unanswered poll is
+//                      Busy (macOS under load) and the last known state stays. Only when the process is gone is it
+//                      started again, with backoff, and only after MaxAttempts (about a minute) does it say why.
 //   MacMachine:        Off, Starting (with its stage), Ready, Sleeping, Shutting down, Needs attention, from
 //                      GET /api/vm/status plus what the user just asked for, so the chip moves at once.
 //   LifeView:          the one status chip and the one banner every page shares (pages never report connectivity).
 
-// One poll of wsmd. Busy: the connection was accepted but no answer came in time (wsmd serves one request at a
-// time, and some, like a file dialog or a cold start, take minutes): it is alive, never start a second one.
+// One poll of wsmd. Refused: nothing accepted the connection. Busy: no answer in time. Neither says wsmd is gone:
+// under load (Xcode starting, host CPU at 100 %) a live wsmd missed its answers for 20-35 s at a time, and a full
+// accept queue refuses connections. ServiceSupervisor asks whether the wsmd.exe process exists to tell them apart.
 public enum Reach { Up, Refused, Busy }
 
-public enum ServicePhase { Checking, Up, Starting, Failed }
+// Busy: wsmd runs but is slow to answer; the Manager keeps the last known state and says so quietly.
+public enum ServicePhase { Checking, Up, Busy, Starting, Failed }
 
 public sealed record LaunchResult(bool Started, string? Error = null, bool Permanent = false)
 {
@@ -29,23 +33,28 @@ public interface IServiceLauncher
 
 public sealed class ServiceSupervisor
 {
-    // Waits after attempt 1, 2, ... before the next one. MaxAttempts = Backoff.Length + 1.
-    public static readonly TimeSpan[] DefaultBackoff = { TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(16) };
-    // A wsmd process that exists but hasn't answered for this long is hung (it binds its port within a second or two).
-    public static readonly TimeSpan DefaultHangLimit = TimeSpan.FromSeconds(45);
+    // Waits after attempt 1, 2, ... before the next one. MaxAttempts = Backoff.Length + 1: about a minute of failed
+    // starts (with the process gone each time) before the Manager reports an error.
+    public static readonly TimeSpan[] DefaultBackoff = { TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(16), TimeSpan.FromSeconds(30) };
+    // A wsmd we started gets this long to answer before it counts as busy instead of starting.
+    public static readonly TimeSpan DefaultStartLimit = TimeSpan.FromSeconds(60);
+    // Busy this long without one answer: the banner offers Restart service (still not an error: it runs).
+    public static readonly TimeSpan DefaultLongBusy = TimeSpan.FromSeconds(120);
 
     readonly IServiceLauncher launcher;
     readonly TimeSpan[] backoff;
-    readonly TimeSpan hangLimit;
+    readonly TimeSpan startLimit, longBusy;
     DateTime nextAttempt = DateTime.MinValue;
-    DateTime? waitingSince;                       // a wsmd process exists but refuses connections
+    DateTime? unansweredSince;                    // the first unanswered poll since the last answer
+    DateTime? launchedAt;                         // our last launch, until wsmd answers
     string? lastLaunchError;
 
-    public ServiceSupervisor(IServiceLauncher launcher, TimeSpan[]? backoff = null, TimeSpan? hangLimit = null)
+    public ServiceSupervisor(IServiceLauncher launcher, TimeSpan[]? backoff = null, TimeSpan? startLimit = null, TimeSpan? longBusy = null)
     {
         this.launcher = launcher;
         this.backoff = backoff ?? DefaultBackoff;
-        this.hangLimit = hangLimit ?? DefaultHangLimit;
+        this.startLimit = startLimit ?? DefaultStartLimit;
+        this.longBusy = longBusy ?? DefaultLongBusy;
     }
 
     public ServicePhase Phase { get; private set; } = ServicePhase.Checking;
@@ -54,38 +63,39 @@ public sealed class ServiceSupervisor
     public string? Error { get; private set; }    // set only while Failed: what went wrong, in a sentence
     public bool EverUp { get; private set; }
     public bool IsUp => Phase == ServicePhase.Up;
+    // Connected, perhaps slowly: wsmd runs. Pages keep what they show and actions are sent (wsmd queues them).
+    public bool IsAlive => Phase is ServicePhase.Up or ServicePhase.Busy;
+    public bool LongBusy { get; private set; }
+    public TimeSpan Unanswered(DateTime now) => unansweredSince is { } t ? now - t : TimeSpan.Zero;
 
-    // One poll's answer. Returns true when Phase, Attempts or Error changed.
+    // One poll's answer. Returns true when Phase, Attempts, Error or LongBusy changed.
     public bool Observe(Reach reach, DateTime now)
     {
-        var before = (Phase, Attempts, Error);
-        switch (reach)
+        var before = (Phase, Attempts, Error, LongBusy);
+        if (reach == Reach.Up)
         {
-            case Reach.Up:
-            case Reach.Busy:                                         // connected: it is alive, only slow to answer
-                Phase = ServicePhase.Up; EverUp = true;
-                Attempts = 0; Error = null; waitingSince = null; nextAttempt = DateTime.MinValue; lastLaunchError = null;
-                break;
-            case Reach.Refused:
-                Refused(now);
-                break;
+            Phase = ServicePhase.Up; EverUp = true; LongBusy = false;
+            Attempts = 0; Error = null; unansweredSince = null; launchedAt = null; nextAttempt = DateTime.MinValue; lastLaunchError = null;
         }
-        return before != (Phase, Attempts, Error);
+        else Unanswered_(now);
+        return before != (Phase, Attempts, Error, LongBusy);
     }
 
-    void Refused(DateTime now)
+    void Unanswered_(DateTime now)
     {
-        if (Phase == ServicePhase.Failed) return;                    // stays failed until Restart(); a later Up still recovers
+        unansweredSince ??= now;
         if (launcher.IsRunning())
         {
-            // Starting up (or one we started a moment ago): wait for it, don't start a second one.
-            waitingSince ??= now;
-            Phase = ServicePhase.Starting;
-            if (now - waitingSince.Value >= hangLimit)
-                Fail("WSM's background service is running but doesn't answer.");
+            // It runs. Just started by us: Starting, for a while. Otherwise slow: Busy, never a second wsmd and
+            // never an error, whatever the reason (load, a long request, a full accept queue).
+            if (Phase == ServicePhase.Failed) return;          // a wsmd from elsewhere (the launcher's watchdog): wait for its answer
+            Phase = launchedAt is { } t && now - t < startLimit ? ServicePhase.Starting : ServicePhase.Busy;
+            LongBusy = Phase == ServicePhase.Busy && now - unansweredSince.Value >= longBusy;
             return;
         }
-        waitingSince = null;
+        // The process is gone: start it again.
+        LongBusy = false;
+        if (Phase == ServicePhase.Failed) return;              // stays failed until Restart(); a later answer still recovers
         Phase = ServicePhase.Starting;
         if (now < nextAttempt) return;
         if (Attempts >= MaxAttempts)
@@ -95,6 +105,7 @@ public sealed class ServiceSupervisor
         }
         var r = launcher.Launch();
         Attempts++;
+        launchedAt = now;
         lastLaunchError = r.Started ? null : r.Error;
         if (!r.Started && r.Permanent) { Fail(r.Error ?? "WSM's background service couldn't be started."); return; }
         nextAttempt = now + backoff[Math.Min(Attempts - 1, backoff.Length - 1)];
@@ -102,11 +113,11 @@ public sealed class ServiceSupervisor
 
     void Fail(string why) { Phase = ServicePhase.Failed; Error = why; }
 
-    // "Restart service": end a hung wsmd, forget the failed tries, and start again at the next poll.
+    // "Restart service": end a wsmd that doesn't answer, forget the failed tries, and start again at the next poll.
     public void Restart(DateTime now)
     {
         if (launcher.IsRunning()) launcher.Stop();
-        Attempts = 0; Error = null; waitingSince = null; lastLaunchError = null;
+        Attempts = 0; Error = null; unansweredSince = null; launchedAt = null; lastLaunchError = null; LongBusy = false;
         nextAttempt = now;
         Phase = ServicePhase.Starting;
     }
@@ -149,6 +160,9 @@ public sealed class MacMachine
     // wsmd's view: GET /api/vm/status (null when the service isn't answering). setupRunning: the installer owns it.
     public void Observe(JsonNode? vm, bool setupRunning, DateTime now)
     {
+        // A request's grace period doesn't run while wsmd didn't answer (busy): only fresh answers count against it.
+        if (vm != null && lastSeen is { } seen && now - seen > PollGap && want != MacRequest.None) wantAt += now - seen - PollGap;
+        if (vm != null) lastSeen = now;
         RawState = vm == null ? "unknown" : vm.S("state") ?? "unknown";
         qmp = vm.B("qmp_reachable"); guest = vm.B("guest_connected"); setup = setupRunning;
         lastError = vm.S("last_error");
@@ -156,6 +170,8 @@ public sealed class MacMachine
     }
     bool qmp, guest, setup;
     string? lastError;
+    DateTime? lastSeen;
+    static readonly TimeSpan PollGap = TimeSpan.FromSeconds(3);
 
     void Apply(DateTime now)
     {
@@ -168,7 +184,7 @@ public sealed class MacMachine
                 else if (phase is MacPhase.Off or MacPhase.Sleeping or MacPhase.Unknown)
                 {
                     if (age < StartGrace) (phase, stage, step, detail) = (MacPhase.Starting, "Starting the virtual machine", 1, null);
-                    else { want = MacRequest.None; (phase, stage, step, detail) = (MacPhase.NeedsAttention, null, 0, "macOS didn't start."); }
+                    else { want = MacRequest.None; failure = "macOS didn't start."; }   // stays until it starts or is ready
                 }
                 break;
             case MacRequest.Stop:
@@ -228,6 +244,9 @@ public static class LifeView
         ServicePhase.Checking => new("Connecting", "neutral", "\uE895", true, "Connecting to WSM"),
         ServicePhase.Starting => new("Starting WSM", "busy", "\uE895", true, "Starting WSM's background service"),
         ServicePhase.Failed => new("WSM didn't start", "bad", "\uE783", false, s.Error ?? "WSM's background service didn't start."),
+        // Slow, not down: the last known Mac state stays everywhere else; the chip only says it is catching up.
+        ServicePhase.Busy => new("Mac is busy…", "neutral", "\uE916", true,
+            $"macOS is working hard and WSM is slow to answer. Last known: {MacText(m)}."),
         _ => m.Phase switch
         {
             MacPhase.Off => new("Mac off", "neutral", "\uE7E8", false, "macOS is off. Opening an app starts it."),
@@ -241,12 +260,21 @@ public static class LifeView
         },
     };
 
+    static string MacText(MacMachine m) => m.Phase switch
+    {
+        MacPhase.Off => "Mac off", MacPhase.Starting => m.Stage ?? "starting macOS", MacPhase.Ready => "Mac ready",
+        MacPhase.Sleeping => "Mac sleeping", MacPhase.ShuttingDown => "shutting down", MacPhase.NeedsAttention => "needs attention",
+        _ => "not known yet",
+    };
+
     // At most one banner, and only when there is something to know or do. A Mac that is off or starting has none:
     // the chip and the app tiles say so.
     public static Banner? BannerFor(ServiceSupervisor s, MacMachine m) => s.Phase switch
     {
         ServicePhase.Starting when s.EverUp || s.Attempts > 0 => new(false, "Starting WSM…", null, true, null, null),
         ServicePhase.Failed => new(true, "WSM's background service didn't start", s.Error, false, "Restart service", "Open logs"),
+        ServicePhase.Busy when s.LongBusy => new(false, "WSM is taking a long time to answer",
+            "It is still running; macOS may be under heavy load. Restarting the service doesn't close your Mac apps.", false, "Restart service", "Open logs"),
         ServicePhase.Up when m.Phase == MacPhase.NeedsAttention => new(true, "macOS needs attention", m.Detail, false, "Restart macOS", "Open logs"),
         _ => null,
     };
@@ -255,7 +283,7 @@ public static class LifeView
     public static string Waiting(ServiceSupervisor s) => s.Phase switch
     {
         ServicePhase.Failed => "WSM's background service didn't start.",
-        ServicePhase.Up => "WSM is busy with another request. Try again in a moment.",
+        ServicePhase.Up or ServicePhase.Busy => "WSM is busy. It catches up in a moment.",
         _ => "Starting WSM…",
     };
 
@@ -263,12 +291,12 @@ public static class LifeView
     public static (string Text, string Tone) WaitingBadge(ServiceSupervisor s) => s.Phase switch
     {
         ServicePhase.Failed => ("WSM didn't start", "bad"),
-        ServicePhase.Up => ("Busy", "neutral"),
+        ServicePhase.Up or ServicePhase.Busy => ("Busy", "neutral"),
         _ => ("Starting WSM", "busy"),
     };
 
     // What an app tile says under its name while it opens.
-    public static string OpeningNote(MacMachine m) => m.Phase switch
+    public static string OpeningNote(ServiceSupervisor s, MacMachine m) => s.Phase == ServicePhase.Busy ? "Waiting for macOS…" : m.Phase switch
     {
         MacPhase.Off or MacPhase.Starting or MacPhase.Unknown => "Starting macOS…",
         MacPhase.Sleeping => "Waking macOS…",

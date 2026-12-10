@@ -86,8 +86,10 @@ void ensure_wsmd_running() {
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
+    // Above normal from its first instruction (wsmd also sets it itself): under 100 % CPU from QEMU its API and
+    // window bridge must keep answering.
     if (CreateProcessW(wsmd_path.c_str(), nullptr, nullptr, nullptr, FALSE,
-                       CREATE_NO_WINDOW, nullptr, exe_dir().c_str(), &si, &pi)) {
+                       CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS, nullptr, exe_dir().c_str(), &si, &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         for (int i = 0; i < 40; ++i) {
@@ -226,7 +228,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, dir.c_str(), &si, &pi)) {
+    // The app above normal too, so it stays responsive while macOS uses every core (what it starts, like Terminal or
+    // Explorer, still gets normal priority from Windows).
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | ABOVE_NORMAL_PRIORITY_CLASS, nullptr, dir.c_str(), &si, &pi)) {
         const DWORD err = GetLastError();
         show_error(L"WSM Manager couldn't be started (Windows error " + std::to_wstring(err) + L").\n" + exe +
                    L"\n\nRun the WSM installer again and choose to update or repair it.");

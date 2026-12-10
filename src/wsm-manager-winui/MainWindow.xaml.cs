@@ -167,8 +167,9 @@ public sealed partial class MainWindow : Window
             }
         }
         finally { polling = false; }
-        // Every second while WSM or macOS is starting or stopping, so the chip follows each stage.
-        var every = TimeSpan.FromSeconds(Lifecycle.Fast ? 1 : 2.5);
+        // Every second while WSM or macOS is starting or stopping, so the chip follows each stage; slower while wsmd
+        // is busy (Lifecycle.PollEvery).
+        var every = Lifecycle.PollEvery;
         if (runtimeTimer.Interval != every) runtimeTimer.Interval = every;
     }
 
@@ -332,6 +333,12 @@ public sealed partial class MainWindow : Window
         ChipRing.IsActive = c.Spinning;
         ChipRing.Visibility = c.Spinning ? Visibility.Visible : Visibility.Collapsed;
         ToolTipService.SetToolTip(StatusChip, c.Tip);
+        // Setting changes on their way (SettingWriter): "Applying…", or saved here and waiting for WSM.
+        int applying = Lifecycle.Settings.Applying, queued = Lifecycle.Settings.Queued;
+        ApplyingPanel.Visibility = applying + queued > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ApplyingRing.IsActive = applying > 0;
+        ApplyingText.Text = applying > 0 ? "Applying…" : queued == 1 ? "1 change waits for WSM" : $"{queued} changes wait for WSM";
+        ToolTipService.SetToolTip(ApplyingPanel, applying > 0 ? "WSM is slow to answer; the change is sent again until it takes." : "Saved here. WSM applies it as soon as it answers.");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(StatusChip, $"{c.Text}. {c.Tip}");
         UpdateDragRegions();
     }

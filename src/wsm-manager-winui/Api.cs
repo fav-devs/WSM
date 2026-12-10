@@ -13,6 +13,8 @@ public sealed class ApiResult
     // came in time (wsmd is busy with a long request). Lifecycle.cs starts wsmd only on Refused.
     public bool Refused;
     public Reach Reach => !Offline ? Reach.Up : Refused ? Reach.Refused : Reach.Busy;
+    // SettingWriter: unanswered, kept and applied when wsmd answers again; or replaced by a newer value.
+    public bool Queued, Superseded;
     public string Raw = "";
     // Like the web Manager: a body without "ok" counts as ok when the HTTP status is 2xx.
     public bool Ok => !Offline && (Json is JsonObject o && o.TryGetPropertyValue("ok", out var v) && v is JsonValue jv && jv.TryGetValue(out bool b) ? b : Status is >= 200 and < 300);
@@ -44,18 +46,23 @@ public static class Api
     static async Task<ApiResult> Send(HttpMethod method, string path, string? body, int timeoutMs)
     {
         var res = new ApiResult();
-        if (method != HttpMethod.Get && BeforeAction != null) await BeforeAction();
+        // Off the UI thread from here (ConfigureAwait(false)): a slow wsmd never holds up the window; callers come back
+        // to their own thread when they await this.
+        if (method != HttpMethod.Get && BeforeAction != null) await BeforeAction().ConfigureAwait(false);
         try
         {
             using var cts = new CancellationTokenSource(timeoutMs);
             using var req = new HttpRequestMessage(method, path);
             if (body != null) req.Content = new StringContent(body, Encoding.UTF8, "text/plain");
-            using var r = await Http.SendAsync(req, cts.Token);
+            using var r = await Http.SendAsync(req, cts.Token).ConfigureAwait(false);
             res.Status = (int)r.StatusCode;
-            res.Raw = await r.Content.ReadAsStringAsync(cts.Token);
+            res.Raw = await r.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
             try { res.Json = JsonNode.Parse(res.Raw); } catch { res.Json = null; }
         }
-        catch (HttpRequestException) { res.Offline = true; res.Refused = true; }      // no connection (refused, reset)
+        // Refused: nothing accepted the connection (or it was reset). Anything else (a timeout): busy. Neither means
+        // wsmd is gone; the lifecycle model asks whether its process exists.
+        catch (HttpRequestException e) when (e.InnerException is System.Net.Sockets.SocketException) { res.Offline = true; res.Refused = true; }
+        catch (HttpRequestException e) when (e.InnerException is IOException) { res.Offline = true; res.Refused = true; }
         catch { res.Offline = true; }                                                     // timed out waiting for the answer
         if (res.Offline) Offline?.Invoke(res);
         return res;

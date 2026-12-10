@@ -78,7 +78,8 @@ public sealed partial class NotificationsPage : Page
     }
     async Task Save(JsonObject patch)
     {
-        var r = await Api.Post("/api/settings/notifications", patch);
+        // Generous timeout, retried while wsmd is busy, read back afterwards (SettingWriter).
+        var r = await Lifecycle.Settings.Apply("/api/settings/notifications", patch, SettingWriter.ReadBack(p => Api.Get(p), "/api/settings/notifications", patch));
         if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
         await Refresh();
     }

@@ -59,7 +59,8 @@ public sealed partial class SettingsPage : Page
     {
         if (rendering) return;
         AutoStartSwitch.IsEnabled = false;
-        var r = await Api.Post("/api/settings/auto-start", AutoStartSwitch.IsOn ? "on" : "off");
+        var on = AutoStartSwitch.IsOn;
+        var r = await Lifecycle.Settings.Apply("/api/settings/auto-start", on ? "on" : "off", SettingWriter.ReadBack(p => Api.Get(p), "/api/settings/auto-start", new() { ["enabled"] = on }));
         if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
         AutoStartSwitch.IsEnabled = true;
         await RefreshAutoStart();
@@ -114,7 +115,7 @@ public sealed partial class SettingsPage : Page
     {
         if (rendering || ScaleBox.SelectedItem is not ComboBoxItem { Tag: string v }) return;
         ScaleBox.IsEnabled = false;
-        var r = await Api.Post("/api/settings/ui-scale", v);
+        var r = await Lifecycle.Settings.Apply("/api/settings/ui-scale", v);
         if (!r.Ok) Ui.Fail(r, "Couldn't change the size.");
         ScaleBox.IsEnabled = true;
         await RefreshScale();
@@ -170,7 +171,7 @@ public sealed partial class SettingsPage : Page
         var a = gpu.A("adapters").Items().FirstOrDefault(x => x.S("id") == want);
         if (a.B("experimental") && !await Ui.Confirm($"Use {a.S("name")}?", "This card is experimental: macOS may stay black on it. You can switch back to Auto here.", "Use it"))
         { await RefreshGpu(); return; }
-        var r = await Api.Post("/api/settings/gpu", want.Length > 0 ? want : "auto");
+        var r = await Lifecycle.Settings.Apply("/api/settings/gpu", want.Length > 0 ? want : "auto");
         await RefreshGpu();
         if (!r.Ok) { Ui.Fail(r, r.Error ?? "Couldn't change the graphics card."); return; }
         if (r.Json.B("restart_needed"))

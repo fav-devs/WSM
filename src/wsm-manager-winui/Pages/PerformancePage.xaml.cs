@@ -135,7 +135,7 @@ public sealed partial class PerformancePage : Page
     async void Apply_Click(object s, RoutedEventArgs e)
     {
         ApplyButton.IsEnabled = false;
-        var r = await Api.Post("/api/settings/resources", $"{Chosen(CpuBox)} {Chosen(MemBox)}");
+        var r = await Lifecycle.Settings.Apply("/api/settings/resources", $"{Chosen(CpuBox)} {Chosen(MemBox)}");
         await RefreshResources();
         if (!r.Ok) { Ui.Fail(r, r.Error ?? "Couldn't change the runtime's resources."); return; }
         if (r.Json.B("restart_needed"))
@@ -172,7 +172,7 @@ public sealed partial class PerformancePage : Page
     async void HostUse_Changed(object s, SelectionChangedEventArgs e)
     {
         if (rendering || HostUseBox.SelectedItem is not ComboBoxItem { Tag: string v }) return;
-        var r = await Api.Post("/api/settings/host-usage", v);
+        var r = await Lifecycle.Settings.Apply("/api/settings/host-usage", v);
         if (!r.Ok) Ui.Fail(r, r.Error ?? "Couldn't change the setting.");
         await RefreshHostUse();
     }
@@ -189,7 +189,8 @@ public sealed partial class PerformancePage : Page
     {
         if (rendering) return;
         IdleSwitch.IsEnabled = false;
-        var r = await Api.Post("/api/settings/idle-shutdown", IdleSwitch.IsOn ? "on" : "off");
+        var on = IdleSwitch.IsOn;
+        var r = await Lifecycle.Settings.Apply("/api/settings/idle-shutdown", on ? "on" : "off", SettingWriter.ReadBack(p => Api.Get(p), "/api/settings/idle-shutdown", new() { ["enabled"] = on }));
         if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
         IdleSwitch.IsEnabled = true;
         await RefreshIdle();
@@ -228,7 +229,7 @@ public sealed partial class PerformancePage : Page
         if (rendering) return;
         var on = ProfilesSwitch.IsOn;
         ProfilesSwitch.IsEnabled = false;
-        var r = await Api.Post("/api/settings/resource-profiles", new JsonObject { ["enabled"] = on });
+        var r = await Lifecycle.Settings.Apply("/api/settings/resource-profiles", new JsonObject { ["enabled"] = on });
         if (!r.Ok) Ui.Fail(r, r.Error ?? "Couldn't change the setting.");
         else Ui.Toast(on ? "Resource profiles are on. They apply the next time macOS starts." : "Resource profiles are off. Your own sizes return the next time macOS starts.");
         ProfilesSwitch.IsEnabled = true;
@@ -251,7 +252,7 @@ public sealed partial class PerformancePage : Page
     static JsonObject Size(NumberBox cpus, NumberBox gb) => new() { ["cpus"] = (int)Math.Round(cpus.Value), ["memory_mib"] = (int)Math.Round(gb.Value * 1024) };
     async Task SaveProfiles()
     {
-        var r = await Api.Post("/api/settings/resource-profiles", new JsonObject { ["lean"] = Size(LeanCpus, LeanMem), ["desktop"] = Size(DeskCpus, DeskMem) });
+        var r = await Lifecycle.Settings.Apply("/api/settings/resource-profiles", new JsonObject { ["lean"] = Size(LeanCpus, LeanMem), ["desktop"] = Size(DeskCpus, DeskMem) });
         profileDirty = false;
         if (r.Ok) Ui.Toast(r.Json.B("adjusted") ? "Saved, adjusted to fit this PC. The new sizes apply the next time macOS starts." : "Saved. The new sizes apply the next time macOS starts.");
         else Ui.Fail(r, r.Error ?? "Couldn't save the sizes.");

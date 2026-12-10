@@ -64,7 +64,7 @@ public sealed partial class DesktopPage : Page
             var c = Desk.Cfg;
             Unavailable.IsOpen = off;
             // macOS off or asleep: opening starts it first (Desk.OpenAsync) and the button says so meanwhile.
-            ToggleButton.Content = Desk.StartingMac ? LifeView.OpeningNote(Lifecycle.Mac) : on ? "Back to app windows" : "Open Mac desktop";
+            ToggleButton.Content = Desk.StartingMac ? LifeView.OpeningNote(Lifecycle.Service, Lifecycle.Mac) : on ? "Back to app windows" : "Open Mac desktop";
             ToggleButton.IsEnabled = !blocked && Profiles.JobText == null && !Desk.StartingMac;
             foreach (var ctl in new Control[] { MonitorBox, ScaleBox, StyleBox, FilterBox, CursorSwitch, MatchSwitch, CmdSwitch, CaptureSwitch, HotkeyChange, HotkeyOff }) ctl.IsEnabled = !blocked;
             PendingNote.Visibility = on || blocked ? Visibility.Collapsed : Visibility.Visible;

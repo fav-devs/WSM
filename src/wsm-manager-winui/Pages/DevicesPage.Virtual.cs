@@ -109,7 +109,7 @@ public sealed partial class DevicesPage
     async Task SaveVirtual(JsonObject patch, Control source, bool restart, string done)
     {
         source.IsEnabled = false;
-        var r = await Api.Post("/api/settings/devices", patch);
+        var r = await Lifecycle.Settings.Apply("/api/settings/devices", patch);
         if (!r.Ok) Ui.Fail(r, r.Error ?? "Couldn't change the setting.");
         else
         {

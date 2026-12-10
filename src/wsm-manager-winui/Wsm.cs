@@ -47,19 +47,20 @@ public static class Wsm
     {
         var vmT = Api.Get("/api/vm/status"); var setupT = Api.Get("/api/provision/status"); var winsT = Api.Get("/api/windows");
         var vm = await vmT; var setup = await setupT; var wins = await winsT;
-        if (vm.Reach == Reach.Refused) { Runtime = "unreachable"; Vm = null; }
-        else if (vm.Json != null)
+        if (vm.Json != null)
         {
             Runtime = setup.Json.Bn("vm_exists") == false ? "not_installed" : vm.Json.S("state") ?? "unknown";
-            Vm = vm.Json; Setup = setup.Json;
+            Vm = vm.Json;
+            if (setup.Json != null) Setup = setup.Json;
             if (!wins.Offline) Running = wins.Json.Items().Select(w => w.S("title") ?? "").Where(t => t.Length > 0).ToHashSet();
         }
-        // (Busy: wsmd is in a long request. Keep what we knew.)
         var vmNode = vm.Json;
         if (Runtime == "not_installed" && vmNode is JsonObject o) { vmNode = o.DeepClone(); vmNode["state"] = "not_installed"; }
         Lifecycle.Observe(new ApiResult { Status = vm.Status, Json = vmNode, Offline = vm.Offline, Refused = vm.Refused }, setup.Json);
+        // Not answering: busy keeps the last known state; only a wsmd that is starting or didn't start shows none.
+        if (vm.Json == null && !Lifecycle.ServiceUp) Runtime = "unreachable";
         var used = Vm.D("working_set_mb");
-        if (used > 0 && Lifecycle.ServiceUp) { MemHistory.Add(used); if (MemHistory.Count > MaxSamples) MemHistory.RemoveAt(0); }
+        if (used > 0 && vm.Json != null) { MemHistory.Add(used); if (MemHistory.Count > MaxSamples) MemHistory.RemoveAt(0); }
         Changed?.Invoke();
     }
 

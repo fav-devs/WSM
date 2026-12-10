@@ -10,9 +10,11 @@ Design rules: `docs/ui-winui.md`.
 
 The Manager owns WSM. Pages never report connectivity themselves:
 
-- `Lifecycle.cs` (no WinUI, unit-tested): `ServiceSupervisor` starts wsmd when nothing listens on 17421 (connection
-  refused; a timeout means busy, never a second wsmd), retries after 2, 4, 8 and 16 s, and only after 5 tries (or a
-  hung wsmd, or a missing `wsmd.exe`) says what failed. `MacMachine` turns `/api/vm/status` plus what the user just asked
+- `Lifecycle.cs` (no WinUI, unit-tested): `ServiceSupervisor` tells slow from gone by asking whether a `wsmd.exe`
+  process exists. Running but not answering (timeouts, or refusals from a full accept queue, as under load while Xcode
+  starts) is Busy: the last known state stays, the chip says "Mac is busy…", polls back off to 5 and 10 s, and only
+  after 2 minutes does a calm banner offer Restart service. Gone: it is started again after 2, 4, 8, 16 and 30 s, and
+  only after those 6 tries (about a minute) or a missing `wsmd.exe` does the error banner say what failed. `MacMachine` turns `/api/vm/status` plus what the user just asked
   for into Off / Starting (stage 1-3: starting the virtual machine, booting macOS, connecting to macOS) / Ready /
   Sleeping / Shutting down / Needs attention. `LifeView` gives the one chip and the one banner.
 - `LifecycleHost.cs`: the app's copy (`Lifecycle.Service`, `Lifecycle.Mac`), the real `wsmd.exe` launcher, and the
@@ -22,7 +24,11 @@ The Manager owns WSM. Pages never report connectivity themselves:
   macOS. App tiles and "Open Mac desktop" start macOS when it is off ("Starting macOS…" on the tile or button). The Apps
   page shows the cached library (`%LOCALAPPDATA%\WSM\apps-cache.json`) before wsmd answers. A failed request while WSM
   is starting shows nothing (`Ui.Fail`): the chip and banner already do.
-- `--state service-down|service-starting|mac-off|mac-starting|ready|mac-attention` pins the chip and banner for a
+- `SettingWriter.cs` (unit-tested): setting changes go out with a 30 s timeout, are sent again after 2 and 5 s while
+  wsmd is busy, wait for it while it restarts, are kept and re-applied when it answers (newest value per endpoint), and
+  are read back where the GET has the same fields. The title bar shows "Applying…" or "1 change waits for WSM"; a
+  failure shows wsmd's own error or HTTP status. HTTP runs off the UI thread (`Api.Send`, `ConfigureAwait(false)`).
+- `--state service-down|service-starting|service-busy|mac-off|mac-starting|ready|mac-attention` pins the chip and banner for a
   screenshot and never starts wsmd; `scripts/smoke-winui.ps1` takes one of each (`state-<name>.png`).
   `WSM_NO_SERVICE_AUTOSTART=1` stops the Manager from starting wsmd (the smoke script sets it with `-Mock`).
 

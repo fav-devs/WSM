@@ -98,8 +98,8 @@ public static class MacLibrary
 
     public static async Task<bool> SaveSettings(JsonObject library, JsonObject integration)
     {
-        var a = await Api.Post("/api/library/settings", library);
-        var b = await Api.Post("/api/settings/integration", integration);
+        var a = await Lifecycle.Settings.Apply("/api/library/settings", library);
+        var b = await Lifecycle.Settings.Apply("/api/settings/integration", integration);
         await Refresh();
         if (a.Ok && b.Ok) return true;
         var bad = a.Ok ? b : a;

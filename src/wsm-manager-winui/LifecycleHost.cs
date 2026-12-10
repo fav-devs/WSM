@@ -3,19 +3,28 @@ using System.Text.Json.Nodes;
 namespace WsmManager;
 
 // The app's one copy of the lifecycle model (Lifecycle.cs): MainWindow polls, everything else reads Chip/Banner or
-// calls the actions here. Runs on the UI thread (DispatcherTimer polls and button handlers).
+// calls the actions here. State changes on the UI thread (DispatcherTimer polls and button handlers); the HTTP calls
+// themselves run off it (Api.Send), so a stalled wsmd never freezes the window.
 public static class Lifecycle
 {
     public static ServiceSupervisor Service { get; private set; } = new(new WsmdLauncher());
     public static MacMachine Mac { get; private set; } = new();
     public static event Action? Changed;
-    public static event Action? Recovered;        // wsmd answers again after it was down: pages reload
+    public static event Action? Recovered;        // wsmd answers again after it was gone (restarted): pages reload
+    // Setting changes: retried while wsmd is busy, queued while it is down, read back (SettingWriter.cs).
+    public static readonly SettingWriter Settings = new((p, b, t) => Api.Post(p, b, t), t => WhenServiceUpAsync(t));
 
     public static Chip Chip => LifeView.ChipFor(Service, Mac);
     public static Banner? Banner => LifeView.BannerFor(Service, Mac);
-    public static bool ServiceUp => Service.IsUp;
-    // Poll every second while something is moving, every 2.5 s otherwise.
-    public static bool Fast => !Service.IsUp || Mac.Phase is MacPhase.Starting or MacPhase.ShuttingDown || Mac.Pending != MacRequest.None;
+    // Connected, perhaps slowly (Up or Busy): pages keep what they show and send their requests.
+    public static bool ServiceUp => Service.IsAlive;
+    // Every second while WSM or macOS is starting or stopping; 2.5 s normally; while wsmd is busy, backing off to
+    // 5 and 10 s so the polls don't pile up behind its slow requests.
+    public static TimeSpan PollEvery =>
+        Service.Phase == ServicePhase.Busy ? TimeSpan.FromSeconds(busyPolls < 3 ? 5 : 10)
+        : Service.Phase is ServicePhase.Starting or ServicePhase.Checking || Mac.Phase is MacPhase.Starting or MacPhase.ShuttingDown || Mac.Pending != MacRequest.None
+            ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(2.5);
+    static int busyPolls;
 
     public static Action? Poll;                   // MainWindow: poll wsmd now (any thread)
     static DateTime lastNudge;
@@ -30,6 +39,8 @@ public static class Lifecycle
         Api.Offline += _ => Nudge();
         // An action (install, launch, save) sent while WSM is still starting waits for it instead of failing.
         Api.BeforeAction = () => WhenServiceUpAsync(TimeSpan.FromSeconds(60));
+        Settings.Changed += () => Changed?.Invoke();
+        Settings.QueuedFailed += (path, r) => Ui.Toast(SettingWriter.Describe(r, "A saved change wasn't applied"), Microsoft.UI.Xaml.Controls.InfoBarSeverity.Error);
     }
 
     public static void Nudge()
@@ -45,28 +56,33 @@ public static class Lifecycle
     {
         var now = DateTime.UtcNow;
         if (pinned != null) { ApplyPin(now); Settle(); Changed?.Invoke(); return; }
+        var was = Service.Phase;
         Service.Observe(vm.Reach, now);
+        // Only fresh answers move the Mac: while wsmd is busy or restarting, the last known state stays (QEMU runs on).
         if (Service.IsUp && vm.Json != null) Mac.Observe(vm.Json, setup.B("running"), now);
-        else if (!Service.IsUp) Mac.Observe(null, false, now);
+        busyPolls = Service.Phase == ServicePhase.Busy ? busyPolls + 1 : 0;
         var recovered = Service.IsUp && downSeen;
-        downSeen = !Service.IsUp;
+        if (Service.Phase is ServicePhase.Starting or ServicePhase.Failed) downSeen = true;
+        else if (Service.IsUp) downSeen = false;
         Settle();
         Changed?.Invoke();
         if (recovered) Recovered?.Invoke();
+        // Answering again (after busy or a restart): apply the setting changes that waited.
+        if (Service.IsUp && was != ServicePhase.Up && Settings.Queued > 0) _ = Settings.Resume();
     }
 
     static void Settle()
     {
         lock (gate)
         {
-            if (Service.IsUp || Service.Phase == ServicePhase.Failed)
+            if (Service.IsAlive || Service.Phase == ServicePhase.Failed)
             {
-                foreach (var w in serviceWaiters) w.TrySetResult(Service.IsUp);
+                foreach (var w in serviceWaiters) w.TrySetResult(Service.IsAlive);
                 serviceWaiters.Clear();
             }
             if (Mac.Phase is MacPhase.Ready or MacPhase.NeedsAttention or MacPhase.NotInstalled || Service.Phase == ServicePhase.Failed)
             {
-                foreach (var w in macWaiters) w.TrySetResult(Mac.Phase == MacPhase.Ready && Service.IsUp);
+                foreach (var w in macWaiters) w.TrySetResult(Mac.Phase == MacPhase.Ready && Service.IsAlive);
                 macWaiters.Clear();
             }
         }
@@ -95,7 +111,7 @@ public static class Lifecycle
     // True once wsmd answers; false if it failed to start or the timeout passed. Never shows anything itself:
     // the chip and the banner already say "Starting WSM…".
     public static Task<bool> WhenServiceUpAsync(TimeSpan timeout) =>
-        Wait(serviceWaiters, () => Service.IsUp ? true : Service.Phase == ServicePhase.Failed ? false : null, timeout);
+        Wait(serviceWaiters, () => Service.IsAlive ? true : Service.Phase == ServicePhase.Failed ? false : null, timeout);
 
     // Opening an app or the Mac desktop while macOS is off or asleep: start it and wait until it is ready.
     public static async Task<bool> EnsureMacReadyAsync(TimeSpan? timeout = null)
@@ -178,8 +194,8 @@ public static class Lifecycle
     }
 
     // --state <name> (scripts/smoke-winui.ps1): show one lifecycle state for a screenshot, whatever wsmd answers, and
-    // never start wsmd. service-down, service-starting, mac-off, mac-starting, ready, mac-attention.
-    public static readonly string[] States = { "service-down", "service-starting", "mac-off", "mac-starting", "ready", "mac-attention" };
+    // never start wsmd. service-down, service-starting, service-busy, mac-off, mac-starting, ready, mac-attention.
+    public static readonly string[] States = { "service-down", "service-starting", "service-busy", "mac-off", "mac-starting", "ready", "mac-attention" };
     static string? pinned;
     public static void Pin(string state) { if (!States.Contains(state)) return; pinned = state; ApplyPin(DateTime.UtcNow); }
     static void ApplyPin(DateTime now)
@@ -187,17 +203,24 @@ public static class Lifecycle
         LaunchResult launch = pinned == "service-down"
             ? new(false, @"wsmd.exe isn't in C:\Program Files\WSM\bin. Run the WSM installer again and choose Repair.", Permanent: true)
             : LaunchResult.Ok;
-        Service = new ServiceSupervisor(new PinnedLauncher(launch));
+        Service = new ServiceSupervisor(new PinnedLauncher(launch, running: pinned == "service-busy"));
         Mac = new MacMachine();
         if (pinned is "service-down" or "service-starting") { Service.Observe(Reach.Refused, now); return; }
         Service.Observe(Reach.Up, now);
+        if (pinned == "service-busy")
+        {
+            // Under load: last known Ready, then a stall (the process runs, the answers don't come).
+            Mac.Observe(new JsonObject { ["state"] = "ready", ["qmp_reachable"] = true, ["guest_connected"] = true }, false, now);
+            Service.Observe(Reach.Busy, now);
+            return;
+        }
         var state = pinned switch { "mac-starting" => "waiting_for_guest", "ready" => "ready", "mac-attention" => "stopped", _ => "stopped" };
         Mac.Observe(new JsonObject { ["state"] = state, ["qmp_reachable"] = true, ["guest_connected"] = false }, false, now);
         if (pinned == "mac-attention") { Mac.Request(MacRequest.Start, now); Mac.RequestFailed("QEMU stopped while starting macOS. See wsm-default-qemu.log.", now); }
     }
-    sealed class PinnedLauncher(LaunchResult result) : IServiceLauncher
+    sealed class PinnedLauncher(LaunchResult result, bool running) : IServiceLauncher
     {
-        public bool IsRunning() => false;
+        public bool IsRunning() => running;
         public LaunchResult Launch() => result;
         public void Stop() { }
     }

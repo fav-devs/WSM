@@ -36,6 +36,10 @@
             </MenuFlyout>
           </Button.Flyout>
         </Button>
+        <StackPanel x:Name="ApplyingPanel" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Visibility="Collapsed">
+          <ProgressRing x:Name="ApplyingRing" Width="12" Height="12" MinWidth="0" MinHeight="0" IsActive="False"/>
+          <TextBlock x:Name="ApplyingText" Text="Applying…" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+        </StackPanel>
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
         <AutoSuggestBox x:Name="Search" Width="420" PlaceholderText="Search for settings" VerticalAlignment="Center"
