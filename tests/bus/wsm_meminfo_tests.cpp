@@ -23,7 +23,7 @@ static void kext_write(uint8_t* shm, wsmbus_mem_guest g) {
 
 static void test_settings() {
     mem::Settings s;
-    CHECK_EQ(mem::settings_json(s), std::string("{\"adaptive\":true,\"limit_mib\":0,\"release\":\"off\"}"));
+    CHECK_EQ(mem::settings_json(s), std::string("{\"adaptive\":true,\"limit_mib\":0,\"release\":\"auto\"}"));
     CHECK_EQ(mem::merge_settings(s, "{\"limit_mib\":6144}"), std::string());
     CHECK_EQ(s.limit_mib, 6144u);
     CHECK(s.adaptive);
@@ -168,10 +168,11 @@ static void test_freshness_and_json() {
     CHECK(wsm::runtime::mj::parse(js, v) && v.is_obj());
 }
 
-// The host-side release setting: off by default, only the modes that are safe on the shared section.
+// The host-side release setting: auto by default, only the modes that are safe on the shared section.
 static void test_release_setting() {
     mem::Settings s;
-    CHECK_EQ(s.release, std::string("off"));
+    CHECK_EQ(s.release, std::string("auto"));
+    CHECK(mem::valid_release("auto"));
     CHECK_EQ(mem::merge_settings(s, "{\"release\":\"trim\"}"), std::string());
     CHECK_EQ(s.release, std::string("trim"));
     CHECK_EQ(mem::merge_settings(s, "{\"release\":\"trim-reset\"}"), std::string());
@@ -183,6 +184,71 @@ static void test_release_setting() {
     CHECK(mem::settings_json(s).find("\"release\":\"trim-reset\"") != std::string::npos);
     CHECK_EQ(mem::merge_settings(s, "{\"release\":\"off\"}"), std::string());
     CHECK(!mem::valid_release("") && mem::valid_release("off"));
+}
+
+// auto: trim-reset on WSM's shared-section RAM, discard on private RAM; the other modes as they are.
+static void test_release_auto() {
+    CHECK_EQ(mem::resolve_release("auto", true), std::string("trim-reset"));
+    CHECK_EQ(mem::resolve_release("auto", false), std::string("discard"));
+    CHECK_EQ(mem::resolve_release("trim", false), std::string("trim"));
+    CHECK_EQ(mem::resolve_release("off", true), std::string("off"));
+    CHECK(mem::ram_is_shared(""));                                         // no backend named: reims-ctl's shared section
+    CHECK(mem::ram_is_shared("extra_args = \"-object memory-backend-file,id=ram,share=on\""));
+    CHECK(!mem::ram_is_shared("extra_args = \"-object memory-backend-ram,id=ram,share=off\""));
+    CHECK(mem::release_mode(mem::resolve_release("auto", true)) == WSMBUS_BAL_MODE_TRIM_RESET);
+}
+
+// off_reason: wsmd's own "off" is kept in memory.json, says OFF to the Mac, and ends when the user chooses again.
+static void test_off_reason() {
+    mem::Settings s;
+    s.release = "off";
+    s.off_reason = "the WSM bus did not open in 5 minutes";
+    const std::string js = mem::settings_json(s);
+    CHECK(js.find("\"off_reason\":\"the WSM bus did not open in 5 minutes\"") != std::string::npos);
+    mem::Settings back;
+    CHECK_EQ(mem::merge_settings(back, js), std::string());              // memory.json round trip keeps it
+    CHECK_EQ(back.off_reason, s.off_reason);
+    CHECK_EQ(back.release, std::string("off"));
+    CHECK(mem::make_host(back, 16384, 8000, 0, 0).flags & WSMBUS_MEMF_HOST_OFF);   // macOS gets everything back now
+    CHECK_EQ(mem::merge_settings(back, "{\"limit_mib\":4096}"), std::string());  // not a choice about release
+    CHECK_EQ(back.off_reason, s.off_reason);
+    CHECK_EQ(mem::merge_settings(back, "{\"release\":\"auto\"}"), std::string());
+    CHECK(back.off_reason.empty());
+    CHECK(!(mem::make_host(back, 16384, 8000, 0, 0).flags & WSMBUS_MEMF_HOST_OFF));
+    CHECK(mem::settings_json(back).find("off_reason") == std::string::npos);
+    back.off_reason = "x";
+    CHECK_EQ(mem::merge_settings(back, "{\"adaptive\":true}"), std::string());
+    CHECK(back.off_reason.empty());
+    CHECK(!mem::merge_settings(back, "{\"off_reason\":7}").empty());
+}
+
+// The release guard: a balloon error in QEMU's log, or a bus that never opened, turns release off.
+static void test_release_guard() {
+    mem::GuardInput in;
+    in.started_release = "trim-reset";
+    in.qemu_running = true;
+    CHECK_EQ(mem::release_guard(in), std::string());
+    in.running_ms = mem::kBusNeverOpenMs - 1;
+    CHECK_EQ(mem::release_guard(in), std::string());
+    in.running_ms = mem::kBusNeverOpenMs;
+    CHECK_EQ(mem::release_guard(in), std::string("the WSM bus did not open in 5 minutes"));
+    in.bus_ever_open = true;                                               // it opened once: a later close is a stop
+    CHECK_EQ(mem::release_guard(in), std::string());
+    in.new_log = "qemu: wsm-bus-pci: cannot give the guest its RAM back (out of commit): 1455\n";
+    CHECK_EQ(mem::release_guard(in), std::string("QEMU could not give macOS its RAM back (Windows is out of commit)"));
+    in = {};
+    in.started_release = "trim-reset";
+    in.new_log = "qemu-system-x86_64: -device wsm-bus-pci,name=wsm-default,balloon=trim-reset: wsm-bus-pci: balloon= must be off, discard\n";
+    CHECK_EQ(mem::release_guard(in), std::string("QEMU refused balloon=trim-reset (an older QEMU?)"));
+    in.new_log = "wsm-bus-pci: guest RAM is a shared section (share=on); balloon=discard is for private RAM, using trim\n";
+    CHECK_EQ(mem::release_guard(in), std::string());                     // a warning, not an error
+    in.started_release = "off";
+    in.new_log = "wsm-bus-pci: cannot give the guest its RAM back (out of commit): 1455";
+    CHECK_EQ(mem::release_guard(in), std::string());                     // nothing to guard
+    in.started_release = "";
+    in.qemu_running = true;
+    in.running_ms = 3600000;
+    CHECK_EQ(mem::release_guard(in), std::string());                     // no wsm-bus-pci in this QEMU
 }
 
 static mem::HostSample sample(uint64_t t_s, uint64_t released, uint64_t ws, uint64_t avail, uint64_t commit = 20000) {
@@ -241,6 +307,9 @@ int main() {
     test_no_torn_reads();
     test_freshness_and_json();
     test_release_setting();
+    test_release_auto();
+    test_off_reason();
+    test_release_guard();
     test_release_check();
     return finish("wsm_meminfo_tests");
 }

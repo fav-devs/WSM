@@ -8,6 +8,8 @@
 #include <atomic>
 #include <cstdio>
 #include <deque>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -91,6 +93,7 @@ struct DeviceHost::Impl : input::HidSink {
     bus::mem::Settings mem_settings;      // adaptive memory: what the host block says
     std::string mem_json;                 // the last state (bus thread, each second); empty = bus not open
     std::string started_release;          // balloon= of the QEMU qemu_args() last built ("" = no wsm-bus-pci); under mu
+    bool ram_shared = true;               // guest RAM is a shared section (vm.toml, read by qemu_args()); under mu
     bus::connect::State bus_state;        // why the bus is (not) open; under mu
     std::function<std::string()> bus_name;   // the device name= in the running VM's vm.toml ("" = none); under mu
     std::atomic<bool> th_done{false};     // the bus thread has returned (only on quit): vm_running may start a new one
@@ -584,7 +587,12 @@ struct DeviceHost::Impl : input::HidSink {
         } else {
             mem_check.reset();
         }
-        std::string js = bus::mem::state_json(have, g, age, host, s.release, mem_check.json());
+        bool shared;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            shared = ram_shared;
+        }
+        std::string js = bus::mem::state_json(have, g, age, host, bus::mem::resolve_release(s.release, shared), mem_check.json());
         std::lock_guard<std::mutex> lk(mu);
         mem_json = std::move(js);
     }
@@ -622,10 +630,18 @@ std::string DeviceHost::qemu_args(std::vector<std::string>* skipped) {
         std::lock_guard<std::mutex> lk(m.mu);
         s = m.settings;
     }
+    // "auto" becomes a real balloon= here: trim-reset on WSM's shared-section RAM, discard on private RAM
+    std::string vm_toml;
+    {
+        std::ifstream f(m.root + "\\runtime\\reims-ctl\\vms\\" + m.vm + "\\vm.toml", std::ios::binary);
+        vm_toml.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    const bool shared = bus::mem::ram_is_shared(vm_toml);
     std::string release;
     {
         std::lock_guard<std::mutex> lk(m.mu);
-        release = m.mem_settings.release;
+        m.ram_shared = shared;
+        release = bus::mem::resolve_release(m.mem_settings.release, shared);
     }
     if (!s.bus_needed() && s.camera.mode != "uvc" && release == "off") return {};
     const std::string help = qemu_device_help(m.root);
@@ -697,6 +713,11 @@ DeviceHost::Status DeviceHost::status() const {
         for (auto& d : ih->devices())
             st.devices.push_back(std::string(input::kind_name(d.dev.kind)) + " " + input::device_key(d.dev) + ": " + input::forward_name(d.forward));
     return st;
+}
+
+std::string DeviceHost::started_release() const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    return impl_->started_release;
 }
 
 void DeviceHost::set_memory_settings(const bus::mem::Settings& s) {

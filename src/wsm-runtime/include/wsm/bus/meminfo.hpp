@@ -6,11 +6,15 @@
 //   write_host   the PC's side: its free memory, the user's limit, "the PC is low", "adaptive memory off"
 //   state_json   both, for GET /api/settings/memory and /api/vm/status
 //   ReleaseCheck the host-side proof: did QEMU's working set / the PC's available RAM move by what the Mac gave back?
-// Settings: runtime\config\memory.json {"adaptive": true, "limit_mib": 0, "release": "off"}.
+// Settings: runtime\config\memory.json {"adaptive": true, "limit_mib": 0, "release": "auto"[, "off_reason": "..."]}.
 // "release" is the balloon= mode wsmd writes into vm.toml's wsm-bus-pci arguments (applies at the next start of macOS):
-//   off         nothing is freed on Windows (the default: off until tools/whp-memprobe and a live run prove trim)
+//   auto        the default: trim-reset when guest RAM is a shared section (share=on, WSM's layout), else discard
+//   off         nothing is freed on Windows
 //   trim        QEMU takes the balloon's pages out of its working set (VirtualUnlock); safe on the shared section
-//   trim-reset  MEM_RESET on the view first, so Windows need not write the pages out; experimental
+//   trim-reset  MEM_RESET on the view first, so Windows need not write the pages out (measured on the real Mac)
+// "off_reason": wsmd set release to off by itself (release_guard: the bus never opened, QEMU reported a balloon error).
+// While it is set the host block says OFF, so wsm-memd gives macOS everything back at once; setting release or adaptive
+// again clears it.
 // Both halves must be on for Windows to get RAM back: this, and `wsmg memory enable` in the Mac.
 #include <atomic>
 #include <cstdint>
@@ -26,10 +30,24 @@ namespace wsm::bus::mem {
 struct Settings {
     bool adaptive = true;      // false: the host block says OFF, wsm-memd gives macOS everything back
     uint32_t limit_mib = 0;    // cap on what macOS may use (it still gets what it needs + a quarter headroom), 0 = none
-    std::string release = "off";   // wsm-bus-pci balloon=: off | trim | trim-reset (see above)
+    std::string release = "auto";  // wsm-bus-pci balloon=: auto | off | trim | trim-reset (see above)
+    std::string off_reason;        // why wsmd turned release off by itself ("" = it did not)
 };
 
-inline bool valid_release(const std::string& r) { return r == "off" || r == "trim" || r == "trim-reset"; }
+inline bool valid_release(const std::string& r) { return r == "auto" || r == "off" || r == "trim" || r == "trim-reset"; }
+
+// Is guest RAM a shared section? WSM's layout is (reims-ctl's memory backend, share=on); only an explicit share=off
+// (or a private memory backend) in vm.toml says otherwise.
+inline bool ram_is_shared(const std::string& vm_toml) {
+    return vm_toml.find("share=off") == std::string::npos && vm_toml.find("share=false") == std::string::npos;
+}
+
+// The balloon= wsm-bus-pci gets for `release`: "auto" becomes trim-reset on a shared section and discard on private RAM
+// (where the device would turn a private-RAM mode into trim anyway, and trim-reset is what the real Mac measured).
+inline std::string resolve_release(const std::string& release, bool shared_ram) {
+    if (release == "auto") return shared_ram ? "trim-reset" : "discard";
+    return release;
+}
 
 // wsm-bus-pci's balloon= value as enum wsmbus_bal_mode, -1 if unknown (and back).
 inline int release_mode(const std::string& r) {
@@ -48,7 +66,8 @@ inline std::string release_name(int mode) {
 
 inline std::string settings_json(const Settings& s) {
     return std::string("{\"adaptive\":") + (s.adaptive ? "true" : "false") + ",\"limit_mib\":" + std::to_string(s.limit_mib) +
-           ",\"release\":" + runtime::mj::quote(s.release) + "}";
+           ",\"release\":" + runtime::mj::quote(s.release) +
+           (s.off_reason.empty() ? std::string() : ",\"off_reason\":" + runtime::mj::quote(s.off_reason)) + "}";
 }
 
 // Applies the keys present in `json` to `s`. Returns "" or what is wrong (then `s` is unchanged).
@@ -56,6 +75,7 @@ inline std::string merge_settings(Settings& s, const std::string& json) {
     runtime::mj::Value v;
     if (!runtime::mj::parse(json, v) || !v.is_obj()) return "expected a JSON object";
     Settings n = s;
+    bool user_choice = false, reason_given = false;
     for (const auto& [k, val] : v.o) {
         if (k == "adaptive") {
             if (val.t != runtime::mj::Value::T::Bool) return "adaptive must be true or false";
@@ -66,12 +86,19 @@ inline std::string merge_settings(Settings& s, const std::string& json) {
             n.limit_mib = static_cast<uint32_t>(val.n);
             if (n.limit_mib && n.limit_mib < 2048) return "limit_mib below 2048 is not allowed (macOS needs at least 2 GB)";
         } else if (k == "release") {
-            if (!val.is_str() || !valid_release(val.s)) return "release must be off, trim or trim-reset";
+            if (!val.is_str() || !valid_release(val.s)) return "release must be auto, off, trim or trim-reset";
             n.release = val.s;
+            user_choice = true;
+        } else if (k == "off_reason") {   // memory.json only: what wsmd itself wrote
+            if (!val.is_str() || val.s.size() > 200) return "off_reason must be a short string";
+            n.off_reason = val.s;
+            reason_given = true;
         } else {
             return "unknown key: " + k;
         }
+        if (k == "adaptive") user_choice = true;
     }
+    if (user_choice && !reason_given) n.off_reason.clear();   // the user chose again: wsmd's own "off" is over
     s = n;
     return "";
 }
@@ -139,13 +166,35 @@ inline wsmbus_mem_host make_host(const Settings& s, uint64_t total_mib, uint64_t
     wsmbus_mem_host h{};
     const int mode = release_mode(started);
     h.bal_mode = mode >= 0 ? static_cast<uint32_t>(mode) + 1 : 0;
-    h.flags = (s.adaptive ? 0u : WSMBUS_MEMF_HOST_OFF) | (host_low(total_mib, avail_mib) ? WSMBUS_MEMF_HOST_LOW : 0u);
+    h.flags = (s.adaptive && s.off_reason.empty() ? 0u : WSMBUS_MEMF_HOST_OFF) | (host_low(total_mib, avail_mib) ? WSMBUS_MEMF_HOST_LOW : 0u);
     h.limit_mib = s.limit_mib;
     h.host_total_mib = static_cast<uint32_t>(total_mib);
     h.host_avail_mib = static_cast<uint32_t>(avail_mib);
     h.qemu_ws_mib = static_cast<uint32_t>(qemu_ws_mib);
     h.update_ns = now_ns;
     return h;
+}
+
+// The release guard: when to turn release off by itself (docs/adaptive-memory.md, "Self-protection"). wsmd feeds it every
+// few seconds; a non-empty answer is the reason it writes into memory.json (release = off, off_reason).
+struct GuardInput {
+    std::string started_release;   // balloon= the last QEMU was started with ("" = no wsm-bus-pci, "off": nothing to guard)
+    std::string new_log;           // QEMU's log text written since the last look
+    bool qemu_running = false;
+    bool bus_ever_open = false;    // since this QEMU started
+    uint64_t running_ms = 0;       // how long this QEMU has run
+};
+constexpr uint64_t kBusNeverOpenMs = 5 * 60 * 1000;
+
+inline std::string release_guard(const GuardInput& in, uint64_t never_open_ms = kBusNeverOpenMs) {
+    if (in.started_release.empty() || in.started_release == "off") return "";
+    if (in.new_log.find("wsm-bus-pci: cannot give the guest its RAM back") != std::string::npos)
+        return "QEMU could not give macOS its RAM back (Windows is out of commit)";
+    if (in.new_log.find("wsm-bus-pci: balloon=") != std::string::npos)   // refused: QEMU did not start
+        return "QEMU refused balloon=" + in.started_release + " (an older QEMU?)";
+    if (in.qemu_running && !in.bus_ever_open && in.running_ms >= never_open_ms)
+        return "the WSM bus did not open in " + std::to_string(never_open_ms / 60000) + " minutes";
+    return "";
 }
 
 // Notices a report that stopped changing (wsm-memd stopped, macOS paused or hung).

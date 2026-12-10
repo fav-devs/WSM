@@ -148,7 +148,7 @@ expect "settings: content defaults to full" contains "$out" "notify-content  ful
 expect "settings: apps follows the agent list (off above)" contains "$out" "apps            off"
 expect "settings: actions listed" contains "$out" "restart-helpers,doctor"
 js=$(sh "$W" settings --json)
-expect "settings --json parses" sh -c 'printf "%s" "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); assert [s[\"id\"] for s in d[\"settings\"]]==[\"notifications\",\"notify-content\",\"links\",\"apps\",\"companion\"]; assert d[\"settings\"][1][\"choices\"]==[\"full\",\"title\",\"none\"]; assert [a[\"id\"] for a in d[\"actions\"]]==[\"restart-helpers\",\"doctor\"]"' _ "$js"
+expect "settings --json parses" sh -c 'printf "%s" "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); assert [s[\"id\"] for s in d[\"settings\"]]==[\"notifications\",\"notify-content\",\"links\",\"apps\",\"companion\",\"memory-headroom\",\"memory-shrink\"]; assert d[\"settings\"][1][\"choices\"]==[\"full\",\"title\",\"none\"]; assert [a[\"id\"] for a in d[\"actions\"]]==[\"restart-helpers\",\"doctor\"]"' _ "$js"
 sh "$W" settings set notifications on > /dev/null
 expect "notifications on: switch file" [ "$(sed -n 1p "$SW")" = on ]
 expect "notifications on: tap agent loaded" [ -f "$MOCK_LAUNCHD/com.wsm.notify" ]
@@ -270,13 +270,26 @@ expect "memory disable: daemon removed" sh -c '[ ! -e "$1" ] && [ ! -e "$2/wsm-m
 expect "memory disable: settings kept" grep -qx "headroom_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
 expect "memory: usage on a bad subcommand" rc_is 2 sh "$W" memory frob
 
+# the Mac's settings list (Manager > Memory > Advanced): headroom and shrink speed write memory.conf
+expect "memory headroom: read from memory.conf (2048 set above)" [ "$(sh "$W" settings get memory-headroom)" = large ]
+expect "memory shrink: 2048 set above reads fast" [ "$(sh "$W" settings get memory-shrink)" = fast ]
+sh "$W" settings set memory-headroom small > /dev/null
+expect "memory headroom small: 512 MB" grep -qx "headroom_mib = 512" "$WSMG_SYSTEM_DIR/memory.conf"
+sh "$W" settings set memory-headroom large > /dev/null
+expect "memory headroom large: 2 GB in memory.conf" grep -qx "headroom_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory headroom reads large" [ "$(sh "$W" settings get memory-headroom)" = large ]
+sh "$W" settings set memory-shrink slow > /dev/null
+expect "memory shrink slow: 256 MB steps" grep -qx "shrink_step_max_mib = 256" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory shrink reads slow" [ "$(sh "$W" settings get memory-shrink)" = slow ]
+expect "memory shrink: bad value refused" rc_is 2 sh "$W" settings set memory-shrink warp
+sh "$W" settings set memory-headroom normal > /dev/null; sh "$W" settings set memory-shrink normal > /dev/null
 # memory setup: every piece checked, enabled only when all are there, never left half on.
 expect "memory disable remembers the user's choice" [ -f "$G/memory-off-by-user" ]
 export WSMG_MEM_DRY_RUN_S=2 WSMG_MEM_WAIT_S=0
 set +e; out=$(sh "$W" memory setup 2>&1); rc=$?; set -e
 expect "setup: no kext, exit 1" [ "$rc" = 1 ]
 expect "setup: kext step fails" contains "$out" "FAIL kext      WsmBus.kext is not loaded"
-expect "setup: with a fix" contains "$out" "fix: WSM's OpenCore image brings it"
+expect "setup: with a fix" contains "$out" "fix: this payload has no WsmBus.kext: put one in with inject-kext.sh"
 expect "setup: device step fails" contains "$out" "FAIL device    no wsm-bus-pci device in this Mac"
 expect "setup: balloon not checked without them" contains "$out" "SKIP balloon"
 expect "setup: says it did not enable" contains "$out" "adaptive memory not enabled"
@@ -344,10 +357,36 @@ for b in wsm-guest-agent wsm_notify wsm_winshot wsm_apps wsm_dropper "WSM Compan
     printf '#!/bin/sh\necho "prebuilt %s $*"\n' "$(basename "$b")" > "$pb/$b"
     chmod 755 "$pb/$b"
 done
+mkdir -p "$pb/WsmBus.kext/Contents"; printf '<plist/>\n' > "$pb/WsmBus.kext/Contents/Info.plist"   # built on a Mac
 python3 -I "$R/scripts/build-guest-bundle.py" --root "$R" --version 0.3.3 --prebuilt "$pb" --out "$T/out-pb" --stage "$T/s4" >/dev/null
 expect "prebuilt app name stored without spaces" [ -x "$T/s4/bin/WSM+Companion.app/Contents/MacOS/WSMCompanion" ]
+# a provisioned first install (first boot's wish) with no WsmBus.kext loaded: the shipped kext goes into OpenCore once
+printf '#!/bin/sh\necho "inject $*" >> "%s"\n' "$T/inject.log" > "$T/inject.sh"
+export WSMG_KEXT_INJECT="$T/inject.sh"
+sh "$W" memory disable > /dev/null; rm -f "$G/memory-off-by-user"
+printf 'adaptive = yes\n' > "$WSMG_SYSTEM_DIR/memory-setup.conf"
 sh "$T/s4/wsmg" install > "$T/i4.out" 2>&1
 expect "prebuilt install" [ "$(cur)" = 0.3.3 ]
+expect "install: the shipped kext is put into OpenCore" grep -q "^inject .*/bin/WsmBus.kext\$" "$T/inject.log"
+expect "install: says macOS must restart" grep -q "WsmBus.kext added to OpenCore; it is set up after the next restart" "$T/i4.out"
+expect "install: adaptive memory not half set up" [ ! -e "$MP" ]
+: > "$T/inject.log"
+sh "$T/s4/wsmg" install --force > /dev/null 2>&1
+expect "install again: the kext is not put in twice" [ ! -s "$T/inject.log" ]
+out=$(sh "$W" memory kext status)
+expect "kext status: shipped" contains "$out" "/bin/WsmBus.kext"
+expect "kext status: waits for a restart" contains "$out" "put into OpenCore:    yes (restart macOS to load it)"
+expect "kext status --json" sh -c 'printf "%s" "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"loaded\"] is False and d[\"injected_by_wsmg\"] is True and d[\"shipped\"].endswith(\"/bin/WsmBus.kext\")"' _ "$(sh "$W" memory kext status --json)"
+out=$(sh "$W" memory setup 2>&1 || true)
+expect "setup: the kext fix names wsmg memory kext install" contains "$out" "fix: wsmg memory kext install, then restart macOS"
+out=$(sh "$W" memory kext install)
+expect "kext install: runs inject-kext.sh" grep -q "^inject .*/bin/WsmBus.kext\$" "$T/inject.log"
+expect "kext install: says restart" contains "$out" "restart macOS to load it"
+printf '#!/bin/sh\nexit 1\n' > "$T/inject.sh"
+expect "kext install: a failed inject is an error" rc_is 1 sh "$W" memory kext install
+expect "kext: usage" rc_is 2 sh "$W" memory kext frob
+unset WSMG_KEXT_INJECT
+rm -f "$WSMG_SYSTEM_DIR/memory-setup.conf" "$G/memory-kext-injected"
 expect "prebuilt helpers used (no compile)" grep -q "using prebuilt helpers" "$T/i4.out"
 expect "prebuilt agent published" [ "$(sh "$H/bin/wsmg" pump)" = "prebuilt wsm-guest-agent pump" ]
 expect "prebuilt companion published" [ "$("$H/Applications/WSM Companion.app/Contents/MacOS/WSMCompanion")" = "prebuilt WSMCompanion " ]

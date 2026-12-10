@@ -21,7 +21,7 @@ struct FakeDaemon {
             last_method = method;
             last_body = body;
             if (code != 200) {
-                out = code > 0 ? "{\"ok\":false,\"error\":\"release must be off, trim or trim-reset\"}" : "";
+                out = code > 0 ? "{\"ok\":false,\"error\":\"release must be auto, off, trim or trim-reset\"}" : "";
                 return code;
             }
             if (path != "/api/settings/memory") return 404;
@@ -124,7 +124,7 @@ static void test_settings_commands() {
     CHECK(out.find("not connected") != std::string::npos);
 
     CHECK_EQ(run(d, {"release", "discard"}, &out, &err), 4);    // wsmd refuses the private-RAM modes
-    CHECK(err.find("release must be off, trim or trim-reset") != std::string::npos);
+    CHECK(err.find("release must be auto, off, trim or trim-reset") != std::string::npos);
     CHECK_EQ(d.s.release, std::string("trim"));
 
     CHECK_EQ(run(d, {"off"}), 0);
@@ -204,7 +204,29 @@ static void test_status_and_verify() {
     CHECK(out.find("wsm memory release trim") != std::string::npos);
 }
 
+// release auto: what wsmd resolved it to is shown; wsmd's own "off" says why and how to try again.
+static void test_auto_and_off_reason() {
+    FakeDaemon d;
+    std::string out;
+    d.state = "{\"bus_open\":false,\"reported\":false,\"release\":\"trim-reset\",\"started_release\":\"trim-reset\"}";
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("release on Windows: auto (trim-reset)") != std::string::npos);
+    CHECK(out.find("started with release") == std::string::npos);    // auto started as trim-reset: no change pending
+    CHECK(out.find("turned release off") == std::string::npos);
+    d.s.release = "off";
+    d.s.off_reason = "the WSM bus did not open in 5 minutes";
+    d.state = "{\"bus_open\":false,\"reported\":false,\"release\":\"off\",\"started_release\":\"trim-reset\"}";
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("release on Windows: off   limit") != std::string::npos);
+    CHECK(out.find("WSM turned release off: the WSM bus did not open in 5 minutes. `wsm memory release auto` tries again") != std::string::npos);
+    CHECK(out.find("started with release trim-reset; the change applies at its next start") != std::string::npos);
+    CHECK_EQ(run(d, {"release", "auto"}, &out), 0);
+    CHECK(d.s.off_reason.empty());
+    CHECK_EQ(d.last_body, std::string("{\"release\":\"auto\"}"));
+}
+
 int main() {
+    test_auto_and_off_reason();
     test_settings_commands();
     test_status_and_verify();
     test_started_with_other_release();

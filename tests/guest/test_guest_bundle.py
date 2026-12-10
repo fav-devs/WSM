@@ -95,6 +95,8 @@ for rel in ("src/wsm-guest", "src/wsm-guest-agent", "packaging/qemu/virtio-fs-ws
             "src/wsm-runtime/include/wsm/bus"):   # every SOURCES root
     shutil.copytree(os.path.join(ROOT, rel), os.path.join(crlf, rel),
                     ignore=shutil.ignore_patterns("build", "*.o"))
+shutil.copy(os.path.join(ROOT, "packaging/qemu/virtio-fs-wsm/inject-kext.sh"),
+            os.path.join(crlf, "packaging/qemu/virtio-fs-wsm/inject-kext.sh"))   # the one file taken from that folder
 n = 0
 for dp, _, fns in os.walk(crlf):
     for fn in fns:

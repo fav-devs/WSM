@@ -4,7 +4,7 @@
 // on Linux.
 //
 //   wsm memory [status] [--json]          settings, the Mac's report, QEMU's working set and the release check
-//   wsm memory release off|trim|trim-reset  the host half (balloon= in vm.toml; applies at the next start of macOS)
+//   wsm memory release auto|off|trim|trim-reset  the host half (balloon= in vm.toml; applies at the next start of macOS)
 //   wsm memory on|off                      adaptive memory as a whole (off: the Mac gets all of its RAM back)
 //   wsm memory limit <MiB>|0               cap on what macOS may use (0 = none)
 //   wsm memory verify [--json]             did released memory leave QEMU's working set? exit 0 returned, 1 partly or
@@ -22,7 +22,7 @@ namespace wsm::bus::mem::cli {
 using DaemonCall = std::function<int(const std::string& method, const std::string& path, const std::string& body, std::string& out)>;
 
 inline const char* usage() {
-    return "usage: wsm memory [status] [--json] | release off|trim|trim-reset | on | off | limit <MiB>|0 | verify [--json]\n";
+    return "usage: wsm memory [status] [--json] | release auto|off|trim|trim-reset | on | off | limit <MiB>|0 | verify [--json]\n";
 }
 
 namespace detail {
@@ -134,9 +134,15 @@ inline int memory_command(const std::vector<std::string>& args, const DaemonCall
         return 0;
     }
     if (const Value* n = v.get("note"); n && n->is_str()) out << n->s << "\n";
-    out << "adaptive memory: " << (detail::flag(v, "adaptive") ? "on" : "off") << "   release on Windows: " << v.str("release")
+    // "auto" is resolved by wsmd (trim-reset on WSM's shared-section RAM); the state's "release" is what QEMU gets
+    const std::string chosen = v.str("release");
+    const std::string effective = state.str("release").empty() ? chosen : state.str("release");
+    out << "adaptive memory: " << (detail::flag(v, "adaptive") ? "on" : "off") << "   release on Windows: " << chosen
+        << (effective != chosen ? " (" + effective + ")" : std::string())
         << "   limit: " << (detail::num(v, "limit_mib") == "0" ? std::string("none") : detail::num(v, "limit_mib") + " MiB") << "\n";
-    if (const std::string started = state.str("started_release"); !started.empty() && started != v.str("release"))
+    if (const std::string why = v.str("off_reason"); !why.empty())
+        out << "  WSM turned release off: " << why << ". `wsm memory release auto` tries again\n";
+    if (const std::string started = state.str("started_release"); !started.empty() && started != effective)
         out << "  this macOS was started with release " << started << "; the change applies at its next start\n";
     if (!detail::flag(state, "bus_open")) {
         out << "macOS: not connected (the WSM bus is not open)\n";
