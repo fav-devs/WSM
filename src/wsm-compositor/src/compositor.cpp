@@ -208,6 +208,7 @@ struct WindowEntry {
     bool in_move = false;        // the user is dragging/sizing it (Windows modal move loop)
     int sizing_edge = 0;         // WMSZ_* while the user drags an edge, else 0
     bool anchor_right = false;   // left-edge drag: content stays aligned to the right edge
+    bool anchor_bottom = false;  // top-edge drag: content stays aligned to the bottom edge
     bool fullscreen = false;
     bool applying = false;       // SetWindowPos from the runtime's own geometry (not a Windows resize)
     bool suppress_escape_release = false;
@@ -485,6 +486,7 @@ struct RootlessCompositor::Impl {
             v.height = std::min(v.height, entry.surface_h / d * k);
         }
         if (entry.anchor_right) v.x = client_w - v.width;
+        if (entry.anchor_bottom) v.y = client_h - v.height;
         if (entry.letterbox) {
             // The Mac window could not take the Windows window's size (its minimum/maximum, a
             // snapped or maximized Windows window): 1:1 in the middle on black, not stuck in a corner.
@@ -1116,13 +1118,19 @@ struct RootlessCompositor::Impl {
                     POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                     ScreenToClient(hwnd, &pt);
                     if (self->callbacks.on_resize) {
-                        // Resize band along the left, right and bottom edges (the top is the
-                        // title bar: a press there in macOS moves the window).
+                        // Resize band along every edge. At the top it is thin (3 pt): just below it
+                        // is the title bar, where a press moves the window as in macOS.
                         std::lock_guard<std::recursive_mutex> lock(self->mutex);
                         auto it = self->windows.find(wid);
-                        if (it != self->windows.end() && !it->second->menu && !it->second->fullscreen) {
+                        if (it != self->windows.end() && !it->second->menu && !it->second->fullscreen && !IsZoomed(hwnd)) {
                             RECT client{}; GetClientRect(hwnd, &client);
                             const int band = std::max(5, static_cast<int>(std::lround(4 * self->drawn_scale.load())));
+                            const int top_band = std::max(3, static_cast<int>(std::lround(3 * self->drawn_scale.load())));
+                            if (pt.y < top_band) {
+                                if (pt.x < 2 * band) return HTTOPLEFT;
+                                if (pt.x >= client.right - 2 * band) return HTTOPRIGHT;
+                                return HTTOP;
+                            }
                             const bool l = pt.x < band, r = pt.x >= client.right - band;
                             const bool b = pt.y >= client.bottom - band && pt.y > 52;
                             if (b && l) return HTBOTTOMLEFT;
@@ -1261,7 +1269,8 @@ struct RootlessCompositor::Impl {
                     if (it == self->windows.end() || it->second->menu || it->second->fullscreen) break;
                     auto& e = *it->second;
                     if (!e.sizing_edge) { e.sizing_edge = edge; phase = 0; }
-                    e.anchor_right = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT;
+                    e.anchor_right = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT || edge == WMSZ_TOPLEFT;
+                    e.anchor_bottom = edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT;
                 }
                 const float k = self->drawn_scale.load();
                 self->callbacks.on_resize(wid, phase, edge, std::lround(r->left / k), std::lround(r->top / k),
@@ -1304,8 +1313,17 @@ struct RootlessCompositor::Impl {
                 // minimum and maximum size, so Snap/drag does not promise a size the Mac cannot have.
                 std::lock_guard<std::recursive_mutex> lock(self->mutex);
                 auto it = self->windows.find(wid);
-                if (it == self->windows.end() || it->second->menu || it->second->fullscreen || !it->second->limits.any()) break;
+                if (it == self->windows.end() || it->second->menu || it->second->fullscreen) break;
                 auto* mm = reinterpret_cast<MINMAXINFO*>(lParam);
+                // Maximized (Win+Up, a drag to the top of the screen): the monitor's work area, as for
+                // any window. These windows have no caption, and for those Windows' default is the
+                // whole monitor, over the taskbar: maximizing looked like fullscreen.
+                MONITORINFO mi{sizeof(mi)};
+                if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+                    mm->ptMaxPosition = {mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top};
+                    mm->ptMaxSize = {mi.rcWork.right - mi.rcWork.left, mi.rcWork.bottom - mi.rcWork.top};
+                }
+                if (!it->second->limits.any()) return 0;
                 const auto t = sync::track_limits(it->second->limits, self->drawn_scale.load());
                 if (t.min_w > 0) mm->ptMinTrackSize.x = t.min_w;
                 if (t.min_h > 0) mm->ptMinTrackSize.y = t.min_h;
@@ -1596,7 +1614,7 @@ struct RootlessCompositor::Impl {
             } else if (same) {
                 entry.letterbox = false;
             }
-            if (!entry.in_move) entry.anchor_right = false;   // an edge drag has settled
+            if (!entry.in_move) entry.anchor_right = entry.anchor_bottom = false;   // an edge drag has settled
             layout(entry);
             if (!entry.visible || parked.load()) { if (IsWindowVisible(entry.hwnd)) ShowWindow(entry.hwnd, SW_HIDE); }
             else if (!IsWindowVisible(entry.hwnd)) ShowWindow(entry.hwnd, SW_SHOWNOACTIVATE);

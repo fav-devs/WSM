@@ -2563,13 +2563,15 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
         std::lock_guard<std::mutex> lk(mu_);
         if (auto it = pid_offset_.find(g.pid); it != pid_offset_.end()) off = it->second;
     }
-    const bool left = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT;
-    const bool right = edge == WMSZ_RIGHT || edge == WMSZ_BOTTOMRIGHT;
+    const bool left = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT || edge == WMSZ_TOPLEFT;
+    const bool right = edge == WMSZ_RIGHT || edge == WMSZ_BOTTOMRIGHT || edge == WMSZ_TOPRIGHT;
     const bool bottom = edge == WMSZ_BOTTOM || edge == WMSZ_BOTTOMLEFT || edge == WMSZ_BOTTOMRIGHT;
-    if (!left && !right && !bottom) return;
+    const bool top = edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT;
+    if (!left && !right && !bottom && !top) return;
+    // The top edge: macOS's resize band at the very top of the title bar (its first point).
     auto grab = [&](int rx, int ry, int rw, int rh, int& px, int& py) {
         px = left ? rx : right ? rx + rw - 1 : rx + rw / 2;
-        py = bottom ? ry + rh - 1 : ry + rh / 2;
+        py = bottom ? ry + rh - 1 : top ? ry : ry + rh / 2;
     };
     int px = 0, py = 0;
     if (phase == 0) {
@@ -2591,10 +2593,22 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
     queue_abs(px, py);
     if (phase == 2) {
         queue_events("E{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}");
-        std::lock_guard<std::mutex> lk(mu_);
-        resize_window_ = 0;
-        resize_end_ms_ = now_ms();
-        last_press_ms_ = now_ms();   // fast frames while the app redraws at its new size
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            resize_window_ = 0;
+            resize_end_ms_ = now_ms();
+            last_press_ms_ = now_ms();   // fast frames while the app redraws at its new size
+        }
+        // The pointer drag can end a few points short (the last move still on its way, an app that
+        // sizes in steps): with Accessibility the final frame is then set exactly, once the drag has
+        // settled (request_place waits). The app's own limits still win; the reply says what it took.
+        if (winshot_ && winshot_->ax() && w >= 40 && h >= 40) {
+            Place p;
+            p.wid = g.wid;
+            p.x = x - off.first; p.y = y - off.second; p.w = w; p.h = h;
+            p.has_host = true; p.host_x = x; p.host_y = y;
+            request_place(p);
+        }
     }
 }
 
@@ -2711,8 +2725,10 @@ void WindowStreamer::request_place(const Place& p) {
     }
     std::thread([this] {
         for (;;) {
-            // Windows sends a few sizes in a row (Snap animates): act on the last one.
-            Sleep(150);
+            // Windows sends a few sizes in a row (Snap animates): act on the last one. With Accessibility
+            // a placement takes tens of milliseconds, so a shorter wait; the pointer fallback costs
+            // seconds per attempt and waits longer for the final size.
+            Sleep(winshot_ && winshot_->ax() ? 60 : 150);
             Place next;
             {
                 std::lock_guard<std::mutex> lk(mu_);
