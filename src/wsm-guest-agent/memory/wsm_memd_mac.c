@@ -199,7 +199,7 @@ int main(int argc, char **argv)
     struct mac_ctx ctx = {0};
     struct wsm_mem_config cfg;
     struct wsm_memd d;
-    char js[1536];
+    char js[2048];
 
     if (argc < 2) return usage();
     if (!strcmp(argv[1], "sample")) return cmd_sample();

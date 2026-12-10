@@ -29,6 +29,9 @@ void wsm_mem_config_default(struct wsm_mem_config *c)
     c->cooldown_ms = 90000;
     c->starve_rate = 2560;
     c->refault_rate = 2560;
+    c->safe_critical_ms = 20000;
+    c->safe_stall_ms = 30000;
+    c->safe_retry_ms = 1800000;
 }
 
 #define CLAMP(field, lo, hi)                                                                                           \
@@ -55,6 +58,10 @@ int wsm_mem_config_sanitize(struct wsm_mem_config *c)
     if (c->cooldown_ms > 3600000u) { c->cooldown_ms = 3600000u; changed = 1; }
     CLAMP(starve_rate, 64, 1u << 24);
     CLAMP(refault_rate, 64, 1u << 24);
+    /* 0 turns each off; otherwise not so short that a normal spike trips it */
+    if (c->safe_critical_ms && c->safe_critical_ms < 5000u) { c->safe_critical_ms = 5000u; changed = 1; }
+    if (c->safe_stall_ms && c->safe_stall_ms < 10000u) { c->safe_stall_ms = 10000u; changed = 1; }
+    if (c->safe_retry_ms && c->safe_retry_ms < 60000u) { c->safe_retry_ms = 60000u; changed = 1; }
     if (c->ceiling && c->ceiling < c->floor) { c->ceiling = c->floor; changed = 1; }
     return changed;
 }
@@ -326,6 +333,9 @@ int wsm_mem_config_parse(struct wsm_mem_config *c, const char *text)
                 else if (key_is(k, ke, "cooldown_s")) c->cooldown_ms = secs_ms(n);
                 else if (key_is(k, ke, "starve_rate")) c->starve_rate = n;
                 else if (key_is(k, ke, "refault_rate")) c->refault_rate = n;
+                else if (key_is(k, ke, "safe_critical_s")) c->safe_critical_ms = secs_ms(n);
+                else if (key_is(k, ke, "safe_stall_s")) c->safe_stall_ms = secs_ms(n);
+                else if (key_is(k, ke, "safe_retry_s")) c->safe_retry_ms = secs_ms(n);
                 else bad++;
             }
         }

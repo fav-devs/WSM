@@ -199,8 +199,16 @@ static void test_parse(void)
                                        "shrink_after_s = 30\nstarve_rate=5000\nbogus = 1\nheadroom_mib = -1\nno equals\n"
                                        "ceiling_mib = 99999999999999\n\nshrink_interval_s = 10\ncooldown_s=120\n"
                                        "refault_rate = 4000\nshrink_step_max_mib = 512\nshrink_pct = 50\n"
-                                       "shrink_fast_interval_s = 2\nclean_wait_s = 20\nwarn_pause_s = 45\n");
+                                       "shrink_fast_interval_s = 2\nclean_wait_s = 20\nwarn_pause_s = 45\n"
+                                       "safe_critical_s = 40\nsafe_stall_s = 0\nsafe_retry_s = 600\n");
     CHECK_INT(bad, 4);
+    CHECK_INT(c.safe_critical_ms, 40000);
+    CHECK_INT(c.safe_stall_ms, 0);
+    CHECK_INT(c.safe_retry_ms, 600000);
+    c.safe_critical_ms = 1000;                          /* too short to tell a spike from a hang */
+    CHECK(wsm_mem_config_sanitize(&c));
+    CHECK_INT(c.safe_critical_ms, 5000);
+    CHECK_INT(c.safe_stall_ms, 0);                      /* 0 stays off */
     CHECK_INT(c.shrink_interval_ms, 10000);
     CHECK_INT(c.cooldown_ms, 120000);
     CHECK_INT(c.refault_rate, 4000);

@@ -46,10 +46,20 @@ struct wsm_memd {
     int disabled;                  /* config enabled = 0, or the host said off */
     uint64_t ticks;
     char error[96];                /* last problem, for the status */
+    /* self-protection (config safe_*): critical pressure or a stalled macOS while the balloon holds memory gives
+       everything back and stops steering, for safe_retry_ms or (third trip) until a restart / reload */
+    int safe;                      /* tripped: the balloon stays empty */
+    uint32_t safe_trips;
+    uint64_t safe_until_ms;        /* steer again from then, 0 = not before a restart / reload */
+    uint64_t crit_since_ms;        /* critical pressure (with the balloon holding memory) since, 0 = not now */
+    uint64_t prev_tick_ms;         /* t_ms of the previous sample */
+    char safe_why[96];             /* why it tripped, for the log and the status */
+    const char *safe_reason;       /* the short form (fits the bus report's 40 bytes; starts "safety:") */
 };
 
 void wsm_memd_init(struct wsm_memd *d, const struct wsm_memd_ops *ops, const struct wsm_mem_config *cfg);
-/* Replace the policy settings (SIGHUP); keeps the history so a reload does not reset the shrink timers. */
+/* Replace the policy settings (SIGHUP); keeps the history so a reload does not reset the shrink timers. A reload also
+   ends a self-protection trip (the user changed something: try again). */
 void wsm_memd_reconfigure(struct wsm_memd *d, const struct wsm_mem_config *cfg);
 /* One tick (call once a second). Returns the action taken (enum wsm_mem_action). */
 int  wsm_memd_tick(struct wsm_memd *d);

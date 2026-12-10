@@ -99,6 +99,12 @@ struct wsm_mem_config {
                                    build that runs out compresses hundreds of MiB per second */
     uint64_t refault_rate;      /* decompressions + swapins, pages per second, that count as a shortage at any time
                                    (twice that within the cooldown). Default 2560 */
+    /* wsm-memd's self-protection (wsm_memd_core.c; the policy itself ignores these). While the balloon holds memory: */
+    uint32_t safe_critical_ms;  /* critical pressure this long: give macOS everything back and stop. Default 20 s; 0 off */
+    uint32_t safe_stall_ms;     /* a gap this long between two ticks (macOS stalled, wsm-memd starved): the same.
+                                   Default 30 s; 0 off */
+    uint32_t safe_retry_ms;     /* after a trip, steer again after this long (a third trip: never, until wsm-memd
+                                   restarts or reloads its settings). Default 30 min; 0 = never */
 };
 
 enum wsm_mem_action { WSM_MEM_HOLD = 0, WSM_MEM_GROW = 1, WSM_MEM_SHRINK = 2 };
@@ -149,7 +155,7 @@ uint64_t wsm_mem_used(const struct wsm_mem_sample *s);
 /* Parse "key = value" lines (enabled, headroom_mib, floor_mib, ceiling_mib, granule_mib, hysteresis_mib, shrink_step_mib,
    shrink_step_max_mib, shrink_pct, shrink_interval_s, shrink_fast_interval_s, shrink_after_s, clean_wait_s, cooldown_s,
    warn_pause_s,
-   starve_rate, refault_rate). Unknown keys and bad lines are skipped and counted in the return value. */
+   starve_rate, refault_rate, safe_critical_s, safe_stall_s, safe_retry_s). Unknown keys and bad lines are skipped and counted in the return value. */
 int  wsm_mem_config_parse(struct wsm_mem_config *cfg, const char *text);
 
 #ifdef __cplusplus
