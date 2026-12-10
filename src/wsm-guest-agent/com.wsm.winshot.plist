@@ -14,7 +14,6 @@
         <string>serve</string>
         <string>--port</string>
         <string>4445</string>
-        <string>--cg</string>
     </array>
     <key>RunAtLoad</key>
     <true/>

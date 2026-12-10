@@ -20,7 +20,13 @@
 //   wsm_winshot bench <wid> [--cg|--sck] [--count 30]   in-process timings (capture, pixel access, diff, total)
 //   --draw  always redraw into DeviceRGB (default: read the captured BGRA backing store directly,
 //           no copy or colour conversion; falls back to drawing when the image is another format)
-//   --cg  (default) CGWindowListCreateImage, resolved with dlsym (obsoleted in the macOS 15 SDK)
+//   Capture backend for `serve` (default: WSM_CAPTURE, else auto). WSM_CAPTURE=auto|sckstream|sck|legacy (cg):
+//     auto (default) = one persistent SCStream per window (event-driven, damage-driven, latest frame wins, read in
+//         place from the IOSurface, idle windows sampled at 5 Hz), with a per-window fallback to the legacy path;
+//     legacy = CGWindowListCreateImage polled per window. On macOS 26 it is a ScreenCaptureKit round trip plus a
+//         ~40 ms CGDataProviderCopyData per 2190x1049 frame, for EVERY subscribed window on every pass: 2-4 fps.
+//     WSM_WINSHOT_DEBUG=1 prints per-second stream / pump counters on stderr; WSM_CAPTURE_HINTS=1 trusts dirty rows.
+//   --cg  CGWindowListCreateImage, resolved with dlsym (obsoleted in the macOS 15 SDK); forces the legacy backend
 //   --sck ScreenCaptureKit SCScreenshotManager (macOS 14+)
 //   --sckstream  prototype: one persistent SCStream per subscribed window (desktop-independent window
 //         filter). The system pushes a frame only when the window's content changed, so nothing is
@@ -74,6 +80,7 @@
 #import <CoreVideo/CoreVideo.h>
 #include <compression.h>
 #include <pthread.h>
+#include <fcntl.h>
 #include <dlfcn.h>
 #include <sys/resource.h>
 #include <errno.h>
@@ -95,6 +102,8 @@ typedef struct {
 } WinshotHeader;
 #define WINSHOT_MAGIC 0x54485357u
 
+static uint64_t g_dbg_taken, g_dbg_changed, g_dbg_hinted, g_dbg_r2;
+static BOOL g_debug = NO; static uint64_t g_debug_ns, g_pump_calls, g_pump_ns, g_pump_max;
 static BOOL g_use_sck = NO;
 static BOOL g_use_stream = NO;          // --sckstream (persistent SCStream per window)
 static unsigned long g_pump_sent = 0;     // frames sent so far (serve loop backs off while this stays flat)
@@ -170,7 +179,11 @@ static BOOL g_force_draw = NO;   // --draw: always redraw into DeviceRGB (colour
 // Read access to a captured image as 32-bit BGRA rows. Fast path: when the image already is
 // 8-bit BGRA/BGRX (little-endian, alpha first) its backing store is used directly (no redraw, no
 // colour conversion, rows `stride` apart). Otherwise it is drawn into `scratch` (DeviceRGB, tight).
-typedef struct { CFDataRef data; const uint8_t *p; size_t stride; uint32_t w, h; } Pix;
+typedef struct {
+    CFDataRef data; const uint8_t *p; size_t stride; uint32_t w, h;
+    CVPixelBufferRef pb;                 // sckstream: the locked IOSurface-backed frame (pixels are read in place)
+    BOOL hint; uint32_t hy0, hy1;        // sckstream: rows the system said changed (inclusive); only valid when hint
+} Pix;
 
 static BOOL pix_get(CGImageRef img, NSMutableData *scratch, Pix *o) {
     size_t iw = CGImageGetWidth(img), ih = CGImageGetHeight(img);
@@ -202,13 +215,17 @@ static BOOL pix_get(CGImageRef img, NSMutableData *scratch, Pix *o) {
     return YES;
 }
 
-static void pix_release(Pix *o) { if (o->data) { CFRelease(o->data); o->data = NULL; } }
+static void pix_release(Pix *o) {
+    if (o->data) { CFRelease(o->data); o->data = NULL; }
+    if (o->pb) { CVPixelBufferUnlockBaseAddress(o->pb, kCVPixelBufferLock_ReadOnly); CVPixelBufferRelease(o->pb); o->pb = NULL; }
+}
 
 // Per-window copy of the last frame sent (tight rows). Change detection is a memcmp against it.
 @interface WinState : NSObject {
 @public
     NSMutableData *prev;
     uint32_t w, h, seq;
+    uint64_t full_scan_ns;               // last time the whole frame was compared (damage hints are trusted in between)
 }
 @end
 @implementation WinState
@@ -228,9 +245,14 @@ static BOOL diff_update(WinState *ws, const Pix *px, uint32_t *y0, uint32_t *y1)
         return YES;
     }
     uint8_t *pv = ws->prev.mutableBytes;
-    uint32_t a = 0, b = px->h - 1;
-    while (a < px->h && memcmp(px->p + a * px->stride, pv + a * rb, rb) == 0) a++;
-    if (a == px->h) return NO;
+    uint32_t a = 0, b = px->h - 1, lim = px->h;      // lim: one past the last row that may differ
+    if (px->hint) {                                  // damage rects from the system: compare only that band
+        a = MIN(px->hy0, px->h - 1); lim = MIN(px->hy1 + 1, px->h);
+        if (lim <= a) return NO;
+        b = lim - 1;
+    }
+    while (a < lim && memcmp(px->p + a * px->stride, pv + a * rb, rb) == 0) a++;
+    if (a == lim) return NO;
     while (b > a && memcmp(px->p + b * px->stride, pv + b * rb, rb) == 0) b--;
     for (uint32_t r = a; r <= b; r++) memcpy(pv + r * rb, px->p + r * px->stride, rb);
     *y0 = a; *y1 = b;
@@ -310,33 +332,49 @@ static int cmd_png(CGWindowID wid, const char *path) {
 
 // ---------------------------------------------------------------- --sckstream backend
 
-// One persistent SCStream for one window. Frames arrive on a private queue only when the content
-// changed; the newest complete frame is kept (tight BGRA) for the pump to diff and send.
+// One persistent SCStream for one window. The system pushes a frame only when the window changed, on a private
+// queue; the newest complete frame is kept as the retained IOSurface-backed pixel buffer (no copy: the pump
+// diffs it in place), together with the rows the system says changed (SCStreamFrameInfoDirtyRects). Older
+// unconsumed frames are dropped (latest wins), their damage merged. Every frame pokes the serve loop awake
+// through a pipe, so nothing is polled.
 @interface StreamCap : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
     CGWindowID wid;
     SCStream *stream;
     dispatch_queue_t queue;
     NSLock *lock;
-    NSMutableData *latest;
-    uint32_t w, h;
-    uint64_t seq, consumed;            // frames stored / frames the pump has taken
+    CVPixelBufferRef pending;          // newest frame not yet taken by the pump (retained)
+    CVPixelBufferRef lastpb;           // the frame the pump took last (retained): a base for FULL / new subscriptions
+    BOOL pend_hint; uint32_t hy0, hy1; // rows changed since the pump last took a frame (valid when pend_hint)
+    uint64_t seq;                      // frames stored
     uint64_t callbacks, complete;      // statistics: sample callbacks, complete frames
-    BOOL started, dead;
+    BOOL started, dead, cfg_inflight;
+    BOOL idle_mode; int still, burst, retries;         // idle throttle: a window that stops changing is sampled at 4 Hz until it changes again
+    double want_w, want_h;             // the window's size in pixels as the frames report it (content rect / content scale)
     size_t cfg_w, cfg_h;
     CGFloat scale;
-    uint64_t last_size_check_ns;
+    uint64_t last_size_check_ns, created_ns;
 }
 @end
 
 static uint64_t mono_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
+// Wake-up pipe: the stream callbacks poke it, the serve loop selects on it.
+static int g_wake[2] = {-1, -1};
+static void wake_init(void) {
+    if (g_wake[0] >= 0) return;
+    if (pipe(g_wake) != 0) { g_wake[0] = g_wake[1] = -1; return; }
+    for (int i = 0; i < 2; i++) { fcntl(g_wake[i], F_SETFL, O_NONBLOCK); fcntl(g_wake[i], F_SETFD, FD_CLOEXEC); }
+}
+static void wake_poke(void) { if (g_wake[1] >= 0) { char c = 1; (void)!write(g_wake[1], &c, 1); } }
+static void wake_drain(void) { char b[256]; if (g_wake[0] >= 0) while (read(g_wake[0], b, sizeof b) > 0) {} }
+
 @implementation StreamCap
 - (instancetype)initWithWindow:(SCWindow *)win intervalMs:(int)ms {
     if (!(self = [super init])) return nil;
     wid = win.windowID;
+    created_ns = mono_ns();
     lock = [[NSLock alloc] init];
-    latest = [NSMutableData data];
     queue = dispatch_queue_create("com.wsm.winshot.stream", DISPATCH_QUEUE_SERIAL);
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:win];
     scale = filter.pointPixelScale > 0 ? filter.pointPixelScale : 1.0;
@@ -357,6 +395,10 @@ static uint64_t mono_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); 
     }];
     return self;
 }
+- (void)dealloc {
+    if (pending) CVPixelBufferRelease(pending);
+    if (lastpb) CVPixelBufferRelease(lastpb);
+}
 - (SCStreamConfiguration *)configForPointSize:(CGSize)sz intervalMs:(int)ms {
     SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
     cfg_w = (size_t)MAX(1.0, sz.width * scale);
@@ -364,37 +406,51 @@ static uint64_t mono_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); 
     cfg.width = cfg_w; cfg.height = cfg_h;
     cfg.pixelFormat = kCVPixelFormatType_32BGRA;
     cfg.showsCursor = NO;
-    cfg.queueDepth = 3;
-    cfg.minimumFrameInterval = CMTimeMake(ms, 1000);
+    cfg.queueDepth = 5;                                          // the pump may hold up to two buffers (pending + last)
+    cfg.minimumFrameInterval = CMTimeMake(idle_mode ? 200 : MAX(8, ms * 9 / 10), 1000);   // a little under the host's interval: never the limiting factor
     return cfg;
 }
-// The window was resized: SCK scales content to the configured size, so the configuration follows
-// the window (polled at 4 Hz from the window list; cheap, and no attachment semantics to rely on).
+// The window was resized: SCK scales content to the configured size, so the configuration follows the window. The
+// size comes from the frames themselves (content rect / content scale: no WindowServer round trip, which takes
+// hundreds of ms when the server is busy), one update in flight, the next pass catches up (latest wins).
 - (void)followWindowSize {
-    uint64_t now = mono_ns();
-    if (now - last_size_check_ns < 250000000ull || !started || dead) return;
-    last_size_check_ns = now;
-    CFArrayRef l = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, wid);
-    if (!l) return;
-    if (CFArrayGetCount(l) > 0) {
-        NSDictionary *d = (__bridge NSDictionary *)CFArrayGetValueAtIndex(l, 0);
-        CGRect r = CGRectZero;
-        CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)d[(id)kCGWindowBounds], &r);
-        size_t nw = (size_t)MAX(1.0, r.size.width * scale), nh = (size_t)MAX(1.0, r.size.height * scale);
-        if (r.size.width >= 1 && (nw != cfg_w || nh != cfg_h)) {
-            SCStreamConfiguration *cfg = [self configForPointSize:r.size intervalMs:g_stream_interval_ms];
-            CGWindowID w_id = wid;
-            [stream updateConfiguration:cfg completionHandler:^(NSError *e) {
-                if (e) fprintf(stderr, "stream %u: update: %s\n", w_id, e.localizedDescription.UTF8String);
-            }];
-        }
-    }
-    CFRelease(l);
+    if (!started || dead || cfg_inflight) return;
+    [lock lock];
+    const double ww = want_w, wh = want_h;
+    [lock unlock];
+    if (ww < 1 || wh < 1) return;
+    const size_t nw = (size_t)(ww + 0.5), nh = (size_t)(wh + 0.5);
+    if (nw == cfg_w && nh == cfg_h) return;
+    if (nw > 8192 || nh > 8192) return;
+    SCStreamConfiguration *cfg = [self configForPointSize:CGSizeMake(nw / scale, nh / scale) intervalMs:g_stream_interval_ms];
+    CGWindowID w_id = wid;
+    cfg_inflight = YES;
+    [stream updateConfiguration:cfg completionHandler:^(NSError *e) {
+        cfg_inflight = NO;
+        if (e) fprintf(stderr, "stream %u: update: %s\n", w_id, e.localizedDescription.UTF8String);
+        wake_poke();
+    }];
+}
+// Called on the stream queue for every complete frame (damaged or not). Idle windows cost WindowServer time on every
+// frame the system delivers, so a window with no damage for a while is sampled at 5 Hz; the first damaged frame
+// brings the full rate back.
+- (void)noteDamage:(BOOL)damaged {
+    // Hysteresis: static windows still change a pixel now and then (a caret, a clock); two changes in a row end the
+    // idle state, a lone one only delays it. Each switch is a WindowServer round trip, so it must not flap.
+    BOOL want_idle;
+    if (!idle_mode) { still = damaged ? 0 : MIN(still + 1, 1000); want_idle = still >= 20; }
+    else { burst = damaged ? MIN(burst + 1, 100) : 0; want_idle = burst < 2; }
+    if (want_idle == idle_mode || cfg_inflight || !started || dead) return;
+    idle_mode = want_idle;
+    SCStreamConfiguration *cfg = [self configForPointSize:CGSizeMake(cfg_w / scale, cfg_h / scale) intervalMs:g_stream_interval_ms];
+    cfg_inflight = YES;
+    [stream updateConfiguration:cfg completionHandler:^(NSError *e) { (void)e; cfg_inflight = NO; wake_poke(); }];
 }
 - (void)stop { dead = YES; [stream stopCaptureWithCompletionHandler:^(NSError *e) { (void)e; }]; }
 - (void)stream:(SCStream *)s didStopWithError:(NSError *)error {
     fprintf(stderr, "stream %u stopped: %s\n", wid, error.localizedDescription.UTF8String);
     dead = YES;
+    wake_poke();
 }
 - (void)stream:(SCStream *)s didOutputSampleBuffer:(CMSampleBufferRef)sb ofType:(SCStreamOutputType)type {
     if (type != SCStreamOutputTypeScreen) return;
@@ -407,23 +463,49 @@ static uint64_t mono_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); 
     CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(sb);
     if (!pb) return;
     complete++;
-    CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
-    const size_t pw = CVPixelBufferGetWidth(pb), ph = CVPixelBufferGetHeight(pb), bpr = CVPixelBufferGetBytesPerRow(pb);
-    const uint8_t *base = CVPixelBufferGetBaseAddress(pb);
-    if (base && pw > 0 && ph > 0 && pw * 4 * ph <= 64u * 1024 * 1024) {
-        [lock lock];
-        if (latest.length != pw * 4 * ph) latest.length = pw * 4 * ph;
-        uint8_t *dst = latest.mutableBytes;
-        for (size_t r = 0; r < ph; r++) memcpy(dst + r * pw * 4, base + r * bpr, pw * 4);
-        w = (uint32_t)pw; h = (uint32_t)ph;
-        seq++;
-        [lock unlock];
+    // Damage: the union of the dirty rects as a row band. No rects at all means "unknown" (compare everything).
+    BOOL hint = NO; uint32_t y0 = UINT32_MAX, y1 = 0;
+    id dr = a[SCStreamFrameInfoDirtyRects];
+    BOOL empty_rects = YES;
+    if ([dr isKindOfClass:NSArray.class]) {
+        for (id d in (NSArray *)dr) {
+            CGRect r;
+            if (![d isKindOfClass:NSDictionary.class] || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)d, &r)) { y0 = UINT32_MAX; empty_rects = NO; break; }
+            if (r.size.width <= 0 || r.size.height <= 0) continue;                       // an empty rect: no damage
+            empty_rects = NO;
+            y0 = MIN(y0, (uint32_t)MAX(0.0, floor(r.origin.y)));
+            y1 = MAX(y1, (uint32_t)MAX(0.0, ceil(CGRectGetMaxY(r))));
+        }
+        hint = y0 != UINT32_MAX && y1 >= y0;
     }
-    CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+    double cw = 0, ch = 0;
+    {
+        id cr = a[SCStreamFrameInfoContentRect];
+        NSNumber *cs = a[SCStreamFrameInfoContentScale];
+        CGRect r;
+        if ([cr isKindOfClass:NSDictionary.class] && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)cr, &r) && cs.doubleValue > 0.001) {
+            cw = r.size.width / cs.doubleValue; ch = r.size.height / cs.doubleValue;
+        }
+    }
+    const BOOL no_damage = [dr isKindOfClass:NSArray.class] && !hint && y0 == UINT32_MAX && [(NSArray *)dr count] > 0 && empty_rects;
+    CVPixelBufferRetain(pb);
+    [lock lock];
+    if (cw > 0) { want_w = cw; want_h = ch; }
+    if (no_damage && (seq > 0 || pending)) { [lock unlock]; CVPixelBufferRelease(pb); [self noteDamage:NO]; return; }      // complete frame, nothing changed
+    if (pending) {                                                   // the pump has not taken the previous frame: drop it, merge its damage
+        CVPixelBufferRelease(pending);
+        if (pend_hint && hint) { hy0 = MIN(hy0, y0); hy1 = MAX(hy1, y1); } else pend_hint = NO;
+    } else { pend_hint = hint; hy0 = y0; hy1 = y1; }
+    pending = pb;
+    seq++;
+    [lock unlock];
+    wake_poke();
 }
 @end
 
 static NSMutableDictionary<NSNumber *, StreamCap *> *g_streams;
+static NSMutableDictionary<NSNumber *, NSNumber *> *g_fallback;   // wid -> mono_ns until which the legacy path serves it
+static BOOL g_auto = NO;                                          // default backend: stream, with per-window fallback to CG
 
 static StreamCap *stream_cap(CGWindowID wid) {
     if (!g_streams) g_streams = [NSMutableDictionary dictionary];
@@ -442,24 +524,65 @@ static void stream_prune(NSArray<NSNumber *> *keep) {
     for (NSNumber *k in [g_streams allKeys])
         if (!keep || ![keep containsObject:k]) { [g_streams[k] stop]; [g_streams removeObjectForKey:k]; }
 }
-static void stream_resend_all(void) { for (StreamCap *c in g_streams.allValues) c->consumed = 0; }
 
-// 0 = cannot capture (gone), 1 = new frame copied into `scratch` and described by `px`, 2 = nothing new yet.
-static int stream_get(CGWindowID wid, NSMutableData *scratch, Pix *px) {
+// 0 = cannot capture (gone / no frames), 1 = new frame described by `px` (locked pixel buffer, release with
+// pix_release), 2 = nothing new yet. `need_base`: the caller has no previous frame (new window, FULL): the last
+// frame is handed out again when no newer one exists.
+static int stream_get(CGWindowID wid, BOOL need_base, Pix *px) {
+    // ScreenCaptureKit puts a 66x20 sharing-indicator chip on every window it streams; streaming those would start
+    // a chain of streams of chips. They are not app windows: nothing to send.
+    static NSMutableSet<NSNumber *> *tiny;
+    if (!tiny) tiny = [NSMutableSet set];
+    if ([tiny containsObject:@(wid)]) return 2;
     StreamCap *c = stream_cap(wid);
     if (!c) return 0;
+    if (c->started && c->callbacks == 0 && mono_ns() - c->created_ns > 3000000000ull && c->retries < 4) {
+        // a stream that started but never delivered (seen right after a window appears): start another one
+        const int r = c->retries + 1;
+        fprintf(stderr, "wsm_winshot: window %u: stream silent after 3 s, restarting (%d)\n", wid, r);
+        [c stop];
+        [g_streams removeObjectForKey:@(wid)];
+        c = stream_cap(wid);
+        if (!c) return 0;
+        c->retries = r;
+    }
+    if (c->cfg_w <= 80 && c->cfg_h <= 24 && c->seq == 0 && !c->lastpb) {
+        [tiny addObject:@(wid)];
+        [c stop];
+        [g_streams removeObjectForKey:@(wid)];
+        return 2;
+    }
     [c followWindowSize];
+    CVPixelBufferRef pb = NULL;
+    BOOL hint = NO; uint32_t y0 = 0, y1 = 0;
     [c->lock lock];
-    int r = 2;
-    if (c->seq != c->consumed && c->w > 0) {
-        if (scratch.length != c->latest.length) scratch.length = c->latest.length;
-        memcpy(scratch.mutableBytes, c->latest.bytes, c->latest.length);
-        px->data = NULL; px->p = scratch.bytes; px->stride = (size_t)c->w * 4; px->w = c->w; px->h = c->h;
-        c->consumed = c->seq;
-        r = 1;
+    if (c->pending) {
+        pb = c->pending; c->pending = NULL;
+        hint = c->pend_hint; y0 = c->hy0; y1 = c->hy1;
+        if (c->lastpb) CVPixelBufferRelease(c->lastpb);
+        c->lastpb = CVPixelBufferRetain(pb);
+    } else if (need_base && c->lastpb) {
+        pb = CVPixelBufferRetain(c->lastpb);
     }
     [c->lock unlock];
-    return r;
+    if (!pb) {
+        if (c->seq == 0 && mono_ns() - c->created_ns > 12000000000ull) return 0;   // no frame at all: let the caller fall back
+        return 2;
+    }
+    const size_t pw = CVPixelBufferGetWidth(pb), ph = CVPixelBufferGetHeight(pb);
+    if (pw == 0 || ph == 0 || pw * 4 * ph > 64u * 1024 * 1024) { CVPixelBufferRelease(pb); return 2; }
+    CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+    const uint8_t *base = CVPixelBufferGetBaseAddress(pb);
+    if (!base) { CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly); CVPixelBufferRelease(pb); return 2; }
+    memset(px, 0, sizeof *px);
+    px->pb = pb; px->p = base; px->stride = CVPixelBufferGetBytesPerRow(pb); px->w = (uint32_t)pw; px->h = (uint32_t)ph;
+    // The dirty rects are only trusted when they say "nothing changed" (stream callback). As a row band they proved
+    // unreliable (animated layers: changes outside the reported rows), so the whole frame is compared (about 5 ms at
+    // 2190x1049) unless WSM_CAPTURE_HINTS=1.
+    static int use_hints = -1;
+    if (use_hints < 0) use_hints = getenv("WSM_CAPTURE_HINTS") != NULL;
+    px->hint = use_hints > 0 && hint && !need_base; px->hy0 = y0; px->hy1 = y1;
+    return 1;
 }
 
 // One pass over the subscribed windows: send a frame for each window whose pixels changed.
@@ -501,12 +624,31 @@ static BOOL pump_once(int fd, NSArray<NSNumber *> *wids, PumpState *st) {
             CGImageRef img = NULL;
             Pix px = {0};
             BOOL got = NO;
+            BOOL legacy = !g_use_stream;
             if (g_use_stream) {
-                int r = stream_get(wid, st->scratch, &px);
-                if (r == 2) continue;                          // no new frame from the stream
-                got = (r == 1);
-            } else {
-                img = capture(wid);
+                NSNumber *fb = g_fallback[n];
+                if (fb && t_cap < fb.unsignedLongLongValue) {                       // this window is served by CGWindowListCreateImage for now:
+                    static NSMutableDictionary<NSNumber *, NSNumber *> *last;       // at most 4 times a second (a polled capture is expensive)
+                    if (!last) last = [NSMutableDictionary dictionary];
+                    if (t_cap - last[n].unsignedLongLongValue < 250000000ull) continue;
+                    last[n] = @(t_cap);
+                    legacy = YES;
+                }
+                else {
+                    int r = stream_get(wid, st->wins[n] == nil, &px);
+                    if (r == 2) { g_dbg_r2++; continue; }      // no new frame from the stream
+                    if (r == 1) g_dbg_taken++;
+                    if (r == 0 && g_auto) {                    // stream failed or never delivered: CG for this window for a while
+                        if (!g_fallback) g_fallback = [NSMutableDictionary dictionary];
+                        g_fallback[n] = @(t_cap + 10ull * 1000000000ull);
+                        [g_streams[n] stop]; [g_streams removeObjectForKey:n];
+                        fprintf(stderr, "wsm_winshot: window %u: stream unavailable, using CGWindowListCreateImage\n", wid);
+                        legacy = YES;
+                    } else got = (r == 1);
+                }
+            }
+            if (legacy) {
+                img = g_use_stream ? capture_cg(wid) : capture(wid);
                 got = img && pix_get(img, st->scratch, &px);
             }
             if (!got) {
@@ -526,7 +668,13 @@ static BOOL pump_once(int fd, NSArray<NSNumber *> *wids, PumpState *st) {
             WinState *ws = st->wins[n];
             if (!ws) { ws = [WinState new]; ws->prev = [NSMutableData data]; st->wins[n] = ws; }
             uint32_t y0 = 0, y1 = 0;
+            if (px.hint) {                                    // trust the system's damage rects, but verify everything twice a second
+                if (t_cap - ws->full_scan_ns > 500000000ull) { px.hint = NO; ws->full_scan_ns = t_cap; }
+            } else ws->full_scan_ns = t_cap;
             BOOL changed = diff_update(ws, &px, &y0, &y1);
+            if (g_use_stream && !legacy) [g_streams[n] noteDamage:changed];       // pixels really changed? (the system reports damage for static windows too)
+            if (changed) g_dbg_changed++;
+            if (px.hint) g_dbg_hinted++;
             const uint32_t w = px.w, h = px.h;
             pix_release(&px);
             if (img) CGImageRelease(img);
@@ -855,7 +1003,7 @@ static BOOL serve_command(int fd, NSString *line, NSMutableArray<NSNumber *> *wi
         return YES;
     }
     if ([c isEqualToString:@"UNSUB"]) { [wids removeAllObjects]; [st->wins removeAllObjects]; stream_prune(nil); return YES; }
-    if ([c isEqualToString:@"FULL"]) { [st->wins removeAllObjects]; stream_resend_all(); return YES; }   // resend everything, whole frames
+    if ([c isEqualToString:@"FULL"]) { [st->wins removeAllObjects]; return YES; }   // resend everything, whole frames (streams hand out their last frame again)
     if ([c isEqualToString:@"PROTO"] && tok.count >= 2) {      // PROTO 2: partial (changed rows) frames; 3: + LZ4
         st->proto = MAX(1, MIN(3, tok[1].intValue));
         [st->wins removeAllObjects];                            // whole frames first, in the new format
@@ -925,6 +1073,8 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
         pthread_mutex_lock(&g_write_mu);
         g_conn_fd = fd;
         pthread_mutex_unlock(&g_write_mu);
+        wake_init();
+        g_debug = getenv("WSM_WINSHOT_DEBUG") != NULL;
         PumpState *st = pump_new();
         NSMutableArray<NSNumber *> *wids = [NSMutableArray array];
         NSMutableData *in = [NSMutableData data];
@@ -939,11 +1089,15 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
             int wait_ms = interval;
             if (idle_passes > 15) wait_ms = MAX(interval, 60);
             if (idle_passes > 60) wait_ms = MAX(interval, 150);
+            if (g_use_stream) wait_ms = 100;                 // frames wake the loop through the pipe; this only follows window sizes
             struct timeval tv = {wait_ms / 1000, (wait_ms % 1000) * 1000};
             if (wids.count == 0) { tv.tv_sec = 1; tv.tv_usec = 0; }
             fd_set rf; FD_ZERO(&rf); FD_SET(fd, &rf);
-            int sr = select(fd + 1, &rf, NULL, NULL, &tv);
-            if (sr > 0) {
+            int nfd = fd;
+            if (g_wake[0] >= 0) { FD_SET(g_wake[0], &rf); if (g_wake[0] > nfd) nfd = g_wake[0]; }
+            int sr = select(nfd + 1, &rf, NULL, NULL, &tv);
+            if (sr > 0 && g_wake[0] >= 0 && FD_ISSET(g_wake[0], &rf)) wake_drain();
+            if (sr > 0 && FD_ISSET(fd, &rf)) {
                 char tmp[1024];
                 ssize_t n = read(fd, tmp, sizeof tmp);
                 if (n <= 0) break;
@@ -963,9 +1117,21 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
                 BOOL now = CGPreflightScreenCaptureAccess();
                 if (now != perm) { perm = now; if (!send_control(fd, hello_text(st->proto))) break; }
             }
+            if (g_debug && mono_ns() - g_debug_ns > 1000000000ull) {       // WSM_WINSHOT_DEBUG=1: per-second stream counters on stderr
+                g_debug_ns = mono_ns();
+                fprintf(stderr, "dbg pump: %llu passes, avg %.1f ms, max %.1f ms\n", g_pump_calls, g_pump_calls ? g_pump_ns / 1e6 / g_pump_calls : 0.0, g_pump_max / 1e6);
+                fprintf(stderr, "dbg frames: taken %llu changed %llu hinted %llu none %llu\n", g_dbg_taken, g_dbg_changed, g_dbg_hinted, g_dbg_r2);
+                g_dbg_taken = g_dbg_changed = g_dbg_hinted = g_dbg_r2 = 0;
+                g_pump_calls = g_pump_ns = g_pump_max = 0;
+                for (StreamCap *sc in g_streams.allValues)
+                    fprintf(stderr, "dbg stream %u: callbacks %llu complete %llu stored %llu cfg %zux%zu inflight %d started %d dead %d age %.1fs sent_total %lu\n", sc->wid,
+                            sc->callbacks, sc->complete, sc->seq, sc->cfg_w, sc->cfg_h, (int)sc->cfg_inflight, (int)sc->started, (int)sc->dead, (mono_ns() - sc->created_ns) / 1e9, g_pump_sent);
+            }
             if (wids.count) {
                 unsigned long before = g_pump_sent;
+                const uint64_t t_pump = mono_ns();
                 if (!pump_once(fd, wids, st)) break;
+                if (g_debug) { const uint64_t d = mono_ns() - t_pump; g_pump_calls++; g_pump_ns += d; if (d > g_pump_max) g_pump_max = d; }
                 idle_passes = (g_pump_sent != before) ? 0 : idle_passes + 1;
             }
         }
@@ -1001,7 +1167,6 @@ static double cpu_seconds(void) {
 static int cmd_bench_stream(CGWindowID wid, int seconds) {
     if (seconds < 1) seconds = 5;
     g_stream_interval_ms = 10;                                   // ask for the maximum rate
-    NSMutableData *scratch = [NSMutableData data];
     WinState *ws = [WinState new];
     ws->prev = [NSMutableData data];
     const uint64_t t0 = mono_ns();
@@ -1012,7 +1177,7 @@ static int cmd_bench_stream(CGWindowID wid, int seconds) {
     while (mono_ns() - t0 < (uint64_t)seconds * 1000000000ull) {
         @autoreleasepool {
             Pix px = {0};
-            int r = stream_get(wid, scratch, &px);
+            int r = stream_get(wid, ws->seq == 0, &px);
             if (r == 0) { fprintf(stderr, "stream for window %u failed (permission %s)\n", wid, CGPreflightScreenCaptureAccess() ? "granted" : "DENIED"); stream_prune(nil); return 4; }
             if (r == 1) {
                 uint64_t now = mono_ns();
@@ -1023,6 +1188,7 @@ static int cmd_bench_stream(CGWindowID wid, int seconds) {
                 if (diff_update(ws, &px, &y0, &y1)) { changed_frames++; bytes += (uint64_t)(y1 - y0 + 1) * px.w * 4; }
                 ws->seq++;
                 w = px.w; h = px.h;
+                pix_release(&px);
             }
         }
         usleep(1000);
@@ -1104,6 +1270,19 @@ int main(int argc, const char *argv[]) {
         }
         if (interval < 10) interval = 10;
         g_stream_interval_ms = interval;
+        {   // Default capture backend (no flag given): WSM_CAPTURE=legacy|cg|sck|sckstream|auto (unset = auto).
+            // auto = one persistent SCStream per window, damage-driven, with a per-window fallback to CGWindowListCreateImage.
+            BOOL flag = NO;
+            for (int i = 2; i < argc; i++) if (!strcmp(argv[i], "--cg") || !strcmp(argv[i], "--sck") || !strcmp(argv[i], "--sckstream")) flag = YES;
+            const char *e = getenv("WSM_CAPTURE");
+            if (!flag) {
+                if (e && (!strcmp(e, "legacy") || !strcmp(e, "cg"))) { g_use_sck = NO; g_use_stream = NO; }
+                else if (e && !strcmp(e, "sck")) { g_use_sck = YES; g_use_stream = NO; }
+                else if (!e || !strcmp(e, "auto") || !strcmp(e, "sckstream") || !strcmp(e, "displaystream")) {
+                    g_use_sck = YES; g_use_stream = YES; g_auto = !e || !strcmp(e, "auto");
+                }
+            }
+        }
         const char *cmd = argv[1];
         if (!strcmp(cmd, "check")) return cmd_check(request);
         if (!strcmp(cmd, "list")) return cmd_list();

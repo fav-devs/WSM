@@ -202,6 +202,9 @@ while (true) {
     if (skip[o] || w.kCGWindowAlpha === 0) continue;
     var b = w.kCGWindowBounds;
     if (b.Width < 24 || b.Height < 16) continue;
+    // ScreenCaptureKit shows a 66x20 sharing-indicator chip (sharing state 0, no title) on the top-left of every
+    // window it streams (the guest helper does): it is not an app window.
+    if (w.kCGWindowSharingState === 0 && b.Width <= 80 && b.Height <= 24 && !w.kCGWindowName) continue;
     if (b.Width > 2 * scrW || b.Height > 2 * scrH) continue;   // backdrops, not windows
     var bundle = bid(w.kCGWindowOwnerPID);
     if (bundle === "__WSM_RESTORE_PLACEHOLDER__") continue; // frozen session previews are not app windows

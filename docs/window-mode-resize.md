@@ -256,3 +256,51 @@ Tests:
    `place ...` lines for it, none later. Zoom with Windows Magnifier, change the display scale, and move the
    window to a monitor with another DPI: no `place` lines may appear.
 6. Unit tests. Run `ctest -R "wsm_window_(resize|sync)|wsm_guest_display|wsm_winshot_protocol"`.
+
+## 5. Measured on the live Mac: why it was 3-5 fps, and the capture backend (macOS 26.7, vGPU)
+
+Measured with `wsm_winshot bench`, a standalone probe and `wsm window-stats` on the running VM (2190x1049 Safari window,
+a test app animating and resizing its own window at 60 Hz):
+
+| What | Cost |
+| --- | --- |
+| `CGWindowListCreateImage` call (idle window) | 10-25 ms. On macOS 26 it is a ScreenCaptureKit round trip (`SLSWindowListCreateImageProxying`). |
+| Reading the pixels of that image (`CGDataProviderCopyData`) | **35-40 ms** at 2190x1049: more than the capture itself |
+| Row diff (memcmp) | 4-6 ms |
+| `SLSHWCaptureWindowList`, `CGDisplayCreateImage`, `SCScreenshotManager` | 20-100 ms: no better |
+| `SCStream` frame delivery | 30-50 frames/s, pixels read in place from the IOSurface, ~15 % of one core |
+| Another process capturing at the same time | blocks for 30 s, then fails (one capture client at a time) |
+
+**Root cause.** The pump captured every subscribed window, one after the other, on every pass, whatever the window was
+doing: 8-10 windows x 50-60 ms = 0.4-0.6 s per pass, so every window, the animated one included, got 2-4 fps. Resize
+round trips looked slow for the same reason (capture time, not the ssh/bus transport).
+
+**Change** (`wsm_winshot.m`, default `WSM_CAPTURE=auto`; `legacy`, `sck`, `sckstream` select the old paths, `--cg` forces legacy):
+
+- One persistent `SCStream` per window. Frames arrive when the window changed; the newest is kept as the retained
+  IOSurface pixel buffer (latest wins, no copy), diffed in place against the last sent frame and sent as before
+  (partial row band + LZ4). Frames the system marks as having no damage are dropped without touching the pixels.
+- The serve loop sleeps in `select` on the socket and a wake pipe poked by the stream callbacks: nothing is polled.
+- The stream configuration follows the window size from the frames themselves (content rect / content scale), with one
+  update in flight and latest-wins. The first version asked the window server for every window's size on every pass,
+  which took hundreds of ms when the server was busy.
+- A window that did not change for 20 frames is sampled at 5 Hz (the system reports "damage" for static windows
+  at ~20 frames/s, which kept WindowServer and replayd busy); two changed frames bring the full rate back.
+- The system's dirty rectangles are only trusted for "nothing changed": as a row band they missed changes of animated
+  layers (`WSM_CAPTURE_HINTS=1` turns the band back on).
+- A window whose stream fails or stays silent for 12 s falls back to the legacy path (at most 4 captures a second).
+- ScreenCaptureKit adds a 66x20 sharing-indicator chip window (sharing state 0, no title) to every app whose windows it
+  streams. The guest never streams chips, and the window reporter in `window_streamer.cpp` skips them
+  (needs the new `wsmd`; until then they show up as small windows).
+
+**Results** (host-side `wsm window-stats`, same app, same Mac):
+
+| Scenario | legacy | `auto` (SCStream) |
+| --- | --- | --- |
+| Window animating at 60 Hz, 900x632, 8 windows subscribed | 3.3 fps | 26-29 fps (cap: host interval 33 ms) |
+| Window resizing at 60 Hz (the app itself manages 9-27 redraws/s: WindowServer is at 100 %) | 3.3 fps | 8-12 fps |
+| Idle, all windows static | winshot 4 % CPU, WindowServer +0 | winshot <2 %, WindowServer +4 points |
+
+Not possible here: PLACE (Accessibility is not granted to `wsm_winshot` in this VM: `ax=denied` in the HELLO line), so the
+resize runs through the host's edge-drag fallback until it is granted; and the resize frame rate above 10-12 fps is limited by
+the Mac itself (software compositing, WindowServer saturated), not by capture.
