@@ -158,6 +158,24 @@ int main() {
         auto st = send(ds, req(STATFS, 1)); CHECK(err_of(st) == 0 && body<Kstatfs>(st).blocks > 0);
     }
 
+    // shares from a config file, with live reload
+    {
+        fs::path a = root / "shareA", b = root / "shareB", cfg = root / "wsmfs.conf"; fs::create_directories(a); fs::create_directories(b);
+        auto writecfg = [&](bool withB) { std::ofstream o(cfg, std::ios::binary | std::ios::trunc); o << "protect_system=1" << '\n' << "share=Code|" << a.string() << "|rw" << '\n'; if (withB) o << "share=Docs|" << b.string() << "|ro" << '\n'; };
+        writecfg(true);
+        ServerOptions oc; oc.root = L"@" + cfg.wstring(); FuseServer cs(oc);
+        cs.handle(req(INIT, 0, &ii, sizeof ii).data(), sizeof(InHeader) + sizeof ii);
+        auto look = [&](uint64_t parent, const std::string& n) { auto q = send(cs, req(LOOKUP, parent, nullptr, 0, n)); return std::make_pair(err_of(q), q.size() >= 16 + sizeof(EntryOut) ? body<EntryOut>(q).nodeid : 0ull); };
+        auto code = look(1, "Code"), docs = look(1, "Docs"); CHECK(code.first == 0 && docs.first == 0 && look(1, "C").first == -E_NOENT);
+        MkdirIn mk2{0755, 0};
+        CHECK(err_of(send(cs, req(MKDIR, code.second, &mk2, sizeof mk2, "made"))) == 0 && fs::exists(a / "made"));
+        CHECK(err_of(send(cs, req(MKDIR, docs.second, &mk2, sizeof mk2, "nope"))) == -E_ROFS && !fs::exists(b / "nope"));
+        writecfg(false); Sleep(2600);                       // the server notices the new file within about a second
+        CHECK(look(1, "Docs").first == -E_NOENT && look(1, "Code").first == 0);
+        std::vector<Invalidation> inv; bool ov = false; cs.drain_invalidations(inv, 64, ov);
+        bool sawAll = ov; for (auto& i : inv) if (i.kind == Invalidation::All) sawAll = true; CHECK(sawAll);
+    }
+
     FuseServer ro(ServerOptions{root.wstring(), true, 1.0});
     ro.handle(req(INIT, 0, &ii, sizeof ii).data(), sizeof(InHeader) + sizeof ii);
     CHECK(err_of(send(ro, req(MKDIR, 1, &mk, sizeof mk, "x"))) == -E_ROFS);

@@ -84,10 +84,18 @@ struct FuseServer::Impl {
     struct DirCache { std::unordered_map<std::wstring, FInfo> ents; Clock::time_point at; };
     std::unordered_map<std::wstring, DirCache> dcache;     // key: lowercase relative directory path
     std::atomic<bool> watcher_ok{false}, stop{false};
-    struct Watch { HANDLE h = INVALID_HANDLE_VALUE; std::wstring prefix; std::thread t; };
+    struct Watch { HANDLE h = INVALID_HANDLE_VALUE; std::wstring prefix; std::thread t; std::atomic<bool> stopping{false}, done{false}; };
+    static void stop_watch(Watch* w) {                     // CancelIoEx only cancels a pending wait: repeat until the thread has seen `stopping`
+        w->stopping = true;
+        while (!w->done) { CancelIoEx(w->h, nullptr); Sleep(2); }
+        if (w->t.joinable()) w->t.join();
+        CloseHandle(w->h);
+    }
     std::vector<std::unique_ptr<Watch>> watches;
-    // drives mode (root = "*" or "*:C,D"): the export root is virtual, its children are the drive letters, rel paths look like C\\Users\\x
-    bool drives = false; std::vector<wchar_t> letters; std::vector<std::wstring> ro_prefixes; Clock::time_point last_all{};
+    // shares mode (root = "*", "*:C,D" or "@<config file>"): the export root is virtual, its children are named shares; rel paths look like Name\\sub\\x
+    struct Share { std::wstring name, path; bool ro = false; };
+    bool multi = false; std::vector<Share> shares; std::vector<std::wstring> protect_abs;     // protect_abs: lowercase absolute prefixes the Mac may not modify
+    bool global_ro = false; std::wstring cfg_path; FILETIME cfg_time{}; Clock::time_point last_all{};
     // ---- open-handle cache: a file opened again soon after release reuses its handle (a first open costs ~9 ms through the AV filter)
     struct HEnt { HANDLE h; int refs; Clock::time_point last; };
     std::unordered_map<std::wstring, HEnt> hcache;         // key: lowercase rel + (write ? L"|w" : L"|r")
@@ -103,7 +111,8 @@ struct FuseServer::Impl {
     void closer_loop() {
         std::unique_lock<std::mutex> l(cmu);
         for (;;) {
-            ccv.wait_for(l, std::chrono::seconds(5), [&] { return closer_stop || !closeq.empty(); });
+            ccv.wait_for(l, std::chrono::seconds(1), [&] { return closer_stop || !closeq.empty(); });
+            if (!cfg_path.empty() && !closer_stop) { l.unlock(); check_cfg(); l.lock(); }
             if (modes_dirty && !closer_stop) {
                 l.unlock();                                    // lock order is mu -> cmu (requests call defer_close): never take mu while holding cmu
                 { std::lock_guard<std::mutex> g(mu); modes_save(); modes_dirty = false; }
@@ -132,10 +141,10 @@ struct FuseServer::Impl {
             if (std::chrono::duration_cast<std::chrono::milliseconds>(now - it->second.at).count() < max_age_ms()) return &it->second;
             dcache.erase(it);
         }
-        if (drives && rel.empty()) {                       // the virtual root: one folder per drive letter
+        if (multi && rel.empty()) {                        // the virtual root: one folder per share
             DirCache& dc = dcache[key]; dc.at = now; dc.ents.clear();
             FILETIME nowft; GetSystemTimeAsFileTime(&nowft);
-            for (wchar_t c : letters) { FInfo fi; fi.name = std::wstring(1, c); fi.attrs = FILE_ATTRIBUTE_DIRECTORY; fi.ct = fi.at = fi.wt = nowft; dc.ents[lower(fi.name)] = fi; }
+            for (auto& sh : shares) { FInfo fi; fi.name = sh.name; fi.attrs = FILE_ATTRIBUTE_DIRECTORY; fi.ct = fi.at = fi.wt = nowft; dc.ents[lower(fi.name)] = fi; }
             return &dc;
         }
         std::wstring sp = full(rel); if (sp.empty() || sp.back() != L'\\') sp += L"\\"; sp += L"*";
@@ -260,7 +269,7 @@ struct FuseServer::Impl {
     }
     // Attributes of one path: from the directory cache when possible (no file API call at all), else from the file system.
     bool info_of(const std::wstring& rel, FInfo& out, int& err) {
-        if (drives && rel.empty()) { out = FInfo(); out.attrs = FILE_ATTRIBUTE_DIRECTORY; GetSystemTimeAsFileTime(&out.wt); out.ct = out.at = out.wt; return true; }
+        if (multi && rel.empty()) { out = FInfo(); out.attrs = FILE_ATTRIBUTE_DIRECTORY; GetSystemTimeAsFileTime(&out.wt); out.ct = out.at = out.wt; return true; }
         if (!rel.empty()) {
             if (DirCache* dc = get_dir(parent_of(rel))) {
                 auto it = dc->ents.find(lower(base_of(rel)));
@@ -339,12 +348,12 @@ struct FuseServer::Impl {
     }
     void watch_loop(Watch* w) {
         std::vector<BYTE> buf(256 * 1024);
-        while (!stop) {
+        while (!stop && !w->stopping) {
             DWORD n = 0;
             BOOL ok = ReadDirectoryChangesW(w->h, buf.data(), static_cast<DWORD>(buf.size()), TRUE,
                 FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_CREATION,
                 &n, nullptr, nullptr);
-            if (stop) break;
+            if (stop || w->stopping) break;
             std::lock_guard<std::mutex> g(mu);
             if (!ok || n == 0) {                            // buffer overflow: anything may have changed (announced at most once a second)
                 dcache.clear();
@@ -354,7 +363,7 @@ struct FuseServer::Impl {
             for (BYTE* p = buf.data();;) {
                 auto* fi = reinterpret_cast<FILE_NOTIFY_INFORMATION*>(p);
                 std::wstring rel = w->prefix + std::wstring(fi->FileName, fi->FileNameLength / sizeof(WCHAR));
-                if (drives && noisy(lower(rel))) { if (!fi->NextEntryOffset) break; p += fi->NextEntryOffset; continue; }
+                if (multi && noisy(rel)) { if (!fi->NextEntryOffset) break; p += fi->NextEntryOffset; continue; }
                 if (is_self(rel)) { if (!fi->NextEntryOffset) break; p += fi->NextEntryOffset; continue; }
                 if (fi->Action == FILE_ACTION_MODIFIED) { stale_entry(rel); push_inode(rel); }
                 else { inval_dir(parent_of(rel)); inval_tree(rel); hdrop(rel); push_entry(rel); }
@@ -362,6 +371,7 @@ struct FuseServer::Impl {
                 p += fi->NextEntryOffset;
             }
         }
+        w->done = true;
     }
 
     explicit Impl(ServerOptions o) : opt(std::move(o)) {
@@ -369,21 +379,63 @@ struct FuseServer::Impl {
         nodes[1] = {L"", 1}; by_path[L""] = 1;
         modes_load();
         closer = std::thread([this] { closer_loop(); });
-        std::vector<std::pair<std::wstring, std::wstring>> roots;   // (directory to watch, rel prefix of what it reports)
-        if (!opt.root.empty() && opt.root[0] == L'*') {
-            drives = true;
-            std::wstring spec = opt.root.size() > 2 ? opt.root.substr(2) : L"";     // "*:C,D"
+        if (!opt.root.empty() && (opt.root[0] == L'*' || opt.root[0] == L'@')) {
+            multi = true;
+            if (opt.root[0] == L'@') cfg_path = opt.root.substr(1);
+            load_shares();
+            start_watches();
+        } else {
+            std::vector<std::pair<std::wstring, std::wstring>> roots{{opt.root, L""}};
+            start_watches(&roots);
+        }
+    }
+    // ---- shares configuration: text file, one setting per line ("share=Name|C:\\path|rw", "all_drives=1", "protect_system=1", "protect=C:\\x", "read_only=0") ----
+    void load_shares() {
+        std::vector<Share> sh; std::vector<std::wstring> prot; bool gro = false, prot_sys = true, all_drives = true; std::wstring drive_spec;
+        if (opt.root.size() > 2 && opt.root[0] == L'*') drive_spec = opt.root.substr(2);          // "*:C,D"
+        if (!cfg_path.empty()) {
+            std::ifstream in(cfg_path, std::ios::binary); std::string line; bool any = false;
+            WIN32_FILE_ATTRIBUTE_DATA d; if (GetFileAttributesExW(cfg_path.c_str(), GetFileExInfoStandard, &d)) cfg_time = d.ftLastWriteTime;
+            if (in) { all_drives = false; any = true; }
+            while (std::getline(in, line)) {
+                while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+                if (line.empty() || line[0] == '#') continue;
+                const auto eq = line.find('='); if (eq == std::string::npos) continue;
+                const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+                if (k == "read_only") gro = v == "1";
+                else if (k == "protect_system") prot_sys = v != "0";
+                else if (k == "all_drives") { all_drives = v != "0" && !v.empty(); if (v.size() > 1 && v != "0") drive_spec = utf8_to_w(v.data(), v.size()); }
+                else if (k == "protect") { std::wstring w = lower(utf8_to_w(v.data(), v.size())); while (!w.empty() && w.back() == L'\\') w.pop_back(); if (!w.empty()) prot.push_back(w); }
+                else if (k == "share") {
+                    const auto a = v.find('|'), b = v.rfind('|'); if (a == std::string::npos || b == a) continue;
+                    Share s2; s2.name = utf8_to_w(v.data(), a); s2.path = utf8_to_w(v.data() + a + 1, b - a - 1); s2.ro = v.compare(b + 1, std::string::npos, "ro") == 0;
+                    if (s2.name.empty() || s2.name.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos || s2.path.empty()) continue;
+                    sh.push_back(std::move(s2));
+                }
+            }
+            (void)any;
+        }
+        if (all_drives) {
             const DWORD mask = GetLogicalDrives();
             for (wchar_t c = L'A'; c <= L'Z'; c++) {
                 if (!(mask & (1u << (c - L'A')))) continue;
                 const std::wstring root = std::wstring(1, c) + L":\\";
-                if (spec.empty() ? GetDriveTypeW(root.c_str()) != DRIVE_FIXED : spec.find(c) == std::wstring::npos) continue;
-                letters.push_back(c); roots.push_back({root, std::wstring(1, c) + L"\\"});
+                if (drive_spec.empty() ? GetDriveTypeW(root.c_str()) != DRIVE_FIXED : drive_spec.find(c) == std::wstring::npos) continue;
+                bool dup = false; for (auto& x : sh) if (lower(x.name) == lower(std::wstring(1, c))) dup = true;
+                if (!dup) { Share s2; s2.name = std::wstring(1, c); s2.path = root; sh.push_back(std::move(s2)); }
             }
+        }
+        if (prot_sys) {
             wchar_t sd[8] = {}; GetEnvironmentVariableW(L"SystemDrive", sd, 8);
-            const std::wstring sdl = lower(std::wstring(1, sd[0] ? sd[0] : L'C'));
-            for (const wchar_t* p : {L"\\windows", L"\\program files", L"\\program files (x86)", L"\\programdata", L"\\$recycle.bin", L"\\system volume information", L"\\recovery"}) ro_prefixes.push_back(sdl + p);
-        } else roots.push_back({opt.root, L""});
+            const std::wstring sdl = lower(std::wstring(1, sd[0] ? sd[0] : L'C') + L":");
+            for (const wchar_t* p : {L"\\windows", L"\\program files", L"\\program files (x86)", L"\\programdata", L"\\$recycle.bin", L"\\system volume information", L"\\recovery"}) prot.push_back(sdl + p);
+        }
+        std::vector<Share> uniq; for (auto& x : sh) { bool dup = false; for (auto& y : uniq) if (lower(y.name) == lower(x.name)) dup = true; if (!dup) uniq.push_back(x); }
+        shares = std::move(uniq); protect_abs = std::move(prot); global_ro = gro;
+    }
+    void start_watches(const std::vector<std::pair<std::wstring, std::wstring>>* given = nullptr) {
+        std::vector<std::pair<std::wstring, std::wstring>> roots;
+        if (given) roots = *given; else for (auto& sh : shares) roots.push_back({sh.path, sh.name + L"\\"});
         for (auto& r : roots) {
             HANDLE h = CreateFileW(r.first.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
             if (h == INVALID_HANDLE_VALUE) continue;
@@ -391,9 +443,19 @@ struct FuseServer::Impl {
             Watch* raw = w.get(); w->t = std::thread([this, raw] { watch_loop(raw); }); watches.push_back(std::move(w));
         }
     }
+    // Live reload: the manager rewrites the config file; every setting takes effect within about a second, the guest is told to drop its caches.
+    void check_cfg() {                                      // closer thread, no lock held
+        WIN32_FILE_ATTRIBUTE_DATA d;
+        if (cfg_path.empty() || !GetFileAttributesExW(cfg_path.c_str(), GetFileExInfoStandard, &d)) return;
+        if (CompareFileTime(&d.ftLastWriteTime, &cfg_time) == 0) return;
+        std::vector<std::unique_ptr<Watch>> old;
+        { std::lock_guard<std::mutex> g(mu); load_shares(); dcache.clear(); invq.clear(); Invalidation a; a.kind = Invalidation::All; invq.push_back(a); old.swap(watches); }
+        for (auto& w : old) stop_watch(w.get());
+        std::lock_guard<std::mutex> g(mu); start_watches();
+    }
     ~Impl() {
         stop = true;
-        for (auto& w : watches) { CancelIoEx(w->h, nullptr); if (w->t.joinable()) w->t.join(); CloseHandle(w->h); }
+        for (auto& w : watches) stop_watch(w.get());
         for (auto& h : hcache) defer_close(h.second.h);
         for (auto& d : detached) defer_close(d.first);
         { std::lock_guard<std::mutex> g(cmu); closer_stop = true; } ccv.notify_one(); if (closer.joinable()) closer.join();
@@ -401,22 +463,33 @@ struct FuseServer::Impl {
         for (auto& f : files) (void)f;   // handles are owned by hcache
     }
 
+    const Share* find_share(const std::wstring& rel, std::wstring& rest) const {
+        const auto p = rel.find(L'\\'); const std::wstring nm = lower(p == std::wstring::npos ? rel : rel.substr(0, p));
+        rest = p == std::wstring::npos ? L"" : rel.substr(p + 1);
+        for (auto& sh : shares) if (lower(sh.name) == nm) return &sh;
+        return nullptr;
+    }
     std::wstring full(const std::wstring& rel) const {
-        if (!drives) return rel.empty() ? opt.root : opt.root + L"\\" + rel;
-        if (rel.empty()) return L"";
-        std::wstring r = rel; r.insert(1, L":");           // C\\x -> C:\\x ; C -> C:
-        if (r.size() == 2) r += L"\\";
-        return r;
+        if (!multi) return rel.empty() ? opt.root : opt.root + L"\\" + rel;
+        std::wstring rest; const Share* sh = find_share(rel, rest);
+        if (!sh) return L"\\\\?\\wsmfs-no-such-share";                 // never exists: lookups fail with ENOENT
+        std::wstring base = sh->path; while (!base.empty() && (base.back() == L'\\' || base.back() == L'/')) base.pop_back();
+        if (rest.empty()) return base.size() == 2 && base[1] == L':' ? base + L"\\" : base;
+        return base + L"\\" + rest;
     }
     bool ro_path(const std::wstring& rel) const {
-        if (opt.read_only) return true;
-        if (!drives) return false;
-        const std::wstring l = lower(rel);
-        for (auto& p : ro_prefixes) if (l == p || l.compare(0, p.size() + 1, p + L"\\") == 0) return true;
+        if (opt.read_only || global_ro) return true;
+        if (!multi) return false;
+        std::wstring rest; const Share* sh = find_share(rel, rest);
+        if (!sh) return true;
+        if (sh->ro) return true;
+        const std::wstring a = lower(full(rel));
+        for (auto& p : protect_abs) if (a == p || a.compare(0, p.size() + 1, p + L"\\") == 0) return true;
         return false;
     }
-    bool noisy(const std::wstring& l) const {              // churn nobody browses: its events would only flood the guest
-        for (auto& p : ro_prefixes) if (l == p || l.compare(0, p.size() + 1, p + L"\\") == 0) return true;
+    bool noisy(const std::wstring& rel) const {            // churn nobody browses: its events would only flood the guest
+        const std::wstring l = lower(full(rel));
+        for (auto& p : protect_abs) if (l == p || l.compare(0, p.size() + 1, p + L"\\") == 0) return true;
         return l.find(L"\\appdata\\local\\temp\\") != std::wstring::npos || l.find(L"\\appdata\\local\\microsoft\\") != std::wstring::npos ||
                l.find(L"\\appdata\\local\\packages\\") != std::wstring::npos || l.find(L"\\appdata\\local\\google\\") != std::wstring::npos ||
                l.find(L"\\pagefile.sys") != std::wstring::npos || l.find(L"\\hiberfil.sys") != std::wstring::npos || l.find(L"\\swapfile.sys") != std::wstring::npos;
@@ -714,7 +787,7 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
     case STATFS: {
         ULARGE_INTEGER avail, total, freeb;
         Kstatfs k{}; k.bsize = k.frsize = 4096; k.namelen = 255;
-        if (GetDiskFreeSpaceExW(drives ? (std::wstring(1, letters.empty() ? L'C' : letters[0]) + L":\\").c_str() : opt.root.c_str(), &avail, &total, &freeb)) { k.blocks = total.QuadPart / 4096; k.bfree = freeb.QuadPart / 4096; k.bavail = avail.QuadPart / 4096; }
+        if (GetDiskFreeSpaceExW(multi ? (shares.empty() ? L"C:\\" : shares[0].path.c_str()) : opt.root.c_str(), &avail, &total, &freeb)) { k.blocks = total.QuadPart / 4096; k.bfree = freeb.QuadPart / 4096; k.bavail = avail.QuadPart / 4096; }
         k.files = 1u << 24; k.ffree = 1u << 23;
         return reply(h.unique, k);
     }
