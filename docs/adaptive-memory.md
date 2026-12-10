@@ -14,6 +14,11 @@ section RAM is **`trim`**, turned on from Windows with `wsm memory release trim`
 `wsmg memory enable` in the Mac, and checked with `wsm memory verify`. Probe version 2 tests the section layout. None of
 this has run on a PC yet.
 
+**Update (on by default, real Mac):** adaptive memory now works on the real Mac with `trim-reset` (numbers in
+[Measured on the real Mac](#measured-on-the-real-mac-trim-reset)), and a new install sets it up by itself
+([Setup on a new install](#setup)). `release` defaults to `auto`. Both sides protect themselves
+([Self-protection](#self-protection)), and the Manager has a Memory page ([Manager](#manager-memory-page)).
+
 ## The problem
 
 With `memory_mib = 10240`, QEMU holds 10 GB the whole time, even when macOS uses 2 GB. There are two reasons:
@@ -289,19 +294,22 @@ Two seqlocked blocks in the bus header's reserved bytes (offset 2048), which the
 
 wsmd's DeviceHost does this in the bus thread. The live state is served by:
 
-- `GET /api/settings/memory`: `{"ok":true,"adaptive":true,"limit_mib":0,"release":"off","state":{...}}`;
-- `POST /api/settings/memory`: `{"adaptive":false}` / `{"limit_mib":6144}` / `{"release":"trim"}`, persisted in
+- `GET /api/settings/memory`: `{"ok":true,"adaptive":true,"limit_mib":0,"release":"auto","qmp":{...},"state":{...}}`,
+  plus `"off_reason"` when WSM turned release off by itself;
+- `POST /api/settings/memory`: `{"adaptive":false}` / `{"limit_mib":6144}` / `{"release":"auto"}`, persisted in
   `runtime\config\memory.json`; `adaptive` and `limit_mib` are in effect within a second, `release` at the next start of
   macOS (the answer says so in `note`);
 - `/api/vm/status`, as `adaptive_memory`.
 
 A report whose stamp stops moving for 5 s is marked `stale`.
 
-**The host half is off by default.** `release` (`off`, `trim`, `trim-reset`; the private-RAM modes are not offered) is
-the vm.toml flag: wsmd writes it as `balloon=` on the `wsm-bus-pci` device in vm.toml's extra arguments, always
-explicitly, since device builds before this change defaulted to `discard`. A `release` other than `off` adds the bus
-device by itself. Windows gets RAM back only when both halves are on: `wsm memory release trim` (then restart macOS)
-and `wsmg memory enable` in the Mac.
+**The host half is on by default: `release = auto`.** `release` (`auto`, `off`, `trim`, `trim-reset`; the private-RAM
+modes are not offered by name) is the vm.toml flag: wsmd writes it as `balloon=` on the `wsm-bus-pci` device in vm.toml's
+extra arguments, always explicitly, since device builds before this change defaulted to `discard`. `auto` becomes
+`trim-reset` when guest RAM is a shared section (WSM's layout; `share=on`), and `discard` on private RAM (vm.toml says
+`share=off`). A `release` other than `off` adds the bus device by itself. Windows gets RAM back only when both halves
+are on, and a new install turns both on ([Setup](#setup)). `/api/settings/memory`'s `state.release` is the resolved
+mode; `started_release` is what this macOS was started with.
 
 **The host-side check** (`ReleaseCheck`, `state.verify`): once a second wsmd reads QEMU's working set and private bytes
 (`qemu.pid`), the PC's available RAM and commit charge, and compares them with a baseline taken when the amount macOS
@@ -315,9 +323,100 @@ under `vms\` whose QEMU runs: a clone started for a test, so `wsm memory verify`
 running there is no telling which one reports, and the check waits. The check starts over whenever the process
 changes. `wsm memory status` also says when the `release` setting differs from the one this macOS was started with.
 
-`wsm memory` on Windows: `status` (settings, the Mac's numbers, QEMU's working set, the verdict), `release
-off|trim|trim-reset`, `on`, `off`, `limit <MiB>|0`, `verify [--json]` (exit 0 returned, 1 partly or kept, 3 nothing to
+`wsm memory` on Windows: `status` (settings, the resolved mode, why WSM turned it off, whether QMP answers, the Mac's
+numbers, QEMU's working set, the verdict), `release auto|off|trim|trim-reset`, `on`, `off`, `limit <MiB>|0`, `verify [--json]` (exit 0 returned, 1 partly or kept, 3 nothing to
 judge yet).
+
+<a id="setup"></a>
+## Setup on a new install
+
+Adaptive memory is on by default. Nothing needs to be done by hand on a new install:
+
+1. **Windows, first start.** wsmd writes `-device wsm-bus-pci,...,balloon=<auto resolved>` into vm.toml through the
+   device settings code (`DeviceHost::qemu_args`, rewritten by `RuntimeHost::apply_profile` when vm.toml differs). The
+   provisioner and that rewrite also add WSM's own QMP socket (`-qmp unix:<vm dir>/wsm-ctl.sock`), so wsmd always
+   reaches QEMU ([the QMP bug](#measured-on-the-real-mac-trim-reset)).
+2. **First boot** (unattended setup, [unattended-setup.md](unattended-setup.md)). It records the wish in
+   `/Library/Application Support/WSM/memory-setup.conf`: `adaptive = yes|no` and an optional `limit_mib`. These come
+   from `memory_adaptive` and `memory_limit_mib` in `wsm-provision.conf` (`build-provision-image.py --memory on|off
+   --memory-limit-mib N`, or `provision-guest.ps1 -Memory on|off -MemoryLimitMib N`).
+3. **The guest payload install** (`wsmg install`, run by wsmd when macOS connects) calls `memory_auto`. If the user
+   turned it off (`wsmg memory disable`, or the wish says no), it stops. If WsmBus.kext is not loaded and this is a
+   provisioned install, it puts the shipped kext into OpenCore once (`wsmg memory kext install`); it is set up after
+   the next restart. Otherwise it runs `wsmg memory setup`.
+4. **`wsmg memory setup`** checks every piece and enables only when all are OK. It is idempotent and never leaves a
+   half-enabled state: a failed enable is taken back.
+
+```
+OK   kext      WsmBus.kext loaded
+OK   device    wsm-bus-pci present
+OK   balloon   balloon=trim-reset (WsmBusBalloonCaps 21474836483)
+OK   daemon    wsm-memd built
+OK   root      passwordless sudo
+OK   dry-run   reads macOS: uses 2.0 GB of 8.0 GB, would allow 3.0 GB
+OK   enable    wsm-memd runs as com.wsm.memd
+```
+
+Each FAIL line has a `fix:` line. `wsmg memory doctor` runs the same checks without changing anything, plus whether
+wsm-memd runs and what Windows started the device with. `wsmg doctor` folds them in as warnings: adaptive memory is
+optional, so it is never a failure there.
+
+**Opting out:** `memory_adaptive=no` in `wsm-provision.conf`; `[memory] adaptive = false` in
+[wsm.toml](wsmfile.md#memory); the Manager's Memory page; `wsm memory off` on Windows; or `wsmg memory disable` in the
+Mac (an install does not turn it on again).
+
+<a id="the-kext"></a>
+**The kext.** WsmBus.kext must be in OpenCore's `EFI/OC/Kexts` with a `Kernel > Add` entry.
+
+- The OpenCore image is built by reims-ctl (`update-opencore`), which does not take extra kexts from WSM. So WSM adds
+  the kext from inside the Mac, with `inject-kext.sh`. The script ships in the guest payload
+  (`packaging/qemu/virtio-fs-wsm/inject-kext.sh`).
+- The kext itself ships as a prebuilt `bin/WsmBus.kext`, built on a Mac with
+  `src/wsm-guest-agent/bus/kext/build.sh` and passed to `build-guest-bundle.py --prebuilt`.
+- `wsmg memory kext status` shows whether it is loaded, shipped and injected; `wsmg memory kext install` injects it
+  (restart macOS afterwards).
+- On the real Mac the same is done by hand: copy `WsmBus.kext` and `inject-kext.sh` over (`C:\wsmq\xfer\inject-kext.sh`
+  on the PC), run `sudo bash inject-kext.sh /tmp/WsmBus.kext`, then reboot. `packaging/qemu/real-mac-amd/deploy.ps1
+  -WithBus` automates that.
+
+<a id="self-protection"></a>
+## Self-protection
+
+**In the Mac (wsm-memd).** While the balloon holds memory, wsm-memd gives everything back and stops steering when:
+
+- memory pressure stays critical for `safe_critical_s` (20 s); or
+- macOS stalls: its own loop misses `safe_stall_s` (30 s), for example during a hang or a long pause.
+
+It logs why ("safety: memory pressure critical for 20 s while the balloon held 3072 MiB ..."). Then it tries again
+after `safe_retry_s` (30 min). After the third trip it stays off until wsm-memd restarts (`wsmg memory setup` restarts
+it). The kext passes only the ACTIVE flag, so the reason text starts with `safety:`. `wsmg memory status`, `wsm memory
+status` and the Manager show it. All three times are `wsmg memory set` keys (0 turns a check off).
+
+**On Windows (wsmd's release guard, `meminfo.hpp release_guard`).** Every 5 s wsmd reads what QEMU wrote to its log
+since the last look, and whether this QEMU's bus ever opened. It turns `release` off by itself when:
+
+- QEMU says `wsm-bus-pci: cannot give the guest its RAM back` (out of commit); or
+- QEMU refused `balloon=` (an older QEMU); or
+- QEMU ran with the device for 5 minutes and the bus never opened.
+
+memory.json keeps `off_reason`. While it is set, the host block says OFF, so wsm-memd gives macOS everything back
+immediately; the new release mode applies at the next start. `wsm memory status` and the Manager say why. Choosing
+`release` or `adaptive` again (`wsm memory release auto`, the Manager, wsm.toml) clears it.
+
+<a id="manager-memory-page"></a>
+## Manager: Memory page
+
+Mac > Memory in the WinUI Manager (`Pages/MemoryPage`, model in `Memory.cs`; `--page Memory`):
+
+- **Settings:** adaptive memory on/off; a ceiling slider from 2 GB to macOS's RAM, whose right end means no limit; and
+  how Windows takes memory back (Auto, Trim, Off). A change of the last one shows the "Restart macOS to apply" notice
+  with a Restart button.
+- **Check now:** the release check (`state.verify`) in words.
+- **Live:** what macOS uses, what it may use, what it gave back, and QEMU's working set, with a 10-minute chart.
+- **Status line:** working, waiting for restart, waiting for macOS, or off because ... (the user, WSM's own reason,
+  the bus, safety).
+- **Advanced:** room to spare and giving-back speed. These are set in macOS through `wsmg settings memory-headroom` /
+  `memory-shrink` (`headroom_mib` 512/1024/2048, `shrink_step_max_mib` 256/1024/2048).
 
 ## Requirements and limits
 
@@ -367,7 +466,7 @@ The owner's Mac is never used. Dev VM and PC only.
    - stress it: `stress-ng --vm` or a large build;
    - kill wsm-memd with `-9` and check that the kext gives everything back after 30 s;
    - reboot the guest and check that macOS sees all of its RAM.
-4. Then the Manager's Memory page.
+4. Then the Manager's Memory page ([Manager](#manager-memory-page)).
 
 ## Measured on the real Mac (trim-reset)
 
