@@ -35,7 +35,10 @@ int macfsd_console_user(uint32_t *uid)
 int macfsd_set_thread_user(uint32_t uid, uint32_t gid)
 {
     if (uid == 0) return EPERM;                               /* never serve as root */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"   /* deprecated but the only per-thread identity switch; see above */
     if (pthread_setugid_np((uid_t)uid, (gid_t)gid) != 0) return errno ? errno : EPERM;
+#pragma clang diagnostic pop
     return 0;
 }
 

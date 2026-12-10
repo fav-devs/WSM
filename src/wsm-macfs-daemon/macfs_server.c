@@ -24,6 +24,13 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifdef __APPLE__
+/* enum vtype from <sys/vnode.h> (kernel-only header): the values getattrlist returns in ATTR_CMN_OBJTYPE */
+#ifndef VREG
+enum { VREG = 1, VDIR = 2, VBLK = 3, VCHR = 4, VLNK = 5, VSOCK = 6, VFIFO = 7 };
+#endif
+#endif
 #if defined(__APPLE__)
 #include <sys/attr.h>
 #include <sys/mount.h>
