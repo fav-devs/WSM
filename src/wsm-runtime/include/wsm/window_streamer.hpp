@@ -377,6 +377,13 @@ private:
     std::atomic<uint32_t> suppressed_buttons_{0};
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
     int screen_w_ = 1920, screen_h_ = 1080;               // runtime screen, points
+    // The Mac screen follows the largest Windows monitor when that is bigger (a maximized window could
+    // not fill it otherwise). WSM_MATCH_MONITOR=0 turns it off. mu_.
+    void match_monitor_size();
+    void screen_size_changed(int w, int h);   // a new "S" from the reporter (mu_ not held)
+    int64_t match_check_ms_ = 0, match_sent_ms_ = 0;
+    std::pair<int, int> match_asked_{0, 0}, match_from_{0, 0};
+    bool match_pending_ = false;
 
     struct Frame { int w = 0, h = 0; std::vector<uint8_t> px; };
     std::mutex frame_mu_;

@@ -105,7 +105,22 @@ try {
   if (!cur || cur.isNil() || ObjC.unwrap(cur.path) != png) ws.setDesktopImageURLForScreenOptionsError(u, sc, $(), null);
 } catch (e) {}
 var f = $.NSScreen.mainScreen.frame;
-out("S " + Math.round(f.size.width) + " " + Math.round(f.size.height));
+var scrW = Math.round(f.size.width), scrH = Math.round(f.size.height), scrTick = 0;
+out("S " + scrW + " " + scrH);
+// The host may change the resolution (DISPLAY): the size is read again about once a second, from the
+// window server (NSScreen caches it in a process without a run loop).
+function screenSize() {
+  try {                                         // the mode's size in points: plain integers, safe to bridge
+    var m = $.CGDisplayCopyDisplayMode($.CGMainDisplayID());
+    if (m) {
+      var mw = Number($.CGDisplayModeGetWidth(m)), mh = Number($.CGDisplayModeGetHeight(m));
+      $.CGDisplayModeRelease(m);
+      if (mw > 0 && mh > 0) return [Math.round(mw), Math.round(mh)];
+    }
+  } catch (e) {}
+  try { var b = $.CGDisplayBounds($.CGMainDisplayID()); if (b && b.size && b.size.width > 0) return [Math.round(b.size.width), Math.round(b.size.height)]; } catch (e) {}
+  return null;
+}
 var skip = {"Window Server":1,"Dock":1,"SystemUIServer":1,"Control Center":1,"Spotlight":1,
   "Notification Center":1,"NotificationCenter":1,"WindowManager":1,"Wallpaper":1,"loginwindow":1,
   "TextInputMenuAgent":1,"TextInputSwitcher":1,"universalAccessAuthWarn":1,"CursorUIViewService":1,
@@ -162,6 +177,10 @@ function guestPump() {
 }
 while (true) {
   if (++gTick % 20 == 0 && guestPumpDue()) guestPump();
+  if (++scrTick % 20 == 0) {
+    var z = screenSize();
+    if (z && (z[0] != scrW || z[1] != scrH)) { scrW = z[0]; scrH = z[1]; out("S " + scrW + " " + scrH); }
+  }
   if (++pbTick % 6 == 0) {
     var t = pbText(), key = t ? t.length + ":" + t.hash : "";
     if (key != pbKey) {                           // the app copied something: send it to Windows
@@ -182,7 +201,7 @@ while (true) {
     if (skip[o] || w.kCGWindowAlpha === 0) continue;
     var b = w.kCGWindowBounds;
     if (b.Width < 24 || b.Height < 16) continue;
-    if (b.Width > 2 * f.size.width || b.Height > 2 * f.size.height) continue;   // backdrops, not windows
+    if (b.Width > 2 * scrW || b.Height > 2 * scrH) continue;   // backdrops, not windows
     var bundle = bid(w.kCGWindowOwnerPID);
     if (bundle === "__WSM_RESTORE_PLACEHOLDER__") continue; // frozen session previews are not app windows
     r.push([w.kCGWindowNumber, w.kCGWindowOwnerPID, L, Math.round(b.X), Math.round(b.Y),
@@ -934,8 +953,11 @@ void WindowStreamer::watch_loop() {
                 if (line.rfind("S ", 0) == 0) {
                     int w = 0, h = 0;
                     if (std::sscanf(line.c_str() + 2, "%d %d", &w, &h) == 2 && w > 0 && h > 0) {
-                        std::lock_guard<std::mutex> lk(mu_);
-                        screen_w_ = w; screen_h_ = h;
+                        {
+                            std::lock_guard<std::mutex> lk(mu_);
+                            screen_w_ = w; screen_h_ = h;
+                        }
+                        screen_size_changed(w, h);
                     }
                     if (!watching_.exchange(true)) {
                         std::thread([this] {
@@ -1107,6 +1129,7 @@ void WindowStreamer::post_setup_cleanup() {
 }
 
 void WindowStreamer::apply_window_list(const std::string& list) {
+    match_monitor_size();
     std::map<uint32_t, GuestWin> seen;
     std::stringstream ss(list);
     std::string item;
@@ -1328,6 +1351,63 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
             }
         }).detach();
     }
+}
+
+namespace {
+BOOL CALLBACK collect_monitor(HMONITOR, HDC, LPRECT r, LPARAM out) {
+    reinterpret_cast<std::vector<RECT>*>(out)->push_back(*r);
+    return TRUE;
+}
+} // namespace
+
+void WindowStreamer::match_monitor_size() {
+    static const bool enabled = [] {
+        char v[8]{};
+        return !(GetEnvironmentVariableA("WSM_MATCH_MONITOR", v, sizeof(v)) > 0 && v[0] == '0');
+    }();
+    if (!enabled || desktop_active_.load() || full_session_.load() || !winshot_ || !winshot_->usable()) return;
+    const int64_t now = now_ms();
+    std::pair<int, int> want{0, 0};
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (now - match_check_ms_ < 10000) return;
+        match_check_ms_ = now;
+        if (match_pending_ && now - match_sent_ms_ < 15000) return;
+        match_pending_ = false;
+        // The largest monitor, in runtime points (its pixels / the UI scale).
+        std::vector<RECT> mons;
+        EnumDisplayMonitors(nullptr, nullptr, collect_monitor, reinterpret_cast<LPARAM>(&mons));
+        const float k = compositor_.ui_scale() > 0 ? compositor_.ui_scale() : 1.0f;
+        long long best = 0;
+        for (const RECT& r : mons) {
+            const int w = static_cast<int>(std::lround((r.right - r.left) / k)), h = static_cast<int>(std::lround((r.bottom - r.top) / k));
+            if (1ll * w * h > best) { best = 1ll * w * h; want = {w, h}; }
+        }
+        // Only ever bigger, and each size asked once (the virtual display may not offer it).
+        if (want.first <= 0 || (want.first <= screen_w_ && want.second <= screen_h_) || want == match_asked_) return;
+        match_asked_ = want;
+        match_from_ = {screen_w_, screen_h_};
+        match_pending_ = true;
+        match_sent_ms_ = now;
+    }
+    const bool sent = winshot_->send_command("DISPLAY " + std::to_string(want.first) + " " + std::to_string(want.second));
+    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+        << "screen: the largest monitor is " << want.first << "x" << want.second << " pt, bigger than the Mac's "
+        << match_from_.first << "x" << match_from_.second << ": " << (sent ? "asked for it" : "helper not reachable") << "\n";
+}
+
+void WindowStreamer::screen_size_changed(int w, int h) {
+    bool undo = false;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!match_pending_ || (w == match_from_.first && h == match_from_.second)) return;
+        match_pending_ = false;
+        // The helper picks the closest mode of the monitor's shape: never accept a smaller screen.
+        undo = 1ll * w * h < 1ll * match_from_.first * match_from_.second;
+    }
+    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+        << "screen: the Mac screen is now " << w << "x" << h << " pt" << (undo ? ", smaller than before: restored" : "") << "\n";
+    if (undo && winshot_) winshot_->send_command("DISPLAY RESTORE");
 }
 
 std::pair<int, int> WindowStreamer::offset_of(const GuestWin& g) {
@@ -2018,6 +2098,13 @@ void WindowStreamer::desktop_close() {
     cap_kick_.store(true);
     cap_cv_.notify_one();
     std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: closed\n";
+    {
+        // Desktop mode may put the Mac's resolution back (DISPLAY RESTORE): fit the monitor again, after it settled.
+        std::lock_guard<std::mutex> lk(mu_);
+        match_asked_ = {0, 0};
+        match_pending_ = false;
+        match_check_ms_ = now_ms();
+    }
     if (running_.load() && !full_session_.load()) std::thread([this] { desktop_prepare_guest(false, false); }).detach();
 }
 
