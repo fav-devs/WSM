@@ -23,7 +23,7 @@ static void kext_write(uint8_t* shm, wsmbus_mem_guest g) {
 
 static void test_settings() {
     mem::Settings s;
-    CHECK_EQ(mem::settings_json(s), std::string("{\"adaptive\":true,\"limit_mib\":0}"));
+    CHECK_EQ(mem::settings_json(s), std::string("{\"adaptive\":true,\"limit_mib\":0,\"release\":\"off\"}"));
     CHECK_EQ(mem::merge_settings(s, "{\"limit_mib\":6144}"), std::string());
     CHECK_EQ(s.limit_mib, 6144u);
     CHECK(s.adaptive);
@@ -143,7 +143,76 @@ static void test_freshness_and_json() {
     wsm::runtime::mj::Value v;
     CHECK(wsm::runtime::mj::parse(js, v) && v.is_obj());
     js = mem::state_json(false, g, 0, h);
-    CHECK_EQ(js, std::string("{\"reported\":false,\"pc_total_mib\":32768,\"pc_avail_mib\":20000,\"pc_low\":false}"));
+    CHECK_EQ(js, std::string("{\"reported\":false,\"pc_total_mib\":32768,\"pc_avail_mib\":20000,\"pc_low\":false,\"qemu_ws_mib\":3500}"));
+    js = mem::state_json(false, g, 0, mem::make_host(s, 32768, 20000, 0, 0), "trim", "{\"verdict\":\"idle\"}");
+    CHECK_EQ(js, std::string("{\"reported\":false,\"pc_total_mib\":32768,\"pc_avail_mib\":20000,\"pc_low\":false,"
+                             "\"release\":\"trim\",\"verify\":{\"verdict\":\"idle\"}}"));
+    CHECK(wsm::runtime::mj::parse(js, v) && v.is_obj());
+}
+
+// The host-side release setting: off by default, only the modes that are safe on the shared section.
+static void test_release_setting() {
+    mem::Settings s;
+    CHECK_EQ(s.release, std::string("off"));
+    CHECK_EQ(mem::merge_settings(s, "{\"release\":\"trim\"}"), std::string());
+    CHECK_EQ(s.release, std::string("trim"));
+    CHECK_EQ(mem::merge_settings(s, "{\"release\":\"trim-reset\"}"), std::string());
+    CHECK_EQ(s.release, std::string("trim-reset"));
+    CHECK(!mem::merge_settings(s, "{\"release\":\"discard\"}").empty());    // private-RAM modes are not offered
+    CHECK(!mem::merge_settings(s, "{\"release\":\"decommit\"}").empty());
+    CHECK(!mem::merge_settings(s, "{\"release\":true}").empty());
+    CHECK_EQ(s.release, std::string("trim-reset"));
+    CHECK(mem::settings_json(s).find("\"release\":\"trim-reset\"") != std::string::npos);
+    CHECK_EQ(mem::merge_settings(s, "{\"release\":\"off\"}"), std::string());
+    CHECK(!mem::valid_release("") && mem::valid_release("off"));
+}
+
+static mem::HostSample sample(uint64_t t_s, uint64_t released, uint64_t ws, uint64_t avail, uint64_t commit = 20000) {
+    mem::HostSample h;
+    h.t_ms = t_s * 1000;
+    h.released_mib = released;
+    h.qemu_ws_mib = ws;
+    h.qemu_private_mib = 700;
+    h.pc_avail_mib = avail;
+    h.pc_commit_mib = commit;
+    return h;
+}
+
+// The before/after check: QEMU's working set must fall by what the Mac gave back.
+static void test_release_check() {
+    mem::ReleaseCheck c;
+    CHECK_EQ(c.verdict(), std::string("idle"));
+    CHECK_EQ(c.json(), std::string("{\"verdict\":\"idle\"}"));
+    c.add(sample(0, 0, 8000, 4000));
+    c.add(sample(1, 64, 7940, 4060));
+    CHECK_EQ(c.verdict(), std::string("idle"));            // under 128 MiB: nothing to judge
+    c.add(sample(2, 2048, 6000, 6000));
+    CHECK_EQ(c.verdict(), std::string("measuring"));       // just moved
+    c.add(sample(8, 2048, 6050, 5990));
+    CHECK_EQ(c.verdict(), std::string("returned"));        // 1950 of 2048 MiB left QEMU's working set
+    CHECK_EQ(c.ratio_pct(), 95);
+    std::string js = c.json();
+    CHECK(js.find("\"given_mib\":2048") != std::string::npos);
+    CHECK(js.find("\"qemu_ws_drop_mib\":1950") != std::string::npos);
+    CHECK(js.find("\"pc_avail_gain_mib\":1990") != std::string::npos);
+    CHECK(js.find("\"pc_commit_drop_mib\":0") != std::string::npos);    // trim keeps the section's commit
+    CHECK(js.find("\"baseline_age_s\":8") != std::string::npos);
+    wsm::runtime::mj::Value v;
+    CHECK(wsm::runtime::mj::parse(js, v) && v.is_obj());
+
+    // a deflate (or a VM restart: the count starts at 0 again) takes a new baseline
+    c.add(sample(9, 1024, 7000, 5000));
+    CHECK_EQ(c.verdict(), std::string("idle"));
+    c.add(sample(10, 3072, 7000, 5000));                    // 2 GiB given, the working set did not move: balloon=off
+    c.add(sample(20, 3072, 6990, 5000));
+    CHECK_EQ(c.verdict(), std::string("kept"));
+    CHECK_EQ(c.ratio_pct(), 0);
+    c.add(sample(21, 0, 9000, 3000));
+    c.add(sample(22, 1000, 8700, 3300));
+    c.add(sample(30, 1000, 8700, 3300));
+    CHECK_EQ(c.verdict(), std::string("partly"));          // 300 of 1000
+    c.reset();
+    CHECK_EQ(c.verdict(), std::string("idle"));
 }
 
 int main() {
@@ -152,5 +221,7 @@ int main() {
     test_host_low();
     test_no_torn_reads();
     test_freshness_and_json();
+    test_release_setting();
+    test_release_check();
     return finish("wsm_meminfo_tests");
 }

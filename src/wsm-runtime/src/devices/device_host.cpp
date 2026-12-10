@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <psapi.h>
 
 #include <atomic>
 #include <cstdio>
@@ -88,6 +89,7 @@ struct DeviceHost::Impl : input::HidSink {
     std::vector<std::string> chan_lines;  // open bus channels, refreshed each second by the bus thread (status())
     bus::mem::Settings mem_settings;      // adaptive memory: what the host block says
     std::string mem_json;                 // the last state (bus thread, each second); empty = bus not open
+    std::function<uint32_t()> qemu_pid;   // set once by wsmd before the bus thread starts
     std::unique_ptr<camera::UvcFeeder> uvc;
     // Shared: copied under `mu` and called outside it (InputHost calls back into the sink, which takes `mu`).
     std::shared_ptr<input::InputHost> input_host;
@@ -436,26 +438,71 @@ struct DeviceHost::Impl : input::HidSink {
             }
             transport.close();
             bus_open = session = false;
+            if (qemu_h) CloseHandle(qemu_h);
+            qemu_h = nullptr;
+            qemu_h_pid = 0;
         }
     }
 
     // Adaptive memory, once a second while the bus is open (docs/adaptive-memory.md).
     bus::mem::Freshness mem_fresh;        // bus thread only
+    bus::mem::ReleaseCheck mem_check;     // bus thread only
+    HANDLE qemu_h = nullptr;              // bus thread only: QEMU, opened for PROCESS_QUERY_LIMITED_INFORMATION
+    DWORD qemu_h_pid = 0;
+
+    // QEMU's working set and private bytes in MiB; false when QEMU is not running or cannot be read.
+    bool qemu_memory(uint64_t& ws_mib, uint64_t& private_mib) {
+        std::function<uint32_t()> f;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            f = qemu_pid;
+        }
+        const DWORD pid = f ? f() : 0;
+        if (pid != qemu_h_pid) {
+            if (qemu_h) CloseHandle(qemu_h);
+            qemu_h = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+            qemu_h_pid = pid;
+        }
+        PROCESS_MEMORY_COUNTERS_EX pmc{};
+        pmc.cb = sizeof(pmc);
+        if (!qemu_h || !GetProcessMemoryInfo(qemu_h, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) return false;
+        ws_mib = pmc.WorkingSetSize >> 20;
+        private_mib = pmc.PrivateUsage >> 20;
+        return true;
+    }
+
     void update_memory() {
         MEMORYSTATUSEX ms{};
         ms.dwLength = sizeof(ms);
         GlobalMemoryStatusEx(&ms);
+        PERFORMANCE_INFORMATION pi{};
+        pi.cb = sizeof(pi);
+        const uint64_t commit_mib = GetPerformanceInfo(&pi, sizeof(pi)) ? (uint64_t)pi.CommitTotal * pi.PageSize >> 20 : 0;
         bus::mem::Settings s;
         {
             std::lock_guard<std::mutex> lk(mu);
             s = mem_settings;
         }
-        const auto host = bus::mem::make_host(s, ms.ullTotalPhys >> 20, ms.ullAvailPhys >> 20, 0, qpc_ns());
+        uint64_t ws_mib = 0, private_mib = 0;
+        const bool have_qemu = qemu_memory(ws_mib, private_mib);
+        const auto host = bus::mem::make_host(s, ms.ullTotalPhys >> 20, ms.ullAvailPhys >> 20, ws_mib, qpc_ns());
         bus::mem::write_host(transport.shm(), host);
         wsmbus_mem_guest g{};
         const bool have = bus::mem::read_guest(transport.shm(), g);
         const uint64_t age = have ? mem_fresh.age_ms(g, GetTickCount64()) : 0;
-        std::string js = bus::mem::state_json(have, g, age, host);
+        if (have && have_qemu) {
+            bus::mem::HostSample hs;
+            hs.t_ms = GetTickCount64();
+            hs.released_mib = g.released_mib;
+            hs.qemu_ws_mib = ws_mib;
+            hs.qemu_private_mib = private_mib;
+            hs.pc_avail_mib = ms.ullAvailPhys >> 20;
+            hs.pc_commit_mib = commit_mib;
+            mem_check.add(hs);
+        } else {
+            mem_check.reset();
+        }
+        std::string js = bus::mem::state_json(have, g, age, host, s.release, mem_check.json());
         std::lock_guard<std::mutex> lk(mu);
         mem_json = std::move(js);
     }
@@ -493,7 +540,12 @@ std::string DeviceHost::qemu_args(std::vector<std::string>* skipped) {
         std::lock_guard<std::mutex> lk(m.mu);
         s = m.settings;
     }
-    if (!s.bus_needed() && s.camera.mode != "uvc") return {};
+    std::string release;
+    {
+        std::lock_guard<std::mutex> lk(m.mu);
+        release = m.mem_settings.release;
+    }
+    if (!s.bus_needed() && s.camera.mode != "uvc" && release == "off") return {};
     const std::string help = qemu_device_help(m.root);
     bool uvc_ready = false;
     if (s.camera.mode == "uvc" && device_help_has(help, "wsm-uvc")) {
@@ -510,7 +562,7 @@ std::string DeviceHost::qemu_args(std::vector<std::string>* skipped) {
             break;
         }
     }
-    return devices::qemu_args(s, m.vm, help, uvc_ready, skipped);
+    return devices::qemu_args(s, m.vm, help, uvc_ready, skipped, release);
 }
 
 void DeviceHost::vm_running(bool running) {
@@ -520,7 +572,7 @@ void DeviceHost::vm_running(bool running) {
         bool want;
         {
             std::lock_guard<std::mutex> lk(m.mu);
-            want = m.settings.bus_needed();
+            want = m.settings.bus_needed() || m.mem_settings.release != "off";
         }
         if (!want) return;
         m.quit = false;
@@ -554,6 +606,11 @@ DeviceHost::Status DeviceHost::status() const {
 void DeviceHost::set_memory_settings(const bus::mem::Settings& s) {
     std::lock_guard<std::mutex> lk(impl_->mu);
     impl_->mem_settings = s;   // the bus thread writes it to the host block within a second
+}
+
+void DeviceHost::set_qemu_pid_provider(std::function<uint32_t()> f) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    impl_->qemu_pid = std::move(f);
 }
 
 std::string DeviceHost::memory_json() const {

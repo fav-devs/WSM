@@ -5,7 +5,13 @@
 //   read_guest   the Mac's report (wsm-memd, through WsmBus.kext) from the bus header: what macOS uses, may use, gave back
 //   write_host   the PC's side: its free memory, the user's limit, "the PC is low", "adaptive memory off"
 //   state_json   both, for GET /api/settings/memory and /api/vm/status
-// Settings: runtime\config\memory.json {"adaptive": true, "limit_mib": 0}.
+//   ReleaseCheck the host-side proof: did QEMU's working set / the PC's available RAM move by what the Mac gave back?
+// Settings: runtime\config\memory.json {"adaptive": true, "limit_mib": 0, "release": "off"}.
+// "release" is the balloon= mode wsmd writes into vm.toml's wsm-bus-pci arguments (applies at the next start of macOS):
+//   off         nothing is freed on Windows (the default: off until tools/whp-memprobe and a live run prove trim)
+//   trim        QEMU takes the balloon's pages out of its working set (VirtualUnlock); safe on the shared section
+//   trim-reset  MEM_RESET on the view first, so Windows need not write the pages out; experimental
+// Both halves must be on for Windows to get RAM back: this, and `wsmg memory enable` in the Mac.
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -19,10 +25,14 @@ namespace wsm::bus::mem {
 struct Settings {
     bool adaptive = true;      // false: the host block says OFF, wsm-memd gives macOS everything back
     uint32_t limit_mib = 0;    // cap on what macOS may use (it still gets what it needs + a quarter headroom), 0 = none
+    std::string release = "off";   // wsm-bus-pci balloon=: off | trim | trim-reset (see above)
 };
 
+inline bool valid_release(const std::string& r) { return r == "off" || r == "trim" || r == "trim-reset"; }
+
 inline std::string settings_json(const Settings& s) {
-    return std::string("{\"adaptive\":") + (s.adaptive ? "true" : "false") + ",\"limit_mib\":" + std::to_string(s.limit_mib) + "}";
+    return std::string("{\"adaptive\":") + (s.adaptive ? "true" : "false") + ",\"limit_mib\":" + std::to_string(s.limit_mib) +
+           ",\"release\":" + runtime::mj::quote(s.release) + "}";
 }
 
 // Applies the keys present in `json` to `s`. Returns "" or what is wrong (then `s` is unchanged).
@@ -39,6 +49,9 @@ inline std::string merge_settings(Settings& s, const std::string& json) {
                 return "limit_mib must be a whole number of MiB (0 = no limit)";
             n.limit_mib = static_cast<uint32_t>(val.n);
             if (n.limit_mib && n.limit_mib < 2048) return "limit_mib below 2048 is not allowed (macOS needs at least 2 GB)";
+        } else if (k == "release") {
+            if (!val.is_str() || !valid_release(val.s)) return "release must be off, trim or trim-reset";
+            n.release = val.s;
         } else {
             return "unknown key: " + k;
         }
@@ -127,10 +140,81 @@ private:
     uint64_t last_update_ns_ = 0, changed_at_ms_ = 0;
 };
 
+// What Windows sees, once a second, for the host-side proof that releasing works (QEMU's process and the PC).
+struct HostSample {
+    uint64_t t_ms = 0;
+    uint64_t released_mib = 0;      // the Mac's report: pages QEMU says it released (BAL_PAGES)
+    uint64_t qemu_ws_mib = 0;       // QEMU's working set (the section's pages count while resident)
+    uint64_t qemu_private_mib = 0;  // QEMU's private bytes (the section's commit is not in it)
+    uint64_t pc_avail_mib = 0;      // the PC's available RAM (standby + free + zero lists)
+    uint64_t pc_commit_mib = 0;     // the PC's commit charge
+};
+
+// Compares the newest sample with the baseline: the first one, taken again whenever the amount given back falls (a
+// deflate, or a VM restart, where the count starts at 0), so only growth since then is judged. Verdicts (QEMU's working-set drop / what the Mac gave back):
+//   idle       less than 128 MiB given back since the baseline: nothing to judge
+//   measuring  the amount changed in the last 5 s (trim is immediate; Windows' own lists settle within seconds)
+//   returned   >= 50%   partly  >= 10%   kept  < 10% (e.g. balloon=off, or another view keeps the pages resident)
+// The working set moves with everything the guest does, so the verdict is evidence, not an exact account; the PC's
+// available RAM and commit are shown beside it (commit stays put with trim: the section keeps its charge).
+class ReleaseCheck {
+public:
+    void add(const HostSample& s) {
+        if (!have_ || s.released_mib < last_.released_mib || s.released_mib <= base_.released_mib) {
+            base_ = s;
+            changed_at_ms_ = s.t_ms;
+        } else if (s.released_mib != last_.released_mib) {
+            changed_at_ms_ = s.t_ms;
+        }
+        have_ = true;
+        last_ = s;
+    }
+    void reset() { have_ = false; }
+
+    std::string verdict() const {
+        if (!have_) return "idle";
+        const uint64_t given = last_.released_mib - base_.released_mib;
+        if (given < 128) return "idle";
+        if (last_.t_ms - changed_at_ms_ < 5000) return "measuring";
+        const int64_t pct = ratio_pct();
+        return pct >= 50 ? "returned" : pct >= 10 ? "partly" : "kept";
+    }
+
+    int64_t ratio_pct() const {
+        const uint64_t given = have_ ? last_.released_mib - base_.released_mib : 0;
+        if (!given) return 0;
+        const int64_t drop = diff(base_.qemu_ws_mib, last_.qemu_ws_mib);
+        return drop <= 0 ? 0 : drop * 100 / static_cast<int64_t>(given);
+    }
+
+    std::string json() const {
+        std::string o = "{\"verdict\":" + runtime::mj::quote(verdict());
+        if (have_) {
+            auto num = [&](const char* k, int64_t v) { o += std::string(",\"") + k + "\":" + std::to_string(v); };
+            num("given_mib", static_cast<int64_t>(last_.released_mib - base_.released_mib));
+            num("qemu_ws_drop_mib", diff(base_.qemu_ws_mib, last_.qemu_ws_mib));
+            num("qemu_private_drop_mib", diff(base_.qemu_private_mib, last_.qemu_private_mib));
+            num("pc_avail_gain_mib", diff(last_.pc_avail_mib, base_.pc_avail_mib));
+            num("pc_commit_drop_mib", diff(base_.pc_commit_mib, last_.pc_commit_mib));
+            num("ratio_pct", ratio_pct());
+            num("qemu_ws_mib", static_cast<int64_t>(last_.qemu_ws_mib));
+            num("baseline_age_s", static_cast<int64_t>((last_.t_ms - base_.t_ms) / 1000));
+        }
+        return o + "}";
+    }
+
+private:
+    static int64_t diff(uint64_t a, uint64_t b) { return static_cast<int64_t>(a) - static_cast<int64_t>(b); }
+    bool have_ = false;
+    HostSample base_, last_;
+    uint64_t changed_at_ms_ = 0;
+};
+
 inline std::string action_name(uint32_t a) { return a == 1 ? "grow" : a == 2 ? "shrink" : "hold"; }
 
 // {"reported":bool, "stale":bool, "active":bool, "releases":bool, macOS numbers..., "pc_total_mib", "pc_avail_mib", "pc_low"}
-inline std::string state_json(bool have_guest, const wsmbus_mem_guest& g, uint64_t age_ms, const wsmbus_mem_host& h) {
+inline std::string state_json(bool have_guest, const wsmbus_mem_guest& g, uint64_t age_ms, const wsmbus_mem_host& h,
+                              const std::string& release = "", const std::string& verify_json = "") {
     std::string o = "{\"reported\":";
     o += have_guest ? "true" : "false";
     if (have_guest) {
@@ -155,8 +239,11 @@ inline std::string state_json(bool have_guest, const wsmbus_mem_guest& g, uint64
         o += ",\"reason\":" + runtime::mj::quote(g.reason);
     }
     o += ",\"pc_total_mib\":" + std::to_string(h.host_total_mib) + ",\"pc_avail_mib\":" + std::to_string(h.host_avail_mib);
-    o += std::string(",\"pc_low\":") + ((h.flags & WSMBUS_MEMF_HOST_LOW) ? "true" : "false") + "}";
-    return o;
+    o += std::string(",\"pc_low\":") + ((h.flags & WSMBUS_MEMF_HOST_LOW) ? "true" : "false");
+    if (h.qemu_ws_mib) o += ",\"qemu_ws_mib\":" + std::to_string(h.qemu_ws_mib);
+    if (!release.empty()) o += ",\"release\":" + runtime::mj::quote(release);
+    if (!verify_json.empty()) o += ",\"verify\":" + verify_json;
+    return o + "}";
 }
 
 } // namespace wsm::bus::mem

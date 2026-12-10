@@ -25,6 +25,7 @@
 #include "wsm_cli_extra.hpp"
 #include "wsm_config_cli.hpp"
 #include "agent_cli.hpp"
+#include "wsm/bus/memory_cli.hpp"
 #include "wsm/mac_apps_model.hpp"
 
 static void print_usage() {
@@ -43,6 +44,7 @@ static void print_usage() {
               << "  wsm usb list|attach <n>|detach <n>   Hand a USB device (iPhone, Bluetooth, webcam) to the Mac (experimental)\n"
               << "  wsm mac-app list [--json]|activate|hide|quit <bundle id>|sync   The apps running on the Mac\n"
               << "  wsm usb devices|give <n>|return <n>|remember <n> ask|mac|windows   Any USB device, with guard rails\n"
+              << "  wsm memory [status|verify|release off|trim|trim-reset|on|off|limit <MiB>]   Adaptive memory (docs/adaptive-memory.md)\n"
               << "  wsm register-shell      Register .dmg, .pkg, .app double-click handlers in Windows\n"
               << "  wsm desktop [options]   Show the whole macOS desktop in one Windows window (toggle with Ctrl+Alt+M)\n"
               << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"
@@ -318,6 +320,8 @@ int main(int argc, char** argv) {
     if (cmd == "open-url") return wsm::cli_extra::open_url_command(argc, argv, daemon_call);
     if (cmd == "links") return wsm::cli_extra::links_command(argc, argv, daemon_call);
     if (cmd == "usb") return wsm::cli_extra::usb_command(argc, argv, daemon_call);
+    if (cmd == "memory")
+        return wsm::bus::mem::cli::memory_command(std::vector<std::string>(argv + 2, argv + argc), daemon_call, std::cout, std::cerr);
     if (cmd == "config") return wsm::config_cli::config_command(argc, argv, daemon_call);   // wsm.toml (docs/wsmfile.md)
     if (cmd == "mac-app") {   // docs/mac-apps-mirroring.md; the "WSM Mac" jump list runs these too
         std::vector<std::string> args(argv + 2, argv + argc);

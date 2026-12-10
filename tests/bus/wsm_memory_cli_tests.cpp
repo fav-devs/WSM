@@ -1,0 +1,160 @@
+// Tests for `wsm memory` (src/wsm-runtime/include/wsm/bus/memory_cli.hpp, docs/adaptive-memory.md) against a fake wsmd
+// that answers like /api/settings/memory does (meminfo.hpp builds the same JSON).
+#include <sstream>
+
+#include "test_util.hpp"
+#include "wsm/bus/memory_cli.hpp"
+#include "wsm/bus/meminfo.hpp"
+
+using namespace wsm::bus;
+
+struct FakeDaemon {
+    int code = 200;
+    mem::Settings s;
+    std::string state = "{\"bus_open\":false,\"reported\":false}";
+    std::string last_method, last_body;
+
+    mem::cli::DaemonCall fn() {
+        return [this](const std::string& method, const std::string& path, const std::string& body, std::string& out) {
+            last_method = method;
+            last_body = body;
+            if (code != 200) {
+                out = code > 0 ? "{\"ok\":false,\"error\":\"release must be off, trim or trim-reset\"}" : "";
+                return code;
+            }
+            if (path != "/api/settings/memory") return 404;
+            if (method == "POST") {
+                std::string problem = mem::merge_settings(s, body);
+                if (!problem.empty()) {
+                    out = "{\"ok\":false,\"error\":" + wsm::runtime::mj::quote(problem) + "}";
+                    return 400;
+                }
+            }
+            std::string js = mem::settings_json(s);
+            js.pop_back();
+            out = "{\"ok\":true," + js.substr(1) + ",\"state\":" + state + "}";
+            return 200;
+        };
+    }
+};
+
+static int run(FakeDaemon& d, std::vector<std::string> args, std::string* out = nullptr, std::string* err = nullptr) {
+    std::ostringstream o, e;
+    int rc = mem::cli::memory_command(args, d.fn(), o, e);
+    if (out) *out = o.str();
+    if (err) *err = e.str();
+    return rc;
+}
+
+static std::string running_state(const mem::ReleaseCheck& c) {
+    wsmbus_mem_guest g{};
+    g.flags = WSMBUS_MEMF_ACTIVE | WSMBUS_MEMF_RELEASES;
+    g.total_mib = 16384;
+    g.used_mib = 3000;
+    g.allowance_mib = 4024;
+    g.balloon_mib = 12360;
+    g.released_mib = 12360;
+    std::strcpy(g.reason, "steady");
+    mem::Settings s;
+    s.release = "trim";
+    const auto h = mem::make_host(s, 32768, 20000, 4200, 0);
+    std::string js = mem::state_json(true, g, 100, h, s.release, c.json());
+    return "{\"bus_open\":true," + js.substr(1);
+}
+
+static void test_settings_commands() {
+    FakeDaemon d;
+    std::string out, err;
+    CHECK_EQ(run(d, {"release", "trim"}, &out), 0);
+    CHECK_EQ(d.last_method, std::string("POST"));
+    CHECK_EQ(d.last_body, std::string("{\"release\":\"trim\"}"));
+    CHECK_EQ(d.s.release, std::string("trim"));
+    CHECK(out.find("release on Windows: trim") != std::string::npos);
+    CHECK(out.find("not connected") != std::string::npos);
+
+    CHECK_EQ(run(d, {"release", "discard"}, &out, &err), 4);    // wsmd refuses the private-RAM modes
+    CHECK(err.find("release must be off, trim or trim-reset") != std::string::npos);
+    CHECK_EQ(d.s.release, std::string("trim"));
+
+    CHECK_EQ(run(d, {"off"}), 0);
+    CHECK(!d.s.adaptive);
+    CHECK_EQ(run(d, {"on"}), 0);
+    CHECK(d.s.adaptive);
+    CHECK_EQ(run(d, {"limit", "6144"}), 0);
+    CHECK_EQ(d.s.limit_mib, 6144u);
+    CHECK_EQ(run(d, {"limit", "6g"}, nullptr, &err), 2);
+    CHECK_EQ(run(d, {"limit", "100"}, nullptr, &err), 4);       // below 2 GB: wsmd says why
+    CHECK(err.find("2048") != std::string::npos);
+    CHECK_EQ(run(d, {"bogus"}, nullptr, &err), 2);
+    CHECK(err.find("usage: wsm memory") != std::string::npos);
+    CHECK_EQ(run(d, {"release"}, nullptr, &err), 2);
+
+    CHECK_EQ(run(d, {"--json"}, &out), 0);
+    wsm::runtime::mj::Value v;
+    CHECK(wsm::runtime::mj::parse(out, v) && v.is_obj() && v.str("release") == "trim");
+
+    d.code = -1;
+    CHECK_EQ(run(d, {}, nullptr, &err), 4);
+    CHECK(err.find("wsmd is not running") != std::string::npos);
+}
+
+static void test_status_and_verify() {
+    FakeDaemon d;
+    d.s.release = "trim";
+    std::string out;
+    CHECK_EQ(run(d, {"verify"}, &out), 3);                        // bus closed: nothing to judge
+    CHECK(out.find("not open") != std::string::npos);
+
+    mem::ReleaseCheck c;
+    mem::HostSample h;
+    h.t_ms = 0;
+    h.qemu_ws_mib = 16000;
+    h.pc_avail_mib = 9000;
+    h.pc_commit_mib = 30000;
+    c.add(h);
+    h.t_ms = 1000;
+    h.released_mib = 12360;
+    h.qemu_ws_mib = 4200;
+    h.pc_avail_mib = 20000;
+    c.add(h);
+    d.state = running_state(c);
+    CHECK_EQ(run(d, {"verify"}, &out), 3);                        // measuring: it just moved
+    CHECK(out.find("release check: measuring") != std::string::npos);
+    h.t_ms = 9000;
+    c.add(h);
+    d.state = running_state(c);
+    CHECK_EQ(run(d, {"verify"}, &out), 0);
+    CHECK(out.find("release check: returned") != std::string::npos);
+    CHECK(out.find("11800 MiB (95%)") != std::string::npos);
+    CHECK(out.find("rose by:              11000 MiB") != std::string::npos);
+    CHECK_EQ(run(d, {"verify", "--json"}, &out), 0);
+    wsm::runtime::mj::Value v;
+    CHECK(wsm::runtime::mj::parse(out, v) && v.is_obj());
+    CHECK_EQ(v.str("verdict"), std::string("returned"));
+    CHECK(v.get("given_mib") && v.get("given_mib")->n == 12360);
+
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("macOS: 3000 MiB in use, may use 4024 of 16384 MiB") != std::string::npos);
+    CHECK(out.find("QEMU working set 4200 MiB") != std::string::npos);
+    CHECK(out.find("release check: returned") != std::string::npos);
+
+    // the pages stayed with Windows (release off, or another view holds them)
+    h.t_ms = 10000;
+    h.released_mib = 0;
+    h.qemu_ws_mib = 16000;
+    c.add(h);
+    h.released_mib = 2048;
+    c.add(h);
+    h.t_ms = 20000;
+    c.add(h);
+    d.state = running_state(c);
+    CHECK_EQ(run(d, {"verify"}, &out), 1);
+    CHECK(out.find("release check: kept") != std::string::npos);
+    CHECK(out.find("wsm memory release trim") != std::string::npos);
+}
+
+int main() {
+    test_settings_commands();
+    test_status_and_verify();
+    return finish("wsm_memory_cli_tests");
+}
