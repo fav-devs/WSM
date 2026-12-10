@@ -199,6 +199,51 @@ sh "$W" session-menu remove > /dev/null
 expect "session menu removed" sh -c '[ ! -e "$1" ] && [ ! -e "$2/WSM Companion.app" ]' _ "$SP" "$WSMG_SYSTEM_DIR"
 sh "$W" session-menu install > /dev/null
 
+# Adaptive memory: wsm-memd as a root LaunchDaemon (mocked sudo/launchctl), its settings and its status.
+export WSMG_SYSTEM_DAEMONS="$T/sys/LaunchDaemons" WSMG_SYSTEM_LOGS="$T/sys/Logs"
+expect "memory: off before enable" contains "$(sh "$W" memory status)" "adaptive memory: off"
+expect "memory: json before enable" [ "$(sh "$W" memory status --json)" = '{"running":false,"installed":false}' ]
+expect "memory: built by build-all" [ -x "$G/current/build/wsm-memd" ]
+sh "$W" memory enable > /dev/null
+MP="$WSMG_SYSTEM_DAEMONS/com.wsm.memd.plist"
+expect "memory: daemon copied" [ -x "$WSMG_SYSTEM_DIR/wsm-memd" ]
+expect "memory: daemon plist" grep -q "<string>$WSMG_SYSTEM_DIR/wsm-memd</string><string>run</string>" "$MP"
+expect "memory: plist keeps it alive" grep -q "<key>KeepAlive</key><true/>" "$MP"
+expect "memory: loaded" [ -f "$MOCK_LAUNCHD/com.wsm.memd" ]
+expect "memory: default settings" grep -qx "headroom_mib = 1024" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory: not running yet" contains "$(sh "$W" memory status)" "installed, not running yet"
+: > "$MOCK_LAUNCHD/kicks"
+sh "$W" memory enable > /dev/null
+expect "memory: enable again changes nothing" [ ! -s "$MOCK_LAUNCHD/kicks" ]
+echo changed >> "$WSMG_SYSTEM_DIR/wsm-memd"
+sh "$W" memory enable > /dev/null
+expect "memory: a new binary restarts the daemon" grep -q "kickstart com.wsm.memd" "$MOCK_LAUNCHD/kicks"
+expect "memory: the binary replaced" cmp -s "$G/current/build/wsm-memd" "$WSMG_SYSTEM_DIR/wsm-memd"
+printf '%s\n' '{"enabled":true,"active":true,"balloon_mode":"discard","total_mib":8192,"used_mib":2048,"allowance_mib":3072,"target_mib":3072,"balloon_mib":5120,"released_mib":5120,"cache_mib":700,"compressed_mib":0,"free_mib":300,"headroom_mib":1024,"floor_mib":2048,"pressure":0,"action":"hold","reason":"steady","grows":3,"shrinks":20,"host_limit_mib":0,"host_low":false,"error":""}' > "$WSMG_SYSTEM_DIR/memory.json"
+out=$(sh "$W" memory status)
+expect "memory status: on" contains "$out" "adaptive memory: on (balloon: discard)"
+expect "memory status: uses" contains "$out" "macOS uses:      2.0 GB"
+expect "memory status: may use" contains "$out" "macOS may use:   3.0 GB of 8.0 GB (headroom 1.0 GB, never below 2.0 GB)"
+expect "memory status: given back" contains "$out" "given back:      5.0 GB (Windows freed 5.0 GB)"
+expect "memory status: decision" contains "$out" "last decision:   hold: steady (3 grows, 20 shrinks)"
+refuse "memory status: no problem line" contains "$out" "problem:"
+expect "memory status --json is the daemon's file" [ "$(sh "$W" memory status --json)" = "$(cat "$WSMG_SYSTEM_DIR/memory.json")" ]
+sh "$W" memory set headroom_mib 1536 > /dev/null
+sh "$W" memory set headroom_mib 2048 > /dev/null
+expect "memory set: one line per key" [ "$(grep -c headroom_mib "$WSMG_SYSTEM_DIR/memory.conf")" = 1 ]
+expect "memory set: value" grep -qx "headroom_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory set: other keys kept" grep -qx "floor_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory set: the daemon reloads" grep -q "launchctl kill HUP system/com.wsm.memd" "$MOCK_LOG"
+expect "memory set: unknown key refused" rc_is 2 sh "$W" memory set bogus 1
+expect "memory set: bad value refused" rc_is 2 sh "$W" memory set floor_mib 2g
+expect "memory sample runs the daemon" [ "$(sh "$W" memory sample)" = "wsm-memd sample" ]
+sh "$W" memory disable > /dev/null
+expect "memory disable: unloaded" [ ! -e "$MOCK_LAUNCHD/com.wsm.memd" ]
+expect "memory disable: daemon removed" sh -c '[ ! -e "$1" ] && [ ! -e "$2/wsm-memd" ] && [ ! -e "$2/memory.json" ]' _ "$MP" "$WSMG_SYSTEM_DIR"
+expect "memory disable: settings kept" grep -qx "headroom_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory: usage on a bad subcommand" rc_is 2 sh "$W" memory frob
+sh "$W" memory enable > /dev/null
+
 # A payload with helpers prebuilt on a Mac: used as they are, app names with spaces restored.
 pb="$T/prebuilt"
 mkdir -p "$pb/WSM Companion.app/Contents/MacOS"
@@ -224,6 +269,7 @@ expect "payload removed" [ ! -e "$G" ]
 expect "wsmg link removed" [ ! -e "$H/bin/wsmg" ] && [ ! -L "$H/bin/wsmg" ]
 expect "published helpers removed" [ ! -e "$H/bin/wsm_apps" ]
 expect "uninstall removes the session menu" [ ! -e "$WSMG_SYSTEM_AGENTS/com.wsm.companion-session.plist" ]
+expect "uninstall removes the memory daemon" [ ! -e "$WSMG_SYSTEM_DAEMONS/com.wsm.memd.plist" ]
 expect "agents removed" sh -c '! ls "$1"/Library/LaunchAgents/com.wsm.*.plist >/dev/null 2>&1' _ "$H"
 expect "status after uninstall" [ "$(sh "$T/s1/wsmg" status --json)" = '{"installed":false}' ]
 exit $fail

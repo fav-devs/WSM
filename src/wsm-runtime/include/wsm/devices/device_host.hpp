@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "device_settings.hpp"
+#include "wsm/bus/meminfo.hpp"
 
 namespace wsm::devices {
 
@@ -42,6 +43,12 @@ public:
         std::string last_error;
     };
     Status status() const;
+
+    // Adaptive memory (docs/adaptive-memory.md): while the bus is open, once a second the PC's side is written to the bus
+    // header (free memory, the limit, off) and the Mac's report is read back. memory_json() = bus::mem::state_json(...),
+    // plus "bus_open". Safe from any thread.
+    void set_memory_settings(const bus::mem::Settings& s);
+    std::string memory_json() const;
 
     // The Windows devices the settings can name, for the Manager's Devices page (GET /api/devices/endpoints):
     // {"ok":true,"outputs":[{"name","default"}],"inputs":[...],"cameras":[{"name"}],"mic_denied":b,"camera_denied":b}.

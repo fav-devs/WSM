@@ -51,6 +51,20 @@ int  wsmbus_client_wait(wsmbus_client *c, uint64_t mask, uint32_t timeout_ms, ui
 /* Clock mapping: host_ns = guest_ns + *offset_ns (valid when *rtt_ns != 0). */
 int  wsmbus_client_clock(wsmbus_client *c, int64_t *offset_ns, uint64_t *rtt_ns);
 
+/* Adaptive memory (docs/adaptive-memory.md). Both need root. The first caller of _balloon owns the balloon until it
+   closes the client (then macOS gets everything back); others get WSMBUS_E_BUSY. No balloon (older QEMU device): E_IO. */
+struct wsmbus_balloon_state {
+    uint64_t bytes;          /* held by the balloon */
+    uint64_t released;       /* of which Windows actually freed */
+    uint64_t caps;           /* BAL_CAPS: WSMBUS_BAL_CAP_* | mode << 32 */
+    uint64_t max;            /* largest balloon the kext allows */
+    uint32_t last_error;     /* WSMBUS_BAL_E_*, or 0x100 = macOS had no memory to give right now */
+};
+/* Move the balloon toward `target` bytes, at most `max_step` bytes now (0 = just report). */
+int  wsmbus_client_balloon(wsmbus_client *c, uint64_t target, uint64_t max_step, struct wsmbus_balloon_state *st);
+/* Publish the memory report for the Windows side; get the host's block back (zeroed when absent). */
+int  wsmbus_client_mem_report(wsmbus_client *c, const struct wsmbus_mem_guest *g, struct wsmbus_mem_host *h);
+
 #ifdef __cplusplus
 }
 #endif

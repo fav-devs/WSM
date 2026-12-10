@@ -20,6 +20,7 @@ files=$(cd "$R" && ls \
     packaging/qemu/wsm-bus/add-to-tree.sh \
     packaging/qemu/wsm-uvc/add-to-tree.sh \
     tests/bus/*.sh \
+    tests/memory/*.sh \
     src/wsm-guest/firstboot/*.sh \
     src/wsm-guest/agent/wsm-guest-config.sh \
     src/wsm-guest/agent/wsm-lib-*.sh \

@@ -50,8 +50,10 @@ PCI IDs: vendor 0x1234. Device 0x5748 is the bus, 0x5747 is wsm-fs, and 0x5746 i
 
 ```
 BAR0 (4 KiB MMIO): ID 'WBUS'|ver, CTRL (ENABLE, IRQ_ENABLE), DOORBELL, IRQ_STATUS, SHM_SIZE, HOST_LINK, counters
+                   version 2: BAL_CAPS, BAL_LIST, BAL_CMD, BAL_STATUS, BAL_PAGES, BAL_NS (the memory balloon)
 BAR1 (default 64 MiB):
-  [0, 4 KiB)        header: magic, layout version, host/guest epoch + state, pending bitmaps, want-wake flags
+  [0, 4 KiB)        header: magic, layout version, host/guest epoch + state, pending bitmaps, want-wake flags;
+                    at 2048 the memory report (guest block 128 B, host block 64 B, seqlocked)
   [4 KiB, 12 KiB)   channel table: 64 x 128 bytes (state, generation, class, device id, region, ring sizes, name)
   [16 KiB, end)     channel regions, page aligned: [host->guest ring][guest->host ring]
 ```
@@ -129,7 +131,9 @@ Rules that matter:
   - Removing its OpenCore entry removes it completely.
 - **Why a second kext instead of a user client in WsmFsClient.** The FS kext has no user client today. Adding one would mean rebuilding and re-injecting the kext that
   holds the Mac's file system, for a feature that has nothing to do with it. A load failure in the new code would then also lose `/Volumes/<drive>`.
-- **The user client** (`WsmBusUserClient`, contract in `wsm_bus_uc.h`) has 9 methods: info, device, descriptor, open, close, map, notify, wait, clock.
+- **The user client** (`WsmBusUserClient`, contract in `wsm_bus_uc.h`, version 2) has 11 methods: info, device, descriptor, open, close, map, notify, wait, clock,
+  and, for administrators only, balloon and mem-report (adaptive memory, [adaptive-memory.md](adaptive-memory.md)).
+  - Device version 2 (revision 0x02) adds the balloon registers. The kext accepts version 1 devices and then has no balloon.
   - Any local user may open it: `coreaudiod`'s helper and the camera extension do not run as root.
   - User processes may only open audio, camera, status and test channels.
   - **HID channels are consumed inside the kext** and become IOHIDDevices, so keystrokes never pass through a user process.
