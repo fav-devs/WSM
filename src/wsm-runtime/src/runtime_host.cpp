@@ -6,6 +6,7 @@
 #include <sstream>
 #include "wsm/qmp_unix.hpp"
 #include "wsm/qemu_extra_args.hpp"
+#include "wsm/extra_args_merge.hpp"
 #include "wsm/qmp_locate.hpp"
 #include "wsm/devices/device_settings.hpp"
 #include "wsm/audio_input.hpp"
@@ -396,11 +397,27 @@ void RuntimeHost::apply_profile() {
         net::has_lan_card(all) != !lan.empty() ||
         audio::has_mic_card(all) != !mic.empty() ||
         !wsm::devices::args_match(all, dev)) {
-        reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
+        // WSM's own arguments; everything else already in vm.toml (a hand-added or installer-added
+        // `-device wsm-fs-pci,...`, extra -qmp sockets, ...) is kept: reims-ctl's --extra-args replaces the whole list.
+        const std::string wsm_args = "-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") +
               " " + qmploc::own_qmp_arg(vm_dir_) +   // WSM's own QMP: never depends on where reims-ctl puts its socket
-              (lan.empty() ? "" : " " + lan) + (second_args.empty() ? "" : " " + second_args) + (disp_args.empty() ? "" : " " + disp_args) + (mic.empty() ? "" : " " + mic) + (dev.empty() ? "" : " " + dev) + "\"");
+              (lan.empty() ? "" : " " + lan) + (second_args.empty() ? "" : " " + second_args) + (disp_args.empty() ? "" : " " + disp_args) + (mic.empty() ? "" : " " + mic) + (dev.empty() ? "" : " " + dev);
+        const auto existing = xargs::parse_toml_extra_args(all);
+        std::vector<std::string> unsafe;
+        const std::string merged = xargs::merge(wsm_args, existing, &unsafe);
+        for (const auto& u : unsafe)
+            std::ofstream(root_ + "\logs\runtime.log", std::ios::app) << "vm.toml: could not keep the argument (it has a quote or line break): " << u << "
+";
+        if (xargs::merged_tokens(wsm_args, existing) != existing) {
+            const std::string bak = vm_dir_ + "\vm.toml.pre-extra-args";
+            std::error_code bec;
+            if (!std::filesystem::exists(bak)) std::filesystem::copy_file(vm_dir_ + "\vm.toml", bak, bec);
+            std::ofstream(root_ + "\logs\runtime.log", std::ios::app) << "vm.toml extra args updated (WSM's part only; " << xargs::preserved_args(existing).size() << " other argument(s) kept)
+";
+            reims("set " + vm_ + " --extra-args \"" + merged + "\"");
+        }
     }
     std::string v = profile_state();
     if (v.empty() || v == "0") {
