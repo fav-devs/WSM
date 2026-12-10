@@ -16,7 +16,7 @@ B=/tmp/wsmfsc-build
 mkdir -p "$OUT"
 (cd "$HERE" && tar -cf - *.c *.cpp *.h *.hpp Info.plist tools) | \
     ssh -o BatchMode=yes "$HOST" "rm -rf $B && mkdir -p $B/src && tar -C $B/src -xf -"
-scp -q "$HERE/../wsm-fs-kext/wsm_fs_proto.h" "$HOST:$B/src/"
+scp -q "$HERE/../wsm-fs-kext/wsm_fs_proto.h" "$HERE/../wsm-fs-kext/wsm_fs_uc.h" "$HOST:$B/src/"
 
 ssh -o BatchMode=yes "$HOST" "SELFTEST=$SELFTEST bash -s" <<'GUEST'
 set -euo pipefail
@@ -36,13 +36,15 @@ echo "== compile (SELFTEST=$SELFTEST)"
 for f in kmod_info wsmfs_chan wsmfs_fake wsmfs_vfs; do
   xcrun clang "${CFLAGS[@]}" -c src/$f.c -o $f.o
 done
-xcrun clang++ "${CXXFLAGS[@]}" -c src/WsmFsPCI.cpp -o WsmFsPCI.o
+for f in WsmFsPCI WsmFsRevUserClient; do
+  xcrun clang++ "${CXXFLAGS[@]}" -c src/$f.cpp -o $f.o
+done
 echo "== link"
 rm -rf WsmFsClient.kext
 mkdir -p WsmFsClient.kext/Contents/MacOS
 xcrun clang++ -arch x86_64 -isysroot "$SDK" -mmacosx-version-min=10.15 -nostdlib \
     -Xlinker -kext -Xlinker -no_data_const \
-    kmod_info.o wsmfs_chan.o wsmfs_fake.o wsmfs_vfs.o WsmFsPCI.o -lkmodc++ -lkmod -lcc_kext \
+    kmod_info.o wsmfs_chan.o wsmfs_fake.o wsmfs_vfs.o WsmFsPCI.o WsmFsRevUserClient.o -lkmodc++ -lkmod -lcc_kext \
     -o WsmFsClient.kext/Contents/MacOS/WsmFsClient 2>&1 | grep -v "was built for newer" || true
 test -f WsmFsClient.kext/Contents/MacOS/WsmFsClient
 cp src/Info.plist WsmFsClient.kext/Contents/Info.plist
