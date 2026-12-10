@@ -64,7 +64,7 @@ a `lan:` port forward or turn on bridged mode.
 | TCP **5915** (VNC display `:15`) | `127.0.0.1` | QEMU | `wsmd` (Desktop mode framebuffer, fallback capture) | Loopback only. |
 | `wsm-in.sock`, `qmp.sock` (Unix sockets in the VM folder) | file system | QEMU | `wsmd` (input events, pause/resume, screendump, port forwards) | File-system permissions of the WSM folder. |
 | TCP **4445** inside the Mac | the Mac's loopback | `wsm_winshot serve` | `wsmd`, through an `ssh -L` tunnel | Reachable only through SSH. |
-| Shared memory BARs | PCI devices in QEMU | `wsm-bus-pci`, `wsm-fs-pci` | WsmBus.kext, WsmFsClient.kext | No network at all; only the VM and its host process. |
+| Shared memory BARs | PCI devices in QEMU | `wsm-bus-pci`, `wsm-fs-pci` | WsmBus.kext (devices, memory balloon), WsmFsClient.kext | No network at all; only the VM and its host process. Bus memory is a named Windows section that `wsmd` maps too. |
 
 `net_config.hpp` refuses port forwards that would collide with these ports.
 
@@ -90,8 +90,9 @@ The WSM folder is the install directory (by default `%LOCALAPPDATA%\Programs\WSM
 | `wsm_winshot` | LaunchAgent in the Aqua session | Per-window capture, text input and Accessibility window placement ([per-window-capture.md](per-window-capture.md), [window-resize.md](window-resize.md)). |
 | `wsm_apps`, `wsm-guest-agent` | LaunchAgents | Running apps, menu bar, drags, clipboard, notifications and links as line protocol to the host ([guest-host-protocol.md](guest-host-protocol.md)). |
 | WSM Link Router, WSM Companion | apps in the payload | Link handoff ([link-router.md](link-router.md)); a menu-bar view of Windows ([companion.md](companion.md)). |
-| WsmBus.kext, WSM Audio plug-in | loaded through OpenCore, SIP on | Shared-memory channels for devices ([wsm-bus.md](wsm-bus.md), [virtual-devices.md](virtual-devices.md)). |
-| WsmFsClient.kext | loaded through OpenCore, manual install | The native shared folder at `/Volumes/Windows` ([native-storage.md](native-storage.md)). |
+| WsmBus.kext, WSM Audio plug-in | loaded through OpenCore, SIP on | Shared-memory channels for devices ([wsm-bus.md](wsm-bus.md), [virtual-devices.md](virtual-devices.md)), and the memory balloon. |
+| `wsm-memd` | root LaunchDaemon, installed by `wsmg memory` | Adaptive memory: reads macOS's memory use once a second and sets the balloon so macOS keeps what it uses plus headroom ([adaptive-memory.md](adaptive-memory.md)). |
+| WsmFsClient.kext | loaded through OpenCore, manual install | The native shared folders at `/Volumes/Windows` ([native-storage.md](native-storage.md)). |
 
 ## Security model
 

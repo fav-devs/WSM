@@ -10,7 +10,7 @@ installation, and you only do it once.
 | Windows | Windows 11, or Windows 10 21H2 or newer, x64 | Windows 11 on ARM64 installs the same build, but macOS then runs in software emulation (TCG) and is several times slower. |
 | CPU virtualization | On in the firmware | Intel: "Intel Virtualization Technology" / "VT-x". AMD: "SVM Mode" / "AMD-V", often off by default. |
 | Windows features | **Windows Hypervisor Platform** and **Virtual Machine Platform** | Turn them on in *Turn Windows features on or off*, then restart. |
-| Graphics | A GPU whose driver supports Vulkan | NVIDIA is the tested path. AMD Radeon does not work yet ([amd-gpu.md](amd-gpu.md)). "Microsoft Basic Display Adapter" is not enough: install the vendor's driver. |
+| Graphics | A GPU whose driver supports Vulkan | NVIDIA is the tested path. AMD Radeon needs a newer GPU runtime than WSM ships today ([amd-gpu.md](amd-gpu.md)). "Microsoft Basic Display Adapter" is not enough: install the vendor's driver. |
 | Memory | 6 GB minimum | 8 GB or more for Xcode; 16 GB for the iOS Simulator, with 8 GB or more given to the Mac. |
 | Disk | About 60 GB free, on an SSD | The installer image is 13-20 GB; the Mac's disk is about 20 GB after setup and grows with apps. Setup warns before using a slow drive. |
 | Network | Internet during setup | macOS is downloaded from Apple. WSM does not include macOS. |

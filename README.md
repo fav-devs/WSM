@@ -32,16 +32,16 @@ nothing about you is sent anywhere.
 
 | Area | What it does | Docs |
 |---|---|---|
-| **Mac apps as Windows windows** | Each Mac window is its own Windows window: taskbar button, icon, Alt+Tab, Snap and Maximize. Captured per window, so covered windows still draw correctly. | [per-window-capture](docs/per-window-capture.md), [window-resize](docs/window-resize.md) |
+| **Mac apps as Windows windows** | Each Mac window is its own Windows window: taskbar button, icon, Alt+Tab, Snap, Maximize to the work area, title-bar double-click, resizing from every edge. Each window keeps its own position, sheets and dialogs stay with their window, and the Mac's screen grows to fit your largest monitor. Captured per window, so covered windows still draw correctly. | [per-window-capture](docs/per-window-capture.md), [window-resize](docs/window-resize.md) |
 | **The whole Mac when you want it** | *Desktop mode* puts the macOS desktop in one window or full screen (Ctrl+Alt+M). A *full session* signs in to a separate macOS account, full screen, like switching to another PC. | [desktop-mode](docs/desktop-mode.md), [full-session](docs/full-session.md) |
 | **App library** | Install from the Manager, from a `.dmg`/`.pkg`/`.app` in Explorer ("Add to WSM"), or with Homebrew. A **Mac Apps** folder in the Start menu stays in sync. Apps can update themselves on a schedule you set, with rollback. | [app-library](docs/app-library.md) |
 | **Native Manager** | A WinUI 3 app (.NET 9, Windows App SDK) for setup, apps, settings, snapshots, networking and devices. It does not need WebView2. | [ui-winui](docs/ui-winui.md) |
 | **One config file** | `wsm.toml` describes the whole setup: VM size, apps, links, shortcuts, network, guest provisioning. `wsm config validate / diff / apply / export / rollback`. | [wsmfile](docs/wsmfile.md) |
-| **Files both ways** | Windows drives in the Mac under `~/Windows`. The Mac's home folder in Explorer as **WSM Mac**. An optional native shared folder through WSM's own kernel extension and a shared-memory device, without network sharing. | [mac-files](docs/mac-files.md), [native-storage](docs/native-storage.md) |
+| **Files both ways** | Windows drives in the Mac under `~/Windows`. The Mac's home folder in Explorer as **WSM Mac**. Native shared folders (one folder, several, or every drive, with Windows system folders read-only) at near-local speed through WSM's own kernel extension and a shared-memory device, without network sharing. | [mac-files](docs/mac-files.md), [native-storage](docs/native-storage.md) |
 | **Windows integration** | Tray menu, global hotkeys, live CPU caps for the VM, taskbar thumbnails, drag and drop, clipboard text, images and rich text, download progress and Dock badges on the taskbar. | [shell-integration](docs/shell-integration.md), [hotkeys](docs/hotkeys.md), [host-resources](docs/host-resources.md), [clipboard](docs/clipboard.md), [drag-out](docs/drag-out.md) |
 | **Notifications and links** | Mac notifications become Windows toasts. Links clicked in the Mac can open in your Windows browser, by rules you set, and the other way round. | [notifications](docs/notifications.md), [link-router](docs/link-router.md) |
 | **Snapshots and backups** | Restore points, clones for experiments, and verified export/import of a restore point to a USB drive or NAS. | [snapshots](docs/snapshots.md) |
-| **Resources** | Size the Mac at setup. Optional profiles start it lean for app windows and larger for the desktop. | [resource-profiles](docs/resource-profiles.md) |
+| **Memory that follows use** | *Adaptive memory*: a balloon driver in WSM's kext gives memory macOS is not using back to Windows while the Mac runs, and grows it again the moment a build needs it. Optional profiles start the Mac lean for app windows and larger for the desktop. | [adaptive-memory](docs/adaptive-memory.md), [resource-profiles](docs/resource-profiles.md) |
 | **Networking** | NAT by default (nothing can reach the Mac), port forwards, or a real LAN address through a bridged adapter. | [networking](docs/networking.md) |
 | **Command line and agents** | `wsm` gives a macOS shell in any terminal, like `wsl`. `wsm mcp` lets MCP-capable AI agents use the Mac, behind switches, with an activity log. | [mac-shell](docs/mac-shell.md), [agents](docs/agents.md) |
 | **Inside the Mac** | One versioned guest payload (`wsmg`) that updates itself, a menu-bar Companion that shows Windows from the Mac, and running Mac apps mirrored in the tray. | [guest-bundle](docs/guest-bundle.md), [companion](docs/companion.md), [mac-apps-mirroring](docs/mac-apps-mirroring.md), [wsm-menu](docs/wsm-menu.md) |
@@ -69,7 +69,7 @@ Videos: [iOS Simulator](docs/media/ios.mp4) · [Xcode](docs/media/xcode.mp4) · 
 |---|---|
 | Windows | Windows 11, or Windows 10 21H2 or newer, on an Intel or AMD **x64** PC. Windows 11 on ARM64 installs the same build but runs macOS in software emulation (TCG), several times slower. |
 | Virtualization | Virtualization enabled in the firmware (BIOS/UEFI) and the **Windows Hypervisor Platform** (WHPX) feature turned on. |
-| GPU | A Vulkan-capable GPU. NVIDIA is the tested path. AMD Radeon does not work today; see [amd-gpu](docs/amd-gpu.md). |
+| GPU | A Vulkan-capable GPU. NVIDIA is the tested path. AMD Radeon needs a newer GPU runtime than the one WSM ships today; see [amd-gpu](docs/amd-gpu.md). |
 | Memory | 6 GB minimum. 8 GB or more for Xcode. 16 GB for the iOS Simulator, with at least 8 GB given to the Mac. |
 | Disk | An SSD. Setup checks for about 60 GB free: the macOS installer image (13-20 GB) plus the Mac's disk, which is about 20 GB after setup and grows with your apps. |
 | Other | An internet connection for setup, which downloads macOS from Apple. Windows' OpenSSH client (an optional feature, normally installed). |
@@ -121,7 +121,8 @@ flowchart LR
       Ssh["sshd + wsm agent"]
       Shot["wsm_winshot<br/>per-window capture"]
       Wsmg["wsmg payload, Companion"]
-      Kext["WsmBus / WsmFs kexts"]
+      Kext["WsmBus / WsmFs kexts<br/>balloon, devices, files"]
+      Memd["wsm-memd<br/>memory policy"]
     end
     Bus["wsm-bus-pci / wsm-fs-pci<br/>shared memory"]
     Vnc["VNC :5915, QMP socket"]
@@ -134,13 +135,14 @@ flowchart LR
   Wsmd -- "frames, SSH tunnel to :4445" --> Shot
   Wsmd -- "input, screen, power" --> Vnc
   Wsmd --> Bus --> Kext
+  Memd --> Kext
   Ssh -- "~/Windows" --> Dav
   Fs -- "SFTP" --> Ssh
 ```
 
 The daemon `wsmd` owns the VM. It talks to macOS over SSH with a per-PC key, reads each Mac window through the
 `wsm_winshot` helper, and hands frames to the compositor, which draws every Mac window as its own Windows window.
-Input goes back through QEMU. Newer channels use shared memory instead of the network: the WSM bus for devices and
+Input goes back through QEMU. Newer channels use shared memory instead of the network: the WSM bus for devices and adaptive memory, and
 WSM's own file-system kext for the native shared folder. Every listener binds to `127.0.0.1` only. Full picture:
 [docs/architecture.md](docs/architecture.md).
 
@@ -181,11 +183,11 @@ says how far it got. **Planned** is not merged, or exists only as a study.
 | WinUI 3 Manager | Experimental | Runs on Windows against the daemon and a mock; smoke script |
 | Per-window capture (`wsm_winshot`) | Experimental | Guest helper verified in a live Mac; host path on by default |
 | Mac files in Explorer (`wsmfs`) | Experimental | Live test on Windows 11 against a live Mac |
-| Native shared folder (WsmFs kext + `wsm-fs-pci`) | Experimental | Runs on the owner's Mac; manual, reversible install scripts |
+| Native shared folder (WsmFs kext + `wsm-fs-pci`), drives mode | Experimental | Runs on the owner's Mac; manual, reversible install scripts |
 | Full macOS session | Experimental | Steps exercised live by hand; daemon path not run live |
 | Desktop mode | Experimental | Unit and render tests on Windows; not run against the VM |
 | Global hotkeys | Experimental | Real `RegisterHotKey` tests on Windows |
-| Window snap/resize sync, Accessibility placement | Experimental | Unit tests; not run live |
+| Window snap/resize sync, Accessibility placement, work-area maximize, per-window positions | Experimental | Unit tests; not run live |
 | `wsm.toml` and `wsm config` | Experimental | Engine unit-tested on Linux; Windows untested |
 | Mac Apps Start-menu folder, "Add to WSM", app updates | Experimental | Unit-tested on Linux; Windows and macOS untested |
 | Snapshots, clones, backup export/import | Experimental | Unit tests with scratch disks; not run on a real Mac disk |
@@ -198,10 +200,11 @@ says how far it got. **Planned** is not merged, or exists only as a study.
 | `wsm` shell and `wsm mcp` for agents | Experimental | Unit-tested on Linux |
 | Unattended first boot and privacy grants | Experimental | Linux tests with mocked macOS tools |
 | WSM bus, sound, microphone, camera, input, dedicated USB | Experimental | Linux tests only; QEMU device and kext not yet compiled for the target |
-| GPU selection | Experimental | Unit tests; AMD does not work yet |
-| Adaptive memory | Planned | On the unmerged `feature/adaptive-memory` branch |
+| GPU selection | Experimental | Unit tests |
+| Adaptive memory (balloon, `wsm-memd`) | Experimental | Linux tests only; QEMU part not compiled yet; `tools/whp-memprobe` is the first Windows check |
+| Shared folders page in the Manager (`/api/wsmfs`) | Planned | On `feature/native-storage`, not merged; tested live there |
 | Second Mac display | Planned | Settings and QEMU arguments in; reader and window not written |
-| AMD Radeon GPUs | Planned | Fault is upstream in metal2vulkan; see [amd-gpu.md](docs/amd-gpu.md) |
+| AMD Radeon GPUs | Planned | Works on the newer upstream runtime (verified on an RX 5700); WSM's QEMU patches are rebased onto it on `feature/amd-gpu`, not merged or shipped yet ([amd-gpu.md](docs/amd-gpu.md)) |
 | File clipboard, per-app jump lists, `/Applications` in Explorer | Planned | Not written |
 | Bluetooth LE bridge, Wi-Fi | Planned | Study only |
 
@@ -211,9 +214,12 @@ says how far it got. **Planned** is not merged, or exists only as a study.
    [windows-integration-roadmap.md](docs/windows-integration-roadmap.md#suggested-order): `wsm.toml` and the app
    library, then the guest payload, then the WSM bus and devices on a disposable VM.
 2. **Publish a release of this repository** with its own installer and update channel.
-3. **Adaptive memory:** merge `feature/adaptive-memory` once it has run against a real guest.
-4. **AMD GPUs:** move to the upstream runtime that fixes the metal2vulkan fault and verify it.
-5. **Next integration work:** a second Mac display, files on the clipboard, per-app jump lists.
+3. **Adaptive memory:** run `tools/whp-memprobe` on a PC, then the balloon on a disposable VM
+   ([adaptive-memory.md](docs/adaptive-memory.md#first-runs)), then a Manager page for it.
+4. **AMD GPUs:** ship the newer upstream GPU runtime with WSM's rebased QEMU patches (`feature/amd-gpu`), then
+   re-test NVIDIA on the same build.
+5. **Shared folders in the Manager:** merge `feature/native-storage` and turn the manual install into a setting.
+6. **Next integration work:** a second Mac display, files on the clipboard, per-app jump lists.
 
 ## FAQ
 
@@ -232,9 +238,9 @@ and whatever the Mac apps you run do themselves.
 about 30 ms from key press to picture ([PERFORMANCE.md](docs/PERFORMANCE.md)). It is a virtual machine: heavy
 CPU or GPU work is slower than on a real Mac, and on Windows on ARM64 it is several times slower.
 
-**Why not my AMD card?** On the tested Radeon RX 5700, the Vulkan device is lost on the Mac's first draw. The fault
-is in the virtual GPU's Metal-to-Vulkan layer, not in WSM, and is reported upstream. Keep the Mac on an NVIDIA GPU
-for now. [docs/amd-gpu.md](docs/amd-gpu.md) has the diagnosis and the upstream report.
+**Why not my AMD card yet?** With the GPU runtime WSM ships today, the Vulkan device is lost on the Mac's first draw
+on a Radeon. It is a known upstream bug in the Metal-to-Vulkan layer, already fixed there: a newer upstream runtime
+runs macOS on an RX 5700 here. WSM needs to ship that runtime first. Until then, keep the Mac on an NVIDIA GPU. [docs/amd-gpu.md](docs/amd-gpu.md) has the diagnosis and the upstream report.
 
 More questions: [docs/faq.md](docs/faq.md). Problems: [docs/troubleshooting.md](docs/troubleshooting.md).
 

@@ -4,7 +4,7 @@
 
 This repository started from the upstream WSM 0.2.6 release ([mxhm11cr/WSM](https://github.com/mxhm11cr/WSM),
 commit `92e4b99`). Everything below was added on top of it and merged into the `feature/all` integration
-branch: about 276 commits so far. It is grouped by area, not listed commit by commit. `git log
+branch: about 300 commits so far. It is grouped by area, not listed commit by commit. `git log
 origin/main..origin/feature/all` has the full history.
 
 Most of this work is **not yet released** and much of it has not run on a real Windows PC with a Mac guest. The
@@ -25,6 +25,10 @@ Most of this work is **not yet released** and much of it has not run on a real W
 - **Per-window capture** with the `wsm_winshot` helper (changed-row frames, adaptive polling), on by default.
 - **Window resize sync**: Snap and Maximize resize the Mac window; placement goes through Accessibility in one step,
   snapped tiles are kept, and sheets and dialogs stay with their window ([window-resize.md](window-resize.md)).
+- **Windows-style window behaviour**: Maximize fills the work area (the taskbar stays visible), a title-bar
+  double-click maximizes, every edge resizes (the top one too), each Mac window keeps its own position, owned
+  windows move with their parent, and clicking a window behind a sheet flashes the sheet as Windows does for a modal
+  dialog. The Mac's screen grows to the largest monitor so a maximized window really fills it.
 - Unicode and IME text input; multi-resolution icons everywhere; optional sharper scaling for fractional DPI.
 - **Desktop mode**: the whole macOS desktop in one window or full screen, with hotkey, tray entry, CLI and scale
   modes ([desktop-mode.md](desktop-mode.md)).
@@ -53,6 +57,9 @@ Most of this work is **not yet released** and much of it has not run on a real W
 - **Tray** with VM state, pause/resume, start/stop, files and snapshots; **global hotkeys** (show/hide all Mac
   windows, quick launcher, pause/resume) ([hotkeys.md](hotkeys.md)).
 - **Host resource caps**: live CPU cap, priority and EcoQoS on QEMU ([host-resources.md](host-resources.md)).
+- **Adaptive memory**: a balloon in WsmBus.kext and `wsm-bus-pci`, driven by `wsm-memd` in the Mac, so macOS holds
+  what it uses plus headroom and Windows gets the rest while the Mac runs. `wsmg memory`, `/api/settings/memory`, and
+  `tools/whp-memprobe` to check a PC first ([adaptive-memory.md](adaptive-memory.md)).
 - **Resource profiles**: lean for app windows, larger for the desktop ([resource-profiles.md](resource-profiles.md)).
 - Taskbar and Alt+Tab thumbnails, drag and drop at the pointer position, dragging files out of Mac apps, clipboard
   images and rich text, Mac download progress and Dock badges on taskbar buttons, a jump list for windowless Mac apps.
@@ -76,7 +83,8 @@ Most of this work is **not yet released** and much of it has not run on a real W
 - On top of it: **WSM Speakers / Microphone** (a macOS HAL plug-in bridged to WASAPI), a **USB webcam** fed by Media
   Foundation, keyboards, mice and **game controllers** as Mac HID devices, and **dedicated USB devices** with automatic
   return ([virtual-devices.md](virtual-devices.md)).
-- **GPU selection** (experimental) and a diagnosis of the AMD Radeon fault, reported upstream ([amd-gpu.md](amd-gpu.md)).
+- **GPU selection** (experimental) and a diagnosis of the AMD Radeon fault: an upstream metal2vulkan bug, fixed
+  upstream, and verified working on an RX 5700 with the newer upstream runtime ([amd-gpu.md](amd-gpu.md)).
 
 ### Command line and agents
 
@@ -90,12 +98,15 @@ Most of this work is **not yet released** and much of it has not run on a real W
   (`tests/run-host-model-tests.sh`), bus tests (`tests/bus/run.sh`), Windows-stub compile checks.
 - Release packaging ships the WinUI Manager self-contained, the guest payload and `wsm-netbridge`, with accurate notices.
 - New logo and brand assets (`assets/brand`).
+- The built-in updater and winget id follow this repository's releases (`fav-devs/WSM`, `fav-devs.WSM`).
 
 ### Not merged yet
 
-- `feature/adaptive-memory`: a memory policy engine for the guest.
-- `feature/amd-gpu`: two documentation updates. The AMD fault is an upstream metal2vulkan bug, and AMD works on a
-  newer upstream runtime nightly. Not yet verified with WSM's shipped runtime.
+- `feature/native-storage`: a **Shared folders** section on the Manager's Files page (add a folder or drive,
+  read-only, protect Windows system folders), backed by `GET/POST /api/wsmfs` and applied live without remounting.
+  Tested live on that branch.
+- `feature/amd-gpu`: WSM's QEMU patches rebased onto the newer reims-vgpu QEMU (`packaging/patches/e887a6a`), the
+  step needed to ship AMD support.
 
 ## 0.2.6 and earlier
 

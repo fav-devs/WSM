@@ -32,8 +32,8 @@ This repository and its upstream, [mxhm11cr/WSM](https://github.com/mxhm11cr/WSM
 logo family and, today, the same release identifiers. That causes real confusion:
 
 - Users cannot tell which project an issue, download or screenshot belongs to.
-- **The built-in updater reads `mxhm11cr/WSM` releases** (`src/wsm-runtime/src/updater.cpp`, winget id
-  `mxhm11cr.WSM`). A build from this repository would offer the upstream installer as its update.
+- The built-in updater used to read upstream's releases. It now follows `fav-devs/WSM` (winget id `fav-devs.WSM`),
+  so the first release here must be published on this repository (and a winget manifest under that id, if wanted).
 - **The installer uses the upstream `AppId`** and `AppPublisher=mxhm11cr` (`packaging/wsm-setup.iss`). Installing one
   project's installer over the other replaces it.
 - Both start at version 0.2.6, so version numbers alone do not say which build someone runs.
@@ -68,8 +68,8 @@ purpose obvious, but it can read as a Microsoft product. If the owner renames, c
       `vulkan`, `winui3`, `dotnet`, `cpp`. Avoid `hackintosh`: it suggests Apple hardware emulation for its own sake.
 - [ ] **Social preview:** Settings > General > Social preview: upload `docs/media/social-preview.png`.
 - [ ] **Releases:** tags `vX.Y.Z`, title "WSM X.Y.Z", asset `WSM-Setup-X.Y.Z.exe` plus SHA-256. Choose a version line
-      that cannot be mistaken for upstream's (for example start at 0.3.0). Update the installer `AppId`, publisher,
-      winget id and updater repository first (see above).
+      that cannot be mistaken for upstream's (for example start at 0.3.0). Update the installer `AppId` and publisher
+      first (see above). The updater already reads this repository's latest release.
 - [ ] **Discussions:** enable for questions and show-and-tell; keep Issues for reproducible bugs.
 - [ ] **Issue templates:** `.github/ISSUE_TEMPLATE` now points to this repository's SUPPORT.md and security advisories.
       Decide whether to keep the upstream Discord link in `config.yml`, SUPPORT.md and the README, or create a server.

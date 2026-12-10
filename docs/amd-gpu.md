@@ -1,7 +1,9 @@
 # Running the Mac VM on an AMD GPU (Radeon RX 5700 / Navi10)
 
-Status: **does not work today; the fault is inside reims-vgpu / metal2vulkan (closed binary), not in WSM.**
-Keep the Mac on the NVIDIA card (default). The GPU selection setting below is experimental.
+Status: **does not work with the GPU runtime WSM ships today; works with the newer upstream runtime** (verified on
+this PC, see [the update below](#update-this-is-a-known-upstream-bug-fixed-after-our-runtime-was-built)). The fault was
+inside reims-vgpu / metal2vulkan, not in WSM. Until WSM ships the newer runtime, keep the Mac on the NVIDIA card
+(default). The GPU selection setting below is experimental.
 
 ## What was tested
 Host: Windows 11, RTX 3060 (10de:2503, driver 610.88) + RX 5700 (1002:731f, AMD proprietary 25.10.30.02, Vulkan 1.4).

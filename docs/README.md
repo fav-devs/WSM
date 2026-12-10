@@ -21,7 +21,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [Running Mac apps on Windows](mac-apps-mirroring.md) | The tray's "Running on the Mac" section |
 | [WSM Companion](companion.md) and [the WSM menu](wsm-menu.md) | Windows from the Mac's menu bar; the Mac's WSM switches |
 | [Audio](audio.md) | Sound and microphone |
-| [AMD GPUs](amd-gpu.md) | Why Radeon cards do not work yet |
+| [AMD GPUs](amd-gpu.md) | Why Radeon cards need a newer GPU runtime, and the test that shows it works |
 
 ## Power users and configuration
 
@@ -31,6 +31,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [The Mac's command line](mac-shell.md) | `wsm` as a macOS shell in any terminal |
 | [AI agents](agents.md) | `wsm mcp`, switches and the activity log |
 | [Networking](networking.md) | NAT, port forwards, a LAN address for the Mac |
+| [Adaptive memory](adaptive-memory.md) | The Mac gives unused memory back to Windows while it runs |
 | [Resource profiles](resource-profiles.md) | Lean and desktop sizes for the Mac |
 | [Host resources](host-resources.md) | Live CPU cap and priority for the VM |
 | [Shell integration](shell-integration.md) | Thumbnails, window frames, DPI, drag and drop |
@@ -49,6 +50,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [Guest-host protocol](guest-host-protocol.md) | The line protocol between guest helpers and `wsmd` |
 | [Guest payload `wsmg`](guest-bundle.md) | The versioned guest bundle and its updater |
 | [WSM bus](wsm-bus.md) | The shared-memory transport |
+| [whp_memprobe](../tools/whp-memprobe/README.md) | The Windows check to run before adaptive memory |
 | [Per-window capture](per-window-capture.md) | `wsm_winshot` design and measurements |
 | [Window resize](window-resize.md) | Snap/Maximize sync and Accessibility placement |
 | [Guest notifications](guest-notifications.md) | The Mac side of notifications |
@@ -67,3 +69,4 @@ answer most questions. Each feature page says what was tested and what was not.
 | [UI redesign test report](ui-redesign-test-report.md) | Historical, for the removed web Manager |
 | [wsmfs test report](mac-files-test-report.md) | Live test of Mac files in Explorer |
 | [AMD upstream issue draft](amd-gpu-upstream-issue.md) | Draft report for the upstream GPU project |
+| [AMD nightly test log](amd-nightly-test-qemu.log) | QEMU log of the RX 5700 run on the newer upstream runtime |

@@ -42,6 +42,7 @@ an issue ([SUPPORT.md](../SUPPORT.md)).
 | `WSM is not running (wsmd does not answer on 127.0.0.1:17421)` from `wsm.exe` | Open WSM from the Start menu (it starts the daemon). If it still fails, another program may hold port 17421: `netstat -ano | findstr 17421`. |
 | QEMU fails to start, or WSM talks to the wrong SSH server | Something else used port 2222. WSM now moves the Mac's SSH port to a free one before starting; if you run an old build, stop the other program (Docker, WSL port proxy, another VM). |
 | A Mac app opens but its window is black or the wrong size | Resize or maximize it once; see [window-resize.md](window-resize.md). Check `logs\window-stream.log` for `winshot:` lines. |
+| A maximized Mac window sits centered with bars around it | The Mac's screen is smaller than the monitor. WSM grows it to the largest monitor every 10 s if the virtual display offers a bigger mode; look for `screen:` lines in `logs\window-stream.log`. `WSM_MATCH_MONITOR=0` turns this off. |
 | Typing non-ASCII characters does nothing | The capture helper needs the Accessibility grant in the Mac ([unattended-grants.md](unattended-grants.md)). Without it, only ASCII is typed. |
 | A shortcut does nothing; the Manager says `another program already uses <chord>` | Pick another chord in Manager > General > Keyboard shortcuts ([hotkeys.md](hotkeys.md)). |
 | Ctrl+Alt+M opens Desktop mode on a layout where Ctrl+Alt is AltGr | Change the Desktop hotkey ([desktop-mode.md](desktop-mode.md)). |
@@ -96,5 +97,5 @@ passwords out of the file. `wsm config rollback` undoes the last apply ([wsmfile
 
 | Symptom | What to do |
 |---|---|
-| Black Mac screen on an AMD Radeon; logs show `ERROR_DEVICE_LOST` / "GPU fault" | A known upstream fault. Set Manager > General > **Graphics card for macOS** back to Auto or the NVIDIA card or remove `MESA_VK_DEVICE_SELECT` from `vm.toml` ([amd-gpu.md](amd-gpu.md)). |
+| Black Mac screen on an AMD Radeon; logs show `ERROR_DEVICE_LOST` / "GPU fault" | A known upstream fault, fixed in a newer GPU runtime that WSM does not ship yet. Set Manager > General > **Graphics card for macOS** back to Auto or the NVIDIA card or remove `MESA_VK_DEVICE_SELECT` from `vm.toml` ([amd-gpu.md](amd-gpu.md)). |
 | Use Auto or a vendor:device id such as 10de:2503. | The GPU setting takes `Auto` or a PCI id. |
