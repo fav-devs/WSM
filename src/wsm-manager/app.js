@@ -525,7 +525,7 @@ function showView(v, focus = true) {
   if (v === "performance") { refreshProfiles(); refreshResources(); refreshHostUse(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
   if (v === "running") refreshRunning(); else clearTimeout(runningPoll);
   if (v === "files") refreshShare();
-  if (v === "developer") refreshDev();
+  if (v === "developer") { refreshDev(); refreshAgents(); }
   if (v === "snapshots") refreshSnapshots();
   if (v === "network") refreshNetwork();
 }
@@ -1797,6 +1797,71 @@ async function openTerminal() {
   toast(r.ok ? "Opening a terminal in macOS." : r.error || "Couldn't open a terminal.", r.ok ? "ok" : "bad");
 }
 $("ssh-open").onclick = openTerminal;
+
+// ---------- AI agents (docs/agents.md) ----------
+// GET/POST /api/agent/settings {policy, permissions:[{key,title,detail,on,default}], mcp_command, terminal, terminal_off};
+// GET /api/agent/activity?n=N {items:[{t,via,tool,summary,ok,ms,client}]}; POST /api/agent/terminal {action}.
+let agentData = null;
+async function refreshAgents() {
+  let r; try { r = await api("/api/agent/settings"); } catch { r = null; }
+  if (!r || !r.ok) { $("agent-perms").replaceChildren(); $("agent-log-note").textContent = "Not available in this version of WSM."; return; }
+  agentData = r;
+  $("agent-cmd").textContent = r.mcp_command;
+  const installed = r.terminal === "current" || r.terminal === "stale";
+  $("term-toggle").textContent = installed ? "Remove from Windows Terminal" : "Add to Windows Terminal";
+  $("term-toggle").dataset.action = installed ? "remove" : "install";
+  const list = $("agent-perms");
+  list.replaceChildren();
+  const all = r.permissions || [];
+  const master = all.find((p) => p.key === "mcp");
+  for (const p of all) {
+    const row = el("div", "row");
+    const info = el("div");
+    const t = el("div", "t", p.title); t.id = `l-agent-${p.key}`;
+    info.append(t, el("div", "d", p.detail));
+    const sw = el("div", "sw");
+    const st = el("span", "state", p.on ? "On" : "Off"); st.setAttribute("aria-hidden", "true");
+    const b = el("button", "switch"); b.type = "button"; b.setAttribute("role", "switch");
+    b.setAttribute("aria-checked", String(!!p.on)); b.setAttribute("aria-labelledby", t.id);
+    if (p.key !== "mcp" && master && !master.on) { b.disabled = true; row.classList.add("dim"); }
+    b.onclick = async () => {
+      b.disabled = true;
+      const res = await api("/api/agent/settings", { method: "POST", body: JSON.stringify({ [p.key]: !p.on }) }).catch(() => ({ ok: false }));
+      if (!res.ok) toast(res.error || "That didn't save.", "bad");
+      refreshAgents();
+    };
+    sw.append(st, b);
+    row.append(info, sw);
+    list.append(row);
+  }
+  refreshAgentLog();
+}
+async function refreshAgentLog() {
+  let r; try { r = await api("/api/agent/activity?n=30"); } catch { r = null; }
+  const box = $("agent-log");
+  box.replaceChildren();
+  if (!r || !r.ok) { $("agent-log-note").textContent = "Couldn't read the activity log."; return; }
+  const items = r.items || [];
+  $("agent-log-note").textContent = items.length ? `The last ${plural(items.length, "action", "actions")}, newest first. Typed text is never recorded.` : "Nothing yet. Agents' actions show up here.";
+  for (const a of items) {
+    const row = el("div", "row");
+    const info = el("div");
+    const t = el("div", "t", a.summary || a.tool);
+    if (!a.ok) t.append(el("span", "tag bad", "Failed"));
+    const who = a.via === "mcp" ? (a.client ? `Agent (${a.client})` : "Agent") : "Command line";
+    info.append(t, el("div", "d", `${who} · ${a.tool} · ${agoText(Date.now() - a.t)}${a.ms >= 1000 ? ` · ${(a.ms / 1000).toFixed(1)} s` : ""}`));
+    row.append(info);
+    box.append(row);
+  }
+}
+$("agent-copy").onclick = () => copyText($("agent-cmd").textContent, "Command copied. Paste it in a terminal.");
+$("agent-log-refresh").onclick = refreshAgentLog;
+$("term-toggle").onclick = async () => {
+  const action = $("term-toggle").dataset.action || "install";
+  const r = await api("/api/agent/terminal", { method: "POST", body: JSON.stringify({ action }) }).catch(() => ({ ok: false }));
+  toast(r.ok ? (action === "install" ? "Added. Open a new tab in Windows Terminal and pick macOS." : "Removed from Windows Terminal.") : r.error || "That didn't work.", r.ok ? "ok" : "bad");
+  refreshAgents();
+};
 async function refreshClipboard() {
   let r; try { r = await api("/api/clipboard"); } catch { r = null; }
   if (!r || r.shared === undefined) return;

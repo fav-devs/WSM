@@ -552,6 +552,8 @@ code { font: 12px var(--mono); padding: 1px 5px; border-radius: var(--r-ctl); ba
 
 /* Running on the Mac */
 .tag.badge { background: var(--bad); color: #fff; }
+.tag.bad { background: var(--bad-soft, var(--inset)); color: var(--bad); }
+.row.dim .t, .row.dim .d { opacity: .55; }
 ul.plain { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
 ul.plain li { display: flex; gap: var(--s3); color: var(--ink-2); font-size: var(--fs-caption); }
 ul.plain li .when { min-width: 7ch; }

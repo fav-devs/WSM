@@ -197,6 +197,24 @@
             <div class="row"><div><div class="t">SSH into macOS</div><div class="path" id="ssh-cmd">ssh wsm</div></div>
               <div class="ctl"><button class="btn sm" id="ssh-copy" type="button"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-copy"/></svg>Copy command</button><button class="btn sm" id="ssh-open" type="button">Open Windows Terminal</button></div></div>
           </div>
+          <h2 class="gh">Command line</h2>
+          <div class="group">
+            <div class="row"><div><div class="t">macOS in Windows Terminal</div><div class="d" id="term-note">Type <code>wsm</code> in any terminal for a macOS shell in the same folder, or pick macOS in Windows Terminal's new-tab menu.</div></div>
+              <div class="ctl"><button class="btn sm" id="term-toggle" type="button">Add to Windows Terminal</button></div></div>
+          </div>
+          <h2 class="gh">AI agents</h2>
+          <div class="group" id="agent-group">
+            <div class="row"><div><div class="t">Connect an agent</div><div class="d">Agents such as Claude Code use the Mac through WSM's MCP server. Run this once in a terminal:</div>
+                <div class="path" id="agent-cmd">claude mcp add wsm -- wsm mcp</div></div>
+              <div class="ctl"><button class="btn sm" id="agent-copy" type="button"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-copy"/></svg>Copy</button></div></div>
+            <div id="agent-perms"></div>
+          </div>
+          <h2 class="gh">What agents did</h2>
+          <div class="group">
+            <div class="row"><div><div class="t">Recent activity</div><div class="d" id="agent-log-note" role="status">Nothing yet.</div></div>
+              <div class="ctl"><button class="btn sm" id="agent-log-refresh" type="button">Refresh</button></div></div>
+            <div id="agent-log" aria-label="Agent activity"></div>
+          </div>
           <h2 class="gh">Developer tools</h2>
           <div class="group" id="dev-group">
             <div class="row"><div><div class="t">Read-only status from inside macOS</div><div class="d" id="dev-note" role="status">Not checked.</div></div><div class="ctl"><button class="btn sm" id="dev-refresh" type="button">Check now</button></div></div>
