@@ -33,8 +33,6 @@ struct DeviceSpec {
 
 enum class ChanState { Free, Announced, Open, Closing };
 
-template <class T> std::span<const uint8_t> as_bytes(const T& v) { return {reinterpret_cast<const uint8_t*>(&v), sizeof(T)}; }
-
 class HostBus {
 public:
     using Clock = std::function<uint64_t()>;

@@ -28,6 +28,9 @@ constexpr uint32_t frame_bytes(uint32_t len) {
 constexpr uint32_t ring_bytes(uint32_t data_size) { return WSMBUS_RING_HDR + data_size; }
 constexpr bool is_pow2(uint32_t x) { return x && !(x & (x - 1)); }
 
+// A POD as the bytes of a frame payload.
+template <class T> std::span<const uint8_t> as_bytes(const T& v) { return {reinterpret_cast<const uint8_t*>(&v), sizeof(T)}; }
+
 struct Frame {
     wsmbus_frame hdr{};
     const uint8_t* payload = nullptr;   // points into the ring; valid until consume()
