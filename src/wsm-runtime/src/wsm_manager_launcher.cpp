@@ -20,6 +20,7 @@
 
 #include "wsm/manager_window.hpp"
 #include "wsm/paths.hpp"
+#include "wsm/wsmd_instance.hpp"
 
 #include <cwchar>
 #include <filesystem>
@@ -65,6 +66,7 @@ std::wstring exe_dir() {
 
 // A wsmd.exe process exists (it may still be starting and not listen yet): don't start a second one.
 bool wsmd_process_exists() {
+    if (wsm::runtime::wsmd_running(wsm::core::resolve_wsm_root())) return true;   // holds the mutex from its first instruction
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return false;
     PROCESSENTRY32W pe{};

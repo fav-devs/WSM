@@ -22,6 +22,8 @@
 
 #include "wsm/api_auth.hpp"
 #include "wsm/app_library.hpp"
+#include "wsm/paths.hpp"
+#include "wsm/wsmd_instance.hpp"
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -46,6 +48,15 @@ SOCKET connect_wsmd() {
 bool ensure_service() {
     SOCKET s = connect_wsmd();
     if (s != INVALID_SOCKET) { closesocket(s); return true; }
+    // A wsmd that is still starting does not listen yet, but already holds its mutex: wait for it, never start a second.
+    if (wsm::runtime::wsmd_running(wsm::core::resolve_wsm_root())) {
+        for (int i = 0; i < 100; ++i) {
+            Sleep(100);
+            s = connect_wsmd();
+            if (s != INVALID_SOCKET) { closesocket(s); return true; }
+        }
+        return false;
+    }
     std::wstring path = exe_dir() + L"\\wsmd.exe";
     STARTUPINFOW si{}; si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};

@@ -45,6 +45,7 @@
 #include "wsm/devices/device_host.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/runtime_idle.hpp"
+#include "wsm/wsmd_instance.hpp"
 #include "wsm/updater.hpp"
 #include "wsm/restore_manager.hpp"
 #include "wsm/full_session_ctl.hpp"
@@ -610,6 +611,13 @@ std::pair<int, int> runtime_size() {
 
 int main(int argc, char** argv) {
     { int vk_rc = 0; if (wsm::core::run_vulkan_probe_child(argc, argv, vk_rc)) return vk_rc; }   // Vulkan probing runs in this child, never in the daemon
+    // One wsmd per WSM root, decided before anything else (ports, token, files): a second start (a launcher that raced
+    // another, a double click) leaves the running one alone. After the probe line above: that child is this exe too.
+    static const HANDLE instance_mutex = wsm::runtime::claim_wsmd_instance(wsm::core::resolve_wsm_root());
+    if (!instance_mutex) {
+        std::cerr << "[wsmd] already running for this WSM root; exiting\n";
+        return 0;
+    }
     SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
     if (!wsm::runtime::initialize_child_processes()) return 1;
     // Above normal: the windows, input and API must keep up while QEMU uses every core (Xcode building at 100 % CPU).
