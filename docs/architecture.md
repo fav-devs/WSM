@@ -58,7 +58,7 @@ a `lan:` port forward or turn on bridged mode.
 
 | Port / socket | Bound to | Owner | Who uses it | Protection |
 |---|---|---|---|---|
-| TCP **17421** | `127.0.0.1` | `wsmd` | Manager, `wsm.exe`, `wsmlaunch.exe`, scripts | Loopback only. Requests carrying a web `Origin` other than localhost are refused (`local_origin` in `wsmd.cpp`) so a web page cannot drive it. No token: any program running on the PC can call it. |
+| TCP **17421** | `127.0.0.1` | `wsmd` | Manager, `wsm.exe`, `wsmlaunch.exe`, scripts | Loopback only. Every request but `GET /api/health`, app icons and `OPTIONS` needs the API token (`Authorization: Bearer …`, see [Talking to wsmd](#talking-to-wsmd)). No CORS headers, so no web page can read an answer or send the token. |
 | TCP **17422** | `127.0.0.1` | `wsmd` (`WebDavServer`) | macOS, at `http://10.0.2.2:17422/<token>/` through QEMU's NAT, mounted at `~/Windows` | A 32-hex-digit random token made once per PC (`runtime\config\share-token`). Off when `runtime\config\share-off` exists. Legacy path; the native shared folder is the faster route. |
 | TCP **2222** (default) | `127.0.0.1` | QEMU host forward to the Mac's port 22 | `wsmd`, `wsmfs`, `wsm.exe`, `ssh wsm` | SSH key authentication with a per-PC ed25519 key. The port is `ssh_port` in `vm.toml`; if something else listens on 2222, WSM moves it to a free port (`ssh_port.hpp`). Clones get their own port. |
 | TCP **5915** (VNC display `:15`) | `127.0.0.1` | QEMU | `wsmd` (Desktop mode framebuffer, fallback capture) | Loopback only. |
@@ -102,10 +102,12 @@ allowlists before Windows acts on them).
 
 - **Loopback only.** The daemon, the WebDAV share, the SSH forward and VNC bind to `127.0.0.1`. The Mac is behind
   QEMU's NAT unless you choose bridged mode or add a `lan:` forward.
-- **Browsers are kept out.** The daemon sends `Access-Control-Allow-Origin: *` for local tools, so it refuses any
-  request whose `Origin` is a web site. The `/api/config/*` and `/api/library/*` endpoints check this too.
-- **Local programs are trusted.** The HTTP API has no token. Any program running on the PC can call it, as it could
-  run `wsm.exe`. Treat the PC as the security boundary.
+- **Browsers are kept out.** The daemon sends no `Access-Control-Allow-Origin` header, so a web page can neither read
+  its answers nor send the token header (the preflight fails). A request whose `Origin` is a web site is refused as
+  well, and `/api/config/*` and `/api/library/*` check this too.
+- **Your account, not the whole PC.** The HTTP API takes a token that only your Windows account can read
+  (`%LOCALAPPDATA%\WSM\api-token`). Other accounts on the PC, their services and sandboxed processes can reach the
+  port but get `401`. Programs running as you can read the token, as they could run `wsm.exe`.
 - **Keys and passwords.** WSM logs in to macOS with an SSH key made on your PC; it is never shipped and its file is
   restricted to your Windows account. The runtime account's password is stored in `runtime\config\guest\password`,
   because macOS auto-login needs it. The full-session password is encrypted with DPAPI and can only be revealed by the
@@ -121,6 +123,51 @@ allowlists before Windows acts on them).
   every call is logged ([agents.md](agents.md)).
 - **No telemetry.** WSM sends nothing about you or your PC anywhere. Its own network traffic is the macOS download
   from Apple during setup, a daily update check against GitHub, and the app downloads you configure.
+
+## Talking to wsmd
+
+The Manager, `wsm.exe`, `wsmlaunch.exe` and the scripts talk to `wsmd` over HTTP on `127.0.0.1:17421`. Loopback
+HTTP costs well under a millisecond a request; what made the API slow under load was `wsmd` answering every request on
+one thread while it waited on macOS, which is fixed (see the HTTP section of `wsmd.cpp`).
+
+**The token.** Each time `wsmd` starts it makes a new random token (32 bytes, as 64 lower-case hex digits) and writes
+it to `%LOCALAPPDATA%\WSM\api-token` before it accepts connections. The file gets a protected ACL: your account and
+SYSTEM only. Every request sends it:
+
+```powershell
+$t = (Get-Content -Raw "$env:LOCALAPPDATA\WSM\api-token").Trim()
+Invoke-RestMethod -Headers @{ Authorization = "Bearer $t" } http://127.0.0.1:17421/api/vm/status
+```
+
+```bash
+curl -H "Authorization: Bearer $(tr -d '\r\n' < "$LOCALAPPDATA/WSM/api-token")" http://127.0.0.1:17421/api/vm/status
+```
+
+Without it, or with the last run's, `wsmd` answers `401 {"ok":false,"code":"auth","error":…}`. Public: `GET /api/health`,
+`GET /api/apps/icon` (image controls load icons by URL and can't add a header) and `OPTIONS`. The token lives in the
+user's `%LOCALAPPDATA%` whatever WSM root a tool resolves. The code is `wsm/api_auth.hpp`; the Manager reads the file
+again when it changes and when `wsmd` answers `401` (`ApiToken` in `Api.cs`).
+
+**The event stream.** `GET /api/events` is a Server-Sent Events stream, so clients don't poll for status:
+
+```
+event: state
+data: {"vm":{…GET /api/vm/status…},"setup":{…GET /api/provision/status…},"windows":[…GET /api/windows…]}
+
+event: ping
+data: {"status_age_ms":420}
+```
+
+A `state` event comes whenever that state changes. A worker looks every second, and again at once after any request
+that changes something. A `ping` comes every 2 s when nothing changed. The stream's thread never takes the API lock,
+so pings keep coming while a slow request holds it. A client that hears pings knows `wsmd` is alive. A
+`status_age_ms` over 10 s means `wsmd` can't read the runtime's state right now: it is busy, not down. At most 8
+streams at once (`503` after that). The code is `wsm/api_events.hpp`.
+
+The Manager (`Events.cs`) keeps one stream open and applies each `state` like a poll's answer. While the stream is
+live it doesn't poll for status. It falls back to polling when the stream isn't live: an older `wsmd` that answers
+`404` (it tries again every minute), `wsmd` restarting (reconnects after 1, 2, 4, 8, then every 10 s), or nothing
+heard for 8 s. The mock (`tools/mock-wsmd`) serves the same stream.
 
 ## Further reading
 

@@ -166,7 +166,8 @@ struct wsmbus_mem_guest {      /* 128 bytes at WSMBUS_MEMINFO_OFF */
     uint32_t free_mib;
     uint32_t headroom_mib;
     uint32_t pressure;         /* 0 normal, 1 warn, 2 critical */
-    uint32_t reserved0;
+    uint32_t hinted_mib;       /* free memory wsm-memd has handed to Windows with free-page hints since it started (it
+                                  stays macOS's; 0 from an older wsm-memd) */
     uint64_t grows, shrinks;   /* decisions since wsm-memd started */
     uint64_t update_ns;        /* guest uptime ns at the last report: the host sees a stale report by this not moving */
     char     reason[40];       /* "in use grew", "unused for a while", ... */

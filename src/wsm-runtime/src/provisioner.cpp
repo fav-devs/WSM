@@ -1,3 +1,4 @@
+#include "wsm/runtime_host.hpp"
 #include "wsm/child_processes.hpp"
 #include "wsm/provisioner.hpp"
 #include "wsm/host_probe.hpp"
@@ -6,6 +7,7 @@
 #include "wsm/ssh_private_key.hpp"
 #include "wsm/setup_memory.hpp"
 #include "wsm/qemu_extra_args.hpp"
+#include "wsm/qmp_locate.hpp"
 #include "wsm/guest_app_path.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/recovery_script.hpp"
@@ -278,12 +280,12 @@ int Provisioner::reims(const std::string& args, std::string* out) const {
 
 bool Provisioner::vm_running() const {
     std::string resp;
-    return wsm::core::QmpUnixClient(vm_dir_ + "\\qmp.sock").execute("{\"execute\":\"query-status\"}", resp, 1500);
+    return wsm::core::QmpUnixClient(wsm::runtime::locate_qmp_socket(vm_dir_)).execute("{\"execute\":\"query-status\"}", resp, 1500);
 }
 
 bool Provisioner::recover_paused_setup_vm() {
     std::string response;
-    if (!wsm::core::QmpUnixClient(vm_dir_ + "\\qmp.sock").execute("{\"execute\":\"query-status\"}", response, 1500)) return false;
+    if (!wsm::core::QmpUnixClient(wsm::runtime::locate_qmp_socket(vm_dir_)).execute("{\"execute\":\"query-status\"}", response, 1500)) return false;
     const auto state = qmp_status_name(response);
     if (!unexpected_setup_stop(state)) return false;
     if (state == "io-error") {
@@ -332,7 +334,7 @@ uint64_t Provisioner::disk_bytes() const {
 bool Provisioner::screen_dump(std::vector<uint8_t>& rgb, int& w, int& h) const {
     std::string ppm = root_ + "\\cache\\tmp\\prov_screen.ppm", err;
     fs::create_directories(root_ + "\\cache\\tmp");
-    if (!wsm::core::QmpUnixClient(vm_dir_ + "\\qmp.sock").capture_screendump_ppm(ppm, err)) return false;
+    if (!wsm::core::QmpUnixClient(wsm::runtime::locate_qmp_socket(vm_dir_)).capture_screendump_ppm(ppm, err)) return false;
     std::ifstream f(ppm, std::ios::binary);
     std::string magic; int maxv = 0;
     f >> magic >> w >> h >> maxv; f.get();
@@ -365,7 +367,7 @@ static Verdict read_verdict(const std::vector<uint8_t>& px, int w, int h) {
 }
 
 bool Provisioner::guest_shell(const std::string& cmd, const std::string& failure_log) {
-    wsm::core::QmpUnixClient q(vm_dir_ + "\\qmp.sock");
+    wsm::core::QmpUnixClient q(wsm::runtime::locate_qmp_socket(vm_dir_));
     // Paint neutral first so a stale green from a previous command can't be misread.
     const std::string failure = failure_log.empty() ? "R" :
         "{ R; printf '\\033[H'; tail -n 20 '" + failure_log + "'; }";
@@ -411,7 +413,7 @@ static Verdict wait_verdict(Provisioner* self, const std::function<bool(std::vec
                 }
             if (n && lit * 20 <= n && t - last_wake >= 30) {
                 last_wake = t;
-                wsm::core::QmpUnixClient q(self->vm_dir() + "\\qmp.sock");
+                wsm::core::QmpUnixClient q(wsm::runtime::locate_qmp_socket(self->vm_dir()));
                 std::string response;
                 q.execute("{\"execute\":\"input-send-event\",\"arguments\":{\"events\":["
                           "{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":1000}},"
@@ -451,7 +453,7 @@ bool Provisioner::terminal_visible() const {
 // (Shift+Cmd+T, any resolution), else through the menu. Verified twice: Terminal's window on
 // screen before anything is typed, then a command's green verdict.
 bool Provisioner::open_recovery_terminal() {
-    wsm::core::QmpUnixClient q(vm_dir_ + "\\qmp.sock");
+    wsm::core::QmpUnixClient q(wsm::runtime::locate_qmp_socket(vm_dir_));
     auto dump = [this](std::vector<uint8_t>& p, int& w, int& h) { return screen_dump(p, w, h); };
     for (int attempt = 0; attempt < 4; ++attempt) {
         q.send_key_qcode("esc");
@@ -809,7 +811,7 @@ bool Provisioner::step_wait_first_boot() {
             last_wake = t;
             // Some Tahoe screens ignore Shift alone while asleep. Move the pointer without
             // clicking anything, then wake the keyboard, as confirmed in issue #42.
-            wsm::core::QmpUnixClient q(vm_dir_ + "\\qmp.sock");
+            wsm::core::QmpUnixClient q(wsm::runtime::locate_qmp_socket(vm_dir_));
             std::string response;
             q.execute("{\"execute\":\"input-send-event\",\"arguments\":{\"events\":["
                       "{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":1000}},"
@@ -956,7 +958,7 @@ bool Provisioner::restart_vm() {
 }
 
 bool Provisioner::boot_into_recovery() {
-    wsm::core::QmpUnixClient q(vm_dir_ + "\\qmp.sock");
+    wsm::core::QmpUnixClient q(wsm::runtime::locate_qmp_socket(vm_dir_));
     auto key_events = [&](bool down, std::initializer_list<const char*> keys) {
         std::string ev;
         for (const char* k : keys)
@@ -1117,7 +1119,7 @@ bool Provisioner::click_blue_button(int* clicked_step) {
     if (second.step != first.step || std::abs(second.x - first.x) > 128 || std::abs(second.y - first.y) > 128) return false;
     log("handling a recognised first-sign-in setup screen (step " + std::to_string(static_cast<int>(first.step)) + ")");
     if (clicked_step) *clicked_step = static_cast<int>(first.step);
-    return wsm::core::QmpUnixClient(vm_dir_ + "\\qmp.sock").send_mouse_click(first.x, first.y);
+    return wsm::core::QmpUnixClient(wsm::runtime::locate_qmp_socket(vm_dir_)).send_mouse_click(first.x, first.y);
 }
 
 bool Provisioner::step_first_boot_setup() {
@@ -1134,7 +1136,7 @@ bool Provisioner::step_first_boot_setup() {
     // macOS is at the read-only Setup Assistant Country screen, which ignores ACPI shutdown;
     // force-stopping here avoids a 90 s ACPI timeout before Recovery starts.
     reims("stop " + vm_ + " --force");
-    if (reims("set " + vm_ + " --extra-args \"" + payload_extra_args(dir) + "\"") != 0) {
+    if (reims("set " + vm_ + " --extra-args \"" + payload_extra_args(dir) + " " + qmploc::own_qmp_arg(vm_dir_) + "\"") != 0) {
         fail("WSM couldn't attach its setup files to Recovery. Save a diagnostic report.");
         return false;
     }
@@ -1168,7 +1170,7 @@ bool Provisioner::step_first_boot_setup() {
         // holds in memory, and with them everything the script wrote.
         guest_shell("sync; sync");
         Sleep(10000);
-        wsm::core::QmpUnixClient q(vm_dir_ + "\\qmp.sock");
+        wsm::core::QmpUnixClient q(wsm::runtime::locate_qmp_socket(vm_dir_));
         std::string r;
         q.execute("{\"execute\":\"stop\"}", r, 30000);
         q.execute("{\"execute\":\"quit\"}", r, 30000);
@@ -1183,7 +1185,8 @@ bool Provisioner::step_first_boot_setup() {
         for (auto& c : d) if (c == '\\') c = '/';
         reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
-              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") + "\"");
+              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") +
+              " " + qmploc::own_qmp_arg(vm_dir_) + "\"");
     }
     std::error_code ec;
     fs::remove_all(dir, ec);   // holds the password in clear text
@@ -1297,7 +1300,7 @@ bool Provisioner::wait_for_first_sign_in() {
                 current_step = recognize_setup_assistant(pixels.data(), w, h).step;
                 if (now_s - last_wake >= 60 && screen_fraction_nonblack() <= 0.05) {
                     last_wake = now_s;
-                    wsm::core::QmpUnixClient q(vm_dir_ + "\\qmp.sock");
+                    wsm::core::QmpUnixClient q(wsm::runtime::locate_qmp_socket(vm_dir_));
                     std::string response;
                     q.execute("{\"execute\":\"input-send-event\",\"arguments\":{\"events\":["
                               "{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":1000}},"

@@ -99,6 +99,7 @@ deep; a file that includes itself is an error. Errors point into the file they a
 | `devices.bus`, `wifi_status`, `audio.enabled`, `audio.output`, `audio.input`, `camera.mode`, `camera.device`, `camera.transfer` | bools; device names or `"default"` (`audio.input` also `"off"`); `off` `uvc` `extension`; `iso` `bulk` | `POST /api/settings/devices` (changed fields; next macOS start) | `GET /api/settings/devices` |
 | `devices.input.enabled`, `devices.input.rules[]` (`match`, `forward`) | bool; `keyboard` `mouse` `gamepad` `*` `vvvv:pppp` `xinput:N` `path:...`; `off` `focused` `always` | `POST /api/settings/devices` `{input:{...}}` (at once) | same, GET (`input`) |
 | `devices.usb.remember[]` (`device`, `choice`) | `vvvv:pppp`, `vvvv:pppp/serial`, `vvvv:pppp@port`; `ask` `mac` `windows` | `POST /api/settings/devices` `{usb_remember:[...]}` (replaces the list; at once) | same, GET (`usb_remember`) |
+| `memory.adaptive`, `memory.limit_mib`, `memory.release` | bool (default true); 0 or 2048.. MiB; `auto` `trim` `trim-reset` `off` | `POST /api/settings/memory` (changed fields; `release` at the next macOS start) | same, GET |
 
 `vm.cpus` / `vm.memory_mib` cannot be combined with `resources.profiles.enabled = true` (the daemon refuses a fixed
 size while profiles are on); when a file turns profiles off and sets a size, profiles are turned off first.
@@ -134,6 +135,20 @@ rules = [ { match = "gamepad", forward = "focused" } ]
 [[devices.usb.remember]]
 device = "0a12:0001@1-4"         # `wsm usb devices` shows the key
 choice = "mac"
+```
+
+<a id="memory"></a>
+`[memory]` is adaptive memory ([adaptive-memory.md](adaptive-memory.md)). It is on by default: macOS keeps what it uses
+plus headroom and gives the rest back to Windows. `adaptive` and `limit_mib` apply at once. `release` is the QEMU
+device's `balloon=` and applies at the next macOS start (the plan says so). `auto` means `trim-reset` on WSM's
+shared-section RAM and `discard` on private RAM. If WSM turns `release` off by itself (QEMU reported a balloon error, or
+the bus never opened), `wsm memory status` says why, and applying the file again with `release = "auto"` retries.
+
+```toml
+[memory]
+adaptive = true
+limit_mib = 8192                 # macOS may use at most 8 GB (0 = no limit)
+release = "auto"                 # off: macOS gives memory back, Windows keeps it
 ```
 
 ## `[guest]`: inside macOS

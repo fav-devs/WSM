@@ -128,6 +128,13 @@ struct Devices {
     Opt<std::vector<UsbRemember>> usb_remember;
 };
 
+// [memory]: adaptive memory (docs/adaptive-memory.md), wsmd's GET/POST /api/settings/memory.
+struct Memory {
+    Opt<bool> adaptive;
+    Opt<int> limit_mib;              // 0 = no limit, else 2048 or more
+    Opt<std::string> release;        // auto | trim | trim-reset | off (balloon= in vm.toml; next start of macOS)
+};
+
 struct Config {
     int schema_version = kSchemaVersion;
     Vm vm;
@@ -143,6 +150,7 @@ struct Config {
     Shell shell;
     Snapshots snapshots;
     Devices devices;
+    Memory memory;
 };
 
 // ---------------------------------------------------------------- helpers
@@ -694,6 +702,18 @@ inline void read_guest(const toml::Value& t, Config& c, std::vector<Diag>& d) {
     r.finish();
 }
 
+inline void read_memory(const toml::Value& t, Config& c, std::vector<Diag>& d) {
+    Reader r(t, "memory", d);
+    r.boolean("adaptive", c.memory.adaptive);
+    r.integer("limit_mib", c.memory.limit_mib, 0, 4194304, " MiB");
+    if (c.memory.limit_mib && *c.memory.limit_mib > 0 && *c.memory.limit_mib < 2048) {
+        r.error(*t.get("limit_mib"), "limit_mib", "is below 2048 MiB: macOS needs at least 2 GB (0 = no limit)");
+        c.memory.limit_mib.reset();
+    }
+    r.choice("release", c.memory.release, {"auto", "trim", "trim-reset", "off"});
+    r.finish();
+}
+
 inline void read_shell(const toml::Value& t, Config& c, std::vector<Diag>& d) {
     Reader r(t, "shell", d);
     r.boolean("iconic_thumbnails", c.shell.iconic_thumbnails);
@@ -842,6 +862,7 @@ inline Config from_toml(const toml::Value& root, std::vector<Diag>& d) {
         {"notifications", detail::read_notifications}, {"hotkeys", detail::read_hotkeys}, {"files", detail::read_files},
         {"network", detail::read_network}, {"integration", detail::read_integration}, {"guest", detail::read_guest},
         {"shell", detail::read_shell}, {"snapshots", detail::read_snapshots}, {"devices", detail::read_devices},
+        {"memory", detail::read_memory},
     };
     for (auto& s : sections) if (const toml::Value* t = r.table(s.name)) s.fn(*t, c, d);
     r.finish();
@@ -891,6 +912,7 @@ inline std::vector<std::string> known_keys() {
         "devices.bus", "devices.wifi_status", "devices.audio.enabled", "devices.audio.output", "devices.audio.input",
         "devices.camera.mode", "devices.camera.device", "devices.camera.transfer", "devices.input.enabled",
         "devices.input.rules[].match", "devices.input.rules[].forward", "devices.usb.remember[].device", "devices.usb.remember[].choice",
+        "memory.adaptive", "memory.limit_mib", "memory.release",
     };
 }
 

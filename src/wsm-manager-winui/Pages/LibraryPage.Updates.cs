@@ -86,7 +86,7 @@ public sealed partial class LibraryPage
     async void AppSettings_Click(object s, RoutedEventArgs e)
     {
         var integ = await Api.Get("/api/settings/integration");
-        if (!integ.Ok) { Ui.Toast(integ.Offline ? Wsm.NoService : integ.Error ?? "The settings couldn't be read.", InfoBarSeverity.Error); return; }
+        if (!integ.Ok) { Ui.Fail(integ, integ.Error ?? "The settings couldn't be read."); return; }
         await MacLibrary.Refresh();
         var st = MacLibrary.Settings;
 

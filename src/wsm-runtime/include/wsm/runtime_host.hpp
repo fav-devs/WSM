@@ -26,6 +26,8 @@ struct RtStatus {
     uint32_t pid = 0;
     uint64_t working_set_mb = 0;
     bool qmp_reachable = false;
+    std::string qmp_socket;     // the socket status() asked (qmp_locate.hpp)
+    std::string qmp_from;       // where it was found: own, vm.toml, vm dir, reims-ctl temp, expected
 };
 
 class RuntimeHost {
@@ -53,6 +55,8 @@ public:
     // QEMU of this VM, else of the single other VM under vms\ that runs (a clone); 0 if none or several
     // (bus::mem::choose_qemu_pid). For `wsm memory verify` on a clone.
     uint32_t memory_qemu_pid() const;
+    // name= of the wsm-bus-pci device in the vm.toml of the VM whose QEMU runs (as memory_qemu_pid picks it), "" if none.
+    std::string bus_device_name() const;
     // Settings > Resources: CPU cores and memory for the runtime, from vm.toml.
     void resources(int& cpus, uint64_t& memory_mib) const;
     // Saves new values; they apply at the runtime's next start.
@@ -60,7 +64,8 @@ public:
     // Graphics adapter (experimental): "" = Auto, else "vendor:device" (MESA_VK_DEVICE_SELECT in vm.toml's extra_env).
     std::string gpu_select() const;
     bool set_gpu_select(const std::string& setting, std::string& err);
-    std::string qmp_socket() const { return vm_dir_ + "\\qmp.sock"; }
+    // The QMP socket wsmd talks to (qmp_locate.hpp): WSM's own wsm-ctl.sock, else the one reims-ctl made.
+    std::string qmp_socket() const;
     // Resource profiles: called right before every cold start (the runtime is off). Return true with the
     // CPU/memory the runtime must start with; they are written to vm.toml when they differ.
     using StartSizeProvider = std::function<bool(int& cpus, uint64_t& memory_mib)>;
@@ -98,5 +103,9 @@ private:
 };
 
 const char* rt_state_name(RtState s);
+
+// The QMP socket of the VM in `vm_dir` (qmp_locate.hpp; cached for 3 s). `from` says where it was found: "own",
+// "vm.toml", "vm dir", "reims-ctl temp" or "expected" (not there yet).
+std::string locate_qmp_socket(const std::string& vm_dir, std::string* from = nullptr);
 
 } // namespace wsm::runtime

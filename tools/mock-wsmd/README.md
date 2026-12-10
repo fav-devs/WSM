@@ -14,6 +14,9 @@ node tools/mock-wsmd/server.mjs 17421
 curl "http://127.0.0.1:17421/mock?scenario=ready"     # choose a state; any request with ?scenario= does it
 ```
 
+The mock takes any API token, or none, and serves `GET /api/events` like wsmd (a `state` event when the scenario's
+state changes, a `ping` every 2 s), so the Manager runs on its event stream here too.
+
 or let the smoke script do both and screenshot every page:
 
 ```

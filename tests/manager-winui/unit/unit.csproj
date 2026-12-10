@@ -9,6 +9,6 @@
     <WinUiSrc Condition="'$(WinUiSrc)' == ''">$(MSBuildThisFileDirectory)../../../src/wsm-manager-winui</WinUiSrc>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="$(WinUiSrc)/MacApps.cs;$(WinUiSrc)/Api.cs;$(WinUiSrc)/Agents.cs;$(WinUiSrc)/MacSettings.cs" />
+    <Compile Include="$(WinUiSrc)/MacApps.cs;$(WinUiSrc)/Api.cs;$(WinUiSrc)/Agents.cs;$(WinUiSrc)/MacSettings.cs;$(WinUiSrc)/Lifecycle.cs;$(WinUiSrc)/SettingWriter.cs;$(WinUiSrc)/Events.cs;$(WinUiSrc)/Memory.cs" />
   </ItemGroup>
 </Project>

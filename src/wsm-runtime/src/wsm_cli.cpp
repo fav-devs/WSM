@@ -1,3 +1,4 @@
+#include "wsm/runtime_host.hpp"
 #include "wsm/host_probe.hpp"
 #include "wsm/manager_window.hpp"
 #include "wsm/vm_manager.hpp"
@@ -7,6 +8,7 @@
 #include "wsm/app_registry.hpp"
 #include "wsm/shell_integration.hpp"
 #include "wsm/paths.hpp"
+#include "wsm/api_auth.hpp"
 #include "wsm/restore_points.hpp"
 #include "wsm/net_config.hpp"
 #include "wsm/storage_disk.hpp"
@@ -76,7 +78,8 @@ static int daemon_call(const std::string& method, const std::string& path, const
     sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_port = htons(17421);
     inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
     if (s == INVALID_SOCKET || connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) return 0;
-    const std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+    const std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
+                            wsm::api_auth::header_line(wsm::api_auth::read_token()) + "Content-Length: " +
                             std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
     send(s, req.data(), static_cast<int>(req.size()), 0);
     std::string resp; char buf[4096]; int n;
@@ -246,7 +249,7 @@ static int storage_command(int argc, char** argv) {
         else if (a.rfind("--", 0) != 0) path_arg = a;
     }
     if (!st::valid_format(d.format) || d.size_gib == 0) { std::cerr << "wsm storage: --format raw|qcow2|vhdx and --size GiB > 0\n"; return 2; }
-    const std::string qmp_sock = root + "\\runtime\\reims-ctl\\vms\\wsm-default\\qmp.sock";
+    const std::string qmp_sock = wsm::runtime::locate_qmp_socket(root + "\\runtime\\reims-ctl\\vms\\wsm-default");
     wsm::core::QmpUnixClient qmp(qmp_sock);
     auto run_all = [&](const std::vector<std::string>& cmds) {
         for (const auto& c : cmds) {
@@ -401,7 +404,8 @@ int main(int argc, char** argv) {
                             "\",\"capture_keys\":" + (capture ? "true" : "false") + ",\"guest_cursor\":" + (guest_cursor ? "true" : "false") +
                             ",\"match_resolution\":" + (match ? "true" : "false") + ",\"filter\":\"" + filter + "\",\"sharpen\":" + sharpen +
                             ",\"span\":\"" + span + "\",\"restart_for_profile\":" + (restart ? "true" : "false") + "}";
-        const std::string req = std::string(status ? "GET" : "POST") + " /api/desktop HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+        const std::string req = std::string(status ? "GET" : "POST") + " /api/desktop HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
+                                wsm::api_auth::header_line(wsm::api_auth::read_token()) + "Content-Length: " +
                                 std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
         send(s, req.data(), static_cast<int>(req.size()), 0);
         std::string resp; char buf[4096]; int n;
@@ -441,7 +445,8 @@ int main(int argc, char** argv) {
             std::cerr << "wsm session: WSM is not running (wsmd does not answer on 127.0.0.1:17421)\n";
             return 1;
         }
-        const std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+        const std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
+                                wsm::api_auth::header_line(wsm::api_auth::read_token()) + "Content-Length: " +
                                 std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
         send(s, req.data(), static_cast<int>(req.size()), 0);
         std::string resp; char buf[4096]; int n;

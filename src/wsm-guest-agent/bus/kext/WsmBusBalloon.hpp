@@ -33,6 +33,10 @@ public:
 
     // Move toward `target` bytes, at most `maxStep` bytes in this call. out = the WSMBUS_UC_BALLOON scalars.
     IOReturn adjust(uint64_t target, uint64_t maxStep, uint64_t out[5]);
+    // Free-page hint: take up to maxBytes of free memory, RELEASE it to the host, RECLAIM it and free it again at once.
+    // out = [bytes handed over now, in all]. kIOReturnUnsupported without RELEASE or in DECOMMIT mode (a RECLAIM there
+    // re-commits and can fail).
+    IOReturn hint(uint64_t maxBytes, uint64_t out[2]);
     // Give everything back (the owner is gone, the driver stops). Returns the bytes still held (RECLAIM failed).
     uint64_t releaseAll();
     uint64_t bytes() const { return (uint64_t)fChunks * WSMBUS_BALLOON_CHUNK; }
@@ -54,6 +58,7 @@ private:
     uint32_t fChunks = 0, fMaxChunks = 0;
     uint64_t fCaps = 0;
     uint32_t fLastErr = 0;
+    uint64_t fHinted = 0;                        // bytes handed over by free-page hints, in all
 
     uint64_t rd64(uint32_t off) const { return *(volatile uint64_t *)(fRegs + off); }
     void wr64(uint32_t off, uint64_t v) { *(volatile uint64_t *)(fRegs + off) = v; }

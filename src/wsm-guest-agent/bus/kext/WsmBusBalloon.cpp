@@ -160,6 +160,45 @@ IOReturn WsmBusBalloon::adjust(uint64_t target, uint64_t maxStep, uint64_t out[5
     return kIOReturnSuccess;
 }
 
+IOReturn WsmBusBalloon::hint(uint64_t maxBytes, uint64_t out[2])
+{
+    const uint32_t mode = (uint32_t)(fCaps >> 32);
+    if (!(fCaps & WSMBUS_BAL_CAP_RELEASE) || mode == WSMBUS_BAL_MODE_DECOMMIT) return kIOReturnUnsupported;
+    IOLockLock(fLock);
+    // The free slots of fChunk past the balloon hold the chunks while the pass runs (no allocation of our own).
+    uint64_t want = maxBytes / WSMBUS_BALLOON_CHUNK, done = 0;
+    uint32_t n = 0;
+    if (want > fMaxChunks - fChunks) want = fMaxChunks - fChunks;
+    // Take them all first: freeing one before taking the next would hand over the same 2 MiB again and again.
+    while (n < want) {
+        IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::withOptions(kIODirectionInOut, WSMBUS_BALLOON_CHUNK, PAGE_SIZE);
+        if (!md) break;
+        if (md->prepare() != kIOReturnSuccess) {
+            md->release();
+            break;
+        }
+        fChunk[fChunks + n++] = md;
+    }
+    // No zeroing (unlike the balloon): the pages are macOS's free memory, nothing of value is in them, and a write
+    // would only bring them back into QEMU's working set.
+    for (uint32_t i = 0; i < n; i++)
+        if (tell(fChunk[fChunks + i], WSMBUS_BAL_OP_RELEASE)) done += WSMBUS_BALLOON_CHUNK;
+    // RECLAIM cannot fail outside DECOMMIT mode (the pages come back by themselves on the next touch); it clears the
+    // host's count. Then macOS has them again.
+    for (uint32_t i = 0; i < n; i++) {
+        IOBufferMemoryDescriptor *md = fChunk[fChunks + i];
+        fChunk[fChunks + i] = nullptr;
+        tell(md, WSMBUS_BAL_OP_RECLAIM);
+        md->complete();
+        md->release();
+    }
+    fHinted += done;
+    out[0] = done;
+    out[1] = fHinted;
+    IOLockUnlock(fLock);
+    return kIOReturnSuccess;
+}
+
 uint64_t WsmBusBalloon::releaseAll()
 {
     IOLockLock(fLock);

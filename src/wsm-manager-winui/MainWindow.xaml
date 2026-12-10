@@ -1,6 +1,6 @@
 <Window x:Class="WsmManager.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:shell="using:WsmManager">
   <Grid x:Name="Root">
     <Grid.KeyboardAccelerators>
       <KeyboardAccelerator Modifiers="Control" Key="K" Invoked="Palette_Invoked"/>
@@ -10,12 +10,36 @@
 
     <!-- Title bar, PowerToys style: small icon and name on the left, search centered on the window (Ctrl+E) with the
          command palette button beside it (Ctrl+K), caption buttons drawn by Windows over the right column. The search box
-         and the button are passthrough regions (MainWindow.xaml.cs); everything else drags the window. -->
+         and the button are passthrough regions (MainWindow.xaml.cs); everything else drags the window.
+         Beside the name: the one status chip for WSM and macOS (LifecycleHost.cs), with Start, Sleep, Shut down and Restart. -->
     <Grid x:Name="TitleBar" Height="48">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <StackPanel Orientation="Horizontal" Spacing="12" Padding="16,0,0,0" VerticalAlignment="Center">
         <Image Source="ms-appx:///Assets/wsm.png" Width="16" Height="16" VerticalAlignment="Center"/>
         <TextBlock x:Name="TitleText" Text="WSM" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}"/>
+        <Button x:Name="StatusChip" Padding="4,2" MinHeight="0" Background="Transparent" BorderThickness="0" VerticalAlignment="Center"
+                SizeChanged="Search_SizeChanged" AutomationProperties.Name="WSM and macOS status">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <shell:Badge x:Name="ChipBadge" Text="Connecting"/>
+            <ProgressRing x:Name="ChipRing" Width="14" Height="14" MinWidth="0" MinHeight="0" IsActive="False" Visibility="Collapsed"/>
+            <FontIcon Glyph="&#xE70D;" FontSize="10" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+          </StackPanel>
+          <Button.Flyout>
+            <MenuFlyout x:Name="ChipMenu" Placement="BottomEdgeAlignedLeft" Opening="ChipMenu_Opening">
+              <MenuFlyoutItem x:Name="MiStart" Text="Start macOS" Click="MiStart_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE768;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
+              <MenuFlyoutItem x:Name="MiSleep" Text="Sleep" Click="MiSleep_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE708;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
+              <MenuFlyoutItem x:Name="MiRestart" Text="Restart macOS" Click="MiRestart_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72C;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
+              <MenuFlyoutItem x:Name="MiStop" Text="Shut down macOS" Click="MiStop_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7E8;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
+              <MenuFlyoutSeparator/>
+              <MenuFlyoutItem x:Name="MiService" Text="Restart WSM service" Click="MiService_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE895;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
+              <MenuFlyoutItem x:Name="MiLogs" Text="Open logs" Click="MiLogs_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B7;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
+            </MenuFlyout>
+          </Button.Flyout>
+        </Button>
+        <StackPanel x:Name="ApplyingPanel" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Visibility="Collapsed">
+          <ProgressRing x:Name="ApplyingRing" Width="12" Height="12" MinWidth="0" MinHeight="0" IsActive="False"/>
+          <TextBlock x:Name="ApplyingText" Text="Applying…" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+        </StackPanel>
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
         <AutoSuggestBox x:Name="Search" Width="420" PlaceholderText="Search for settings" VerticalAlignment="Center"
@@ -51,6 +75,7 @@
             <NavigationViewItem Content="Network" Tag="Network"><NavigationViewItem.Icon><FontIcon Glyph="&#xE968;"/></NavigationViewItem.Icon></NavigationViewItem>
             <NavigationViewItem Content="Snapshots" Tag="Snapshots"><NavigationViewItem.Icon><FontIcon Glyph="&#xE722;"/></NavigationViewItem.Icon></NavigationViewItem>
             <NavigationViewItem Content="Performance" Tag="Performance"><NavigationViewItem.Icon><FontIcon Glyph="&#xEC4A;"/></NavigationViewItem.Icon></NavigationViewItem>
+            <NavigationViewItem Content="Memory" Tag="Memory"><NavigationViewItem.Icon><FontIcon Glyph="&#xE964;"/></NavigationViewItem.Icon></NavigationViewItem>
             <NavigationViewItem Content="Settings" Tag="MacSettings"><NavigationViewItem.Icon><FontIcon Glyph="&#xE713;"/></NavigationViewItem.Icon></NavigationViewItem>
           </NavigationViewItem.MenuItems>
         </NavigationViewItem>
@@ -94,8 +119,16 @@
 
       <Grid>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-        <!-- Restart for the Mac desktop profile, or the Mac desktop is open: shown on every page. -->
-        <Grid x:Name="BannerHost" Visibility="Collapsed" MaxWidth="960" Padding="30,8,30,0" HorizontalAlignment="Stretch"><InfoBar x:Name="Banner" IsOpen="False" IsClosable="False"/></Grid>
+        <!-- One banner on every page, most important first: WSM starting or not starting, macOS needs attention (LifeView),
+             a restart for the Mac desktop profile, or the Mac desktop is open. -->
+        <Grid x:Name="BannerHost" Visibility="Collapsed" MaxWidth="960" Padding="30,8,30,0" HorizontalAlignment="Stretch"><InfoBar x:Name="Banner" IsOpen="False" IsClosable="False">
+          <InfoBar.Content>
+            <StackPanel Margin="0,0,0,10" Spacing="4">
+              <ProgressBar x:Name="BannerProgress" IsIndeterminate="True" Visibility="Collapsed"/>
+              <HyperlinkButton x:Name="BannerLogs" Content="Open logs" Padding="0" Visibility="Collapsed" Click="MiLogs_Click"/>
+            </StackPanel>
+          </InfoBar.Content>
+        </InfoBar></Grid>
         <!-- A Mac app dropped on any page installs (the Apps page draws its own drop target and handles it there). -->
         <Frame x:Name="PageFrame" Grid.Row="1" AllowDrop="True" DragOver="PageFrame_DragOver" Drop="PageFrame_Drop"/>
       </Grid>

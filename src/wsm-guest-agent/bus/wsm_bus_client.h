@@ -64,6 +64,9 @@ struct wsmbus_balloon_state {
 int  wsmbus_client_balloon(wsmbus_client *c, uint64_t target, uint64_t max_step, struct wsmbus_balloon_state *st);
 /* Publish the memory report for the Windows side; get the host's block back (zeroed when absent). */
 int  wsmbus_client_mem_report(wsmbus_client *c, const struct wsmbus_mem_guest *g, struct wsmbus_mem_host *h);
+/* Free-page hint (the balloon's owner): hand up to max_bytes of macOS's free memory to Windows and take it straight back.
+   *done = bytes handed over now. WSMBUS_E_IO when this kext or mode cannot (an older kext, decommit). */
+int  wsmbus_client_free_hint(wsmbus_client *c, uint64_t max_bytes, uint64_t *done);
 
 #ifdef __cplusplus
 }

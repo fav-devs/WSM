@@ -88,7 +88,8 @@ def manifest_text(m):
     order = ["version", "user_name", "user_full_name", "user_uid", "user_admin", "user_shadow_hash",
              "ssh_authorized_keys", "remote_login", "language", "locale", "keyboard_layout_id",
              "keyboard_layout_name", "keyboard_input_source", "timezone", "computer_name", "install_agent",
-             "skip_setup_assistant", "autologin", "autologin_kcpassword", "sudo_nopasswd"]
+             "skip_setup_assistant", "autologin", "autologin_kcpassword", "sudo_nopasswd", "memory_adaptive",
+             "memory_limit_mib"]
     lines = ["# WSM provisioning manifest, written by scripts/build-provision-image.py"]
     lines += [f"{k}={m[k]}" for k in order if m.get(k) not in (None, "")]
     return "\n".join(lines) + "\n"
@@ -106,7 +107,12 @@ def build_payload(out_dir, opts, password):
     m = {"version": "1", "user_name": user, "user_full_name": check("user_full_name", opts.full_name or user),
          "user_uid": str(opts.uid), "user_admin": "no" if opts.no_admin else "yes",
          "user_shadow_hash": "shadowhash.plist", "install_agent": "yes", "skip_setup_assistant": "yes",
-         "autologin": "yes" if opts.autologin else "no", "sudo_nopasswd": "yes" if opts.sudo_nopasswd else "no"}
+         "autologin": "yes" if opts.autologin else "no", "sudo_nopasswd": "yes" if opts.sudo_nopasswd else "no",
+         "memory_adaptive": "no" if opts.memory == "off" else "yes"}
+    if opts.memory_limit_mib:
+        if not 2048 <= opts.memory_limit_mib <= 4194304:
+            raise ValueError("--memory-limit-mib must be 2048..4194304 (0 = no limit)")
+        m["memory_limit_mib"] = str(opts.memory_limit_mib)
     for key, val in (("language", opts.language), ("locale", opts.locale), ("timezone", opts.timezone),
                      ("computer_name", opts.computer_name)):
         if val:
@@ -180,6 +186,9 @@ def main(argv=None):
     ap.add_argument("--agent-dir", help="directory with bin/, LaunchAgents/, src/ to install")
     ap.add_argument("--autologin", action="store_true", help="opt in: automatic login (writes kcpassword)")
     ap.add_argument("--sudo-nopasswd", action="store_true", help="opt in: password-less sudo")
+    ap.add_argument("--memory", choices=("on", "off"), default="on",
+                    help="adaptive memory (docs/adaptive-memory.md): on by default, set up once the guest tools are in")
+    ap.add_argument("--memory-limit-mib", type=int, default=0, help="largest allowance macOS gets (0 = none)")
     ap.add_argument("--dry-run", action="store_true", help="print the manifest only")
     opts = ap.parse_args(argv)
     if not (opts.stage_dir or opts.image or opts.dry_run):

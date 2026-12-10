@@ -151,7 +151,7 @@ add_executable(wsm_drop_target_tests wsm_drop_target_tests.cpp)
 target_link_libraries(wsm_drop_target_tests PRIVATE wsm-compositor ole32 shell32 user32)
 add_test(NAME wsm_drop_target_tests COMMAND wsm_drop_target_tests)
 
-foreach(t mac_apps companion guest_integration clip drag progress mac_shell agent_policy mcp_server full_session_model window_owner window_offsets)
+foreach(t mac_apps companion guest_integration clip drag progress mac_shell agent_policy mcp_server full_session_model window_owner window_offsets api_auth qmp_locate)
     add_executable(wsm_${t}_tests wsm_${t}_tests.cpp)
     target_include_directories(wsm_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
     add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)
@@ -195,7 +195,7 @@ target_link_libraries(wsm_virtiofs_bench PRIVATE wsm-virtiofs)
 
 # WSM bus and virtual devices (docs/wsm-bus.md, docs/virtual-devices.md): pure host parts. tests/bus/run.sh also runs these
 # on Linux, together with the guest C core.
-foreach(t bus audio_dsp camera input usb_dedicated status device_settings meminfo memory_cli)
+foreach(t bus audio_dsp camera input usb_dedicated status device_settings meminfo memory_cli bus_connect)
     add_executable(wsm_${t}_tests bus/wsm_${t}_tests.cpp)
     target_include_directories(wsm_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
     add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)

@@ -6,6 +6,38 @@ It is the only WSM Manager: the WebView2/HTML Manager (`src/wsm-manager`) was re
 `docs/webview-removal-parity.md` for where each of its features is here. It talks to wsmd on 127.0.0.1:17421 (`/api/*`).
 Design rules: `docs/ui-winui.md`.
 
+## WSM and macOS: one owner, one state
+
+The Manager owns WSM. Pages never report connectivity themselves:
+
+- `Lifecycle.cs` (no WinUI, unit-tested): `ServiceSupervisor` tells slow from gone by asking whether a `wsmd.exe`
+  process exists. Running but not answering (timeouts, or refusals from a full accept queue, as under load while Xcode
+  starts) is Busy: the last known state stays, the chip says "Mac is busy…", polls back off to 5 and 10 s, and only
+  after 2 minutes does a calm banner offer Restart service. Gone: it is started again after 2, 4, 8, 16 and 30 s, and
+  only after those 6 tries (about a minute) or a missing `wsmd.exe` does the error banner say what failed. `MacMachine` turns `/api/vm/status` plus what the user just asked
+  for into Off / Starting (stage 1-3: starting the virtual machine, booting macOS, connecting to macOS) / Ready /
+  Sleeping / Shutting down / Needs attention. `LifeView` gives the one chip and the one banner.
+- `LifecycleHost.cs`: the app's copy (`Lifecycle.Service`, `Lifecycle.Mac`), the real `wsmd.exe` launcher, and the
+  actions (start, sleep, shut down, restart macOS; restart the service; open `<root>\logs`). Any unanswered request
+  checks on wsmd at once (`Api.Offline`), and a change sent while WSM starts waits for it (`Api.BeforeAction`).
+- The status chip beside "WSM" in the title bar is the only status; its menu starts, sleeps, shuts down and restarts
+  macOS. App tiles and "Open Mac desktop" start macOS when it is off ("Starting macOS…" on the tile or button). The Apps
+  page shows the cached library (`%LOCALAPPDATA%\WSM\apps-cache.json`) before wsmd answers. A failed request while WSM
+  is starting shows nothing (`Ui.Fail`): the chip and banner already do.
+- `Events.cs` (unit-tested against a local HTTP server): wsmd pushes its state on `GET /api/events` (a `state` event when
+  it changes, a `ping` every 2 s). While that stream is live the Manager doesn't poll for status; it polls again when
+  the stream ends, goes quiet for 8 s or isn't there (an older wsmd). A ping whose status is over 10 s old means busy.
+- The API token: every request carries `Authorization: Bearer <%LOCALAPPDATA%\WSM\api-token>`, which wsmd rewrites
+  each time it starts (`ApiToken` in `Api.cs` reads it again when the file changes or wsmd answers 401). If wsmd still
+  refuses it, the banner says so and offers Restart service. See docs/architecture.md, "Talking to wsmd".
+- `SettingWriter.cs` (unit-tested): setting changes go out with a 30 s timeout, are sent again after 2 and 5 s while
+  wsmd is busy, wait for it while it restarts, are kept and re-applied when it answers (newest value per endpoint), and
+  are read back where the GET has the same fields. The title bar shows "Applying…" or "1 change waits for WSM"; a
+  failure shows wsmd's own error or HTTP status. HTTP runs off the UI thread (`Api.Send`, `ConfigureAwait(false)`).
+- `--state service-down|service-starting|service-busy|mac-off|mac-starting|ready|mac-attention` pins the chip and banner for a
+  screenshot and never starts wsmd; `scripts/smoke-winui.ps1` takes one of each (`state-<name>.png`).
+  `WSM_NO_SERVICE_AUTOSTART=1` stops the Manager from starting wsmd (the smoke script sets it with `-Mock`).
+
 ## Build
 
 Needs the .NET 9 SDK (x64), nothing else:
@@ -43,7 +75,7 @@ wsmd while the app is open if it crashes. If the app is missing or dies while st
 repair WSM. `--winui`, `--webview`, `WSM_MANAGER_UI` and `runtime\config\manager-ui` are ignored now.
 
 - `--page <name>`: a page tag or title (`Library`/`Apps`, `Settings`/`General`, `Desktop`, `Files`, `Network`,
-  `Snapshots`, `Performance`, `MacSettings`, `Notifications`, `Links`, `Devices`, `Developer`, `Configuration`) or `Setup`.
+  `Snapshots`, `Performance`, `Memory`, `MacSettings`, `Notifications`, `Links`, `Devices`, `Developer`, `Configuration`) or `Setup`.
   Without setup done, every page but Setup falls back to the wizard.
 - `--screenshot <file.png>`: waits ~6 s for the page's data, saves the window content (RenderTargetBitmap, no title
   bar caption buttons) and exits: 0 saved, 2 unknown page, 3 crash (reason in `<file>.error.txt`), 4 no picture.
@@ -69,12 +101,14 @@ repair WSM. `--winui`, `--webview`, `WSM_MANAGER_UI` and `runtime\config\manager
   `KeyCaps` (a shortcut drawn as keys) and the shortcut capture dialog. Key names follow wsmd's chord parser.
 - `MainWindow.xaml`: title bar with the search box and a command palette button (Ctrl+K) centered on the window
   (passthrough regions, so they take clicks inside the drag area), and the navigation pane: Apps and General; a Mac
-  group (Running, Desktop, Files, Network, Snapshots, Performance, Settings); an Integration group (Notifications, Links, Devices);
+  group (Running, Desktop, Files, Network, Snapshots, Performance, Memory, Settings); an Integration group (Notifications, Links, Devices);
   Developer. The pane ends with a compact runtime panel (status, sleep/wake and shut down buttons, memory meter).
   Repair and bug report details live on General only.
 - `Pages/`: Setup wizard, Apps, General (`SettingsPage`, with the "WSM tools in macOS" row), Running (every app open
   in macOS: Show, Hide, Quit, Dock badges, and the WSM Companion log; polled every 3 s while shown), Desktop (with the full session), Files, Network, Snapshots,
-  Performance, Mac settings (`MacSettingsPage`: the Mac's own WSM switches and checks from `wsmg settings`, built from the
+  Performance, Memory (`MemoryPage`, model in `Memory.cs`: adaptive memory on/off, the ceiling slider, how Windows takes
+  memory back, Check now, live numbers and a 10-minute chart from `/api/vm/status`, the status line, and Advanced
+  settings set in macOS through `wsmg settings`; docs/adaptive-memory.md), Mac settings (`MacSettingsPage`: the Mac's own WSM switches and checks from `wsmg settings`, built from the
   list the Mac sends, docs/wsm-menu.md), Developer, Notifications, Links, Devices.
 
 Devices (`DevicesPage.Virtual.cs`) adds the virtual devices shared with Windows (docs/virtual-devices.md): WSM

@@ -6,6 +6,7 @@
 #include <sstream>
 #include "wsm/qmp_unix.hpp"
 #include "wsm/qemu_extra_args.hpp"
+#include "wsm/qmp_locate.hpp"
 #include "wsm/devices/device_settings.hpp"
 #include "wsm/audio_input.hpp"
 #include "wsm/net_config.hpp"
@@ -13,6 +14,7 @@
 #include "wsm/vm_health.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/restore_manager.hpp"
+#include "wsm/bus/bus_connect.hpp"
 #include "wsm/bus/meminfo.hpp"
 
 #include <windows.h>
@@ -23,6 +25,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <mutex>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -40,6 +44,48 @@ const char* rt_state_name(RtState s) {
     }
     return "unknown";
 }
+
+std::string locate_qmp_socket(const std::string& vm_dir, std::string* from) {
+    struct Cached { std::string path, from; ULONGLONG at = 0; };
+    static std::mutex m;
+    static std::map<std::string, Cached> cache;
+    {
+        std::lock_guard<std::mutex> lk(m);
+        auto it = cache.find(vm_dir);
+        if (it != cache.end() && GetTickCount64() - it->second.at < 3000) {
+            if (from) *from = it->second.from;
+            return it->second.path;
+        }
+    }
+    std::string toml;
+    {
+        std::ifstream f(vm_dir + "\\vm.toml", std::ios::binary);
+        toml.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    // AF_UNIX sockets are files (reparse points) on Windows: their attributes are readable while they exist
+    auto exists = [](const std::string& p) { return GetFileAttributesA(p.c_str()) != INVALID_FILE_ATTRIBUTES; };
+    std::vector<qmploc::TempSocket> temp;
+    char tmp[MAX_PATH + 1] = {};
+    const DWORD n = GetTempPathA(MAX_PATH, tmp);
+    if (n && n < MAX_PATH) {
+        WIN32_FIND_DATAA fd{};
+        const std::string dir = std::string(tmp) + "reims-ctl\\";
+        HANDLE h = FindFirstFileA((dir + "*.qmp").c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                temp.push_back({dir + fd.cFileName, (uint64_t(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime});
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+    }
+    const auto c = qmploc::choose(vm_dir, toml, exists, temp);
+    std::lock_guard<std::mutex> lk(m);
+    cache[vm_dir] = {c.path, c.from, GetTickCount64()};
+    if (from) *from = c.from;
+    return c.path;
+}
+
+std::string RuntimeHost::qmp_socket() const { return locate_qmp_socket(vm_dir_); }
 
 RuntimeHost::RuntimeHost(std::string root, std::string vm) : root_(std::move(root)), vm_(std::move(vm)) {
     vm_dir_ = root_ + "\\runtime\\reims-ctl\\vms\\" + vm_;
@@ -87,20 +133,37 @@ uint32_t RuntimeHost::pid() const {
     return process_runs_executable(p, root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe") ? p : 0;
 }
 
+// The other VMs under vms\ whose QEMU runs (clones started for a test): their directories and QEMU pids.
+static std::vector<std::pair<fs::path, uint32_t>> other_running_vms(const std::string& root, const std::string& vm) {
+    std::vector<std::pair<fs::path, uint32_t>> out;
+    const std::string exe = root + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe";
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(root + "\\runtime\\reims-ctl\\vms", ec)) {
+        if (e.path().filename().string() == vm) continue;
+        std::ifstream f(e.path() / "qemu.pid");
+        uint32_t p = 0;
+        if ((f >> p) && p && process_runs_executable(p, exe)) out.emplace_back(e.path(), p);
+    }
+    return out;
+}
+
 uint32_t RuntimeHost::memory_qemu_pid() const {
     const uint32_t own = pid();
     std::vector<uint32_t> others;
-    if (!own) {
-        const std::string exe = root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe";
-        std::error_code ec;
-        for (const auto& e : fs::directory_iterator(root_ + "\\runtime\\reims-ctl\\vms", ec)) {
-            if (e.path().filename().string() == vm_) continue;
-            std::ifstream f(e.path() / "qemu.pid");
-            uint32_t p = 0;
-            if ((f >> p) && p && process_runs_executable(p, exe)) others.push_back(p);
-        }
-    }
+    if (!own)
+        for (const auto& [dir, p] : other_running_vms(root_, vm_)) others.push_back(p);
     return bus::mem::choose_qemu_pid(own, others);
+}
+
+std::string RuntimeHost::bus_device_name() const {
+    fs::path dir = vm_dir_;
+    if (!pid()) {
+        const auto others = other_running_vms(root_, vm_);
+        if (others.size() == 1) dir = others[0].first;
+    }
+    std::ifstream f(dir / "vm.toml", std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return bus::connect::device_name(text);
 }
 
 bool RuntimeHost::qmp(const std::string& json, std::string& resp, uint32_t timeout_ms) const {
@@ -113,8 +176,22 @@ RtStatus RuntimeHost::status() const {
     s.pid = pid();
     if (!s.pid) { s.state = RtState::Off; return s; }
     std::string r;
+    s.qmp_socket = locate_qmp_socket(vm_dir_, &s.qmp_from);
     s.qmp_reachable = qmp("{\"execute\":\"query-status\"}", r, 1500);
-    if (!s.qmp_reachable) s.state = RtState::Starting;
+    if (!s.qmp_reachable) {
+        // QEMU has run for 2 minutes and its QMP still does not answer: not "starting" any more (that state once never
+        // ended, and kept everything that waits for "running" off). Running, without QMP; the status says so.
+        s.state = RtState::Starting;
+        if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, s.pid)) {
+            FILETIME created{}, exited{}, kernel{}, user{}, now{};
+            if (GetProcessTimes(h, &created, &exited, &kernel, &user)) {
+                GetSystemTimeAsFileTime(&now);
+                const auto ft = [](const FILETIME& f) { return (uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
+                if (ft(now) > ft(created) && (ft(now) - ft(created)) / 10000 > 120000) s.state = RtState::Running;
+            }
+            CloseHandle(h);
+        }
+    }
     else if (r.find("\"running\": true") != std::string::npos || r.find("\"running\":true") != std::string::npos) s.state = RtState::Running;
     else if (r.find("\"paused\"") != std::string::npos) s.state = RtState::Paused;
     else if (r.find("shutdown") != std::string::npos) s.state = RtState::Stopping;
@@ -314,7 +391,7 @@ void RuntimeHost::apply_profile() {
     const std::string disp_args = gd::extra_args(disp);
     if (gd::args_need_update(all, disp))
         std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "Mac display: " << (disp.width ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string("device default")) << " (" << disp.why << ")\n";
-    if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || sd::args_need_update(all, second) || gd::args_need_update(all, disp) ||
+    if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || !qmploc::has_own_qmp(all, vm_dir_) || sd::args_need_update(all, second) || gd::args_need_update(all, disp) ||
         all.find("l2-cache-size=32M") == std::string::npos ||
         net::has_lan_card(all) != !lan.empty() ||
         audio::has_mic_card(all) != !mic.empty() ||
@@ -322,6 +399,7 @@ void RuntimeHost::apply_profile() {
         reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") +
+              " " + qmploc::own_qmp_arg(vm_dir_) +   // WSM's own QMP: never depends on where reims-ctl puts its socket
               (lan.empty() ? "" : " " + lan) + (second_args.empty() ? "" : " " + second_args) + (disp_args.empty() ? "" : " " + disp_args) + (mic.empty() ? "" : " " + mic) + (dev.empty() ? "" : " " + dev) + "\"");
     }
     std::string v = profile_state();
