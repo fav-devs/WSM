@@ -208,12 +208,15 @@ struct WindowEntry {
     bool in_move = false;        // the user is dragging/sizing it (Windows modal move loop)
     int sizing_edge = 0;         // WMSZ_* while the user drags an edge, else 0
     bool anchor_right = false;   // left-edge drag: content stays aligned to the right edge
+    bool anchor_bottom = false;  // top-edge drag: content stays aligned to the bottom edge
     bool fullscreen = false;
     bool applying = false;       // SetWindowPos from the runtime's own geometry (not a Windows resize)
     bool suppress_escape_release = false;
     bool menu = false;
     bool app_window = false;     // created with WS_EX_APPWINDOW (its own taskbar button) when not owned
     uint64_t owner_id = 0;       // the window that owns it (a Mac sheet, dialog or panel of that window), 0 = none
+    bool modal = false;          // it blocks its owner (a sheet, dialog or modal panel): a click there flashes it
+    bool swallow_up = false;     // the press went to the modal window: its release goes nowhere either
     // Keeping the Mac and the Windows window the same size (window_sync.hpp).
     sync::SizeSync size_sync;
     sync::SizeLimits limits;       // what the Mac app accepts (learned from refusals)
@@ -485,6 +488,7 @@ struct RootlessCompositor::Impl {
             v.height = std::min(v.height, entry.surface_h / d * k);
         }
         if (entry.anchor_right) v.x = client_w - v.width;
+        if (entry.anchor_bottom) v.y = client_h - v.height;
         if (entry.letterbox) {
             // The Mac window could not take the Windows window's size (its minimum/maximum, a
             // snapped or maximized Windows window): 1:1 in the middle on black, not stuck in a corner.
@@ -1116,13 +1120,19 @@ struct RootlessCompositor::Impl {
                     POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                     ScreenToClient(hwnd, &pt);
                     if (self->callbacks.on_resize) {
-                        // Resize band along the left, right and bottom edges (the top is the
-                        // title bar: a press there in macOS moves the window).
+                        // Resize band along every edge. At the top it is thin (3 pt): just below it
+                        // is the title bar, where a press moves the window as in macOS.
                         std::lock_guard<std::recursive_mutex> lock(self->mutex);
                         auto it = self->windows.find(wid);
-                        if (it != self->windows.end() && !it->second->menu && !it->second->fullscreen) {
+                        if (it != self->windows.end() && !it->second->menu && !it->second->fullscreen && !IsZoomed(hwnd)) {
                             RECT client{}; GetClientRect(hwnd, &client);
                             const int band = std::max(5, static_cast<int>(std::lround(4 * self->drawn_scale.load())));
+                            const int top_band = std::max(3, static_cast<int>(std::lround(3 * self->drawn_scale.load())));
+                            if (pt.y < top_band) {
+                                if (pt.x < 2 * band) return HTTOPLEFT;
+                                if (pt.x >= client.right - 2 * band) return HTTOPRIGHT;
+                                return HTTOP;
+                            }
                             const bool l = pt.x < band, r = pt.x >= client.right - band;
                             const bool b = pt.y >= client.bottom - band && pt.y > 52;
                             if (b && l) return HTBOTTOMLEFT;
@@ -1143,8 +1153,8 @@ struct RootlessCompositor::Impl {
                 if (wParam == HTMINBUTTON) { ShowWindow(hwnd, SW_MINIMIZE); return 0; }
                 if (wParam == HTMAXBUTTON) { self->toggle_fullscreen(wid); return 0; }
                 if (wParam == HTCLOSE) return 0;
-                if (wParam == HTLEFT || wParam == HTRIGHT || wParam == HTBOTTOM ||
-                    wParam == HTBOTTOMLEFT || wParam == HTBOTTOMRIGHT) {
+                if (wParam == HTLEFT || wParam == HTRIGHT || wParam == HTBOTTOM || wParam == HTBOTTOMLEFT ||
+                    wParam == HTBOTTOMRIGHT || wParam == HTTOP || wParam == HTTOPLEFT || wParam == HTTOPRIGHT) {
                     // A borderless popup has no sizing frame: start Windows' size loop for that
                     // edge (SC_SIZE + WMSZ_*, which is the hit-test code minus 9).
                     SendMessageW(hwnd, WM_SYSCOMMAND, SC_SIZE + (wParam - 9), lParam);
@@ -1193,24 +1203,18 @@ struct RootlessCompositor::Impl {
             case WM_NCLBUTTONUP:
                 if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE) return 0;
                 break;
-            case WM_NCLBUTTONDBLCLK:
-                // No Windows maximize (the guest owns the window's size). The second click of a
-                // double-click on the bar goes to the app, which then sees a double-click.
-                if (wParam == HTCAPTION && self->callbacks.on_mouse_button) {
-                    POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-                    ScreenToClient(hwnd, &pt);
-                    self->map_point(wid, pt.x, pt.y);
-                    proto::InputMouseButtonEvent ev{};
-                    ev.window_id = wid;
-                    ev.x = pt.x;
-                    ev.y = pt.y;
-                    ev.modifiers = current_modifiers();
-                    ev.pressed = 1;
-                    self->callbacks.on_mouse_button(ev);
-                    ev.pressed = 0;
-                    self->callbacks.on_mouse_button(ev);
-                }
+            case WM_NCLBUTTONDBLCLK: {
+                // As in any Windows app: a double-click on the title bar maximizes the window (to the
+                // work area; the Mac window follows like for Win+Up) or restores it. The Mac only had
+                // the first click, so its own double-click action (zoom or minimize) does not run too.
+                if (wParam != HTCAPTION) return 0;
+                bool ok = false;
+                { std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                  auto it = self->windows.find(wid);
+                  ok = it != self->windows.end() && !it->second->menu && !it->second->fullscreen; }
+                if (ok) ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
                 return 0;
+            }
             case WM_ENTERSIZEMOVE:
             case WM_EXITSIZEMOVE: {
                 // While the user drags, Windows owns the position: runtime updates must not
@@ -1261,7 +1265,8 @@ struct RootlessCompositor::Impl {
                     if (it == self->windows.end() || it->second->menu || it->second->fullscreen) break;
                     auto& e = *it->second;
                     if (!e.sizing_edge) { e.sizing_edge = edge; phase = 0; }
-                    e.anchor_right = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT;
+                    e.anchor_right = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT || edge == WMSZ_TOPLEFT;
+                    e.anchor_bottom = edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT;
                 }
                 const float k = self->drawn_scale.load();
                 self->callbacks.on_resize(wid, phase, edge, std::lround(r->left / k), std::lround(r->top / k),
@@ -1304,8 +1309,17 @@ struct RootlessCompositor::Impl {
                 // minimum and maximum size, so Snap/drag does not promise a size the Mac cannot have.
                 std::lock_guard<std::recursive_mutex> lock(self->mutex);
                 auto it = self->windows.find(wid);
-                if (it == self->windows.end() || it->second->menu || it->second->fullscreen || !it->second->limits.any()) break;
+                if (it == self->windows.end() || it->second->menu || it->second->fullscreen) break;
                 auto* mm = reinterpret_cast<MINMAXINFO*>(lParam);
+                // Maximized (Win+Up, a drag to the top of the screen): the monitor's work area, as for
+                // any window. These windows have no caption, and for those Windows' default is the
+                // whole monitor, over the taskbar: maximizing looked like fullscreen.
+                MONITORINFO mi{sizeof(mi)};
+                if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+                    mm->ptMaxPosition = {mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top};
+                    mm->ptMaxSize = {mi.rcWork.right - mi.rcWork.left, mi.rcWork.bottom - mi.rcWork.top};
+                }
+                if (!it->second->limits.any()) return 0;
                 const auto t = sync::track_limits(it->second->limits, self->drawn_scale.load());
                 if (t.min_w > 0) mm->ptMinTrackSize.x = t.min_w;
                 if (t.min_h > 0) mm->ptMinTrackSize.y = t.min_h;
@@ -1343,6 +1357,26 @@ struct RootlessCompositor::Impl {
             case WM_MBUTTONDOWN: case WM_MBUTTONUP:
             case WM_LBUTTONDBLCLK: case WM_RBUTTONDBLCLK: case WM_MBUTTONDBLCLK: {
                 const bool pressed = msg != WM_LBUTTONUP && msg != WM_RBUTTONUP && msg != WM_MBUTTONUP;
+                {
+                    // A sheet or dialog is open on this window: as on Windows (and the Mac, which
+                    // ignores the click), the press flashes that window and gives it the focus.
+                    HWND modal = nullptr;
+                    {
+                        std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                        auto it = self->windows.find(wid);
+                        if (it != self->windows.end()) {
+                            if (pressed) { modal = self->modal_child(wid); it->second->swallow_up = modal != nullptr; }
+                            else if (it->second->swallow_up) { it->second->swallow_up = false; return 0; }
+                        }
+                    }
+                    if (modal) {
+                        FLASHWINFO fi{sizeof(fi), modal, FLASHW_CAPTION, 3, 70};
+                        FlashWindowEx(&fi);
+                        MessageBeep(MB_OK);
+                        SetForegroundWindow(modal);
+                        return 0;
+                    }
+                }
                 // Keep receiving moves while a button is held (drags that leave the window).
                 if (pressed) SetCapture(hwnd);
                 else if (!(wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) ReleaseCapture();
@@ -1442,6 +1476,13 @@ struct RootlessCompositor::Impl {
 
     // Returns a size the Mac window should be given (Windows' size is the authority), to be sent
     // by the caller once the lock is released: the runtime answers by moving windows.
+    // Caller holds the mutex. A visible modal window (sheet, dialog, modal panel) this window owns, or nullptr.
+    HWND modal_child(uint64_t wid) const {
+        for (const auto& [id, e] : windows)
+            if (e->owner_id == wid && e->modal && e->hwnd && IsWindowVisible(e->hwnd)) return e->hwnd;
+        return nullptr;
+    }
+
     // Caller holds the mutex. The HWND that should own a window (desc.parent_window_id), or nullptr.
     HWND owner_hwnd_for(uint64_t parent_id, uint64_t self_id) const {
         if (!parent_id || parent_id == self_id) return nullptr;
@@ -1497,6 +1538,7 @@ struct RootlessCompositor::Impl {
             // A sheet, dialog or panel of another streamed window: owned by it (no taskbar button).
             HWND owner = menu ? nullptr : owner_hwnd_for(desc.parent_window_id, desc.window_id);
             entry->app_window = popup && !menu;
+            entry->modal = (desc.style_flags & (1u << 4)) != 0;
             entry->owner_id = owner ? desc.parent_window_id : 0;
             if (menu) ex_style |= WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
             else if (popup && !owner) ex_style |= WS_EX_APPWINDOW;
@@ -1546,6 +1588,7 @@ struct RootlessCompositor::Impl {
                 SetWindowTextW(entry.hwnd, utf8_to_wide(title).c_str());
             }
             entry.visible = desc.visible != 0;
+            entry.modal = (desc.style_flags & (1u << 4)) != 0;
             set_owner(entry, desc.parent_window_id);
             RECT cur{};
             GetWindowRect(entry.hwnd, &cur);
@@ -1596,7 +1639,7 @@ struct RootlessCompositor::Impl {
             } else if (same) {
                 entry.letterbox = false;
             }
-            if (!entry.in_move) entry.anchor_right = false;   // an edge drag has settled
+            if (!entry.in_move) entry.anchor_right = entry.anchor_bottom = false;   // an edge drag has settled
             layout(entry);
             if (!entry.visible || parked.load()) { if (IsWindowVisible(entry.hwnd)) ShowWindow(entry.hwnd, SW_HIDE); }
             else if (!IsWindowVisible(entry.hwnd)) ShowWindow(entry.hwnd, SW_SHOWNOACTIVATE);

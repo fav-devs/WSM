@@ -141,7 +141,7 @@ add_executable(wsm_drop_target_tests wsm_drop_target_tests.cpp)
 target_link_libraries(wsm_drop_target_tests PRIVATE wsm-compositor ole32 shell32 user32)
 add_test(NAME wsm_drop_target_tests COMMAND wsm_drop_target_tests)
 
-foreach(t mac_apps companion guest_integration clip drag progress mac_shell agent_policy mcp_server full_session_model window_owner)
+foreach(t mac_apps companion guest_integration clip drag progress mac_shell agent_policy mcp_server full_session_model window_owner window_offsets)
     add_executable(wsm_${t}_tests wsm_${t}_tests.cpp)
     target_include_directories(wsm_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
     add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)

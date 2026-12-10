@@ -16,6 +16,7 @@
 #include "wsm/desktop_input.hpp"
 #include "wsm/desktop_window.hpp"
 #include "wsm/protocol.hpp"
+#include "wsm/window_offsets.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -176,6 +177,7 @@ private:
         bool menubar_child = false;   // a menu opened from WSM's menu bar: placed under it
         bool toolbar_popup = false;   // a list or popover hanging from a window's toolbar (shown as a menu)
         uint32_t owner_wid = 0;       // the window it belongs to (sheet, dialog, panel: window_owner.hpp), 0 = none
+        int64_t born_ms = 0;          // when it first appeared (a missing owner is looked for again for a moment)
         int covered_rects = -1;   // diagnostics: rects masked in its last rendered frame          // consecutive window lists without it (activation blips)
     };
 
@@ -218,6 +220,8 @@ private:
     void input_loop();
     void apply_window_list(const std::string& line);
     void sync_host_window(GuestWin& g);
+    // Caller holds mu_. The window this one belongs to (window_owner.hpp), 0 = none.
+    uint32_t pick_owner(const GuestWin& g) const;
     bool lookup(uint64_t host_id, GuestWin& out) const;
     std::vector<std::string> stage_dropped_files(const std::vector<std::wstring>& list, bool share_on);
     void open_staged_files(const std::string& bundle, const std::vector<std::string>& guest_paths);
@@ -295,7 +299,10 @@ private:
     mutable std::mutex mu_;
     std::map<uint32_t, GuestWin> wins_;
     std::map<std::string, int64_t> pending_launches_;
-    std::map<uint32_t, std::pair<int, int>> pid_offset_;  // host = runtime + offset
+    offsets::Book offsets_;   // host = runtime + offset, per window (window_offsets.hpp)
+    // Caller holds mu_. The window's offset ({0, 0} while nothing is known for its app).
+    std::pair<int, int> offset_of(const GuestWin& g);
+    static bool own_offset(const GuestWin& g) { return app_layer(g.layer) && !g.toolbar_popup && !g.menubar_child; }
     uint64_t resize_window_ = 0;                          // edge drag in progress (mu_)
     int64_t resize_end_ms_ = 0;                           // last edge drag ended (mu_)
     // Windows sized the window itself (Snap, Maximize, the window menu; #154) or it went into
@@ -370,6 +377,13 @@ private:
     std::atomic<uint32_t> suppressed_buttons_{0};
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
     int screen_w_ = 1920, screen_h_ = 1080;               // runtime screen, points
+    // The Mac screen follows the largest Windows monitor when that is bigger (a maximized window could
+    // not fill it otherwise). WSM_MATCH_MONITOR=0 turns it off. mu_.
+    void match_monitor_size();
+    void screen_size_changed(int w, int h);   // a new "S" from the reporter (mu_ not held)
+    int64_t match_check_ms_ = 0, match_sent_ms_ = 0;
+    std::pair<int, int> match_asked_{0, 0}, match_from_{0, 0};
+    bool match_pending_ = false;
 
     struct Frame { int w = 0, h = 0; std::vector<uint8_t> px; };
     std::mutex frame_mu_;
