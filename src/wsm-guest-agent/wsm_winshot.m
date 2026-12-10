@@ -57,6 +57,13 @@
 //        "ERR place <wid> <reason>" (common/wsm_place.h). Runs on its own queue (frames keep flowing while an
 //        app takes its time to re-layout), with the window's AX element cached between calls (a resize sends
 //        many PLACEs for one window; enumerating the app's windows each time was the slow part).
+//   Canvas display (docs/canvas-display.md, common/wsm_canvas.h). HELLO says "canvas=1" when these exist:
+//   WARP <x> <y>             move the cursor to a global point (another display): "WARPED <x> <y>" (where it is now)
+//   DISPLAYS                 "DISPLAYS <n> <id>,<x>,<y>,<w>,<h>,<scale>,<main>;..."; after the first DISPLAYS the line is
+//                            also sent by itself whenever the arrangement changes (checked every second)
+//   WINSTATE <wid>           "WINSTATE <wid> fullscreen=0|1 minimized=0|1 role=<AXSubrole> modal=0|1" (Accessibility)
+//   FULLSCREEN <wid> <0|1>   set AXFullScreen, wait for it (<= 2 s): "FULLSCREEN <wid> <0|1>" (the state then)
+//   errors: "ERR warp|winstate|fullscreen [<wid>] <reason>". WINSTATE and FULLSCREEN run on the PLACE queue.
 // Server -> client: the frames above, plus control frames (window_id 0, format 1, payload = text):
 // Change detection is a per-row memcmp against the last frame sent for that window, so only the
 // changed row band is copied/sent in v2. Protocol v1 (default, and `stream`): whole frames only.
@@ -94,6 +101,7 @@
 #include <string.h>
 #include <stdint.h>
 #include "common/wsm_place.h"
+#include "common/wsm_canvas.h"
 
 typedef CGImageRef (*CGWindowListCreateImageFn)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption);
 
@@ -917,7 +925,7 @@ static BOOL send_control(int fd, NSString *text) {
 static NSString *hello_text(int proto) {
     return [NSString stringWithFormat:@"HELLO v%d perm=%s backend=%s ax=%s%s", proto,
             CGPreflightScreenCaptureAccess() ? "granted" : "denied", backend_name(),
-            AXIsProcessTrusted() ? "granted" : "denied", proto >= 3 ? " lz4" : ""];
+            AXIsProcessTrusted() ? "granted" : "denied", proto >= 3 ? " lz4 canvas=1" : " canvas=1"];
 }
 
 // Types UTF-8 text into the frontmost app: Unicode key events (any character, any layout), at most
@@ -1152,6 +1160,124 @@ static NSString *place_window(wsm_place_req q) {
             wsm_place_round(now.w), wsm_place_round(now.h)];
 }
 
+// ---------------------------------------------------------------- canvas display (docs/canvas-display.md)
+
+// The active displays as one DISPLAYS line (global CG points, top-left origin; scale = pixels per point of the mode).
+static NSString *displays_text(void) {
+    CGDirectDisplayID ids[WSM_CANVAS_MAX_DISPLAYS];
+    uint32_t n = 0;
+    if (CGGetActiveDisplayList(WSM_CANVAS_MAX_DISPLAYS, ids, &n) != kCGErrorSuccess) n = 0;
+    wsm_canvas_display d[WSM_CANVAS_MAX_DISPLAYS];
+    for (uint32_t i = 0; i < n; i++) {
+        const CGRect b = CGDisplayBounds(ids[i]);
+        double scale = 1;
+        CGDisplayModeRef m = CGDisplayCopyDisplayMode(ids[i]);
+        if (m) {
+            const size_t w = CGDisplayModeGetWidth(m), pw = CGDisplayModeGetPixelWidth(m);
+            if (w > 0 && pw > 0) scale = (double)pw / (double)w;
+            CGDisplayModeRelease(m);
+        }
+        d[i].id = ids[i];
+        d[i].x = wsm_place_round(b.origin.x); d[i].y = wsm_place_round(b.origin.y);
+        d[i].w = wsm_place_round(b.size.width); d[i].h = wsm_place_round(b.size.height);
+        d[i].scale = scale;
+        d[i].main = CGDisplayIsMain(ids[i]) ? 1 : 0;
+    }
+    char buf[1024];
+    if (wsm_canvas_format_displays(buf, sizeof buf, d, (int)n) < 0) return @"ERR displays cannot list them";
+    return [NSString stringWithUTF8String:buf];
+}
+static BOOL g_displays_watch;                 // the client asked DISPLAYS: tell it about changes (per connection)
+static NSString *g_displays_sent;
+static time_t g_displays_check;
+
+// The host's absolute pointer events are mapped over the display the cursor is on, and cannot cross displays:
+// the cursor is moved here first (CGWarpMouseCursorPosition needs no permission). Re-associating the mouse right
+// after ends the short suppression of hardware events that a warp starts (the host's next tablet event must count).
+static NSString *warp_cursor(long x, long y) {
+    if (CGWarpMouseCursorPosition(CGPointMake((CGFloat)x, (CGFloat)y)) != kCGErrorSuccess) return @"ERR warp failed";
+    CGAssociateMouseAndMouseCursorPosition(true);
+    CGEventRef e = CGEventCreate(NULL);
+    CGPoint p = e ? CGEventGetLocation(e) : CGPointMake((CGFloat)x, (CGFloat)y);
+    if (e) CFRelease(e);
+    return [NSString stringWithFormat:@"WARPED %ld %ld", wsm_place_round(p.x), wsm_place_round(p.y)];
+}
+
+static BOOL ax_bool(AXUIElementRef w, CFStringRef attr, BOOL *out) {
+    CFTypeRef v = NULL;
+    if (AXUIElementCopyAttributeValue(w, attr, &v) != kAXErrorSuccess || !v) return NO;
+    BOOL ok = CFGetTypeID(v) == CFBooleanGetTypeID();
+    if (ok) *out = CFBooleanGetValue((CFBooleanRef)v);
+    CFRelease(v);
+    return ok;
+}
+
+// The window's AX element for WINSTATE / FULLSCREEN (retained), or an error text in *err.
+static AXUIElementRef canvas_window(CGWindowID wid, const char *what, NSString **err) {
+    if (!AXIsProcessTrusted()) { *err = [NSString stringWithFormat:@"ERR %s %u accessibility not granted", what, wid]; return NULL; }
+    pid_t pid = 0;
+    wsm_place_rect cg;
+    if (!cg_window(wid, &pid, &cg)) { *err = [NSString stringWithFormat:@"ERR %s %u no such window", what, wid]; return NULL; }
+    AXUIElementRef w = ax_cached(pid, wid, cg);
+    if (!w) { *err = [NSString stringWithFormat:@"ERR %s %u not found by accessibility", what, wid]; return NULL; }
+    AXUIElementSetMessagingTimeout(w, 0.5f);
+    return w;
+}
+
+// Which windows may go to the canvas (the host decides; this only reports). Fullscreen windows take over a display's
+// whole Space, so the host keeps them off the canvas or brings them back.
+static NSString *window_state(CGWindowID wid) {
+    NSString *err = nil;
+    AXUIElementRef w = canvas_window(wid, "winstate", &err);
+    if (!w) return err;
+    BOOL fs = NO, mini = NO, modal = NO;
+    ax_bool(w, CFSTR("AXFullScreen"), &fs);
+    ax_bool(w, kAXMinimizedAttribute, &mini);
+    ax_bool(w, kAXModalAttribute, &modal);
+    char role[64] = "";
+    CFTypeRef sr = NULL;
+    if (AXUIElementCopyAttributeValue(w, kAXSubroleAttribute, &sr) == kAXErrorSuccess && sr) {
+        if (CFGetTypeID(sr) == CFStringGetTypeID()) CFStringGetCString((CFStringRef)sr, role, sizeof role, kCFStringEncodingUTF8);
+        CFRelease(sr);
+    }
+    CFRelease(w);
+    char buf[160];
+    if (wsm_canvas_format_winstate(buf, sizeof buf, wid, fs, mini, role, modal) < 0) return [NSString stringWithFormat:@"ERR winstate %u reply too long", wid];
+    return [NSString stringWithUTF8String:buf];
+}
+
+static NSString *set_fullscreen(CGWindowID wid, int on) {
+    NSString *err = nil;
+    AXUIElementRef w = canvas_window(wid, "fullscreen", &err);
+    if (!w) return err;
+    const AXError e = AXUIElementSetAttributeValue(w, CFSTR("AXFullScreen"), on ? kCFBooleanTrue : kCFBooleanFalse);
+    BOOL now = !on;
+    for (int i = 0; i < 20; i++) {                  // macOS animates into / out of the Space (about a second)
+        if (ax_bool(w, CFSTR("AXFullScreen"), &now) && (int)now == on) break;
+        usleep(100000);
+    }
+    CFRelease(w);
+    if (e != kAXErrorSuccess && (int)now != on) return [NSString stringWithFormat:@"ERR fullscreen %u cannot set (error %d)", wid, (int)e];
+    return [NSString stringWithFormat:@"FULLSCREEN %u %d", wid, now ? 1 : 0];
+}
+
+// Runs `work` on the PLACE queue (serial, off the pump thread) and sends its reply to this client if it is still connected.
+static void queue_reply(int fd, NSString *(^work)(void)) {
+    static dispatch_queue_t place_q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ place_q = dispatch_queue_create("com.wsm.winshot.place", DISPATCH_QUEUE_SERIAL); });
+    dispatch_async(place_q, ^{
+        @autoreleasepool {
+            NSString *reply = work();
+            const char *u = reply.UTF8String;
+            WinshotHeader h = {WINSHOT_MAGIC, 0, 0, 0, 0, 1, 0, (uint32_t)strlen(u)};
+            pthread_mutex_lock(&g_write_mu);
+            if (g_conn_fd == fd) { if (write_all(fd, &h, sizeof h)) write_all(fd, u, h.payload); }   // still this client
+            pthread_mutex_unlock(&g_write_mu);
+        }
+    });
+}
+
 // Handle one command line from the client. Returns NO to drop the client.
 static BOOL serve_command(int fd, NSString *line, NSMutableArray<NSNumber *> *wids, int *interval, PumpState *st) {
     NSArray<NSString *> *tok = [line componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
@@ -1191,19 +1317,34 @@ static BOOL serve_command(int fd, NSString *line, NSMutableArray<NSNumber *> *wi
         for (NSUInteger i = 1; i < tok.count && i <= 5; i++) argv[i - 1] = tok[i].UTF8String;
         if (tok.count != 6 || wsm_place_parse(argv, 5, &q) != 0) return send_control(fd, @"ERR place bad arguments");
         // Off the pump thread: frames keep flowing while the app re-lays itself out. One at a time, in order.
-        static dispatch_queue_t place_q;
-        static dispatch_once_t once;
-        dispatch_once(&once, ^{ place_q = dispatch_queue_create("com.wsm.winshot.place", DISPATCH_QUEUE_SERIAL); });
-        dispatch_async(place_q, ^{
-            @autoreleasepool {
-                NSString *reply = place_window(q);
-                const char *u = reply.UTF8String;
-                WinshotHeader h = {WINSHOT_MAGIC, 0, 0, 0, 0, 1, 0, (uint32_t)strlen(u)};
-                pthread_mutex_lock(&g_write_mu);
-                if (g_conn_fd == fd) { if (write_all(fd, &h, sizeof h)) write_all(fd, u, h.payload); }   // still this client
-                pthread_mutex_unlock(&g_write_mu);
-            }
-        });
+        queue_reply(fd, ^NSString *(void) { return place_window(q); });
+        return YES;
+    }
+    if ([c isEqualToString:@"WARP"]) {                         // WARP <x> <y>: the cursor to another display first
+        long x = 0, y = 0;
+        const char *argv[2] = {0};
+        for (NSUInteger i = 1; i < tok.count && i <= 2; i++) argv[i - 1] = tok[i].UTF8String;
+        if (tok.count != 3 || wsm_canvas_parse_warp(argv, 2, &x, &y) != 0) return send_control(fd, @"ERR warp bad arguments");
+        return send_control(fd, warp_cursor(x, y));            // immediate: the host waits for it before its next pointer event
+    }
+    if ([c isEqualToString:@"DISPLAYS"]) {
+        NSString *t = displays_text();
+        g_displays_watch = YES;
+        g_displays_sent = t;
+        return send_control(fd, t);
+    }
+    if ([c isEqualToString:@"WINSTATE"] || [c isEqualToString:@"FULLSCREEN"]) {
+        const BOOL fs = [c isEqualToString:@"FULLSCREEN"];
+        const char *argv[2] = {0};
+        for (NSUInteger i = 1; i < tok.count && i <= 2; i++) argv[i - 1] = tok[i].UTF8String;
+        unsigned long wid = 0;
+        int on = 0;
+        if (fs ? (tok.count != 3 || wsm_canvas_parse_fullscreen(argv, 2, &wid, &on) != 0)
+               : (tok.count != 2 || wsm_canvas_parse_wid(argv, 1, &wid) != 0))
+            return send_control(fd, fs ? @"ERR fullscreen bad arguments" : @"ERR winstate bad arguments");
+        const CGWindowID w = (CGWindowID)wid;
+        if (fs) queue_reply(fd, ^NSString *(void) { return set_fullscreen(w, on); });
+        else queue_reply(fd, ^NSString *(void) { return window_state(w); });
         return YES;
     }
     if ([c isEqualToString:@"BACKEND"] && tok.count >= 2) {   // BACKEND cg|sck|sckstream
@@ -1248,6 +1389,8 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
         int idle_passes = 0;
         BOOL perm = CGPreflightScreenCaptureAccess();
         time_t perm_check = time(NULL);
+        g_displays_watch = NO;                  // per connection: DISPLAYS turns the change reports on
+        g_displays_sent = nil;
         BOOL alive = send_control(fd, hello_text(st->proto));
         while (alive) {
             // Adaptive polling: nothing changed for a while -> poll less often (idle windows cost
@@ -1282,6 +1425,11 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
                 perm_check = time(NULL);
                 BOOL now = CGPreflightScreenCaptureAccess();
                 if (now != perm) { perm = now; if (!send_control(fd, hello_text(st->proto))) break; }
+            }
+            if (g_displays_watch && time(NULL) != g_displays_check) {    // canvas display: arrangement changes, once a second
+                g_displays_check = time(NULL);
+                NSString *t = displays_text();
+                if (![t isEqualToString:g_displays_sent ?: @""]) { g_displays_sent = t; if (!send_control(fd, t)) break; }
             }
             if (g_debug && mono_ns() - g_debug_ns > 1000000000ull) {       // WSM_WINSHOT_DEBUG=1: per-second stream counters on stderr
                 g_debug_ns = mono_ns();

@@ -51,6 +51,20 @@ int main(int, char**) {
     CHECK(!b.get(1, 100, 0, true));
     CHECK(b.windows() == 1);                               // only app 200's window is left
 
+    {
+        // The canvas display moves Mac windows by itself: the Windows window stays put (host = runtime + offset).
+        Book c;
+        c.set(1, 300, {10, 20}, true);                     // window 1 (app 300 follows it)
+        c.set(2, 300, {50, 60}, true);                     // window 2 moved last: the app's offset is 2's
+        CHECK(c.shift(1, 2560, 100));                      // window 1 moved +2560,+100 on the Mac
+        CHECK(c.get(1, 300, 0, true) == Off(10 - 2560, 20 - 100));
+        CHECK(c.app(300) == Off(50, 60));                  // not window 1's: unchanged
+        CHECK(c.shift(2, 2600, 31));
+        CHECK(c.app(300) == Off(50 - 2600, 60 - 31));      // it was window 2's: follows
+        CHECK(!c.shift(9, 1, 1));                          // no own offset: nothing changes
+        CHECK(c.windows() == 2);
+    }
+
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }
     std::cout << "window offsets: per window, sheets with their window, menus with the active window.\n";
     return 0;

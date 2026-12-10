@@ -16,6 +16,8 @@
 #include <thread>
 #include <vector>
 
+#include "wsm/winshot_protocol.hpp"
+
 namespace wsm::runtime {
 
 class WinshotClient {
@@ -73,6 +75,19 @@ public:
     // window not found: `why` says) or did not answer in time. Calls are serialized.
     bool place(uint32_t wid, int x, int y, int w, int h, Placed& out, std::string* why = nullptr, int timeout_ms = 2000);
 
+    // ---- Canvas display (docs/canvas-display.md): the helper's HELLO says "canvas=1" ----
+    bool canvas() const noexcept { return usable_.load() && canvas_.load(); }
+    // Moves the guest cursor to a global point (before absolute events for another display). Waits for WARPED.
+    bool warp(int x, int y, int timeout_ms = 250);
+    // The active displays (DISPLAYS). After the first call the helper also reports changes by itself: last_displays().
+    bool displays(std::vector<winshot::DisplayInfo>& out, int timeout_ms = 1500);
+    // The newest DISPLAYS seen (asked or not); `gen` counts the reports (0: none since connecting).
+    std::vector<winshot::DisplayInfo> last_displays(uint64_t* gen = nullptr) const;
+    // fullscreen / minimized / modal / AXSubrole of a window (WINSTATE). False when unknown (`why` says).
+    bool winstate(uint32_t wid, winshot::WinStateReply& out, std::string* why = nullptr, int timeout_ms = 2000);
+    // AXFullScreen on/off (FULLSCREEN), waits for the state; true when the window is in the asked state afterwards.
+    bool set_fullscreen(uint32_t wid, bool on, std::string* why = nullptr, int timeout_ms = 3500);
+
     std::string status() const;   // one line for diagnostics
 
 private:
@@ -117,6 +132,20 @@ private:
     int place_kind_ = 0;                // 0 waiting, 1 placed, 2 refused
     Placed place_frame_;
     std::string place_why_;
+    // Canvas commands: one request in flight per slot (AskSlot::one), answered on the receive thread through `match`
+    // (mu_, place_cv_). Slot 0: DISPLAYS, WINSTATE, FULLSCREEN (the controller thread; seconds). Slot 1: WARP (the input
+    // thread; must not wait behind a slow WINSTATE). PLACE keeps its own slot, so all three can be in flight.
+    struct AskSlot {
+        std::mutex one;
+        std::function<bool(const std::string&)> match;   // mu_
+        std::string reply;                               // mu_
+        bool done = false;                               // mu_
+    };
+    AskSlot asks_[2];
+    bool ask(int slot, const std::string& line, std::function<bool(const std::string&)> match, std::string& reply, int timeout_ms);
+    std::atomic<bool> canvas_{false};
+    std::vector<winshot::DisplayInfo> displays_;          // mu_
+    uint64_t displays_gen_ = 0;                           // mu_
     std::mutex stop_mu_;
     std::condition_variable stop_cv_;
     // Counters for diagnostics (logged every ~10 s while frames flow).

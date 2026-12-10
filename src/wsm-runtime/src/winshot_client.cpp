@@ -199,6 +199,76 @@ bool WinshotClient::place(uint32_t wid, int x, int y, int w, int h, Placed& out,
     return fail(kind == 2 ? reason : (usable_.load() && running_.load() ? "no answer in time" : "helper disconnected"));
 }
 
+bool WinshotClient::ask(int slot, const std::string& line, std::function<bool(const std::string&)> match, std::string& reply,
+                        int timeout_ms) {
+    if (!usable_.load() || line.empty()) return false;
+    AskSlot& a = asks_[slot];
+    std::lock_guard<std::mutex> one(a.one);
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        a.match = std::move(match); a.done = false; a.reply.clear();
+    }
+    bool ok = send_line(line + "\n");
+    std::unique_lock<std::mutex> lk(mu_);
+    if (ok) place_cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms), [&] { return a.done || !running_.load() || !usable_.load(); });
+    ok = ok && a.done;
+    reply = a.reply;
+    a.match = nullptr; a.done = false;
+    return ok;
+}
+
+bool WinshotClient::warp(int x, int y, int timeout_ms) {
+    if (!canvas()) return false;
+    std::string reply;
+    if (!ask(1, winshot::warp_command(x, y), [](const std::string& t) { return winshot::parse_warp_reply(t).kind != winshot::WarpReply::None; },
+             reply, timeout_ms))
+        return false;
+    return winshot::parse_warp_reply(reply).kind == winshot::WarpReply::Warped;
+}
+
+bool WinshotClient::displays(std::vector<winshot::DisplayInfo>& out, int timeout_ms) {
+    if (!canvas()) return false;
+    std::string reply;
+    auto is = [](const std::string& t) { return t.rfind("DISPLAYS ", 0) == 0 || t.rfind("ERR displays", 0) == 0 || winshot::unknown_command_reply(t, "DISPLAYS"); };
+    if (!ask(0, "DISPLAYS", is, reply, timeout_ms)) return false;
+    return winshot::parse_displays_reply(reply, out);
+}
+
+std::vector<winshot::DisplayInfo> WinshotClient::last_displays(uint64_t* gen) const {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (gen) *gen = displays_gen_;
+    return displays_;
+}
+
+bool WinshotClient::winstate(uint32_t wid, winshot::WinStateReply& out, std::string* why, int timeout_ms) {
+    if (!canvas()) { if (why) *why = "helper without canvas commands"; return false; }
+    if (!ax_.load()) { if (why) *why = "helper has no Accessibility permission"; return false; }
+    std::string reply;
+    auto is = [wid](const std::string& t) {
+        if (winshot::unknown_command_reply(t, "WINSTATE")) return true;
+        const auto r = winshot::parse_winstate_reply(t);
+        return r.kind != winshot::WinStateReply::None && r.wid == wid;
+    };
+    if (!ask(0, winshot::winstate_command(wid), is, reply, timeout_ms)) { if (why) *why = "no answer in time"; return false; }
+    out = winshot::parse_winstate_reply(reply);
+    if (out.kind != winshot::WinStateReply::State) { if (why) *why = out.why.empty() ? reply : out.why; return false; }
+    return true;
+}
+
+bool WinshotClient::set_fullscreen(uint32_t wid, bool on, std::string* why, int timeout_ms) {
+    if (!canvas() || !ax_.load()) { if (why) *why = "helper cannot (canvas commands or Accessibility missing)"; return false; }
+    std::string reply;
+    auto is = [wid](const std::string& t) {
+        if (winshot::unknown_command_reply(t, "FULLSCREEN")) return true;
+        const auto r = winshot::parse_fullscreen_reply(t);
+        return r.kind != winshot::FullscreenReply::None && r.wid == wid;
+    };
+    if (!ask(0, winshot::fullscreen_command(wid, on), is, reply, timeout_ms)) { if (why) *why = "no answer in time"; return false; }
+    const auto r = winshot::parse_fullscreen_reply(reply);
+    if (r.kind != winshot::FullscreenReply::Done) { if (why) *why = r.why.empty() ? reply : r.why; return false; }
+    return r.on == on;
+}
+
 std::string WinshotClient::why_not(uint32_t wid) const {
     if (!usable_.load()) return "not usable (tunnel/helper down or permission denied)";
     std::lock_guard<std::mutex> lk(mu_);
@@ -247,6 +317,16 @@ bool WinshotClient::session(const std::function<int(uint8_t*, size_t)>& in) {
     std::vector<uint8_t> chunk(256 * 1024);
     double frame_start = -1;                         // first byte of the frame being received (steady ms)
     auto ms_now = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    // DISPLAYS (asked, or a change the helper reports by itself) and the answers to the canvas commands (ask()).
+    auto canvas_answer = [this](const std::string& text) {
+        bool answered = false;
+        std::lock_guard<std::mutex> lk(mu_);
+        std::vector<winshot::DisplayInfo> ds;
+        if (winshot::parse_displays_reply(text, ds)) { displays_ = std::move(ds); ++displays_gen_; answered = true; }
+        for (AskSlot& a : asks_)
+            if (a.match && !a.done && a.match(text)) { a.reply = text; a.done = true; answered = true; break; }
+        return answered;
+    };
     auto sink = [&](const winshot::Event& e) {
         using K = winshot::Event;
         const double done = ms_now();
@@ -274,6 +354,7 @@ bool WinshotClient::session(const std::function<int(uint8_t*, size_t)>& in) {
                 backoff_ = 1000;
                 usable_.store(granted);
                 ax_.store(winshot::hello_ax(e.text));
+                canvas_.store(winshot::hello_canvas(e.text));
                 lz4_.store(e.text.find(" lz4") != std::string::npos);
                 if (granted && !was_usable) resend_subscription();
                 else if (!granted) { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }
@@ -286,6 +367,8 @@ bool WinshotClient::session(const std::function<int(uint8_t*, size_t)>& in) {
                         place_why_ = pr.why;
                     }
                 }
+                place_cv_.notify_all();
+            } else if (canvas_answer(e.text)) {
                 place_cv_.notify_all();
             } else if (e.text.rfind("PONG", 0) != 0) {
                 log_("winshot: helper says: " + e.text);          // e.g. "ERR accessibility" after TYPE
@@ -341,7 +424,8 @@ bool WinshotClient::session(const std::function<int(uint8_t*, size_t)>& in) {
     }
     usable_.store(false);
     ax_.store(false);
-    { std::lock_guard<std::mutex> lk(mu_); }
+    canvas_.store(false);
+    { std::lock_guard<std::mutex> lk(mu_); displays_.clear(); displays_gen_ = 0; }
     place_cv_.notify_all();                          // a PLACE waiting for its answer gives up now
     { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }
     if (on_activity_) on_activity_();                // fall back to the crop path now

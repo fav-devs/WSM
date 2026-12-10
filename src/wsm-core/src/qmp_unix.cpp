@@ -193,14 +193,15 @@ bool QmpUnixClient::execute(const std::string& json_cmd, std::string& response, 
     return conn.command(json_cmd, response);
 }
 
-bool QmpUnixClient::capture_screendump_ppm(const std::string& out_ppm_path, std::string& err) const {
+bool QmpUnixClient::capture_screendump_ppm(const std::string& out_ppm_path, std::string& err, int head) const {
     std::string escaped;
     for (char c : out_ppm_path) {
         if (c == '\\') escaped += "/";
         else escaped.push_back(c);
     }
     std::string resp;
-    std::string cmd = "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"" + escaped + "\",\"device\":\"gfx\",\"head\":0,\"format\":\"ppm\"}}";
+    std::string cmd = "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"" + escaped + "\",\"device\":\"gfx\",\"head\":" +
+                      std::to_string(head) + ",\"format\":\"ppm\"}}";
     if (!execute(cmd, resp, 5000)) {
         err = resp.empty() ? "QMP AF_UNIX screendump failed" : resp;
         return false;
@@ -492,12 +493,12 @@ bool QmpSession::execute(const std::string& json_cmd, std::string& response, uin
     return QmpUnixClient(fallback_).execute(json_cmd, response, timeout_ms);
 }
 
-bool QmpSession::capture_screendump_ppm(const std::string& out_ppm_path, std::string& err) {
+bool QmpSession::capture_screendump_ppm(const std::string& out_ppm_path, std::string& err, int head) {
     std::string escaped;
     for (char c : out_ppm_path) escaped.push_back(c == '\\' ? '/' : c);
     std::string resp;
     if (!execute("{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"" + escaped +
-                 "\",\"device\":\"gfx\",\"head\":0,\"format\":\"ppm\"}}", resp, 5000)) {
+                 "\",\"device\":\"gfx\",\"head\":" + std::to_string(head) + ",\"format\":\"ppm\"}}", resp, 5000)) {
         err = resp.empty() ? "QMP screendump failed" : resp;
         return false;
     }

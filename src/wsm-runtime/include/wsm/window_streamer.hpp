@@ -32,9 +32,12 @@
 #include <thread>
 #include <vector>
 
+namespace wsm::core { class QmpSession; }
+
 namespace wsm::runtime {
 
 class WinshotClient;
+class CanvasController;
 
 class WindowStreamer {
 public:
@@ -148,6 +151,8 @@ public:
         compositor_.set_window_progress(kIdBase | wid, state, permille);
     }
     std::string debug_json() const;   // runtime windows as the streamer sees them (diagnostics)
+    // Canvas display state (GET /api/settings/canvas-display adds it): {"state":...} or null when it does not exist.
+    std::string canvas_state_json() const;
     bool debug_dump_frame(uint32_t wid, const std::string& path);  // last presented frame, .bmp
     uint64_t frames_presented() const noexcept { return frames_.load(); }
     // Per-window pipeline statistics (docs/window-mode-resize.md): fps, guest capture/encode, transfer,
@@ -276,6 +281,12 @@ private:
     std::string ssh_tunnel_command(uint16_t local_port) const;   // ssh -N -L for wsm_winshot
     // Opt-in per-window capture from the guest helper (WSM_WINSHOT=1), docs/per-window-capture.md.
     std::unique_ptr<WinshotClient> winshot_;
+    // Canvas display (docs/canvas-display.md): off by default; idle (no plug, no thread work) while its setting is off.
+    // Created with winshot_ (it needs the helper). Lock order: mu_ may be held when calling it; it never calls back.
+    std::unique_ptr<CanvasController> canvas_;
+    void canvas_update_locked();                          // caller holds mu_: hands the window list to canvas_
+    // QMP on wsm-cap.sock, shared by the head-0 screendumps (dump_loop) and the canvas (qom-get/set, head-1 dumps).
+    std::shared_ptr<wsm::core::QmpSession> cap_qmp_;
     int scp(const std::string& from, const std::string& to, uint32_t timeout_ms) const;
 
     compositor::RootlessCompositor& compositor_;

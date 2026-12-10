@@ -8,6 +8,7 @@ add_library(wsm-appman STATIC
     src/network_service.cpp
     src/window_streamer.cpp
     src/winshot_client.cpp
+    src/canvas_display.cpp
     src/desktop_window.cpp
     src/setup_assistant.cpp
     src/runtime_storage.cpp

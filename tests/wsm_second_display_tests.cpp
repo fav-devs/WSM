@@ -13,7 +13,7 @@ int main() {
     CHECK(from_json("{\"monitor\":99}", s, t) && t.monitor == 15); CHECK(!from_json("x", s, t));
     Settings u; CHECK(from_json(to_json(t), s, u) && u == t);
     t.enabled = true;
-    CHECK(extra_args(t) == "-global reims-graphics-pci.displays=2 -vnc 127.0.0.1:16,display=gfx,head=1");
+    CHECK(extra_args(t) == "-vnc 127.0.0.1:16,display=gfx,head=1");
     CHECK(args_need_update("-vnc 127.0.0.1:15,display=gfx", t) && !args_need_update("-vnc 127.0.0.1:15,display=gfx", s));
     CHECK(args_need_update(extra_args(t), s) && !args_need_update(extra_args(t), t));
 

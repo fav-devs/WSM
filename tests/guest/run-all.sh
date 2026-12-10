@@ -56,6 +56,10 @@ run "$TMP/test_ui" "$TMP"
 run $CC $CFLAGS -o "$TMP/test_place" "$HERE/test_place.c"
 run "$TMP/test_place"
 
+# shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/test_canvas" "$HERE/test_canvas.c"
+run "$TMP/test_canvas"
+
 LINK="$SRC/link_router/wsm_link.c $SRC/link_router/wsm_link_open.c"
 # shellcheck disable=SC2086
 run $CC $CFLAGS -o "$TMP/test_link" "$HERE/test_link.c" $COMMON "$SRC/link_router/wsm_link.c"

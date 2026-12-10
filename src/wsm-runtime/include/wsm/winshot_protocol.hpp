@@ -234,4 +234,195 @@ inline PlaceReply parse_place_reply(const std::string& text) {
     return r;
 }
 
+// ---- Canvas display (docs/step-b-canvas-display.md): WARP, DISPLAYS, WINSTATE, FULLSCREEN ----
+//   WARP <x> <y>            -> "WARPED <x> <y>" | "ERR warp <reason>"         move the guest cursor (global CG points)
+//   DISPLAYS                -> "DISPLAYS <n> <id>,<x>,<y>,<w>,<h>,<scale>,<main>;..."  (also sent unasked when it changes)
+//   WINSTATE <wid>          -> "WINSTATE <wid> fullscreen=0|1 minimized=0|1 role=<AXSubrole> modal=0|1" | "ERR winstate <wid> <reason>"
+//   FULLSCREEN <wid> <0|1>  -> "FULLSCREEN <wid> <0|1>" (the state afterwards) | "ERR fullscreen <wid> <reason>"
+// A helper without these answers "ERR unknown command: <CMD>"; its HELLO lacks " canvas=1".
+
+inline bool hello_flag(const std::string& hello, const std::string& token) {
+    for (size_t at = hello.find(" " + token); at != std::string::npos; at = hello.find(" " + token, at + 1)) {
+        const size_t end = at + 1 + token.size();
+        if (end == hello.size() || hello[end] == ' ') return true;
+    }
+    return false;
+}
+// The helper knows WARP/DISPLAYS/WINSTATE/FULLSCREEN.
+inline bool hello_canvas(const std::string& hello) { return hello_flag(hello, "canvas=1"); }
+
+inline std::string warp_command(int x, int y) {
+    if (x < -32000 || x > 32000 || y < -32000 || y > 32000) return {};
+    return "WARP " + std::to_string(x) + " " + std::to_string(y);
+}
+inline std::string winstate_command(uint32_t wid) {
+    if (wid == 0 || wid > 999999999u) return {};
+    return "WINSTATE " + std::to_string(wid);
+}
+inline std::string fullscreen_command(uint32_t wid, bool on) {
+    if (wid == 0 || wid > 999999999u) return {};
+    return "FULLSCREEN " + std::to_string(wid) + (on ? " 1" : " 0");
+}
+
+// "ERR unknown command: WARP" (an older helper) answers that command too, as a refusal.
+inline bool unknown_command_reply(const std::string& text, const std::string& cmd) {
+    const std::string p = "ERR unknown command: ";
+    return text.rfind(p, 0) == 0 && text.compare(p.size(), std::string::npos, cmd) == 0;
+}
+
+struct WarpReply { enum Kind { None, Warped, Error } kind = None; int x = 0, y = 0; std::string why; };
+inline WarpReply parse_warp_reply(const std::string& text) {
+    WarpReply r;
+    if (text.rfind("WARPED ", 0) == 0) {
+        size_t i = 7;
+        long x = 0, y = 0;
+        if (!detail::place_int(text, i, -32000, 32000, x) || !detail::place_int(text, i, -32000, 32000, y) || i != text.size() ||
+            text.back() == ' ')
+            return {};
+        r.kind = WarpReply::Warped; r.x = static_cast<int>(x); r.y = static_cast<int>(y);
+        return r;
+    }
+    if (text.rfind("ERR warp", 0) == 0 || unknown_command_reply(text, "WARP")) { r.kind = WarpReply::Error; r.why = text; }
+    return r;
+}
+
+struct DisplayInfo {
+    uint32_t id = 0;
+    int x = 0, y = 0, w = 0, h = 0;
+    double scale = 1.0;
+    bool main = false;
+    bool operator==(const DisplayInfo&) const = default;
+};
+namespace detail {
+// A non-negative decimal like 1, 2, 1.5, 0.75 (at most 4 fraction digits), 0.25..8.
+inline bool parse_scale(const std::string& s, double& out) {
+    if (s.empty() || s.size() > 8) return false;
+    long num = 0, den = 1;
+    bool dot = false, digit = false;
+    for (char c : s) {
+        if (c == '.' && !dot) { dot = true; continue; }
+        if (c < '0' || c > '9') return false;
+        digit = true;
+        num = num * 10 + (c - '0');
+        if (dot) { den *= 10; if (den > 10000) return false; }
+    }
+    const double v = static_cast<double>(num) / static_cast<double>(den);
+    if (!digit || v < 0.25 || v > 8) return false;
+    out = v;
+    return true;
+}
+// A display id: CGDirectDisplayID is a u32 (10 digits; Windows' long is 32-bit, so not place_int).
+inline bool parse_u32_field(const std::string& s, uint32_t& out) {
+    if (s.empty() || s.size() > 10) return false;
+    unsigned long long v = 0;
+    for (char c : s) { if (c < '0' || c > '9') return false; v = v * 10 + static_cast<unsigned>(c - '0'); }
+    if (v > 0xFFFFFFFFull) return false;
+    out = static_cast<uint32_t>(v);
+    return true;
+}
+inline bool parse_long_field(const std::string& s, long lo, long hi, long& out) {
+    size_t i = 0;
+    std::string t = s;
+    if (!place_int(t, i, lo, hi, out)) return false;
+    return i == t.size();
+}
+} // namespace detail
+
+// "DISPLAYS <n> <id>,<x>,<y>,<w>,<h>,<scale>,<main>;..." -> the list (n entries, at most 16). nullopt-like: false.
+inline bool parse_displays_reply(const std::string& text, std::vector<DisplayInfo>& out) {
+    if (text.rfind("DISPLAYS ", 0) != 0) return false;
+    size_t i = 9;
+    long n = 0;
+    if (!detail::place_int(text, i, 0, 16, n)) return false;
+    std::vector<DisplayInfo> ds;
+    const std::string rest = i <= text.size() ? text.substr(i) : std::string();
+    if (n == 0) { if (!rest.empty()) return false; out.clear(); return true; }
+    size_t start = 0;
+    while (start <= rest.size()) {
+        size_t end = rest.find(';', start);
+        const std::string item = rest.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        if (item.empty()) return false;
+        std::vector<std::string> f;
+        size_t p = 0;
+        for (;;) {
+            size_t c = item.find(',', p);
+            f.push_back(item.substr(p, c == std::string::npos ? std::string::npos : c - p));
+            if (c == std::string::npos) break;
+            p = c + 1;
+        }
+        if (f.size() != 7) return false;
+        long x, y, w, h, m;
+        DisplayInfo d;
+        if (!detail::parse_u32_field(f[0], d.id) || !detail::parse_long_field(f[1], -32000, 32000, x) ||
+            !detail::parse_long_field(f[2], -32000, 32000, y) || !detail::parse_long_field(f[3], 1, 32000, w) ||
+            !detail::parse_long_field(f[4], 1, 32000, h) || !detail::parse_scale(f[5], d.scale) || !detail::parse_long_field(f[6], 0, 1, m))
+            return false;
+        d.x = static_cast<int>(x); d.y = static_cast<int>(y);
+        d.w = static_cast<int>(w); d.h = static_cast<int>(h); d.main = m == 1;
+        ds.push_back(d);
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    if (static_cast<long>(ds.size()) != n) return false;
+    out = std::move(ds);
+    return true;
+}
+
+struct WinStateReply {
+    enum Kind { None, State, Error } kind = None;
+    uint32_t wid = 0;
+    bool fullscreen = false, minimized = false, modal = false;
+    std::string role, why;
+};
+// "WINSTATE <wid> fullscreen=0|1 minimized=0|1 role=<AXSubrole> modal=0|1" or "ERR winstate <wid> <reason>".
+inline WinStateReply parse_winstate_reply(const std::string& text) {
+    WinStateReply r;
+    long wid = 0;
+    if (text.rfind("WINSTATE ", 0) == 0) {
+        size_t i = 9;
+        if (!detail::place_int(text, i, 1, 999999999, wid)) return {};
+        const std::string rest = text.substr(i);
+        auto field = [&](const std::string& key, std::string& v) {
+            const std::string k = key + "=";
+            size_t at = rest.rfind(k, 0) == 0 ? 0 : rest.find(" " + k);
+            if (at == std::string::npos) return false;
+            if (at != 0) ++at;
+            const size_t b = at + k.size(), e = rest.find(' ', b);
+            v = rest.substr(b, e == std::string::npos ? std::string::npos : e - b);
+            return true;
+        };
+        std::string fs, mn, md, role;
+        if (!field("fullscreen", fs) || !field("minimized", mn) || !field("modal", md) || !field("role", role)) return {};
+        auto flag = [](const std::string& v, bool& out) { if (v != "0" && v != "1") return false; out = v == "1"; return true; };
+        if (!flag(fs, r.fullscreen) || !flag(mn, r.minimized) || !flag(md, r.modal) || role.empty() || role.size() > 64) return {};
+        for (char c : role) if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return {};
+        r.kind = WinStateReply::State; r.wid = static_cast<uint32_t>(wid); r.role = role;
+        return r;
+    }
+    if (text.rfind("ERR winstate ", 0) == 0) {
+        size_t i = 13;
+        if (!detail::place_int(text, i, 1, 999999999, wid)) return {};
+        r.kind = WinStateReply::Error; r.wid = static_cast<uint32_t>(wid); r.why = text.substr(i);
+    }
+    return r;
+}
+
+struct FullscreenReply { enum Kind { None, Done, Error } kind = None; uint32_t wid = 0; bool on = false; std::string why; };
+inline FullscreenReply parse_fullscreen_reply(const std::string& text) {
+    FullscreenReply r;
+    long wid = 0, on = 0;
+    if (text.rfind("FULLSCREEN ", 0) == 0) {
+        size_t i = 11;
+        if (!detail::place_int(text, i, 1, 999999999, wid) || !detail::place_int(text, i, 0, 1, on) || i != text.size() || text.back() == ' ') return {};
+        r.kind = FullscreenReply::Done; r.wid = static_cast<uint32_t>(wid); r.on = on == 1;
+        return r;
+    }
+    if (text.rfind("ERR fullscreen ", 0) == 0) {
+        size_t i = 15;
+        if (!detail::place_int(text, i, 1, 999999999, wid)) return {};
+        r.kind = FullscreenReply::Error; r.wid = static_cast<uint32_t>(wid); r.why = text.substr(i);
+    }
+    return r;
+}
+
 } // namespace wsm::runtime::winshot

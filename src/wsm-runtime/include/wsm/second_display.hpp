@@ -41,11 +41,12 @@ inline bool from_json(const std::string& text, const Settings& base, Settings& o
     return true;
 }
 
-// QEMU arguments appended to the VM's extra args when enabled; empty when disabled. `-global` sets the property
-// on the device reims-ctl creates (the device line itself is not ours to edit).
+// QEMU arguments appended to the VM's extra args when enabled; empty when disabled. reims-ctl already creates the
+// device with displays=4,connected=1 (docs/step-b-canvas-display.md section 1), and a `-global ...displays=2` was
+// shadowed by that device line, so only the VNC server for head 1 is added.
 inline std::string extra_args(const Settings& s) {
     if (!s.enabled) return {};
-    return "-global reims-graphics-pci.displays=2 -vnc 127.0.0.1:16,display=gfx,head=1";
+    return "-vnc 127.0.0.1:16,display=gfx,head=1";
 }
 // vm.toml already carries the second head (the check runtime_host does before rewriting extra args).
 inline bool args_present(const std::string& all_extra_args) { return all_extra_args.find("head=1") != std::string::npos; }

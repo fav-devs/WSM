@@ -61,6 +61,25 @@ struct InputCadence {
         (input_key_code(events).empty() ? pointer_due : keyboard_due) = now + gap;
     }
 };
+// A warp item: "P<gx> <gy> <nudge_x> <ay>" (see WindowStreamer::queue_abs). False if `batch` is not one.
+inline bool parse_warp_item(const std::string& batch, int& gx, int& gy, int& nudge_x, int& ay) {
+    if (batch.empty() || batch[0] != 'P') return false;
+    long v[4] = {};
+    size_t i = 1;
+    for (int k = 0; k < 4; ++k) {
+        if (k && (i >= batch.size() || batch[i++] != ' ')) return false;
+        const bool neg = i < batch.size() && batch[i] == '-';
+        if (neg) ++i;
+        const size_t start = i;
+        long x = 0;
+        while (i < batch.size() && batch[i] >= '0' && batch[i] <= '9' && i - start < 6) x = x * 10 + (batch[i++] - '0');
+        if (i == start) return false;
+        v[k] = neg ? -x : x;
+    }
+    if (i != batch.size()) return false;
+    gx = static_cast<int>(v[0]); gy = static_cast<int>(v[1]); nudge_x = static_cast<int>(v[2]); ay = static_cast<int>(v[3]);
+    return true;
+}
 // QEMU synchronizes HID state once per input-send-event command. A press and
 // release in one command can collapse to no click. Coalesce pointer moves, and wheel notches
 // ('W' events): QEMU adds every wheel press of one command to the same report's wheel delta,
@@ -75,6 +94,15 @@ inline std::vector<std::string> synchronized_input_batches(const std::deque<std:
     for (const auto& event : events) {
         if (event.empty()) continue;
         if (event[0] == 'M') { movement = event.substr(1); continue; }
+        // 'P': the guest cursor has to change displays first (canvas display, docs/canvas-display.md). It is a batch of
+        // its own, kept with its 'P' (the input thread runs the warp instead of sending it to QEMU), after the movement
+        // queued before it (that belongs to the display the cursor is on now).
+        if (event[0] == 'P') {
+            if (!movement.empty()) { batches.push_back(std::move(movement)); movement.clear(); }
+            wheel_batch = -1;
+            batches.push_back(event);
+            continue;
+        }
         if (event[0] == 'W') {
             const bool up = event.find("wheel-up") != std::string::npos;
             int notches = 0;
