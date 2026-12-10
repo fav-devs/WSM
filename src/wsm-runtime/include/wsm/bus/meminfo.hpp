@@ -286,11 +286,89 @@ private:
     uint64_t changed_at_ms_ = 0;
 };
 
+// When the Mac stops reporting (wsm-memd or all of macOS starved: on the real Mac this happened while Windows' CPU was
+// busy), the balloon cannot move, and QEMU's working set would stay wherever it was, often at a peak. StaleTrim lets
+// Windows trim QEMU's working set instead, conservatively, toward the last known use:
+//   - only after kAfterMs without a fresh report, and only while adaptive memory was steering (the last fresh report
+//     was ACTIVE);
+//   - never below what macOS last used + its headroom + QEMU's own overhead (the working set above the allowance, at
+//     least kMinOverheadMib), and only when the working set is more than kMarginMib above that;
+//   - one step of at most kStepMib every kEveryMs.
+// The trim is one-shot (wsmd lowers QEMU's working-set limit and puts it back at once): pages only leave the working
+// set, nothing is lost, and macOS gets each one back on its next touch. A fresh report ends it.
+struct StaleInput {
+    uint64_t t_ms = 0;
+    bool have_guest = false;
+    uint64_t age_ms = 0;            // of the guest's report (Freshness)
+    wsmbus_mem_guest g{};           // the report as it is now (the last one the Mac wrote)
+    uint64_t qemu_ws_mib = 0;       // 0 = not known
+};
+
+class StaleTrim {
+public:
+    static constexpr uint64_t kAfterMs = 15000, kEveryMs = 5000, kStepMib = 1024, kMarginMib = 256, kMinOverheadMib = 512;
+
+    // The working set to trim QEMU to now, in MiB; 0 = nothing to do.
+    uint64_t step(const StaleInput& in) {
+        if (!in.have_guest || !in.qemu_ws_mib) {
+            reset();
+            return 0;
+        }
+        if (in.age_ms <= 5000) {   // fresh: learn the use and QEMU's overhead; the balloon steers
+            learned_ = (in.g.flags & WSMBUS_MEMF_ACTIVE) != 0;
+            used_mib_ = in.g.used_mib;
+            headroom_mib_ = in.g.headroom_mib;
+            overhead_mib_ = in.qemu_ws_mib > in.g.allowance_mib ? in.qemu_ws_mib - in.g.allowance_mib : 0;
+            if (overhead_mib_ < kMinOverheadMib) overhead_mib_ = kMinOverheadMib;
+            stale_ = false;
+            return 0;
+        }
+        if (in.age_ms < kAfterMs || !learned_) return 0;
+        stale_ = true;
+        const uint64_t floor = floor_mib();
+        if (in.qemu_ws_mib <= floor + kMarginMib) return 0;
+        if (trims_ && in.t_ms - last_trim_ms_ < kEveryMs) return 0;
+        const uint64_t to = in.qemu_ws_mib - floor > kStepMib ? in.qemu_ws_mib - kStepMib : floor;
+        last_trim_ms_ = in.t_ms;
+        trims_++;
+        last_from_mib_ = in.qemu_ws_mib;
+        last_to_mib_ = to;
+        return to;
+    }
+    // wsmd says whether Windows took it (false: no right to set QEMU's quota, say): no more tries until a fresh report.
+    void applied(bool ok) {
+        if (!ok) {
+            learned_ = false;
+            failed_++;
+        }
+    }
+    void reset() {
+        learned_ = stale_ = false;
+    }
+    uint64_t floor_mib() const { return used_mib_ + headroom_mib_ + overhead_mib_; }
+    uint64_t trims() const { return trims_; }
+
+    // {"stale":bool,"trims":n,"failed":n[,"floor_mib","last_from_mib","last_to_mib"]}
+    std::string json() const {
+        std::string o = std::string("{\"stale\":") + (stale_ ? "true" : "false");
+        o += ",\"trims\":" + std::to_string(trims_) + ",\"failed\":" + std::to_string(failed_);
+        if (learned_) o += ",\"floor_mib\":" + std::to_string(floor_mib());
+        if (trims_) o += ",\"last_from_mib\":" + std::to_string(last_from_mib_) + ",\"last_to_mib\":" + std::to_string(last_to_mib_);
+        return o + "}";
+    }
+
+private:
+    bool learned_ = false, stale_ = false;
+    uint64_t used_mib_ = 0, headroom_mib_ = 0, overhead_mib_ = 0;
+    uint64_t last_trim_ms_ = 0, trims_ = 0, failed_ = 0, last_from_mib_ = 0, last_to_mib_ = 0;
+};
+
 inline std::string action_name(uint32_t a) { return a == 1 ? "grow" : a == 2 ? "shrink" : "hold"; }
 
 // {"reported":bool, "stale":bool, "active":bool, "releases":bool, macOS numbers..., "pc_total_mib", "pc_avail_mib", "pc_low"}
 inline std::string state_json(bool have_guest, const wsmbus_mem_guest& g, uint64_t age_ms, const wsmbus_mem_host& h,
-                              const std::string& release = "", const std::string& verify_json = "") {
+                              const std::string& release = "", const std::string& verify_json = "",
+                              const std::string& stale_trim_json = "") {
     std::string o = "{\"reported\":";
     o += have_guest ? "true" : "false";
     if (have_guest) {
@@ -307,6 +385,7 @@ inline std::string state_json(bool have_guest, const wsmbus_mem_guest& g, uint64
         num("cache_mib", g.cache_mib);
         num("compressed_mib", g.compressed_mib);
         num("headroom_mib", g.headroom_mib);
+        num("hinted_mib", g.hinted_mib);
         num("pressure", g.pressure);
         num("grows", g.grows);
         num("shrinks", g.shrinks);
@@ -320,6 +399,7 @@ inline std::string state_json(bool have_guest, const wsmbus_mem_guest& g, uint64
     if (!release.empty()) o += ",\"release\":" + runtime::mj::quote(release);
     if (h.bal_mode) o += ",\"started_release\":" + runtime::mj::quote(release_name(static_cast<int>(h.bal_mode) - 1));
     if (!verify_json.empty()) o += ",\"verify\":" + verify_json;
+    if (!stale_trim_json.empty()) o += ",\"stale_trim\":" + stale_trim_json;
     return o + "}";
 }
 

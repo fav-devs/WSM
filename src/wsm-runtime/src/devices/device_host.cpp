@@ -526,6 +526,7 @@ struct DeviceHost::Impl : input::HidSink {
     // Adaptive memory, once a second while the bus is open (docs/adaptive-memory.md).
     bus::mem::Freshness mem_fresh;        // bus thread only
     bus::mem::ReleaseCheck mem_check;     // bus thread only
+    bus::mem::StaleTrim mem_stale;        // bus thread only
     HANDLE qemu_h = nullptr;              // bus thread only: QEMU, opened for PROCESS_QUERY_LIMITED_INFORMATION
     DWORD qemu_h_pid = 0;
 
@@ -540,6 +541,7 @@ struct DeviceHost::Impl : input::HidSink {
         if (pid != qemu_h_pid) {
             if (qemu_h) CloseHandle(qemu_h);
             mem_check.reset();   // another QEMU (a restart, or a clone): a new baseline
+            mem_stale.reset();
             qemu_h = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
             qemu_h_pid = pid;
         }
@@ -549,6 +551,26 @@ struct DeviceHost::Impl : input::HidSink {
         ws_mib = pmc.WorkingSetSize >> 20;
         private_mib = pmc.PrivateUsage >> 20;
         return true;
+    }
+
+    // The Mac stopped reporting: trim QEMU's working set once to `to_mib` (bus::mem::StaleTrim decides how far). A hard
+    // maximum makes Windows trim at once; the old limits go straight back, so QEMU is never held to it: trimmed pages
+    // sit on Windows' standby list and come back on their next touch.
+    bool trim_qemu_working_set(uint64_t to_mib) {
+        if (!qemu_h_pid) return false;
+        HANDLE h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, qemu_h_pid);
+        if (!h) return false;
+        SIZE_T mn = 0, mx = 0;
+        DWORD fl = 0;
+        bool ok = GetProcessWorkingSetSizeEx(h, &mn, &mx, &fl) != 0;
+        if (ok) {
+            const SIZE_T to = static_cast<SIZE_T>(to_mib) << 20;
+            ok = SetProcessWorkingSetSizeEx(h, mn < to / 2 ? mn : to / 2, to,
+                                            QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE) != 0;
+            SetProcessWorkingSetSizeEx(h, mn, mx, fl);
+        }
+        CloseHandle(h);
+        return ok;
     }
 
     void update_memory() {
@@ -587,12 +609,20 @@ struct DeviceHost::Impl : input::HidSink {
         } else {
             mem_check.reset();
         }
+        bus::mem::StaleInput si;
+        si.t_ms = GetTickCount64();
+        si.have_guest = have && have_qemu;
+        si.age_ms = age;
+        si.g = g;
+        si.qemu_ws_mib = have_qemu ? ws_mib : 0;
+        if (const uint64_t to = mem_stale.step(si)) mem_stale.applied(trim_qemu_working_set(to));
         bool shared;
         {
             std::lock_guard<std::mutex> lk(mu);
             shared = ram_shared;
         }
-        std::string js = bus::mem::state_json(have, g, age, host, bus::mem::resolve_release(s.release, shared), mem_check.json());
+        std::string js = bus::mem::state_json(have, g, age, host, bus::mem::resolve_release(s.release, shared), mem_check.json(),
+                                              mem_stale.json());
         std::lock_guard<std::mutex> lk(mu);
         mem_json = std::move(js);
     }

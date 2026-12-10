@@ -160,6 +160,8 @@ inline int memory_command(const std::vector<std::string>& args, const DaemonCall
             << detail::num(state, "total_mib") << " MiB; balloon " << detail::num(state, "balloon_mib") << " MiB, released "
             << detail::num(state, "released_mib") << " MiB" << (detail::flag(state, "stale") ? "  (report is stale)" : "") << "\n";
         if (!detail::flag(state, "active")) out << "  wsm-memd is not steering the balloon: run `wsmg memory enable` in macOS\n";
+        if (detail::num(state, "hinted_mib") != "0")
+            out << "  free-page hints: " << detail::num(state, "hinted_mib") << " MiB of macOS's free memory handed to Windows so far\n";
     } else {
         out << "macOS: no report (wsm-memd not running: `wsmg memory enable` in macOS)\n";
     }
@@ -167,6 +169,14 @@ inline int memory_command(const std::vector<std::string>& args, const DaemonCall
         << (detail::flag(state, "pc_low") ? " (low)" : "");
     if (state.get("qemu_ws_mib")) out << "; QEMU working set " << detail::num(state, "qemu_ws_mib") << " MiB";
     out << "\n";
+    if (const Value* st = state.get("stale_trim"); st && st->is_obj()) {
+        if (detail::flag(*st, "stale"))
+            out << "  macOS is not reporting: Windows trims QEMU toward its last use (not below "
+                << detail::num(*st, "floor_mib") << " MiB)\n";
+        if (detail::num(*st, "trims") != "0")
+            out << "  trims while macOS was not reporting: " << detail::num(*st, "trims") << " (last "
+                << detail::num(*st, "last_from_mib") << " -> " << detail::num(*st, "last_to_mib") << " MiB)\n";
+    }
     if (!verdict.empty()) out << "release check: " << verdict << " (wsm memory verify)\n";
     return 0;
 }

@@ -204,6 +204,36 @@ static void test_status_and_verify() {
     CHECK(out.find("wsm memory release trim") != std::string::npos);
 }
 
+// A stale report: Windows trims QEMU toward the last use and says so; free-page hints are counted.
+static void test_status_stale_trim_and_hints() {
+    FakeDaemon d;
+    std::string out;
+    wsmbus_mem_guest g{};
+    g.flags = WSMBUS_MEMF_ACTIVE | WSMBUS_MEMF_RELEASES;
+    g.total_mib = 10240;
+    g.used_mib = 3983;
+    g.allowance_mib = 9216;
+    g.headroom_mib = 1024;
+    g.hinted_mib = 1536;
+    mem::Settings s;
+    mem::StaleTrim t;
+    mem::StaleInput in;
+    in.have_guest = true;
+    in.g = g;
+    in.qemu_ws_mib = 10900;
+    t.step(in);
+    in.age_ms = 20000;
+    in.t_ms = 20000;
+    t.step(in);
+    const std::string js = mem::state_json(true, g, 20000, mem::make_host(s, 16384, 4000, 9876, 0), "trim-reset", "", t.json());
+    d.state = "{\"bus_open\":true," + js.substr(1);
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("(report is stale)") != std::string::npos);
+    CHECK(out.find("free-page hints: 1536 MiB") != std::string::npos);
+    CHECK(out.find("macOS is not reporting: Windows trims QEMU toward its last use (not below 6691 MiB)") != std::string::npos);
+    CHECK(out.find("trims while macOS was not reporting: 1 (last 10900 -> 9876 MiB)") != std::string::npos);
+}
+
 // release auto: what wsmd resolved it to is shown; wsmd's own "off" says why and how to try again.
 static void test_auto_and_off_reason() {
     FakeDaemon d;
@@ -229,6 +259,7 @@ int main() {
     test_auto_and_off_reason();
     test_settings_commands();
     test_status_and_verify();
+    test_status_stale_trim_and_hints();
     test_started_with_other_release();
     test_not_connected_says_why();
     return finish("wsm_memory_cli_tests");

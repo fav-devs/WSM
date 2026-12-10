@@ -299,6 +299,98 @@ static void test_release_check() {
     CHECK_EQ(c.verdict(), std::string("idle"));
 }
 
+// The Mac stopped reporting (a stall): Windows trims QEMU's working set toward the last known use, in steps, never
+// below use + headroom + QEMU's overhead, only while adaptive memory was steering; a fresh report ends it.
+static void test_stale_trim() {
+    mem::StaleTrim t;
+    mem::StaleInput in;
+    in.have_guest = true;
+    in.g.flags = WSMBUS_MEMF_ACTIVE;
+    in.g.used_mib = 3983;          // the real Mac after Xcode: 4 GB used, allowed 9 GB, QEMU at 10.9 GB
+    in.g.headroom_mib = 1024;
+    in.g.allowance_mib = 9216;
+    in.qemu_ws_mib = 10900;
+    in.t_ms = 1000;
+    CHECK_EQ(t.step(in), 0u);      // fresh: learns (overhead 10900 - 9216 = 1684 MiB)
+    CHECK_EQ(t.floor_mib(), 3983u + 1024u + 1684u);
+    in.age_ms = 10000;
+    in.t_ms = 11000;
+    CHECK_EQ(t.step(in), 0u);      // not yet: 15 s
+    in.age_ms = 16000;
+    in.t_ms = 17000;
+    CHECK_EQ(t.step(in), 10900u - 1024u);   // one step
+    in.qemu_ws_mib = 9876;
+    in.t_ms = 19000;
+    CHECK_EQ(t.step(in), 0u);      // one per 5 s
+    in.t_ms = 22000;
+    CHECK_EQ(t.step(in), 9876u - 1024u);
+    in.qemu_ws_mib = 7000;
+    in.t_ms = 27000;
+    CHECK_EQ(t.step(in), t.floor_mib());    // the last step stops at the floor
+    in.qemu_ws_mib = t.floor_mib() + 100;
+    in.t_ms = 40000;
+    CHECK_EQ(t.step(in), 0u);      // within the margin: done
+    CHECK_EQ(t.trims(), 3u);
+    std::string js = t.json();
+    CHECK(js.find("\"stale\":true") != std::string::npos);
+    CHECK(js.find("\"trims\":3") != std::string::npos);
+    CHECK(js.find("\"last_to_mib\":6691") != std::string::npos);
+    wsm::runtime::mj::Value v;
+    CHECK(wsm::runtime::mj::parse(js, v) && v.is_obj());
+
+    // a fresh report again: the balloon steers, no trims
+    in.age_ms = 0;
+    in.qemu_ws_mib = 12000;
+    in.t_ms = 50000;
+    CHECK_EQ(t.step(in), 0u);
+    CHECK(t.json().find("\"stale\":false") != std::string::npos);
+
+    // the overhead is never taken as less than 512 MiB (QEMU itself, the GPU's buffers)
+    in.qemu_ws_mib = 9300;
+    CHECK_EQ(t.step(in), 0u);
+    CHECK_EQ(t.floor_mib(), 3983u + 1024u + 512u);
+
+    // adaptive memory was not steering (off, or wsm-memd tripped): Windows leaves QEMU alone
+    mem::StaleTrim off;
+    in.g.flags = 0;
+    in.age_ms = 0;
+    CHECK_EQ(off.step(in), 0u);
+    in.age_ms = 60000;
+    in.t_ms = 100000;
+    CHECK_EQ(off.step(in), 0u);
+
+    // Windows refused the trim (no quota right): no more tries until a fresh report
+    mem::StaleTrim r;
+    in.g.flags = WSMBUS_MEMF_ACTIVE;
+    in.age_ms = 0;
+    in.qemu_ws_mib = 10900;
+    r.step(in);
+    in.age_ms = 20000;
+    in.t_ms = 200000;
+    CHECK(r.step(in) != 0u);
+    r.applied(false);
+    in.t_ms = 210000;
+    CHECK_EQ(r.step(in), 0u);
+    CHECK(r.json().find("\"failed\":1") != std::string::npos);
+
+    // no report at all, or QEMU not readable: nothing
+    mem::StaleTrim n;
+    in.have_guest = false;
+    CHECK_EQ(n.step(in), 0u);
+    in.have_guest = true;
+    in.qemu_ws_mib = 0;
+    CHECK_EQ(n.step(in), 0u);
+
+    // the report carries the free-page hints and the stale-trim state
+    wsmbus_mem_guest g{};
+    g.hinted_mib = 2048;
+    mem::Settings s;
+    js = mem::state_json(true, g, 0, mem::make_host(s, 32768, 20000, 0, 0), "", "", t.json());
+    CHECK(js.find("\"hinted_mib\":2048") != std::string::npos);
+    CHECK(js.find("\"stale_trim\":{\"stale\":false") != std::string::npos);
+    CHECK(wsm::runtime::mj::parse(js, v) && v.is_obj());
+}
+
 int main() {
     test_settings();
     test_blocks();
@@ -311,5 +403,6 @@ int main() {
     test_off_reason();
     test_release_guard();
     test_release_check();
+    test_stale_trim();
     return finish("wsm_meminfo_tests");
 }
