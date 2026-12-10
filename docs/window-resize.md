@@ -33,6 +33,10 @@ edge at a time, about half a second each, in the closed loop below. That was the
 Snap and Maximize "readjusted slowly" and sometimes stopped short.
 
 Live edge drags on Windows keep using the pointer (`on_resize_drag`): macOS resizes its own window as the edge moves.
+Every edge works, the top one included: a 3 pt band along the top (and the top corners) starts Windows' size loop,
+the drag is mirrored on macOS's top resize band, and the picture stays anchored to the bottom while the top moves.
+When the drag ends and Accessibility is there, the final frame is set exactly with `PLACE` (a pointer drag could end
+a few points short).
 
 ## Fix
 `src/wsm-compositor/include/wsm/window_sync.hpp` (pure, unit tested: `tests/wsm_window_sync_tests.cpp`):
@@ -47,7 +51,7 @@ Live edge drags on Windows keep using the pointer (`on_resize_drag`): macOS resi
 `compositor.cpp`:
 - **Windows -> Mac**: `WM_SIZE` (Snap, Maximize, Win+arrows, FancyZones), `WM_EXITSIZEMOVE` (snap by dragging the
   title bar), edge drags (existing live path) -> `WindowActionKind::Resize` -> runtime `request_place` (debounced
-  150 ms, final size wins). Sizes are `client px / ui_scale` = runtime points, so monitor DPI does not matter;
+  60 ms with Accessibility, 150 ms for the pointer fallback; final size wins). Sizes are `client px / ui_scale` = runtime points, so monitor DPI does not matter;
   `WM_DPICHANGED` ignores Windows' suggested rectangle (it would be read as a user resize).
 - **Mac -> Windows**: the Windows window follows the Mac window (zoom, app resize, Stage Manager) **unless** it is
   maximized, snapped/tiled (`IsWindowArranged`, looked up at run time; older Windows builds only have the maximized
@@ -56,8 +60,21 @@ Live edge drags on Windows keep using the pointer (`on_resize_drag`): macOS resi
   exposed via `WM_GETMINMAXINFO` (Windows min/max track size); a maximized or snapped window shows the Mac window 1:1
   centered on black (`letterbox`), a normal one shrinks to the Mac size. Before, a snapped tile the edge drags had not
   reached within 2.5 s was shrunk back to the Mac size: the tile was "not respected".
-- The Mac window cannot be bigger than the runtime's screen: a Windows window maximized on a monitor larger than
-  that screen (in runtime points) shows the Mac window centered in it.
+- **Maximize** (Win+Up, a drag to the top of the screen, a double-click on the title bar) fills the monitor's
+  **work area**. These windows have no Windows caption, and for such windows Windows' default maximized size is the
+  whole monitor, taskbar included: maximizing looked like fullscreen ("it full screens the whole thing").
+  `WM_GETMINMAXINFO` now always gives the work area (and the learned app limits on top). No resize band while
+  maximized.
+- **Title-bar double-click** maximizes or restores, as in any Windows app. The Mac gets only the first click, so its
+  own double-click action (zoom or minimize, per System Settings) does not run as well.
+- The Mac window cannot be bigger than the Mac's screen. In window mode the streamer therefore grows the Mac screen
+  to the largest monitor (in Mac points: pixels / UI scale) when that monitor is bigger, through `wsm_winshot`
+  `DISPLAY <w> <h>` (the closest display mode of the monitor's shape). It checks every 10 s, asks for each size once,
+  undoes a result smaller than before (`DISPLAY RESTORE`), and starts over when Desktop mode ends.
+  `WSM_MATCH_MONITOR=0` turns it off. The window reporter reads the display mode about once a second and sends a new
+  `S <w> <h>` when it changed, so cropping, clamping and the menu bar follow. Log: `screen: ...` lines in
+  `logs\window-stream.log`. If the virtual display offers no bigger mode, a maximized window still shows the Mac
+  window centered in it.
 - **Green button**: unchanged semantics (#150): Windows fullscreen on the monitor, Mac window sized to the runtime
   screen below the menu bar (now reliably, see 1.). If the Mac refuses, the picture is aspect-fitted (existing).
   macOS native fullscreen (own Space) is still detected and left (`leave_native_fullscreen`, Control+Command+F).
@@ -69,12 +86,14 @@ Geometry is runtime points <-> Windows pixels via the global UI scale; fullscree
 (`MonitorFromWindow`). The window-to-monitor mapping is unchanged; DPI changes no longer resize anything.
 
 ## Test / verify
-Unit: `test_place` (guest: PLACE arguments, AX frame matching), `wsm_winshot_protocol_tests` (PLACE command and
+Unit: `test_place` (guest: PLACE arguments, AX frame matching), `check_reporter.py` + `reporter_screen.js` (the
+reporter, run under node with stub macOS APIs, reports a display mode change), `wsm_window_owner_tests` (owner and
+modal rules), `wsm_window_offsets_tests` (per-window offsets), `wsm_winshot_protocol_tests` (PLACE command and
 replies, `ax=` in HELLO), `wsm_winshot_client_tests` (PLACE against a fake helper: answer, refusal, timeout; Windows
 only), `wsm_window_sync_tests` (planner convergence incl. inaccurate drags, min/max, bounded rounds; loop guard,
 oscillation, refusal; letterbox; track limits). Live: after installing the build, press the green button on a
 Safari window and check `logs\window-stream.log` for `place ...` lines and that no black bars remain; Snap
-(Win+Left/Right, drag to a screen edge), Maximize (title bar double click is passed to the app; use Win+Up).
+(Win+Left/Right, drag to a screen edge), Maximize (Win+Up or a title-bar double-click: the taskbar stays visible).
 Not verified live in this change: the new build was not installed (the installed binaries were not replaced).
 Not verified live either: the Accessibility path (no Mac was available; it was built for and checked on Linux only).
 On a real system check `winshot: HELLO ... ax=granted` and the `via accessibility` lines in `logs\window-stream.log`.
@@ -93,5 +112,20 @@ with it, and moved with it when the parent is dragged on Windows. Before, each w
   windows are let go before it is destroyed (Windows destroys owned windows with their owner).
 - Compositor: `CreateWindowExW` with the owner's HWND and no `WS_EX_APPWINDOW`; a later change goes through
   `GWLP_HWNDPARENT` (with a hide/show so the taskbar notices). Cycles are refused.
+- A window that appeared without an owner is looked at again for 3 s (`owner::kLateOwnerMs`): a sheet can be listed
+  before its parent.
+- **Modal**: sheets, dialogs and modal panels (`owner::modal`: owned, layer 0 or 8; floating panels and inspectors
+  are not) carry style flag bit 4. A press on their owner flashes them, beeps and focuses them, as Windows does for
+  a modal dialog; that press and its release do not reach the Mac (which would ignore them anyway). The title bar
+  still moves the owner.
+
+## Window positions (per window)
+Where a Windows window sits relative to its Mac window (host = runtime + offset) was one offset **per app**: moving
+one Safari window changed it for all of them, and the others jumped the next time anything about them changed.
+`src/wsm-runtime/include/wsm/window_offsets.hpp` (`tests/wsm_window_offsets_tests.cpp`) keeps one per window:
+- a new window starts with its owner's offset (a sheet lines up with its window), else the app's;
+- the app's offset is that of its window last moved or focused on Windows; menus and toolbar popovers use it;
+- moving a window moves its owned windows with it (they take its offset);
+- an app's first window is still placed inside the primary monitor's work area.
 Not verified live (no Windows PC was available: compiled with MinGW only).
 
