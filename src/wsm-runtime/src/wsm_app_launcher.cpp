@@ -190,7 +190,71 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         AllowSetForegroundWindow(ASFW_ANY);
         return install(argv[2]);
     }
-    std::wstring wid = argv[1];
+    if (std::wstring(argv[1]) == L"--full-session" || std::wstring(argv[1]) == L"--full-session-stop") {
+        // "macOS (full session)" in the Start menu: the daemon boots macOS if needed, swaps the console to the
+        // full-session account and opens the whole Mac screen full screen (docs/full-session.md).
+        WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
+        if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
+        AllowSetForegroundWindow(ASFW_ANY);
+        const bool stop = std::wstring(argv[1]) == L"--full-session-stop";
+        std::string r = post(stop ? "/api/session/stop" : "/api/session/start", "{}");
+        if (r.empty()) { error_box(L"The macOS runtime didn't respond. Open WSM to see what's wrong."); return 1; }
+        if (r.find("\"ok\":false") != std::string::npos) {
+            if (r.find("restart_required") != std::string::npos) {
+                if (MessageBoxW(nullptr, L"Restart macOS with more resources?\n\nOpen Mac apps will close. macOS shuts down cleanly and starts again with the desktop profile, then the full session opens.",
+                                L"WSM - macOS full session", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES)
+                    r = post("/api/session/start", "{\"restart_for_profile\":true}");
+                else return 0;
+            }
+            if (r.find("\"ok\":false") != std::string::npos) {
+                std::string e = json_field(r, "error");
+                error_box(e.empty() ? L"The full session couldn't start." : widen(e));
+                return 1;
+            }
+        }
+        return 0;
+    }
+    // Protocol handlers registered in HKCU (notify_os.cpp): a toast click (wsm-app:<bundle>), "open this link in
+    // macOS" (wsm-open:<url>) and the .url "Open in macOS" verb. The URL goes through the daemon's allowlist.
+    std::wstring first = argv[1];
+    if (first.rfind(L"wsm-open:", 0) == 0 || first == L"--open-url-file") {
+        std::string url = utf8(first);
+        if (first == L"--open-url-file") {
+            url.clear();
+            if (argc < 3) return 2;
+            wchar_t line[2100]{}; std::wstring f = argv[2];
+            GetPrivateProfileStringW(L"InternetShortcut", L"URL", L"", line, 2100, f.c_str());
+            url = utf8(line);
+        } else {
+            std::string u = url.substr(9);
+            if (u.rfind("//", 0) == 0) u = u.substr(2);
+            std::string d;                                         // percent-decode
+            for (size_t i = 0; i < u.size(); ++i) {
+                if (u[i] == '%' && i + 2 < u.size() && isxdigit(static_cast<unsigned char>(u[i + 1])) && isxdigit(static_cast<unsigned char>(u[i + 2]))) {
+                    d.push_back(static_cast<char>(std::stoi(u.substr(i + 1, 2), nullptr, 16))); i += 2;
+                } else d.push_back(u[i]);
+            }
+            url = d;
+        }
+        WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
+        if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
+        std::string body = "{\"mac\":true,\"url\":\"";
+        for (char c : url) { if (c == '"' || c == '\\') body.push_back('\\'); if (static_cast<unsigned char>(c) >= 0x20) body.push_back(c); }
+        body += "\"}";
+        std::string r = post("/api/open-url", body);
+        if (r.find("\"ok\":true") == std::string::npos) {
+            std::string e = json_field(r, "error");
+            error_box(e.empty() ? L"The link couldn't be opened on the Mac." : widen(e));
+            return 1;
+        }
+        return 0;
+    }
+    std::wstring wid = first;
+    if (wid.rfind(L"wsm-app:", 0) == 0) {                                      // toast click: bring the app forward
+        wid = wid.substr(8);
+        while (!wid.empty() && (wid.back() == L'/' || wid.back() == L'\\')) wid.pop_back();
+        while (!wid.empty() && wid.front() == L'/') wid.erase(0, 1);
+    }
     std::string id(wid.begin(), wid.end());
 
     WSADATA wsa{};

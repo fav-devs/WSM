@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Stand-in for macOS defaults (subset used by wsm-firstboot.sh), on plistlib.
+  defaults write <domain|/abs/path[.plist]> <key> [-bool|-int|-float|-string|-array|-array-add|-dict-add] values...
+  defaults read  <domain|/abs/path[.plist]> [key]
+Relative domains live in $MOCK_DEFAULTS_DIR. Array items starting with '<' are plist XML fragments,
+as with the real tool. Every call is appended to $MOCK_LOG."""
+import os
+import plistlib
+import sys
+
+
+def path_of(domain):
+    if domain.startswith("/"):
+        return domain if domain.endswith(".plist") else domain + ".plist"
+    return os.path.join(os.environ.get("MOCK_DEFAULTS_DIR", "/tmp"), domain + ".plist")
+
+
+def value(t, raw):
+    if t in ("-bool", "-boolean"):
+        return raw.lower() in ("true", "yes", "1")
+    if t in ("-int", "-integer"):
+        return int(raw)
+    if t == "-float":
+        return float(raw)
+    if raw.startswith("<"):
+        return plistlib.loads(('<?xml version="1.0"?><plist version="1.0">' + raw + "</plist>").encode())
+    return raw
+
+
+def main(a):
+    with open(os.environ.get("MOCK_LOG", os.devnull), "a") as log:
+        log.write("defaults " + " ".join(a) + "\n")
+    op, path = a[0], path_of(a[1])
+    root = {}
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            root = plistlib.load(f)
+    if op == "read":
+        if len(a) == 2:
+            print(root); return 0
+        if a[2] not in root:
+            print(f"The domain/default pair of ({a[1]}, {a[2]}) does not exist", file=sys.stderr); return 1
+        print(root[a[2]]); return 0
+    if op != "write":
+        return 2
+    key, rest = a[2], a[3:]
+    if not rest:
+        return 2
+    t = rest[0] if rest[0].startswith("-") else "-string"
+    vals = rest[1:] if rest[0].startswith("-") else rest
+    if t == "-array":
+        root[key] = [value("-string", v) for v in vals]
+    elif t == "-array-add":
+        root.setdefault(key, []).extend(value("-string", v) for v in vals)
+    elif t in ("-dict-add", "-dict"):
+        d = root.setdefault(key, {}) if t == "-dict-add" else {}
+        i = 0
+        while i < len(vals):
+            k = vals[i]
+            if i + 1 < len(vals) and vals[i + 1].startswith("-") and i + 2 < len(vals):
+                d[k] = value(vals[i + 1], vals[i + 2]); i += 3
+            else:
+                d[k] = vals[i + 1]; i += 2
+        root[key] = d
+    else:
+        root[key] = value(t, vals[0])
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        plistlib.dump(root, f)
+    os.chmod(path, 0o600)            # like defaults run as root: new files are private
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

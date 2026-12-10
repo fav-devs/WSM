@@ -1,0 +1,250 @@
+reims-ctl 0.1.0 started wsm-default at 2026-12-09 00:12:18 -0800
+#!/bin/sh
+# the command
+export MESA_VK_DEVICE_SELECT=1002:731f
+export REIMS_VGPU_LOG=debug
+export REIMS_VGPU_REFUSED_AIR_DIR=C:/Users/USER/AppData/Local/Temp/claude/b90571ecbf1ff273/5d928f18-3f8a-4acd-a948-4890a144501c/scratchpad/refused_live
+export REIMS_VGPU_TRACE=1
+export REIMS_VGPU_WINDOW=0
+exec "C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe" \
+  -name wsm-default \
+  -machine 'q35,memory-backend=ram,max-ram-below-4g=1G' \
+  -object 'memory-backend-ram,id=ram,size=10240M,share=on' \
+  -accel whpx \
+  -m 10240M \
+  -cpu 'Skylake-Client-noTSX-IBRS,kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check' \
+  -smp '5,sockets=1,cores=5,threads=1' \
+  -global 'ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off' \
+  -global 'ICH9-LPC.disable_s3=1' \
+  -device 'pcie-root-port,bus=pcie.0,addr=0x1,slot=1,speed=16,width=32' \
+  -device 'isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc' \
+  -drive "if=pflash,format=raw,readonly=on,file=C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\OVMF_CODE.fd" \
+  -drive "if=pflash,format=raw,file=C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\OVMF_VARS.fd" \
+  -smbios 'type=2' \
+  -smbios 'type=17,speed=2666,memory_type=26' \
+  -device 'ich9-ahci,id=sata,addr=0x2' \
+  -drive "id=opencore,if=none,format=qcow2,file=C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\opencore.qcow2" \
+  -device 'ide-hd,bus=sata.2,drive=opencore,bootindex=1' \
+  -drive "id=disk,if=none,format=qcow2,file=C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\disk.qcow2" \
+  -device 'virtio-blk-pci,drive=disk,addr=0x6' \
+  -netdev 'user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:2222-:22' \
+  -device 'virtio-net-pci,netdev=net0,id=net0,mac=52:54:00:30:70:2c,addr=0x3' \
+  -vga none \
+  -device "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile=C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\prebuilt\\ReimsGraphics-4da5fbb5f7090a4f.rom" \
+  -device 'qemu-xhci,id=xhci,addr=0x5,conditional-intr-mapping=on,p2=7,p3=7' \
+  -device 'usb-kbd,id=kbd,bus=xhci.0' \
+  -device 'usb-tablet,id=tablet,bus=xhci.0' \
+  -audiodev 'dsound,id=snd0' \
+  -device 'virtio-sound-pci,id=audio,audiodev=snd0,addr=0x7,streams=1' \
+  -device 'virtio-sound-pci,id=audioin,audiodev=snd0,addr=0x8,streams=1,input-streams=1' \
+  -device 'ich9-intel-hda,id=hda,addr=0x1b' \
+  -device 'hda-output,bus=hda.0,audiodev=snd0' \
+  -display none \
+  -serial none \
+  -monitor none \
+  -qmp "unix:C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\qmp.sock,server=on,wait=off" \
+  -pidfile "C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\qemu.pid" \
+  -vnc '127.0.0.1:15,display=gfx' \
+  -set 'drive.disk.detect-zeroes=on' \
+  -set 'drive.disk.l2-cache-size=32M' \
+  -qmp 'unix:C:/Users/USER/AppData/Local/Programs/WSM/runtime/reims-ctl/vms/wsm-default/wsm-in.sock,server=on,wait=off' \
+  -qmp 'unix:C:/Users/USER/AppData/Local/Programs/WSM/runtime/reims-ctl/vms/wsm-default/wsm-cap.sock,server=on,wait=off'
+----
+C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
+C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
+C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
+C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
+C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
+C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
+C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
+C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
+C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
+C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
+reims-vgpu INFO reims_vgpu_vulkan::device_choice: Vulkan device 0: NVIDIA GeForce RTX 3060 (discrete, 10de:2503, Vulkan 1.4, driver 0x98960000, 11.83 GiB device-local)
+reims-vgpu INFO reims_vgpu_vulkan::device_choice: Vulkan device 1: AMD Radeon RX 5700 (discrete, 1002:731f, Vulkan 1.4, driver 0x800161, 7.73 GiB device-local)
+reims-vgpu INFO reims_vgpu_vulkan::device_choice: the library's GPU is Vulkan device 1, AMD Radeon RX 5700: MESA_VK_DEVICE_SELECT names it (1002:731f), as the host's user picked
+reims-vgpu INFO reims_vgpu_vulkan::rt_platform: the rt platform's device: AMD Radeon RX 5700 (1002:731f), driver AMD proprietary driver 25.10.30.02 (AMD proprietary shader compiler), registry ID 0x500000000; instance extensions ["VK_KHR_surface", "VK_KHR_portability_enumeration", "VK_KHR_win32_surface", "VK_KHR_get_surface_capabilities2", "VK_KHR_surface_maintenance1", "VK_EXT_surface_maintenance1"]; device extensions ["VK_KHR_swapchain", "VK_EXT_robustness2", "VK_EXT_calibrated_timestamps", "VK_EXT_line_rasterization", "VK_KHR_shader_maximal_reconvergence", "VK_KHR_shader_subgroup_uniform_control_flow", "VK_KHR_shader_quad_control", "VK_EXT_fragment_shader_interlock", "VK_EXT_shader_stencil_export", "VK_KHR_vertex_attribute_divisor", "VK_EXT_vertex_attribute_divisor", "VK_EXT_external_memory_host", "VK_KHR_external_memory_win32", "VK_EXT_queue_family_foreign", "VK_EXT_device_fault", "VK_KHR_maintenance8", "VK_EXT_attachment_feedback_loop_layout", "VK_EXT_custom_border_color", "VK_EXT_border_color_swizzle", "VK_EXT_device_generated_commands", "VK_KHR_maintenance5"]; present fences: false; buffer alignment 16
+reims-vgpu INFO reims_vgpu_vulkan::rt_platform: rt capabilities: float16 true, storage_read_without_format true, buffer_int64_atomics true, shared_int64_atomics true, float64 true, maximal_reconvergence true, subgroup_uniform_control_flow true, texel_offset_operand true, attachment_reads true, feedback_loop true; profile: max_compute_shared_memory_size 32768, push_window 256, subgroups SubgroupModel { vertex: StageSubgroup { supported: true, ops: OpBits(255), api_size: 64, sizes: SubgroupSizes { min: 64, max: 64 }, pinnable: false, full_subgroups: false }, fragment: StageSubgroup { supported: true, ops: OpBits(255), api_size: 64, sizes: SubgroupSizes { min: 64, max: 64 }, pinnable: false, full_subgroups: false }, kernel: StageSubgroup { supported: true, ops: OpBits(255), api_size: 64, sizes: SubgroupSizes { min: 32, max: 64 }, pinnable: true, full_subgroups: true }, maximal_reconvergence: true, uniform_control_flow: true, quad_control: true, max_compute_workgroup_subgroups: 4294967295 }; unified_memory false
+reims-vgpu WARN reims_vgpu_vulkan::rt_platform: reims-vgpu 3731afd9b13416a24f74ec27a90b3913aef2dcc0-dirty on metal2vulkan 0b0ac58eb0f69ed3b37007fbdf3b135a46f90699; rt's Shared memory: type 3, HOST_VISIBLE | HOST_COHERENT | HOST_CACHED
+reims-vgpu INFO reims_vgpu::graphics: pool: 24520 MiB of guest addresses at 0xb40000000, of 478208 MiB the host can give, for the GPU's 24519 MiB of memory heaps
+reims-vgpu INFO reims_vgpu::graphics: IOSurface device caches: 4922 MiB at most, of the 7383 MiB of memory the GPU has of its own
+reims-vgpu INFO reims_vgpu::graphics::vaapi: hardware video: VA-API at the DXGI adapter of LUID 0xf5c7: no encoder answered: the platform reads no encoder's sources for it
+reims-vgpu INFO reims_vgpu::graphics::vaapi: hardware video: VA-API at the DXGI adapter of LUID 0xf5c7: Mesa Gallium driver 26.3.1 for D3D12 (AMD Radeon RX 5700), opened in 129.48 ms on thread "unnamed"; in place: NV12 Err("this host makes no dma-buf to import"), P010 Err("this host makes no dma-buf to import"), XYUV Err("this host makes no dma-buf to import")
+reims-vgpu INFO reims_vgpu::graphics::vaapi: hardware video: VA-API: no device cache is made a dma-buf for the video: this host makes no dma-buf
+C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: Ignoring request for interrupt vector 0
+reims-vgpu INFO reims_vgpu::graphics: the device was reset: 0 objects of 0 contexts dropped
+reims-vgpu: rt-diag allocation sites, longest call first: texture 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, texture-block 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, ring-block 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, staging-region 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, staging-buffer 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, zero-source 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, shared-take 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, private-take 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes
+reims-vgpu: rt-diag consumer allocations: 0 calls, 0.000 ms in all, longest 0.000 ms; block-maker waits 0, longest 0.000 ms
+reims-vgpu: rt-diag timed take parts: takes 1 calls 0 over 5 ms longest 0.016 ms of 16777216 bytes total 0.016 ms 0 over 1 ms 0 over 20 ms, take-lock-waits 1 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, take-makes 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, take-maps 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, maker-makes 3 calls 0 over 5 ms longest 2.235 ms of 16777216 bytes made total 5.173 ms 3 over 1 ms 0 over 20 ms, zero-writes 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, long-take-zero-writes 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms
+reims-vgpu: rt-diag pipelines: 0 created; finished 0 (0.0 ms); first-use waits 0 (0.0 ms, longest 0.0 ms), of a compute variant 0 (0.0 ms, longest 0.0 ms), of lines 0 (0.0 ms, longest 0.0 ms), of an unfinished main pipeline 0 (0.0 ms, longest 0.0 ms); made ahead 0 (0.0 ms)
+reims-vgpu: rt-diag memory: 0 textures cleared (0 MiB); Private 32 MiB allocated, 16 MiB idle; 6 blocks
+reims-vgpu: rt-diag own-index-reuse: textures 0, samplers 0 taken again after they were given back, once the command buffers committed before were complete; given back: textures 16, samplers 0
+reims-vgpu: rt-diag exported-block makes: 0 calls, 0 over 5 ms, longest 0.000 ms of 0 bytes (an allocation of its own)
+reims-vgpu: rt-diag completed handlers on rt's completion thread: 0 run, p50 0.000 ms, p99 0.000 ms, max 0.000 ms, over 1 ms 0, over 16 ms 0; the longest's releases: none
+reims-vgpu: rt-diag plane-passes: 0 in all; one plane alone 0; both planes of one picture 0; with a depth or stencil attachment 0; with a colour attachment not a plane 0; a plane as a resolve target 0; planes of more than one picture 0
+reims-vgpu: degradation counts: rt-pipeline-cache-bytes-most 2854860, rt-texture-block-held-bytes-most 16777216
+reims-vgpu DEBUG reims_vgpu_graphics: the device was reset
+reims-vgpu INFO reims_vgpu::graphics: the device was reset: 0 objects of 0 contexts dropped
+reims-vgpu: rt-diag allocation sites, longest call first: texture 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, texture-block 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, ring-block 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, staging-region 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, staging-buffer 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, zero-source 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, shared-take 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, private-take 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes
+reims-vgpu: rt-diag consumer allocations: 0 calls, 0.000 ms in all, longest 0.000 ms; block-maker waits 0, longest 0.000 ms
+reims-vgpu: rt-diag timed take parts: takes 1 calls 0 over 5 ms longest 0.016 ms of 16777216 bytes total 0.016 ms 0 over 1 ms 0 over 20 ms, take-lock-waits 1 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, take-makes 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, take-maps 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, maker-makes 3 calls 0 over 5 ms longest 2.235 ms of 16777216 bytes made total 5.173 ms 3 over 1 ms 0 over 20 ms, zero-writes 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, long-take-zero-writes 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms
+reims-vgpu: rt-diag pipelines: 0 created; finished 0 (0.0 ms); first-use waits 0 (0.0 ms, longest 0.0 ms), of a compute variant 0 (0.0 ms, longest 0.0 ms), of lines 0 (0.0 ms, longest 0.0 ms), of an unfinished main pipeline 0 (0.0 ms, longest 0.0 ms); made ahead 0 (0.0 ms)
+reims-vgpu: rt-diag memory: 0 textures cleared (0 MiB); Private 32 MiB allocated, 16 MiB idle; 6 blocks
+reims-vgpu: rt-diag own-index-reuse: textures 0, samplers 0 taken again after they were given back, once the command buffers committed before were complete; given back: textures 16, samplers 0
+reims-vgpu: rt-diag exported-block makes: 0 calls, 0 over 5 ms, longest 0.000 ms of 0 bytes (an allocation of its own)
+reims-vgpu: rt-diag completed handlers on rt's completion thread: 0 run, p50 0.000 ms, p99 0.000 ms, max 0.000 ms, over 1 ms 0, over 16 ms 0; the longest's releases: none
+reims-vgpu: rt-diag plane-passes: 0 in all; one plane alone 0; both planes of one picture 0; with a depth or stencil attachment 0; with a colour attachment not a plane 0; a plane as a resolve target 0; planes of more than one picture 0
+reims-vgpu DEBUG reims_vgpu_graphics: the device was reset
+reims-vgpu INFO reims_vgpu::graphics: the device was reset: 0 objects of 0 contexts dropped
+reims-vgpu: rt-diag allocation sites, longest call first: texture 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, texture-block 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, ring-block 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, staging-region 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, staging-buffer 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, zero-source 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, shared-take 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, private-take 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes
+reims-vgpu: rt-diag consumer allocations: 0 calls, 0.000 ms in all, longest 0.000 ms; block-maker waits 0, longest 0.000 ms
+reims-vgpu: rt-diag timed take parts: takes 1 calls 0 over 5 ms longest 0.016 ms of 16777216 bytes total 0.016 ms 0 over 1 ms 0 over 20 ms, take-lock-waits 1 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, take-makes 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, take-maps 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, maker-makes 3 calls 0 over 5 ms longest 2.235 ms of 16777216 bytes made total 5.173 ms 3 over 1 ms 0 over 20 ms, zero-writes 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms, long-take-zero-writes 0 calls 0 over 5 ms longest 0.000 ms of 0 bytes total 0.000 ms 0 over 1 ms 0 over 20 ms
+reims-vgpu: rt-diag pipelines: 0 created; finished 0 (0.0 ms); first-use waits 0 (0.0 ms, longest 0.0 ms), of a compute variant 0 (0.0 ms, longest 0.0 ms), of lines 0 (0.0 ms, longest 0.0 ms), of an unfinished main pipeline 0 (0.0 ms, longest 0.0 ms); made ahead 0 (0.0 ms)
+reims-vgpu: rt-diag memory: 0 textures cleared (0 MiB); Private 32 MiB allocated, 16 MiB idle; 6 blocks
+reims-vgpu: rt-diag own-index-reuse: textures 0, samplers 0 taken again after they were given back, once the command buffers committed before were complete; given back: textures 16, samplers 0
+reims-vgpu: rt-diag exported-block makes: 0 calls, 0 over 5 ms, longest 0.000 ms of 0 bytes (an allocation of its own)
+reims-vgpu: rt-diag completed handlers on rt's completion thread: 0 run, p50 0.000 ms, p99 0.000 ms, max 0.000 ms, over 1 ms 0, over 16 ms 0; the longest's releases: none
+reims-vgpu: rt-diag plane-passes: 0 in all; one plane alone 0; both planes of one picture 0; with a depth or stencil attachment 0; with a colour attachment not a plane 0; a plane as a resolve target 0; planes of more than one picture 0
+reims-vgpu INFO reims_vgpu::pool::takes: pool: the guest's driver took the pool: pieces are asked ahead of its first take
+reims-vgpu DEBUG reims_vgpu_graphics: the device was reset
+reims-vgpu INFO reims_vgpu::pool: pool: 16 MiB at 0xb40000000 mapped into the guest
+reims-vgpu DEBUG reims_vgpu::graphics::answers: the kext took 0 kept pipeline answers from the 0th
+reims-vgpu INFO reims_vgpu::pool: pool: 16 MiB at 0xb41000000 mapped into the guest
+reims-vgpu INFO reims_vgpu::pool: pool: 16 MiB at 0xb42000000 mapped into the guest
+reims-vgpu INFO reims_vgpu::pool: pool: 16 MiB at 0xb43000000 mapped into the guest
+reims-vgpu INFO reims_vgpu_graphics: the guest binds its first doorbell page, 0, to context 1: its processes ring their queues at their pages
+reims-vgpu DEBUG reims_vgpu::graphics::library: library lookup (object 0x10000000001, 24128 bytes): miss
+reims-vgpu DEBUG reims_vgpu::graphics::library: library lookup (object 0x10000000002, 24128 bytes): miss
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's library 0x10000000003: begins after waiting 0.0 ms
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's library 0x10000000003: waited 0.0 ms, 0 compiles waiting when handed over; compiled in 0.5 ms
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's pipeline 0x10000000004: begins after waiting 0.0 ms: render colors [0:94] depth 0 stencil 0 samples 1 raster 1 topology 0 vertex none functions vertex k7db206cc90ef3444 fragment k93269537e64d0af8
+reims-vgpu: rt-diag imageblock first: formats [94, 0, 0, 0, 0, 0, 0, 0] samples 1: 4 bytes
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's pipeline 0x10000000004: waited 0.0 ms, 0 compiles waiting when handed over; compiled in 23.2 ms
+reims-vgpu INFO reims_vgpu::pool::private_blocks: private blocks: context 1's take of 16 MiB took 0.2 ms from the source, on its worker
+reims-vgpu INFO reims_vgpu::graphics: the first Private block: context 1's, 0x1000000 bytes at 0x303780000
+reims-vgpu DEBUG reims_vgpu::graphics::queues: queue 0x10000000006: made unshared (RGFX_QUEUE_UNSHARED)
+reims-vgpu DEBUG reims_vgpu::graphics::library: library lookup (object 0x10000000010, 1618272 bytes): miss
+reims-vgpu DEBUG reims_vgpu::graphics::library: library lookup (object 0x10000000011, 1618272 bytes): miss
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's library 0x10000000012: begins after waiting 0.0 ms
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's library 0x10000000012: waited 0.0 ms, 0 compiles waiting when handed over; compiled in 20.8 ms
+reims-vgpu DEBUG reims_vgpu::graphics::library: library lookup (object 0x10000000018, 557392 bytes): miss
+reims-vgpu DEBUG reims_vgpu::graphics::library: library lookup (object 0x10000000019, 557392 bytes): miss
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's library 0x1000000001a: begins after waiting 0.0 ms
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's library 0x1000000001a: waited 0.0 ms, 0 compiles waiting when handed over; compiled in 6.2 ms
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor shows
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor is hidden
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor shows
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor is hidden
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor shows
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor is hidden
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor shows
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor is hidden
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor shows
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor is hidden
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor shows
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor is hidden
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor shows
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor is hidden
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor shows
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor is hidden
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: SURFACE_PAGES of the block at 0x8412000 handed to the worker in 61 us
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: SURFACE_PAGES of the block at 0x8412000 (0x7f8000 bytes, 0 runs, deferred): 0 in 72 us, 2445 us in the queue
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: BUFFER_OVER_SURFACE_PAGES of the block at 0x8412000 (0x7f8000 bytes): made in 8 us
+reims-vgpu DEBUG reims_vgpu::graphics::queues: queue 0x1000000001d: made unshared (RGFX_QUEUE_UNSHARED)
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's pipeline 0x10000000027: begins after waiting 0.0 ms: render colors [0:80] depth 0 stencil 0 samples 1 raster 1 topology 0 vertex none functions vertex k7db206cc90ef3444 fragment k502a89539958a0c3
+reims-vgpu: rt-diag imageblock first: formats [80, 0, 0, 0, 0, 0, 0, 0] samples 1: 4 bytes
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's pipeline 0x10000000027: waited 0.0 ms, 0 compiles waiting when handed over; compiled in 14.3 ms
+reims-vgpu INFO reims_vgpu::pool: pool: 16 MiB at 0xb44000000 mapped into the guest
+reims-vgpu INFO reims_vgpu::graphics: a POOL_TAKE (type 0x2fb) answered 32.986 ms after it was asked, on reims-vgpu.graphics-pool-take, over 1 makes of rt's pool that ran during it, the last ending 28.923 ms before the answer (each from its start to its end after the ask, a start before it negative: 0.041 to 4.062 ms, 4.022 ms, a Shared 16.000 MiB on m2v-blocks)
+reims-vgpu INFO reims_vgpu::pool::takes: pool: context 1's take of 128 KiB waited 32.95 ms, the longest yet: 32.94 ms behind its earlier takes, 0.00 ms for a piece (0.00 ms of it the source's take), 0.00 ms zeroing
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: SURFACE_PAGES of the block at 0x842d000 handed to the worker in 7 us
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: SURFACE_PAGES of the block at 0x842d000 (0x7e9000 bytes, 2025 runs, a pages block): 0 in 26 us, 18 us in the queue
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: the pages block at 0x842d000 of context 1: its view is not in the cache, made anew: runs 7a96373e382cf8c1, 2025 runs, 0x7e9000 bytes; the cache holds 0 views of 0x0 bytes, 0 mappings unheld
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: the pages block at 0x842d000 of context 1: its view made in 18418 us: room 0 us, mapped in 15358 us (uncounted mappings), imported in 3059 us; 2025 runs (2025 of one page, 1515 right below the run before, the longest 0x1000 bytes)
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: BUFFER_OVER_PAGES of the block at 0x842d000 made on the worker 19268 us after its begin, taken up 19249 us after it
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: a message (type 0x208, seqno 90) of context 1 on ring 0 waited 19164 us for its no-copy buffers being made
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's pipeline 0x10000000030: begins after waiting 0.0 ms: render colors [0:80] depth 0 stencil 0 samples 1 raster 1 topology 0 vertex [b0 24/1/1, a0 29@0 b0, a1 29@8 b0, a2 28@16 b0] functions vertex k920cc8f6bb6f82e7 fragment k931aef79a095bfb8
+reims-vgpu WARN reims_vgpu::graphics: a pipeline create (seqno 94, object 0x10000000030) was answered made, and its make's finish failed: vkCreateGraphicsPipelines failed: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>; its draws and dispatches make what it left again at their encode
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's pipeline 0x10000000030: waited 0.0 ms, 0 compiles waiting when handed over; compiled in 27.4 ms
+reims-vgpu INFO reims_vgpu_vulkan::os::windows::hints: walk threads opt out of Windows's execution-speed throttling
+reims-vgpu: drawPrimitives:vertexStart:vertexCount:: metal2vulkan-runtime refused it (vkCreateGraphicsPipelines failed: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>); refused (rt-refused-vulkan), the first of its kind; vertex 82c39211aaf91362.metallib #8 UberCompositeVertex, fragment 82c39211aaf91362.metallib #9 UberCompositeFragment
+reims-vgpu: the rt platform's device on AMD Radeon RX 5700 (1002:731f) was lost at vkQueueSubmit2 (ERROR_DEVICE_LOST), with 1 command buffers committed and not complete: every command buffer fails from here on, and nothing makes the device again (rt-device-lost)
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: SURFACE_PAGES of the block at 0x8435000 handed to the worker in 8 us
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: SURFACE_PAGES of the block at 0x8435000 (0x7f8000 bytes, 0 runs, deferred): 0 in 45 us, 18 us in the queue
+reims-vgpu: the rt platform's device on AMD Radeon RX 5700 (1002:731f) faulted: the driver's report: description "GPU fault", 0 vendor records, 1 accesses, 0 instruction pointers
+reims-vgpu: the rt platform's device on AMD Radeon RX 5700 (1002:731f) faulted: access READ_INVALID 0x203788000 precision 0x1000, the bytes [0x203788000, 0x203789000): in no live object (nearest below: none; nearest above: buffer 0x10000000029 of context 1 (Shared, length 0x10000, at 0x301380000), its first byte 0xfdbf8000 bytes past the address), in no mapped block we know (nearest below: none; nearest above: rt's pool allocation 1 (Private, not an import, length 0x1000000, at 0x300300000), its first byte 0xfcb78000 bytes past the address); in the history of released ranges, none kept held it (nearest below: none; nearest above: none)
+reims-vgpu: the rt platform's device on AMD Radeon RX 5700 (1002:731f) faulted: rt places 0x203788000: in none of the runtime's ranges; nearest above: Private pool allocation 1 [0x300300000, +0x1000000) made 41.485 s before, live, 0xfcb77000 bytes above
+reims-vgpu: the rt platform's device on AMD Radeon RX 5700 (1002:731f) faulted: placed among 14 live objects with a GPU range (7 buffers, 4 textures over a buffer, 3 heaps, 0 two-copy Managed textures' CPU-copy buffers) of 1 decoders' 1 contexts' tables, walked at the loss, beside 0 live objects in an exported block, which rt's lines name by its number, and 1 live textures with no GPU range the platform knows (images of rt's own: one in a heap lies in its heap's range); and among 20 mapped blocks the host sees: 9 of rt's pool allocations, 7 known blocks, 0 more live dma-buf imports, 4 blocks of live objects (heaps' blocks, buffers' imports). Not seen: rt's parameter ring, zero source and staging region, images rt makes with memory of their own, exports and surfaces, and an import by the pages' pointer that no live object or known block lies in. The history of released ranges keeps the last 4096, and holds 0 (0 older dropped past them): 0 buffers, 0 textures over a buffer, 0 heaps, 0 two-copy Managed textures' CPU-copy buffers
+reims-vgpu: the rt platform's device on AMD Radeon RX 5700 (1002:731f), at its loss, had 1 command buffers committed and not complete, the oldest committed first: the guest's command buffer 0x10000000031 of context 1, committed at 1796803980.789511 s since 1970 (0.000650 s before the loss), its encoders (1): render
+reims-vgpu: the oldest command buffer committed and not complete at the loss of the rt platform's device on AMD Radeon RX 5700 (1002:731f), the guest's command buffer 0x10000000031 of context 1: its render passes' attachments: encoder 1: colour 0 texture 0x1000000001c; the heaps its encoders declare (useHeap:): none; the buffers they declare (useResource:): none; the textures they declare (useResource:): none; the buffers they bind: 0x10000000033, 0x10000000036
+reims-vgpu: the guest's command buffer 0x10000000031 was lost in flight on the rt platform's device on AMD Radeon RX 5700 (1002:731f), its encoders' first compute pipeline state none and first render pipeline state 0x10000000030 (rt-device-lost-in-flight)
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x10000000031 (seqno 1) failed: status 2, code 2 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: true })
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: BUFFER_OVER_SURFACE_PAGES of the block at 0x8435000 (0x7f8000 bytes): made in 1911 us
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x10000000039 (seqno 2) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's pipeline 0x1000000003f: begins after waiting 0.0 ms: render colors [0:80] depth 0 stencil 0 samples 1 raster 1 topology 0 vertex none functions vertex k7db206cc90ef3444 fragment k2a04e21dd731af13
+reims-vgpu DEBUG reims_vgpu::graphics: a pipeline create (seqno 111, object 0x1000000003f) was answered made, and its make's finish failed: vkCreateGraphicsPipelines failed: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>; its draws and dispatches make what it left again at their encode
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's pipeline 0x1000000003f: waited 0.0 ms, 0 compiles waiting when handed over; compiled in 12.8 ms
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x1000000003a (seqno 3) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1 owns the scanout: its compiles go first
+reims-vgpu INFO reims_vgpu::graphics: the display shows IOSurface 2 (was 0; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 14878 us after refresh 2458: shown 371 us after its take, no window to draw it, answered at refresh 2458 (0 after its take), 371 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 1 (was 2; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 11266 us after refresh 2463: shown 23 us after its take, no window to draw it, answered at refresh 2463 (0 after its take), 23 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: SURFACE_PAGES of the block at 0x843e000 handed to the worker in 8 us
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: SURFACE_PAGES of the block at 0x843e000 (0x7f8000 bytes, 0 runs, deferred): 0 in 34 us, 15 us in the queue
+reims-vgpu DEBUG reims_vgpu::graphics::surface_pages: BUFFER_OVER_SURFACE_PAGES of the block at 0x843e000 (0x7f8000 bytes): made in 6 us
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x10000000043 (seqno 5) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu WARN reims_vgpu_vulkan::rt_platform: replaceRegion:mipmapLevel:slice:withBytes:bytesPerRow:bytesPerImage:: the guest's bytes are copied before metal2vulkan-runtime takes them, a copy Metal does not make (rt-copy-replace-region), counted from here
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's pipeline 0x10000000046: begins after waiting 0.0 ms: render colors [0:80] depth 0 stencil 0 samples 1 raster 1 topology 0 vertex [b0 24/1/1, a0 29@0 b0, a1 29@8 b0, a2 28@16 b0] functions vertex k920cc8f6bb6f82e7 fragment ke9b7c380628d3dbf
+reims-vgpu DEBUG reims_vgpu::graphics: a pipeline create (seqno 130, object 0x10000000046) was answered made, and its make's finish failed: vkCreateGraphicsPipelines failed: The logical device has been lost. See <https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#devsandqueues-lost-device>; its draws and dispatches make what it left again at their encode
+reims-vgpu DEBUG reims_vgpu::graphics::compile: context 1's pipeline 0x10000000046: waited 0.0 ms, 0 compiles waiting when handed over; compiled in 14.4 ms
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x10000000047 (seqno 2) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 3 (was 1; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 224 us after refresh 2494: shown 21 us after its take, no window to draw it, answered at refresh 2494 (0 after its take), 21 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x1000000004a (seqno 3) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 1 (was 3; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 12425 us after refresh 2494: shown 20 us after its take, no window to draw it, answered at refresh 2494 (0 after its take), 20 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x1000000004b (seqno 4) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present shown late, 430 us after its take (no median yet, 4 presents shown before it): its last writer to finish, the command buffer seqno 4 of queue 0x10000000006 of context 1, first seen by the host 173 us before the present's take, walked from 111 us before to its commit to rt 382 us after the present's take, its GPU run not known, its completion posted 428 us after the present's take; on the host's monotonic clock, in us: the present's take 57797299075, the buffer's first sight 57797298902, its walk 57797298964, its commit 57797299458, its CB_COMPLETE's GPU start unknown and end unknown, its last part's GPU end unknown, its handler's entry unknown, its completion 57797299504
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 3 (was 1; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 13574 us after refresh 2495: shown 475 us after its take, no window to draw it, answered at refresh 2495 (0 after its take), 475 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x1000000004c (seqno 5) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 1 (was 3; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 11569 us after refresh 2496: shown 28 us after its take, no window to draw it, answered at refresh 2496 (0 after its take), 28 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x1000000004d (seqno 6) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 3 (was 1; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 12120 us after refresh 2497: shown 23 us after its take, no window to draw it, answered at refresh 2497 (0 after its take), 23 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x1000000004e (seqno 7) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 1 (was 3; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 8194 us after refresh 2499: shown 27 us after its take, no window to draw it, answered at refresh 2499 (0 after its take), 27 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x1000000004f (seqno 8) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 3 (was 1; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 15650 us after refresh 2499: shown 33 us after its take, no window to draw it, answered at refresh 2499 (0 after its take), 33 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x10000000050 (seqno 9) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present shown late, 309 us after its take (258.1 times the median 1 us of the last 9): its last writer to finish, the command buffer seqno 9 of queue 0x10000000006 of context 1, first seen by the host 251 us before the present's take, walked from 185 us before to its commit to rt 255 us after the present's take, its GPU run not known, its completion posted 308 us after the present's take; on the host's monotonic clock, in us: the present's take 57797377556, the buffer's first sight 57797377305, its walk 57797377370, its commit 57797377811, its CB_COMPLETE's GPU start unknown and end unknown, its last part's GPU end unknown, its handler's entry unknown, its completion 57797377864
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 1 (was 3; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 11633 us after refresh 2500: shown 335 us after its take, no window to draw it, answered at refresh 2500 (0 after its take), 335 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x10000000051 (seqno 10) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 3 (was 1; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 18064 us after refresh 2501: shown 13 us after its take, no window to draw it, answered at refresh 2501 (0 after its take), 13 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x10000000052 (seqno 11) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 1 (was 3; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 11949 us after refresh 2502: shown 24 us after its take, no window to draw it, answered at refresh 2502 (0 after its take), 24 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x10000000053 (seqno 12) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present shown late, 482 us after its take (344.8 times the median 1 us of the last 12): its last writer to finish, the command buffer seqno 12 of queue 0x10000000006 of context 1, first seen by the host 157 us before the present's take, walked from 87 us before to its commit to rt 436 us after the present's take, its GPU run not known, its completion posted 481 us after the present's take; on the host's monotonic clock, in us: the present's take 57797427361, the buffer's first sight 57797427204, its walk 57797427274, its commit 57797427798, its CB_COMPLETE's GPU start unknown and end unknown, its last part's GPU end unknown, its handler's entry unknown, its completion 57797427842
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 3 (was 1; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 10604 us after refresh 2503: shown 512 us after its take, no window to draw it, answered at refresh 2503 (0 after its take), 512 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x10000000054 (seqno 13) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 1 (was 3; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 10488 us after refresh 2507: shown 24 us after its take, no window to draw it, answered at refresh 2507 (0 after its take), 24 us after its take
+reims-vgpu DEBUG reims_vgpu_graphics::guest_times: 18 command buffers in 1.06 s: encode 116150 us (median 45 us), post wait 332 us (median 9 us); of 18 with the clocks' offset (within 11 us): queued 0 us (median 0 us), transport 1475 us (median 79 us), the longest transport 229 us
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x10000000055 (seqno 14) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present shown late, 500 us after its take (277.9 times the median 1 us of the last 14): its last writer to finish, the command buffer seqno 14 of queue 0x10000000006 of context 1, first seen by the host 184 us before the present's take, walked from 85 us before to its commit to rt 448 us after the present's take, its GPU run not known, its completion posted 498 us after the present's take; on the host's monotonic clock, in us: the present's take 57797558418, the buffer's first sight 57797558233, its walk 57797558333, its commit 57797558867, its CB_COMPLETE's GPU start unknown and end unknown, its last part's GPU end unknown, its handler's entry unknown, its completion 57797558916
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 3 (was 1; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 8664 us after refresh 2511: shown 525 us after its take, no window to draw it, answered at refresh 2511 (0 after its take), 525 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x10000000056 (seqno 15) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 1 (was 3; 0 is the scanout)
+reims-vgpu DEBUG reims_vgpu::graphics::present_timing: a present taken 8959 us after refresh 2523: shown 21 us after its take, no window to draw it, answered at refresh 2523 (0 after its take), 21 us after its take
+reims-vgpu DEBUG reims_vgpu::graphics::cursor: the host is told the guest's cursor shows
+reims-vgpu DEBUG reims_vgpu::graphics::completion: command buffer 0x10000000057 (seqno 16) failed: status 3, code 1 (metal2vulkan-runtime's command buffer failed: DeviceLost { in_flight: false })
+reims-vgpu DEBUG reims_vgpu::graphics::shown: the display shows IOSurface 3 (was 1; 0 is the scanout)

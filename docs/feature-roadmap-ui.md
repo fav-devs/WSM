@@ -7,16 +7,19 @@ daemon.
 
 | # | Feature | Where | Status |
 |---|---|---|---|
-| 1 | Mac Files card | Files | Path copy and Windows drives toggle (`/api/share`) are real. Open in Explorer, Start and Stop are coming soon. |
+| 1 | Mac Files card | Files | **Real** (`feature/shell-integration`): `GET /api/files/status`, `POST /api/files/{open,start,stop}` (start/stop run `wsmfs.exe mount` / `unmount`; start needs macOS already running and never starts it), counters shown. Path copy and the Windows drives toggle (`/api/share`) as before. |
 | 2 | Desktop mode | Desktop, header button | Real: `GET/POST /api/desktop`, `POST /api/settings/desktop-hotkey`. |
 | 3 | Performance | Performance | Real: macOS memory and uptime, cores, GPU, open apps (`/api/vm/status`, `/api/windows`), host memory (`/api/system`), Sleep when idle (`/api/settings/idle-shutdown`), memory and cores (`/api/settings/resources`). Soon: WSM's Windows CPU use, idle delay. |
-| 4 | Terminal | Developer | Copy `ssh wsm` is real. Open Windows Terminal is coming soon. |
-| 5 | Developer tools | Developer | Coming soon (disabled rows). |
-| 6 | Clipboard and drag and drop | Settings | Drop to install is real (existing bridge). Clipboard status is coming soon. |
+| 4 | Terminal | Developer | **Real**: `POST /api/terminal/open` opens Windows Terminal (`wt.exe`, else PowerShell) on `ssh wsm`, or the same connection spelled out when `~/.ssh/config` has no `wsm` alias. Copy `ssh wsm` as before. |
+| 5 | Developer tools | Developer | **Real, read-only**: `GET /api/dev/status` (Xcode path and version, Command Line Tools, simulators, signing identities by hash and name) read over ssh in one round trip, only while macOS is already Running; cached 60 s; `POST /api/dev/refresh`. With the Mac off the page says so and keeps the last report. No install or launch actions. |
+| 6 | Clipboard and drag and drop | Settings | Drop to install as before. **Clipboard status is real**: `GET /api/clipboard` reports when text last crossed in each direction. |
 | 7 | Snapshots and backups | Snapshots | Coming soon, spec below. |
 | 8 | Diagnostics | Settings | Save logs (`/api/diagnostics/export`) and Copy bug report details (assembled in the page) are real. |
-| 9 | Notifications | Settings | Coming soon, disabled switch, spec below. |
-| 10 | Command palette | Ctrl+K, sidebar Search | Real, client side. |
+| 9 | Notifications and Links | Settings | Real switch, per-app rules, test button, link rules editor (`/api/settings/notifications`, `/api/settings/links`, `/api/notify/test`, `/api/open-url`); see `docs/notifications.md`. Run only against the mock plus unit tests. |
+| 10 | Command palette | Ctrl+K, sidebar Search | Real, client side. New entries: Open Mac files folder, Open Windows Terminal, Check developer tools, Start / Stop Mac file provider. |
+| 11 | Host resource usage | Performance | **Real**: `GET/POST /api/settings/host-usage` (see `host-resources.md`). |
+| 12 | Keyboard shortcuts | Settings | **Real**: `GET/POST /api/settings/hotkeys` (see `hotkeys.md`). |
+| 13 | Windows integration | Settings | **Real, all off by default**: taskbar previews drawn by WSM, microphone card, sharper scaling (see `shell-integration.md`, `audio.md`). |
 
 ## Resource profiles
 
@@ -39,8 +42,7 @@ against the mock.
 - `idle-shutdown` is a marker file and the delay is a constant in `wsmd.cpp` (7 minutes after the runtime pauses);
   the previous UI text said 10 minutes. The page no longer states a number.
 - `vm/status` returns `uptime_ms` as 0 on the installed build (the installed panel shows "–"); the page shows "–" then.
-- No endpoint reports host CPU use of `qemu-system-x86_64.exe` and `wsmd.exe`, Xcode state, signing identities,
-  clipboard sync, or `wsmfs` status. The CLI `wsmfs status|mount|unmount` exists but the daemon can't start it.
+- (Since `feature/shell-integration`: Xcode state, signing identities, clipboard sync and `wsmfs` status have endpoints. Host CPU use of `wsmd.exe` is still not reported; QEMU's is, in `GET /api/settings/host-usage` as `qemu_cpu_cores`.)
 
 ## Proposed contracts (daemon work, not done here)
 

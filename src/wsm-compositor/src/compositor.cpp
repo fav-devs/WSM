@@ -1,11 +1,13 @@
 #include "wsm/compositor.hpp"
 #include "wsm/window_viewport.hpp"
 #include "wsm/window_sync.hpp"
+#include "wsm/thumbnail.hpp"
 
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <dxgi1_3.h>
 #include <dcomp.h>
 #include <dwmapi.h>
@@ -25,6 +27,7 @@
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "dcomp.lib")
+#pragma comment(lib, "d3dcompiler.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "dwmapi.lib")
@@ -42,6 +45,9 @@ constexpr UINT WM_WSM_DESTROY          = WM_APP + 2;
 constexpr UINT WM_WSM_QUIT             = WM_APP + 3;
 constexpr UINT WM_WSM_RESCALE          = WM_APP + 4;   // UI scale changed: re-place every window
 constexpr UINT WM_WSM_FULLSCREEN       = WM_APP + 5;   // wParam window id, lParam 1 = on (set_fullscreen)
+constexpr UINT WM_WSM_ICONIC           = WM_APP + 7;   // wParam window id: tell DWM the thumbnail bitmaps are stale
+constexpr UINT WM_DWMSENDICONICTHUMBNAIL_ = 0x0323;
+constexpr UINT WM_DWMSENDICONICLIVEPREVIEWBITMAP_ = 0x0326;
 constexpr UINT WM_WSM_PARK             = WM_APP + 6;   // lParam 1 = hide every app window (desktop mode)
 
 std::wstring utf8_to_wide(const std::string& s) {
@@ -67,6 +73,45 @@ int64_t steady_ms() {
 }
 constexpr int64_t kWindowsWinsMs = 2500;   // after Windows sized a window the Mac gets this long to follow
 
+// Catmull-Rom bicubic (9 bilinear taps) for streamed Mac windows shown at a fractional scale (docs/shell-integration.md).
+constexpr const char* kNativeShader = R"HLSL(
+Texture2D tex : register(t0);
+SamplerState smp : register(s0);
+cbuffer cb : register(b0) { float2 tex_size; float2 pad; };
+struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+VSOut vs_main(uint id : SV_VertexID) {
+    VSOut o;
+    o.uv = float2((id << 1) & 2, id & 2);
+    o.pos = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1);
+    return o;
+}
+float4 ps_main(VSOut i) : SV_Target {
+    float2 sp = i.uv * tex_size;
+    float2 t1 = floor(sp - 0.5) + 0.5;
+    float2 f = sp - t1;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2;
+    float2 t0 = (t1 - 1.0) / tex_size;
+    float2 t3 = (t1 + 2.0) / tex_size;
+    float2 t12 = (t1 + w2 / w12) / tex_size;
+    float4 c = tex.SampleLevel(smp, float2(t0.x, t0.y), 0) * w0.x * w0.y
+             + tex.SampleLevel(smp, float2(t12.x, t0.y), 0) * w12.x * w0.y
+             + tex.SampleLevel(smp, float2(t3.x, t0.y), 0) * w3.x * w0.y
+             + tex.SampleLevel(smp, float2(t0.x, t12.y), 0) * w0.x * w12.y
+             + tex.SampleLevel(smp, float2(t12.x, t12.y), 0) * w12.x * w12.y
+             + tex.SampleLevel(smp, float2(t3.x, t12.y), 0) * w3.x * w12.y
+             + tex.SampleLevel(smp, float2(t0.x, t3.y), 0) * w0.x * w3.y
+             + tex.SampleLevel(smp, float2(t12.x, t3.y), 0) * w12.x * w3.y
+             + tex.SampleLevel(smp, float2(t3.x, t3.y), 0) * w3.x * w3.y;
+    c.a = saturate(c.a);
+    c.rgb = clamp(c.rgb, 0.0, c.a);          // premultiplied: no overshoot past alpha
+    return c;
+}
+)HLSL";
+
 struct WindowEntry {
     uint64_t window_id = 0;
     uint32_t pid = 0;
@@ -87,6 +132,20 @@ struct WindowEntry {
     int64_t windows_size_ms = 0;   // Windows (snap, maximize, drag) last gave the window a size of its own
     bool letterbox = false;        // the Mac window can't fill the Windows window: drawn 1:1 in the middle
     RECT restored_rect{};
+    // Taskbar / Alt+Tab thumbnails: DWM can't capture a WS_EX_NOREDIRECTIONBITMAP window, so it asks us
+    // (DwmSetIconicThumbnail / LivePreviewBitmap) and we answer from this copy of the last frame.
+    // GPU resample at native device pixels (set_native_resample): the frame lives in src_tex and is drawn
+    // by a bicubic pass into native_sc, which is exactly the on-screen size of the picture.
+    ComPtr<ID3D11Texture2D> src_tex;
+    ComPtr<ID3D11ShaderResourceView> src_srv;
+    ComPtr<IDXGISwapChain1> native_sc;
+    uint32_t native_w = 0, native_h = 0;
+    bool native_shown = false;     // dcomp_visual currently shows native_sc
+    bool drop_registered = false;  // RegisterDragDrop succeeded
+    std::vector<uint8_t> shadow;
+    uint32_t shadow_w = 0, shadow_h = 0;
+    bool iconic_seen = false;      // DWM has asked for a bitmap at least once
+    int64_t iconic_invalidated_ms = 0;
     LONG_PTR restored_style = 0;
     uint64_t frames_presented = 0;
 
@@ -145,7 +204,15 @@ struct RootlessCompositor::Impl {
     // Text input (UI thread only). A VK_PACKET key-down is followed by exactly one WM_CHAR carrying its
     // UTF-16 unit; that WM_CHAR is text. WM_CHARs produced by ordinary keys are not: those keys are
     // already sent as key events.
+    std::atomic<bool> native_resample{false};   // set_native_resample()
+    ComPtr<ID3D11VertexShader> native_vs;
+    ComPtr<ID3D11PixelShader> native_ps;
+    ComPtr<ID3D11SamplerState> native_sampler;
+    ComPtr<ID3D11Buffer> native_cb;
+    bool native_ready = false, native_failed = false;
+    std::atomic<bool> iconic_enabled{false};   // set_iconic_thumbnails()
     std::atomic<bool> parked{false};   // desktop mode: app windows stay hidden
+    std::vector<HWND> hidden_by_hotkey;  // minimized by toggle_all_minimized (guarded by `mutex`)
     bool packet_pending = false;
     wchar_t high_surrogate = 0;
     void push_text_unit(uint64_t wid, wchar_t u) {
@@ -177,6 +244,36 @@ struct RootlessCompositor::Impl {
     std::atomic<float> frame_density{1.0f}; // frame pixels per runtime point
     std::unordered_map<uint64_t, std::unique_ptr<WindowEntry>> windows;
     std::unordered_map<HWND, uint64_t> hwnd_to_id;
+
+    // A 32-bit top-down DIB for DWM from the last frame, scaled to fit max_w x max_h (exactly that size
+    // when `exact`, for the live preview which must match the client area). A neutral grey when the window has no frame yet.
+    HBITMAP make_iconic_bitmap(uint64_t wid, int max_w, int max_h, bool exact) {
+        if (max_w <= 0 || max_h <= 0) return nullptr;
+        std::vector<uint8_t> px; int w = 0, h = 0;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mutex);
+            auto it = windows.find(wid);
+            if (it == windows.end()) return nullptr;
+            auto& e = *it->second;
+            e.iconic_seen = true;
+            if (!e.shadow.empty()) {
+                // DWM stretches the bitmap to its own box (the screen aspect), so the frame is fitted by ITS aspect and letterboxed below.
+                const auto sz = exact ? ThumbSize{max_w, max_h} : fit_thumbnail(static_cast<int>(e.shadow_w), static_cast<int>(e.shadow_h), max_w, max_h, true);
+                w = sz.w; h = sz.h;
+                if (GetEnvironmentVariableW(L"WSM_ICONIC_DEBUG", nullptr, 0)) { char b[160]; wsprintfA(b, "iconic request max %dx%d exact=%d -> %dx%d (frame %ux%u)\n", max_w, max_h, exact ? 1 : 0, w, h, e.shadow_w, e.shadow_h); OutputDebugStringA(b); fputs(b, stderr); }
+                px = resample_bgra(e.shadow.data(), static_cast<int>(e.shadow_w), static_cast<int>(e.shadow_h), static_cast<int>(e.shadow_w) * 4, w, h);
+                if (!exact) { px = letterbox_bgra(px, w, h, max_w, max_h); w = max_w; h = max_h; }
+            }
+        }
+        if (px.empty()) { w = std::min(max_w, 320); h = std::min(max_h, 200); px.assign(static_cast<size_t>(w) * h * 4, 0x30); for (size_t i = 3; i < px.size(); i += 4) px[i] = 255; }
+        BITMAPINFO bi{};
+        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h;
+        bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        HBITMAP bmp = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (bmp && bits) memcpy(bits, px.data(), px.size());
+        return bmp;
+    }
 
     bool init_d3d_and_dcomp(std::string& err) {
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -283,12 +380,183 @@ struct RootlessCompositor::Impl {
         return v;
     }
 
+    // OLE drop target on every app window: a file dropped from Explorer arrives with the pointer position (WM_DROPFILES had none).
+    struct DropTarget : IDropTarget {
+        Impl* impl; uint64_t wid; HWND hwnd; LONG refs = 1; bool files = false;
+        DropTarget(Impl* i, uint64_t w, HWND h) : impl(i), wid(w), hwnd(h) {}
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+            if (id == IID_IUnknown || id == IID_IDropTarget) { *out = static_cast<IDropTarget*>(this); AddRef(); return S_OK; }
+            *out = nullptr; return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs)); }
+        ULONG STDMETHODCALLTYPE Release() override { const LONG r = InterlockedDecrement(&refs); if (!r) delete this; return static_cast<ULONG>(r); }
+        static bool has_files(IDataObject* d) {
+            FORMATETC f{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+            return d && d->QueryGetData(&f) == S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* d, DWORD, POINTL, DWORD* effect) override {
+            files = has_files(d);
+            if (GetEnvironmentVariableW(L"WSM_DROP_DEBUG", nullptr, 0)) { fputs("DragEnter", stderr); fputc(10, stderr); } *effect = files ? DROPEFFECT_COPY : DROPEFFECT_NONE; return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL, DWORD* effect) override { *effect = files ? DROPEFFECT_COPY : DROPEFFECT_NONE; return S_OK; }
+        HRESULT STDMETHODCALLTYPE DragLeave() override { files = false; return S_OK; }
+        HRESULT STDMETHODCALLTYPE Drop(IDataObject* d, DWORD, POINTL pt, DWORD* effect) override {
+            *effect = DROPEFFECT_NONE;
+            FORMATETC f{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+            STGMEDIUM m{};
+            if (!d || FAILED(d->GetData(&f, &m))) return S_OK;
+            std::vector<std::wstring> paths;
+            if (HDROP drop = static_cast<HDROP>(GlobalLock(m.hGlobal))) {
+                const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+                for (UINT i = 0; i < count && i < 64; ++i) {
+                    const UINT len = DragQueryFileW(drop, i, nullptr, 0);
+                    std::wstring path(len, 0);
+                    if (len && DragQueryFileW(drop, i, path.data(), len + 1)) paths.push_back(path);
+                }
+                GlobalUnlock(m.hGlobal);
+            }
+            ReleaseStgMedium(&m);
+            files = false;
+            if (paths.empty()) return S_OK;
+            *effect = DROPEFFECT_COPY;
+            POINT p{pt.x, pt.y}; ScreenToClient(hwnd, &p);
+            int x = p.x, y = p.y;
+            impl->map_point(wid, x, y);                      // window-local runtime points
+            if (impl->callbacks.on_files_dropped_at) impl->callbacks.on_files_dropped_at(wid, x, y, paths);
+            else if (impl->callbacks.on_files_dropped) impl->callbacks.on_files_dropped(wid, paths);
+            return S_OK;
+        }
+    };
+    void register_drop_target(WindowEntry& e, uint64_t wid) {
+        auto* t = new DropTarget(this, wid, e.hwnd);
+        const HRESULT rhr = RegisterDragDrop(e.hwnd, t);
+        if (GetEnvironmentVariableW(L"WSM_DROP_DEBUG", nullptr, 0)) { char b[100]; wsprintfA(b, "RegisterDragDrop hr=%08x", static_cast<unsigned>(rhr)); OutputDebugStringA(b); fputs(b, stderr); fputc(10, stderr); }
+        if (SUCCEEDED(rhr)) e.drop_registered = true;
+        else DragAcceptFiles(e.hwnd, TRUE);                // OLE not available on this thread: the old WM_DROPFILES path
+        t->Release();
+    }
+
+    bool init_native() {
+        if (native_ready) return true;
+        if (native_failed) return false;
+        native_failed = true;
+        ComPtr<ID3DBlob> vsb, psb, err;
+        if (FAILED(D3DCompile(kNativeShader, strlen(kNativeShader), nullptr, nullptr, nullptr, "vs_main", "vs_4_0", 0, 0, &vsb, &err))) return false;
+        if (FAILED(D3DCompile(kNativeShader, strlen(kNativeShader), nullptr, nullptr, nullptr, "ps_main", "ps_4_0", 0, 0, &psb, &err))) return false;
+        if (FAILED(d3d_device->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &native_vs))) return false;
+        if (FAILED(d3d_device->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &native_ps))) return false;
+        D3D11_SAMPLER_DESC sd{}; sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sd.MaxLOD = D3D11_FLOAT32_MAX;
+        if (FAILED(d3d_device->CreateSamplerState(&sd, &native_sampler))) return false;
+        D3D11_BUFFER_DESC bd{}; bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (FAILED(d3d_device->CreateBuffer(&bd, nullptr, &native_cb))) return false;
+        native_ready = true; native_failed = false;
+        return true;
+    }
+    // Native resample applies when it is on and the picture is shown at a scale other than 1:1.
+    bool wants_native(const WindowEntry& e, const WindowViewport& v) {
+        if (!native_resample.load() || e.menu || !e.surface_w || !e.surface_h || v.width < 1 || v.height < 1) return false;
+        return std::fabs(v.width / e.surface_w - 1.0f) > 0.004f || std::fabs(v.height / e.surface_h - 1.0f) > 0.004f;
+    }
+    // Draws src_tex into native_sc (size = the picture's on-screen size). Caller holds the mutex.
+    bool render_native(WindowEntry& e) {
+        if (!e.src_srv || !e.native_sc || !native_ready) return false;
+        ComPtr<ID3D11Texture2D> back;
+        if (FAILED(e.native_sc->GetBuffer(0, IID_PPV_ARGS(&back)))) return false;
+        ComPtr<ID3D11RenderTargetView> rtv;
+        if (FAILED(d3d_device->CreateRenderTargetView(back.Get(), nullptr, &rtv))) return false;
+        const float size[4] = {static_cast<float>(e.surface_w), static_cast<float>(e.surface_h), 0, 0};
+        d3d_context->UpdateSubresource(native_cb.Get(), 0, nullptr, size, 0, 0);
+        const float clear[4] = {0, 0, 0, 0};
+        d3d_context->ClearRenderTargetView(rtv.Get(), clear);
+        ID3D11RenderTargetView* rtvs[] = {rtv.Get()};
+        d3d_context->OMSetRenderTargets(1, rtvs, nullptr);
+        D3D11_VIEWPORT vp{0, 0, static_cast<float>(e.native_w), static_cast<float>(e.native_h), 0, 1};
+        d3d_context->RSSetViewports(1, &vp);
+        d3d_context->IASetInputLayout(nullptr);
+        d3d_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        d3d_context->VSSetShader(native_vs.Get(), nullptr, 0);
+        d3d_context->PSSetShader(native_ps.Get(), nullptr, 0);
+        ID3D11ShaderResourceView* srvs[] = {e.src_srv.Get()};
+        d3d_context->PSSetShaderResources(0, 1, srvs);
+        ID3D11SamplerState* smps[] = {native_sampler.Get()};
+        d3d_context->PSSetSamplers(0, 1, smps);
+        ID3D11Buffer* cbs[] = {native_cb.Get()};
+        d3d_context->PSSetConstantBuffers(0, 1, cbs);
+        d3d_context->Draw(3, 0);
+        ID3D11ShaderResourceView* none[] = {nullptr};
+        d3d_context->PSSetShaderResources(0, 1, none);
+        d3d_context->OMSetRenderTargets(0, nullptr, nullptr);
+        const HRESULT phr = e.native_sc->Present(0, 0);
+        if (GetEnvironmentVariableW(L"WSM_NATIVE_DEBUG", nullptr, 0)) { char b[200]; wsprintfA(b, "native render %ux%u from %ux%u hr=%08x", e.native_w, e.native_h, e.surface_w, e.surface_h, static_cast<unsigned>(phr)); OutputDebugStringA(b); fputs(b, stderr); fputc(10, stderr); }
+        return SUCCEEDED(phr);
+    }
+    // Makes sure native_sc exists at (w, h). Caller holds the mutex.
+    bool ensure_native_chain(WindowEntry& e, uint32_t w, uint32_t h) {
+        if (e.native_sc && e.native_w == w && e.native_h == h) return true;
+        if (e.native_sc) {
+            if (SUCCEEDED(e.native_sc->ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, 0))) { e.native_w = w; e.native_h = h; return true; }
+            e.native_sc.Reset();
+        }
+        DXGI_SWAP_CHAIN_DESC1 scd{};
+        scd.Width = w; scd.Height = h; scd.Format = DXGI_FORMAT_B8G8R8A8_UNORM; scd.SampleDesc.Count = 1;
+        scd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; scd.BufferCount = 2;
+        scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        if (FAILED(dxgi_factory->CreateSwapChainForComposition(d3d_device.Get(), &scd, nullptr, &e.native_sc))) return false;
+        e.native_w = w; e.native_h = h;
+        return true;
+    }
+    // The frame as a shader resource, at the frame's size. Updates the whole texture from `px`.
+    bool upload_native_source(WindowEntry& e, uint32_t w, uint32_t h, uint32_t stride, const uint8_t* px,
+                              uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, bool partial) {
+        if (!e.src_tex || e.surface_w != w || e.surface_h != h || !e.src_srv) { /* handled by caller via recreate */ }
+        D3D11_TEXTURE2D_DESC td{};
+        bool recreate = !e.src_tex;
+        if (e.src_tex) { e.src_tex->GetDesc(&td); recreate = td.Width != w || td.Height != h; }
+        if (recreate) {
+            e.src_tex.Reset(); e.src_srv.Reset();
+            td = {}; td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            if (FAILED(d3d_device->CreateTexture2D(&td, nullptr, &e.src_tex))) return false;
+            if (FAILED(d3d_device->CreateShaderResourceView(e.src_tex.Get(), nullptr, &e.src_srv))) return false;
+            partial = false;
+        }
+        if (partial) {
+            D3D11_BOX box{dx, dy, 0, dx + dw, dy + dh, 1};
+            d3d_context->UpdateSubresource(e.src_tex.Get(), 0, &box, px + static_cast<size_t>(dy) * stride + static_cast<size_t>(dx) * 4u, stride, 0);
+        } else {
+            d3d_context->UpdateSubresource(e.src_tex.Get(), 0, nullptr, px, stride, 0);
+        }
+        return true;
+    }
+
     void layout(WindowEntry& entry) {
         if (!entry.dcomp_visual || !entry.surface_w || !entry.surface_h) return;
         RECT client{}; GetClientRect(entry.hwnd, &client);
         const auto view = frame_view(entry, client.right, client.bottom);
-        D2D_MATRIX_3X2_F transform{view.width / entry.surface_w, 0, 0, view.height / entry.surface_h, view.x, view.y};
-        entry.dcomp_visual->SetTransform(transform);
+        if (wants_native(entry, view) && init_native() && entry.src_srv) {
+            // Native device pixels: a swap chain exactly as big as the picture on screen, drawn by the bicubic pass.
+            const uint32_t nw = static_cast<uint32_t>(std::lround(view.width)), nh = static_cast<uint32_t>(std::lround(view.height));
+            if (nw > 0 && nh > 0 && ensure_native_chain(entry, nw, nh)) {
+                entry.dcomp_visual->SetContent(entry.native_sc.Get());
+                entry.dcomp_visual->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+                D2D_MATRIX_3X2_F identity{1, 0, 0, 1, std::round(view.x), std::round(view.y)};
+                entry.dcomp_visual->SetTransform(identity);
+                entry.native_shown = true;
+                render_native(entry);
+                goto background;
+            }
+        }
+        if (entry.native_shown) {                       // back to the frame-sized swap chain scaled by DComp
+            entry.dcomp_visual->SetContent(entry.swap_chain.Get());
+            entry.dcomp_visual->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR);
+            entry.native_shown = false;
+        }
+        {
+            D2D_MATRIX_3X2_F transform{view.width / entry.surface_w, 0, 0, view.height / entry.surface_h, view.x, view.y};
+            entry.dcomp_visual->SetTransform(transform);
+        }
+        background:
         if ((entry.fullscreen || entry.letterbox) && !entry.background_visual) {
             if (SUCCEEDED(dcomp_device->CreateSurface(1, 1, DXGI_FORMAT_B8G8R8A8_UNORM,
                     DXGI_ALPHA_MODE_PREMULTIPLIED, &entry.background_surface))) {
@@ -473,6 +741,11 @@ struct RootlessCompositor::Impl {
             } else if (msg == WM_WSM_QUIT) {
                 PostQuitMessage(0);
                 return 0;
+            } else if (msg == WM_WSM_ICONIC) {
+                HWND target = nullptr;
+                { std::lock_guard<std::recursive_mutex> lock(self->mutex); auto it = self->windows.find(static_cast<uint64_t>(wParam)); if (it != self->windows.end()) target = it->second->hwnd; }
+                if (target) DwmInvalidateIconicBitmaps(target);
+                return 0;
             } else if (msg == WM_WSM_PARK) {
                 std::lock_guard<std::recursive_mutex> lock(self->mutex);
                 self->parked.store(lParam != 0);
@@ -518,6 +791,19 @@ struct RootlessCompositor::Impl {
         if (wid == 0) return DefWindowProcW(hwnd, msg, wParam, lParam);
 
         switch (msg) {
+            case WM_DWMSENDICONICTHUMBNAIL_: {
+                const int max_w = static_cast<int>(HIWORD(lParam)), max_h = static_cast<int>(LOWORD(lParam));
+                if (HBITMAP bmp = self->make_iconic_bitmap(wid, max_w, max_h, false)) { DwmSetIconicThumbnail(hwnd, bmp, 0); DeleteObject(bmp); }
+                return 0;
+            }
+            case WM_DWMSENDICONICLIVEPREVIEWBITMAP_: {
+                RECT client{}; GetClientRect(hwnd, &client);
+                POINT origin{0, 0}; ClientToScreen(hwnd, &origin);
+                RECT frame{}; GetWindowRect(hwnd, &frame);
+                POINT offset{origin.x - frame.left, origin.y - frame.top};
+                if (HBITMAP bmp = self->make_iconic_bitmap(wid, client.right, client.bottom, true)) { DwmSetIconicLivePreviewBitmap(hwnd, bmp, &offset, 0); DeleteObject(bmp); }
+                return 0;
+            }
             case WM_DROPFILES: {
                 HDROP drop = reinterpret_cast<HDROP>(wParam);
                 std::vector<std::wstring> paths;
@@ -931,8 +1217,14 @@ struct RootlessCompositor::Impl {
                 DWORD border = 0xFFFFFFFE /*DWMWA_COLOR_NONE*/;
                 DwmSetWindowAttribute(hwnd, 34 /*DWMWA_BORDER_COLOR*/, &border, sizeof(border));
             }
-            DragAcceptFiles(hwnd, TRUE);
+            if (!menu && iconic_enabled.load()) {
+                // We draw the thumbnail ourselves (see make_iconic_bitmap).
+                const BOOL yes = TRUE;
+                DwmSetWindowAttribute(hwnd, 10 /*DWMWA_HAS_ICONIC_BITMAP*/, &yes, sizeof(yes));
+                DwmSetWindowAttribute(hwnd, 7 /*DWMWA_FORCE_ICONIC_REPRESENTATION*/, &yes, sizeof(yes));
+            }
             entry->hwnd = hwnd;
+            register_drop_target(*entry, desc.window_id);
             ensure_swapchain(*entry, static_cast<uint32_t>(w), static_cast<uint32_t>(h));
 
             hwnd_to_id[hwnd] = desc.window_id;
@@ -1013,6 +1305,7 @@ struct RootlessCompositor::Impl {
         if (it == windows.end()) return;
         HWND hwnd = it->second->hwnd;
         hwnd_to_id.erase(hwnd);
+        if (hwnd && it->second->drop_registered) RevokeDragDrop(hwnd);
         if (hwnd) DestroyWindow(hwnd);
         windows.erase(it);
     }
@@ -1035,6 +1328,51 @@ void RootlessCompositor::set_frame_density(float pixels_per_point) {
 void RootlessCompositor::set_parked(bool parked) {
     impl_->parked.store(parked);
     if (impl_->control_hwnd) PostMessageW(impl_->control_hwnd, WM_WSM_PARK, 0, parked ? 1 : 0);
+}
+
+void RootlessCompositor::set_native_resample(bool on) {
+    if (impl_->native_resample.exchange(on) == on) return;
+    if (impl_->control_hwnd) PostMessageW(impl_->control_hwnd, WM_WSM_RESCALE, 0, 0);     // re-layout every window
+}
+bool RootlessCompositor::native_resample() const { return impl_->native_resample.load(); }
+bool RootlessCompositor::window_native_info(uint64_t window_id, int& native_w, int& native_h, int& frame_w, int& frame_h) const {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    auto it = impl_->windows.find(window_id);
+    if (it == impl_->windows.end() || !it->second->native_shown) return false;
+    native_w = static_cast<int>(it->second->native_w); native_h = static_cast<int>(it->second->native_h);
+    frame_w = static_cast<int>(it->second->surface_w); frame_h = static_cast<int>(it->second->surface_h);
+    return true;
+}
+
+void RootlessCompositor::set_iconic_thumbnails(bool on) {
+    impl_->iconic_enabled.store(on);
+    // Existing windows: tell DWM whether to ask us for bitmaps.
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    for (auto& kv : impl_->windows) {
+        auto& e = *kv.second;
+        if (!e.hwnd || e.menu) continue;
+        const BOOL v = on ? TRUE : FALSE;
+        DwmSetWindowAttribute(e.hwnd, 10 /*DWMWA_HAS_ICONIC_BITMAP*/, &v, sizeof(v));
+        DwmSetWindowAttribute(e.hwnd, 7 /*DWMWA_FORCE_ICONIC_REPRESENTATION*/, &v, sizeof(v));
+        if (!on) { e.shadow.clear(); e.shadow.shrink_to_fit(); e.shadow_w = e.shadow_h = 0; e.iconic_seen = false; }
+    }
+}
+
+bool RootlessCompositor::toggle_all_minimized() {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    std::vector<HWND> candidates;
+    for (auto& kv : impl_->windows) {
+        auto& e = *kv.second;
+        if (e.hwnd && !e.menu && !e.fullscreen && IsWindowVisible(e.hwnd) && !IsIconic(e.hwnd)) candidates.push_back(e.hwnd);
+    }
+    if (!candidates.empty()) {
+        impl_->hidden_by_hotkey = candidates;
+        for (HWND h : candidates) ShowWindowAsync(h, SW_MINIMIZE);
+        return true;
+    }
+    for (HWND h : impl_->hidden_by_hotkey) if (IsWindow(h)) ShowWindowAsync(h, SW_RESTORE);
+    impl_->hidden_by_hotkey.clear();
+    return false;
 }
 
 void RootlessCompositor::set_fullscreen(uint64_t window_id, bool on) {
@@ -1065,6 +1403,7 @@ bool RootlessCompositor::start(InputCallbacks callbacks, std::string& err) {
     std::atomic<bool> ready{false};
     impl_->pump_thread = std::thread([this, &ready]() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        OleInitialize(nullptr);                       // RegisterDragDrop needs OLE (an STA) on the window thread
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = Impl::WindowProc;
@@ -1154,6 +1493,36 @@ bool RootlessCompositor::present_bgra_frame(uint64_t window_id, uint32_t width, 
     bool partial = (dirty_w > 0 && dirty_h > 0 &&
                     dirty_x + dirty_w <= width && dirty_y + dirty_h <= height &&
                     entry.frames_presented > 0);
+
+    // Keep a CPU copy of the frame for the taskbar / Alt+Tab thumbnails.
+    if (!entry.menu && impl_->iconic_enabled.load()) {
+        const bool resized = entry.shadow_w != width || entry.shadow_h != height;
+        if (resized) { entry.shadow.assign(static_cast<size_t>(width) * height * 4, 0); entry.shadow_w = width; entry.shadow_h = height; }
+        if (partial && !resized) {
+            for (uint32_t row = dirty_y; row < dirty_y + dirty_h; ++row)
+                memcpy(&entry.shadow[(static_cast<size_t>(row) * width + dirty_x) * 4], bgra_pixels + static_cast<size_t>(row) * stride + static_cast<size_t>(dirty_x) * 4u, static_cast<size_t>(dirty_w) * 4u);
+        } else {
+            for (uint32_t row = 0; row < height; ++row)
+                memcpy(&entry.shadow[static_cast<size_t>(row) * width * 4], bgra_pixels + static_cast<size_t>(row) * stride, static_cast<size_t>(width) * 4u);
+        }
+        const int64_t now = steady_ms();
+        if (entry.iconic_seen && now - entry.iconic_invalidated_ms > 1000 && impl_->control_hwnd) {
+            entry.iconic_invalidated_ms = now;
+            PostMessageW(impl_->control_hwnd, WM_WSM_ICONIC, static_cast<WPARAM>(window_id), 0);
+        }
+    }
+
+    // Native device pixels: draw the frame with the bicubic pass instead of letting DComp bilinear-scale it.
+    if (impl_->native_resample.load() && !entry.menu && impl_->init_native() &&
+        impl_->upload_native_source(entry, width, height, stride, bgra_pixels, dirty_x, dirty_y, dirty_w, dirty_h, partial)) {
+        RECT client{}; GetClientRect(entry.hwnd, &client);
+        const auto view = impl_->frame_view(entry, client.right, client.bottom);
+        if (impl_->wants_native(entry, view)) {
+            const bool same = entry.native_shown && entry.native_sc && entry.native_w == static_cast<uint32_t>(std::lround(view.width)) &&
+                              entry.native_h == static_cast<uint32_t>(std::lround(view.height));
+            if (same ? impl_->render_native(entry) : (impl_->layout(entry), entry.native_shown)) { entry.frames_presented++; return true; }
+        }
+    }
 
     if (partial) {
         D3D11_BOX box{dirty_x, dirty_y, 0, dirty_x + dirty_w, dirty_y + dirty_h, 1};

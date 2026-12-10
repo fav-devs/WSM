@@ -1,6 +1,6 @@
 // Screenshot driver for the mock harness: node tools/ui-mock/shots.mjs [outDir] [filter]
 // Needs the mock running (node tools/ui-mock/server.mjs) and Edge or Chrome installed.
-import { spawn } from "node:child_process";
+import { launchBrowser } from "./browser.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,7 +11,6 @@ const FILTER = process.argv[3] || "";
 const SIZES = process.env.SIZES ? process.env.SIZES.split(",") : ["1400x900"];
 const SCHEMES = process.env.SCHEMES ? process.env.SCHEMES.split(",") : ["light", "dark"];
 const EXTRA = process.env.EMU ? JSON.parse(process.env.EMU) : []; // e.g. [{"name":"forced-colors","value":"active"}]
-const BROWSER = [process.env.BROWSER, "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe"].find((p) => p && fs.existsSync(p));
 
 
 // In-page audit: text contrast (WCAG), horizontal overflow, unnamed controls, missing alt.
@@ -59,15 +58,37 @@ export const SCREENS = [
   ["desktop-page-open", "/?scenario=desktop#desktop", []],
   ["desktop-unavailable", "/?scenario=no-desktop#desktop", []],
   ["performance", "/?scenario=ready#performance", [`document.getElementById("main").scrollTop=0`]],
+  ["shell-files-running", "/?scenario=ready&files=1#files", []],
+  ["shell-files-stopped", "/?scenario=ready#files", []],
+  ["shell-files-mac-off", "/?scenario=stopped#files", []],
+  ["shell-developer-full", "/?scenario=ready&dev=full#developer", []],
+  ["shell-developer-clt", "/?scenario=ready&dev=clt#developer", []],
+  ["shell-developer-mac-off", "/?scenario=stopped&dev=full#developer", []],
+  ["shell-clipboard", "/?scenario=ready&clip=1#settings", [`document.querySelector("#clip-note").scrollIntoView({block:"center"})`]],
   ["files", "/?scenario=ready#files", []],
   ["developer", "/?scenario=ready#developer", []],
   ["snapshots", "/?scenario=ready#snapshots", []],
+  ["snapshots-backups", "/?scenario=snapshots#snapshots", [`document.querySelector("#snap-bk-dir").scrollIntoView({block:"center"})`, `document.getElementById("snap-bk-dir").value="E:/WSM backups"`]],
   ["palette", "/?scenario=ready", [click("#open-palette")]],
   ["palette-search", "/?scenario=ready", [click("#open-palette"), `(()=>{const i=document.getElementById("pal-input");i.value="des";i.dispatchEvent(new Event("input"))})()`]],
   ["performance-profiles-on", "/?scenario=profiles#performance", [`document.querySelector("#g-profiles").scrollIntoView()`]],
   ["library-profile-restart-dialog", "/?scenario=profiles", [click("#open-desktop")]],
   ["settings", "/?scenario=ready#settings", []],
+  ["settings-shortcuts", "/?scenario=ready#settings", [`document.querySelector("#hotkeys-group").scrollIntoView({block:"center"})`]],
+  ["settings-integration", "/?scenario=ready#settings", [`document.querySelector("#shell-group").scrollIntoView({block:"center"})`]],
   ["settings-password", "/?scenario=ready#settings", [click("#change-runtime-password"), `document.querySelector("#password-change-form").scrollIntoView({block:"center"})`]],
+  ["page-snapshots", "/?scenario=snapshots#snapshots", [`document.querySelector("#snap-group").scrollIntoView({block:"start"})`]],
+  ["page-snapshots-restore-confirm", "/?scenario=snapshots#snapshots", [`document.querySelector("#snap-group").scrollIntoView({block:"start"})`, `[...document.querySelectorAll("#snap-list .snap-item")].find(r=>/Xcode installed/.test(r.textContent)).querySelector("button").click()`]],
+  ["page-snapshots-restoring", "/?scenario=snapshots&speed=0.2#snapshots", [`document.querySelector("#snap-group").scrollIntoView({block:"start"})`, `[...document.querySelectorAll("#snap-list .snap-item")].find(r=>/Xcode installed/.test(r.textContent)).querySelector("button").click()`, `document.getElementById("confirm-ok").click()`]],
+  ["page-snapshots-lowspace", "/?scenario=snapshots-lowspace#snapshots", [`document.querySelector("#snap-group").scrollIntoView({block:"start"})`]],
+  ["page-snapshots-running", "/?scenario=snapshots-running#snapshots", [`document.querySelector("#snap-group").scrollIntoView({block:"start"})`, click("#snap-create")]],
+  ["library-desktop-open", "/?scenario=desktop", []],
+  ["library-no-desktop-api", "/?scenario=no-desktop", []],
+  ["settings-profiles-off", "/?scenario=ready#settings", [`document.querySelector("#g-profiles").scrollIntoView()`]],
+  ["settings-profiles-on", "/?scenario=profiles#settings", [`document.querySelector("#g-profiles").scrollIntoView()`]],
+  ["library-profile-restart-dialog", "/?scenario=profiles", [click("#open-desktop")]],
+  ["settings-desktop", "/?scenario=ready#settings", [`document.querySelector("#g-desktop").scrollIntoView()`]],
+  ["settings-desktop-unavailable", "/?scenario=no-desktop#settings", [`document.querySelector("#g-desktop").scrollIntoView()`]],
   ["network-nat", "/?scenario=ready&fwd=1#network", [`document.querySelector("#g-net-mode").scrollIntoView()`]],
   ["network-nat-off", "/?scenario=stopped#network", [`document.querySelector("#g-net-mode").scrollIntoView()`]],
   ["network-bridged-needs-npcap", "/?scenario=ready&net=bridged#network", [`document.querySelector("#g-net-mode").scrollIntoView()`]],
@@ -76,6 +97,8 @@ export const SCREENS = [
   ["network-bridged-active", "/?scenario=ready&net=bridged&npcap=1&fwd=1#network", [`document.querySelector("#g-net-mode").scrollIntoView()`]],
   ["network-test-ok", "/?scenario=ready&net=bridged&npcap=1#network", [`document.querySelector("#g-net-mode").scrollIntoView()`, click("#net-test"), `document.querySelector("#net-checks").scrollIntoView({block:"center"})`]],
   ["network-test-fail", "/?scenario=ready&netfail=1#network", [`document.querySelector("#g-net-mode").scrollIntoView()`, click("#net-test"), `document.querySelector("#net-checks").scrollIntoView({block:"center"})`]],
+  ["settings-notifications", "/?scenario=ready#settings", [`document.querySelector("#notify-group").scrollIntoView({block:"start"})`]],
+  ["settings-links", "/?scenario=ready#settings", [`document.querySelector("#links-group").scrollIntoView({block:"start"})`]],
   ["settings-lower", "/?scenario=ready#settings", [`document.querySelector("#main").scrollTop = 9999`]],
   ["setup-1-welcome", "/setup?scenario=fresh", []],
   ["setup-2-resources", "/setup?scenario=fresh", [clickText("#cmdbar .btn", "Continue")]],
@@ -90,8 +113,7 @@ export const SCREENS = [
 
 async function main() {
   const port = 9300 + Math.floor(Math.random() * 500);
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wsm-shots-"));
-  const proc = spawn(BROWSER, ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, "--no-first-run", "--hide-scrollbars", "about:blank"], { stdio: "ignore" });
+  const { proc, cleanup } = launchBrowser("shots", port, ["--hide-scrollbars"]);
   let targets;
   for (let i = 0; i < 50; i++) { try { targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); if (targets.length) break; } catch {} await new Promise((r) => setTimeout(r, 200)); }
   const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
@@ -122,8 +144,7 @@ async function main() {
       }
     }
   }
-  ws.close(); proc.kill();
-  try { fs.rmSync(profile, { recursive: true, force: true }); } catch {}
+  ws.close(); cleanup();
 }
 if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, "/")}`) main();
 export { main };

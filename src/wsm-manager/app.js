@@ -520,10 +520,12 @@ function showView(v, focus = true) {
   if (was === "settings" && v !== "settings") resetPasswordUi();
   if (focus) viewEl(v).querySelector("h1").focus({ preventScroll: true });
   try { history.replaceState(null, "", v === "library" ? location.pathname + location.search : "#" + v); } catch {}
-  if (v === "settings") { refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
-  if (v === "desktop") refreshDesktop();
-  if (v === "performance") { refreshProfiles(); refreshResources(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
+  if (v === "settings") { refreshClipboard(); refreshHotkeys(); refreshShell(); refreshNotify(); refreshLinks(); refreshSecond(); refreshGpu(); refreshAutoStart(); refreshUsbDevices(); refreshUpdate(); refreshUiScale(); }
+  if (v === "desktop") { refreshDesktop(); refreshSession(); } else if (was === "desktop") sessHidePassword();
+  if (v === "performance") { refreshProfiles(); refreshResources(); refreshHostUse(); refreshIdleShutdown(); refreshHost(); renderPerf(); }
   if (v === "files") refreshShare();
+  if (v === "developer") refreshDev();
+  if (v === "snapshots") refreshSnapshots();
   if (v === "network") refreshNetwork();
 }
 document.querySelectorAll(".nav button").forEach((b) => (b.onclick = () => showView(b.dataset.view)));
@@ -554,6 +556,40 @@ $("rt-stop").onclick = async () => {
   const r = await api("/api/vm/stop", { method: "POST" }).catch(() => ({ ok: false }));
   if (!r.ok) toast(r.error || "Couldn't shut down the runtime.", "bad");
   refreshRuntime();
+};
+
+// ---------- graphics card (experimental) ----------
+// GET/POST /api/settings/gpu: { selected: "" | "vendor:device", adapters: [{name, id, experimental}] }. Hidden on an older daemon.
+let gpuLoaded = null;
+async function refreshGpu() {
+  let r;
+  try { r = await api("/api/settings/gpu"); } catch { return; }
+  if (!r || !Array.isArray(r.adapters) || r.adapters.length < 2) { $("gpu-row").hidden = true; return; }   // one card: nothing to choose
+  gpuLoaded = r;
+  const sel = $("gpu-select"); sel.replaceChildren();
+  const add = (v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.appendChild(o); };
+  add("", "Auto");
+  r.adapters.forEach((a) => add(a.id, a.name + (a.experimental ? " (experimental)" : "")));
+  sel.value = r.adapters.some((a) => a.id === r.selected) ? r.selected : "";
+  const cur = r.adapters.find((a) => a.id === r.selected);
+  $("gpu-note").textContent = cur && cur.experimental ? "This card may render incorrectly: macOS can stay black. Choose Auto to go back." : "Auto uses the best card. Other cards, especially AMD, may render incorrectly.";
+  $("gpu-row").hidden = false;
+}
+$("gpu-select").onchange = async () => {
+  const sel = $("gpu-select"), want = sel.value;
+  const a = gpuLoaded && gpuLoaded.adapters.find((x) => x.id === want);
+  if (a && a.experimental && !(await confirmDialog("Use " + a.name + "?", "This card is experimental: macOS may stay black on it. You can switch back to Auto here.", "Use it"))) { await refreshGpu(); return; }
+  let r;
+  try { r = await api("/api/settings/gpu", { method: "POST", body: want || "auto" }); } catch { r = { ok: false }; }
+  if (!r.ok) { toast(r.error || "Couldn't change the graphics card.", "bad"); await refreshGpu(); return; }
+  await refreshGpu();
+  if (r.restart_needed && await confirmDialog("Restart macOS now?", "The new graphics card is used after a restart. Open Mac apps will close.", "Restart")) {
+    const s = await api("/api/vm/stop", { method: "POST" });
+    if (s.ok) await api("/api/vm/start", { method: "POST" });
+    refreshRuntime();
+    toast("macOS is restarting.");
+  } else if (r.restart_needed) toast("Saved. It applies the next time macOS starts.");
+  else toast("Saved.");
 };
 
 // ---------- runtime resources (memory, CPU cores) ----------
@@ -701,6 +737,168 @@ function trackProfileRestart() {
   poll();
 }
 
+
+// ---------- Snapshots & backups (restore points, clones, which Mac is active) ----------
+// GET/POST /api/snapshots, GET /api/snapshots/space, GET /api/vms, POST /api/vm/clone, POST /api/vm/activate.
+// A daemon without them keeps the section hidden. One background job at a time, polled while it runs.
+let snap = null, snapSpace = null, snapVms = null, snapPoll = null, snapJobSeen = "";
+const bytesText = (b) => b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1048576))} MB`;
+const snapDate = (t) => new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const SNAP_REASON = { update: "Before update", repair: "Before repair", restore: "Before restore", risky: "Before a risky change" };
+async function refreshSnapshots() {
+  let s, sp, v;
+  try { [s, sp, v] = await Promise.all([api("/api/snapshots"), api("/api/snapshots/space"), api("/api/vms")]); } catch { return; }
+  if (!s || s.ok !== true || !Array.isArray(s.points) || !sp || sp.ok !== true) { snap = null; $("snap-group").hidden = true; $("snap-unavailable").hidden = false; $("snap-create").disabled = true; return; }
+  snap = s; snapSpace = sp; snapVms = v && Array.isArray(v.vms) ? v.vms : [];
+  renderSnapshots();
+  clearTimeout(snapPoll);
+  if (s.job && s.job.state === "running" && currentView === "snapshots") snapPoll = setTimeout(refreshSnapshots, 1000);
+}
+function renderSnapshots() {
+  const s = snap, sp = snapSpace; if (!s) return;
+  $("snap-group").hidden = !s.installed; $("snap-unavailable").hidden = !!s.installed;
+  const job = s.job || {}, running = job.state === "running";
+  // job banner
+  $("snap-job-row").hidden = !running && !(job.state === "error");
+  const jr = $("snap-job-row");
+  if (running) {
+    jr.dataset.tone = "info";
+    $("snap-job-title").textContent = ({ create: "Creating a restore point", restore: "Restoring", delete: "Deleting a restore point", clone: "Cloning the Mac", activate: "Switching Macs" })[job.op] || "Working";
+    $("snap-job-text").textContent = " " + (job.message || "") + (job.percent >= 0 && job.percent < 100 ? ` ${Math.round(job.percent)}%` : "") + ". Keep WSM open.";
+    const bar = $("snap-job-bar"); bar.classList.toggle("working", !(job.percent >= 0));
+    bar.firstElementChild.style.width = job.percent >= 0 ? `${job.percent}%` : "";
+  } else if (job.state === "error") {
+    jr.dataset.tone = "bad"; $("snap-job-title").textContent = "That didn't work"; $("snap-job-text").textContent = " " + (job.error || "Unknown error.");
+    $("snap-job-bar").classList.remove("working"); $("snap-job-bar").firstElementChild.style.width = "0";
+  }
+  if (job.state === "done" && snapJobSeen !== String(job.finished || job.op + job.message)) { snapJobSeen = String(job.finished || job.op + job.message); if (job.op) toast("Done.", "ok"); }
+  // space
+  const used = sp.disk_file_bytes, free = sp.free_bytes;
+  $("snap-space-note").textContent = `The Mac's disk takes ${bytesText(used)}. ${bytesText(free)} is free on this drive.`;
+  const m = $("snap-meter"); m.style.width = `${Math.min(100, Math.round(used / Math.max(1, used + free) * 100))}%`; m.classList.toggle("low", free < sp.reserve_bytes * 2);
+  $("snap-space-detail").textContent = s.points.length
+    ? `Restore points keep older data, so the disk grows as you change files: about ${bytesText(sp.points_estimate_bytes)} so far across ${s.points.length} point${s.points.length === 1 ? "" : "s"}. Deleting a point makes room inside the disk for new data; it does not give space back to Windows.`
+    : "A new restore point needs almost no space now. The disk grows as you change files afterwards.";
+  const blocked = [!sp.can_create && sp.create_blocked_reason, s.journal_pending && "WSM is finishing an interrupted operation. The Mac starts again when it is done."].filter(Boolean);
+  $("snap-blocked-row").hidden = !blocked.length; $("snap-blocked-text").textContent = blocked.join(" ");
+  // controls
+  const busy = running || s.journal_pending;
+  $("snap-create").disabled = busy || !sp.can_create;
+  $("snap-clone").disabled = busy || !sp.can_clone;
+  $("snap-clone").title = sp.can_clone ? `Needs about ${bytesText(sp.clone_need_bytes + sp.reserve_bytes)} free` : sp.clone_blocked_reason;
+  $("snap-clone-note").textContent = `Makes a full copy of the Mac as a second Mac with its own network identity, for experiments such as a beta Xcode. It needs about ${bytesText(sp.clone_need_bytes)} of free space plus the safety margin, and takes a while. The original is not changed.`;
+  $("snap-keep").value = String(s.settings.max_auto);
+  if (![...$("snap-keep").options].some((o) => o.value === String(s.settings.max_auto))) { const o = new Option(String(s.settings.max_auto), String(s.settings.max_auto)); $("snap-keep").add(o); $("snap-keep").value = o.value; }
+  $("snap-reserve").value = String(s.settings.reserve_gb);
+  if (![...$("snap-reserve").options].some((o) => o.value === String(s.settings.reserve_gb))) { const o = new Option(`${s.settings.reserve_gb} GB`, String(s.settings.reserve_gb)); $("snap-reserve").add(o); $("snap-reserve").value = o.value; }
+  setSwitch($("snap-upd"), s.settings.auto_update); setSwitch($("snap-rep"), s.settings.auto_repair);
+  // list
+  const list = $("snap-list"); list.textContent = "";
+  if (!s.points.length) { const e = document.createElement("p"); e.className = "snap-empty"; e.textContent = "No restore points yet."; list.append(e); }
+  for (const p of s.points) {
+    const row = document.createElement("div"); row.className = "row snap-item";
+    const label = p.kind === "auto" ? (SNAP_REASON[p.reason] || "Automatic") : "Yours";
+    const meta = [snapDate(p.created), p.in_image ? (p.grown_bytes ? `about +${bytesText(p.grown_bytes)} since` : "no growth yet") : "missing from the disk image"].join(" · ");
+    const left = document.createElement("div");
+    const t = document.createElement("div"); t.className = "t";
+    const nm = document.createElement("span"); nm.textContent = p.name;
+    const tg = document.createElement("span"); tg.className = "tag" + (p.kind === "auto" ? " quiet" : ""); tg.textContent = label;
+    t.append(nm, tg);
+    const d = document.createElement("div"); d.className = "d"; d.textContent = meta + (p.notes ? ` · ${p.notes}` : "");
+    left.append(t, d);
+    const ctl = document.createElement("div"); ctl.className = "ctl";
+    const mk = (txt, cls, fn, aria) => { const b = document.createElement("button"); b.type = "button"; b.className = "btn sm " + cls; b.textContent = txt; b.disabled = busy || !p.in_image && txt !== "Delete"; b.setAttribute("aria-label", `${txt} ${p.name}`); b.onclick = fn; return b; };
+    ctl.append(mk("Restore", "", () => snapRestore(p)), mk("Clone", "", () => snapCloneFrom(p)), mk("Export", "", () => snapExport(p)), mk("Delete", "danger", () => snapDelete(p)));
+    row.append(left, ctl); list.append(row);
+  }
+  // Macs
+  const vms = $("snap-vms"); vms.textContent = "";
+  if (snapVms.length > 1) {
+    for (const v of snapVms) {
+      const row = document.createElement("div"); row.className = "row snap-item";
+      const left = document.createElement("div");
+      const t = document.createElement("div"); t.className = "t";
+      const nm = document.createElement("span"); nm.textContent = v.label;
+      t.append(nm);
+      if (v.active) { const tg = document.createElement("span"); tg.className = "tag"; tg.textContent = "Active Mac"; t.append(tg); }
+      const d = document.createElement("div"); d.className = "d"; d.textContent = `${bytesText(v.disk_bytes)} · network port ${v.ssh_port}` + (v.source ? ` · cloned from ${v.source}` : "");
+      left.append(t, d);
+      const ctl = document.createElement("div"); ctl.className = "ctl";
+      if (!v.active) { const b = document.createElement("button"); b.type = "button"; b.className = "btn sm"; b.textContent = "Make active"; b.disabled = busy; b.setAttribute("aria-label", `Make ${v.label} the active Mac`); b.onclick = () => snapActivate(v); ctl.append(b); }
+      row.append(left, ctl); vms.append(row);
+    }
+  }
+  if ($("free-space")) $("free-space").title = s.points.length ? "Not available while restore points exist: it rewrites the disk and would discard them." : "Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open.";
+}
+// Every action needs the Mac off: when it runs, ask once and let WSM shut it down cleanly first.
+async function snapAsk(title, text, ok, extra) {
+  const running = snap && snap.vm_running;
+  const body = running ? text + " macOS is running: WSM shuts it down cleanly first and open Mac apps close. It starts again when you open an app." : text;
+  if (!(await confirmDialog(title, body, ok))) return null;
+  return { ...extra, shutdown_first: !!running };
+}
+async function snapPost(path, body) {
+  let r;
+  try { r = await api(path, { method: "POST", body: JSON.stringify(body) }); } catch { r = { ok: false, error: NO_SERVICE }; }
+  if (!r.ok) toast(r.error || "That didn't work.", "bad");
+  await refreshSnapshots();
+  return r;
+}
+$("snap-create").onclick = async () => {
+  const name = $("snap-name").value.trim() || "Restore point " + new Date().toLocaleDateString();
+  const b = await snapAsk("Create a restore point?", "The Mac is saved exactly as it is now.", "Create", { action: "create", name, notes: $("snap-notes").value.trim() });
+  if (!b) return;
+  const r = await snapPost("/api/snapshots", b);
+  if (r.ok) { $("snap-name").value = ""; $("snap-notes").value = ""; }
+};
+async function snapRestore(p) {
+  const safe = snap.settings.safety_before_restore ? " WSM first saves today's state as \"Before restore\" so you can undo this." : " This can't be undone.";
+  const b = await snapAsk("Restore this restore point?", `Changes since ${snapDate(p.created)} will be lost: files, apps and settings in macOS go back to \"${p.name}\".` + safe, "Restore", { action: "restore", seq: p.seq });
+  if (b) await snapPost("/api/snapshots", b);
+}
+async function snapDelete(p) {
+  const b = await snapAsk("Delete this restore point?", `\"${p.name}\" is removed. The Mac itself is not changed. The space is reused inside the disk, not returned to Windows.`, "Delete", { action: "delete", seq: p.seq });
+  if (b) await snapPost("/api/snapshots", b);
+}
+async function snapCloneFrom(p) {
+  const label = $("snap-clone-name").value.trim() || `${p.name} clone`;
+  const b = await snapAsk(`Clone "${p.name}"?`, `A new Mac "${label}" is made from this restore point. It needs about ${bytesText(snapSpace.clone_need_bytes)} of free space and takes a while.`, "Clone", { label, from_seq: p.seq, compress: true });
+  if (b) await snapPost("/api/vm/clone", b);
+}
+$("snap-clone").onclick = async () => {
+  const label = $("snap-clone-name").value.trim() || "Clone";
+  const b = await snapAsk("Clone this Mac?", `A copy of the Mac as it is now is made as "${label}". It needs about ${bytesText(snapSpace.clone_need_bytes)} of free space and takes a while.`, "Clone", { label, from_seq: 0, compress: true });
+  if (b) { const r = await snapPost("/api/vm/clone", b); if (r.ok) $("snap-clone-name").value = ""; }
+};
+async function snapExport(p) {
+  const dir = $("snap-bk-dir").value.trim();
+  if (!dir) { toast("Enter a backup folder first (a USB drive or network folder).", "bad"); $("snap-bk-dir").focus(); return; }
+  try { localStorage.setItem("wsm-backup-dir", dir); } catch {}
+  const need = snapSpace && snapSpace.clone_need_bytes ? ` It needs up to ${bytesText(snapSpace.clone_need_bytes)} free there.` : "";
+  const b = await snapAsk(`Export "${p.name}"?`, `A backup of this restore point is written to ${dir}.${need} Keep that drive connected until it finishes. If it stops, run it again and finished files are reused.`, "Export", { action: "export", seq: p.seq, dest: dir, compress: true });
+  if (b) await snapPost("/api/snapshots", b);
+}
+$("snap-imp").onclick = async () => {
+  const dir = $("snap-imp-dir").value.trim();
+  if (!dir) { toast("Enter the backup folder to import.", "bad"); $("snap-imp-dir").focus(); return; }
+  const b = await snapAsk("Import this backup?", `A new Mac is made from ${dir}. WSM checks every file against its checksum and needs about as much free space as the backup holds. Your current Mac is not changed.`, "Import", { action: "import", dir, label: "" });
+  if (b) { const r = await snapPost("/api/snapshots", b); if (r.ok) $("snap-imp-dir").value = ""; }
+};
+try { const d = localStorage.getItem("wsm-backup-dir"); if (d) $("snap-bk-dir").value = d; } catch {}
+async function snapActivate(v) {
+  const b = await snapAsk(`Use "${v.label}" as your Mac?`, "WSM switches to this Mac. Your apps, files and the other Mac stay as they are and you can switch back here.", "Switch", { dir: v.dir });
+  if (b) await snapPost("/api/vm/activate", b);
+}
+async function snapSetting(patch) {
+  const r = await api("/api/snapshots", { method: "POST", body: JSON.stringify({ action: "settings", ...patch }) }).catch(() => ({ ok: false }));
+  if (!r.ok) toast(r.error || "Couldn't save the setting.", "bad");
+  refreshSnapshots();
+}
+$("snap-keep").onchange = () => snapSetting({ max_auto: Number($("snap-keep").value) });
+$("snap-reserve").onchange = () => snapSetting({ reserve_gb: Number($("snap-reserve").value) });
+$("snap-upd").onclick = () => snapSetting({ auto_update: !isOn($("snap-upd")) });
+$("snap-rep").onclick = () => snapSetting({ auto_repair: !isOn($("snap-rep")) });
+
 // ---------- WSM updates ----------
 let updateState = null, updatePoll = null;
 async function refreshUpdate() {
@@ -757,6 +955,27 @@ $("ui-scale-select").onchange = async () => {
   refreshUiScale();
 };
 
+// ---------- host resource usage (Performance) ----------
+// GET/POST /api/settings/host-usage (mode: balanced | low | unlimited), applied live to the macOS process. A daemon without it keeps the row hidden.
+const HOSTUSE_NOTES = {
+  balanced: "Full speed while you use a Mac window. Gentler on the rest of the PC when macOS sits in the background.",
+  low: "macOS never takes more than about half of its cores, and a quarter in the background. Slower, quieter.",
+  unlimited: "No limits. macOS may use all the cores it has whenever it wants.",
+};
+async function refreshHostUse() {
+  let r; try { r = await api("/api/settings/host-usage"); } catch { r = null; }
+  if (!r || !r.mode) { $("hostuse-row").hidden = true; return; }
+  $("hostuse-row").hidden = false; setSeg($("hostuse"), r.mode);
+  let note = HOSTUSE_NOTES[r.mode] || "";
+  if (r.attached && r.mode !== "unlimited") note += r.background ? " Now in the background: limited to " + (r.cap_pct_of_vcpus ? r.cap_pct_of_vcpus + "% of its cores" : "normal use") + "." : " Now at full speed.";
+  if (r.attached && !r.cpu_cap_supported && r.mode !== "unlimited") note += " Windows would not allow a CPU cap here; only the priority is lowered.";
+  $("hostuse-note").textContent = note;
+}
+$("hostuse").querySelectorAll("button").forEach((b) => (b.onclick = async () => {
+  try { await fetch(API + "/api/settings/host-usage", { method: "POST", body: b.dataset.v }); } catch { toast(NO_SERVICE, "bad"); return; }
+  await refreshHostUse();
+}));
+
 async function refreshIdleShutdown() {
   let r;
   try { r = await api("/api/settings/idle-shutdown"); } catch { return; }
@@ -773,6 +992,129 @@ $("idle-shutdown-toggle").onclick = async () => {
   } catch { toast("Couldn't change the setting.", "bad"); }
   b.disabled = false;
   refreshIdleShutdown();
+};
+
+async function refreshShell() {
+  let r; try { r = await api("/api/settings/iconic-thumbnails"); } catch { r = null; }
+  if (!r || r.enabled === undefined) { $("shell-section").hidden = true; return; }
+  $("shell-section").hidden = false; setSwitch($("iconic-toggle"), !!r.enabled);
+  let m; try { m = await api("/api/settings/audio-input"); } catch { m = null; }
+  $("mic-row").hidden = !m || m.enabled === undefined;
+  if (m && m.enabled !== undefined) {
+    setSwitch($("mic-toggle"), !!m.enabled);
+    $("mic-note").textContent = "Adds a second sound card to macOS with a microphone input. Applies the next time macOS starts." +
+      (m.windows_consent === "denied" ? " Windows is blocking desktop apps from the microphone: allow it in Settings > Privacy > Microphone." : "");
+  }
+  let n; try { n = await api("/api/settings/native-resample"); } catch { n = null; }
+  $("native-row").hidden = !n || n.enabled === undefined;
+  if (n && n.enabled !== undefined) setSwitch($("native-toggle"), !!n.enabled);
+}
+$("mic-toggle").onclick = async () => {
+  const b = $("mic-toggle"), on = !isOn(b); b.disabled = true;
+  try { const r = await api("/api/settings/audio-input", { method: "POST", body: on ? "on" : "off" }); setSwitch(b, !!r.enabled); toast(r.enabled ? "Microphone card on. Restart macOS to use it." : "Microphone card off. Takes effect when macOS restarts.", "ok"); }
+  catch { toast(NO_SERVICE, "bad"); }
+  b.disabled = false;
+};
+$("native-toggle").onclick = async () => {
+  const b = $("native-toggle"), on = !isOn(b); b.disabled = true;
+  try { const r = await api("/api/settings/native-resample", { method: "POST", body: on ? "on" : "off" }); setSwitch(b, !!r.enabled); toast(r.enabled ? "Sharper scaling is on." : "Sharper scaling is off.", "ok"); }
+  catch { toast(NO_SERVICE, "bad"); }
+  b.disabled = false;
+};
+$("iconic-toggle").onclick = async () => {
+  const b = $("iconic-toggle"), on = !isOn(b); b.disabled = true;
+  try { const r = await api("/api/settings/iconic-thumbnails", { method: "POST", body: on ? "on" : "off" }); setSwitch(b, !!r.enabled); toast(r.enabled ? "WSM now draws taskbar previews." : "Windows draws taskbar previews.", "ok"); }
+  catch { toast(NO_SERVICE, "bad"); }
+  b.disabled = false;
+};
+
+// ---------- Settings: Notifications and Links (docs/notifications.md, docs/link-handoff.md) ----------
+let notifyCfg = null, linkCfg = null;
+async function refreshNotify() {
+  try { notifyCfg = await api("/api/settings/notifications"); } catch { return; }
+  if (notifyCfg.enabled === undefined) return;
+  setSwitch($("notify-toggle"), notifyCfg.enabled);
+  setSwitch($("notify-dnd-toggle"), notifyCfg.respect_focus_assist);
+  setSwitch($("notify-body-toggle"), notifyCfg.show_body);
+  const rules = new Map((notifyCfg.apps || []).map((r) => [r.bundle, r.mode]));
+  const apps = state.apps.filter((a) => !SYSTEM_APP_IDS.has(a.id));
+  const known = new Set(apps.map((a) => a.id));
+  const rows = [...apps.map((a) => ({ id: a.id, name: a.name })), ...[...rules.keys()].filter((b) => !known.has(b)).map((b) => ({ id: b, name: b }))];
+  $("notify-apps-list").innerHTML = rows.length ? rows.map((r) =>
+    `<li><span class="rule">${esc(r.name)}</span><select data-bundle="${esc(r.id)}" aria-label="Notifications from ${esc(r.name)}"><option value="default">Show</option><option value="silent">Show without sound</option><option value="mute">Mute</option></select></li>`).join("")
+    : '<li class="empty">Apps you install appear here.</li>';
+  $("notify-apps-list").querySelectorAll("select").forEach((sel) => {
+    sel.value = rules.get(sel.dataset.bundle) || "default";
+    sel.onchange = async () => {
+      const next = (notifyCfg.apps || []).filter((x) => x.bundle !== sel.dataset.bundle);
+      if (sel.value !== "default") next.push({ bundle: sel.dataset.bundle, mode: sel.value });
+      await saveNotify({ apps: next });
+    };
+  });
+}
+async function saveNotify(patch) {
+  try {
+    const r = await api("/api/settings/notifications", { method: "POST", body: JSON.stringify(patch) });
+    if (!r.ok) toast("Couldn't change the setting.", "bad");
+  } catch { toast("Couldn't change the setting.", "bad"); }
+  refreshNotify();
+}
+$("notify-toggle").onclick = () => saveNotify({ enabled: !isOn($("notify-toggle")) });
+$("notify-dnd-toggle").onclick = () => saveNotify({ respect_focus_assist: !isOn($("notify-dnd-toggle")) });
+$("notify-body-toggle").onclick = () => saveNotify({ show_body: !isOn($("notify-body-toggle")) });
+$("notify-test").onclick = async () => {
+  const b = $("notify-test"); b.disabled = true;
+  try {
+    const r = await api("/api/notify/test", { method: "POST", body: "{}" });
+    $("notify-test-note").textContent = r.ok ? "Sent. If nothing appeared, check Windows Focus Assist and Settings > System > Notifications." : (r.error || "Couldn't send it.");
+  } catch { $("notify-test-note").textContent = NO_SERVICE; }
+  b.disabled = false;
+};
+
+async function refreshLinks() {
+  try { linkCfg = await api("/api/settings/links"); } catch { return; }
+  if (!Array.isArray(linkCfg.rules)) return;
+  setSwitch($("links-m2w-toggle"), linkCfg.mac_to_windows);
+  $("links-default").value = linkCfg.default || "windows";
+  $("links-rules-list").innerHTML = linkCfg.rules.length ? linkCfg.rules.map((r, i) =>
+    `<li><span class="rule">${esc(r.match)}<small>opens in ${r.target === "mac" ? "macOS" : "Windows"}</small></span><button class="btn sm" type="button" data-i="${i}" aria-label="Remove the rule for ${esc(r.match)}">Remove</button></li>`).join("")
+    : '<li class="empty">No rules. Every link follows the default above.</li>';
+  $("links-rules-list").querySelectorAll("button[data-i]").forEach((b) => (b.onclick = () => saveLinks({ rules: linkCfg.rules.filter((_, i) => i !== Number(b.dataset.i)) })));
+}
+async function saveLinks(patch, msg) {
+  try {
+    const r = await api("/api/settings/links", { method: "POST", body: JSON.stringify(patch) });
+    if (!r.ok) { if (msg) msg.textContent = r.error || "Couldn't save."; toast("Couldn't change the setting.", "bad"); }
+    else if (msg) msg.textContent = "";
+  } catch { toast("Couldn't change the setting.", "bad"); }
+  refreshLinks();
+}
+$("links-m2w-toggle").onclick = () => saveLinks({ mac_to_windows: !isOn($("links-m2w-toggle")) });
+$("links-default").onchange = () => saveLinks({ default: $("links-default").value });
+$("links-form").onsubmit = (e) => {
+  e.preventDefault();
+  const host = $("links-host").value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  const msg = $("links-msg");
+  if (!/^[a-z0-9.*=-]+$/.test(host) || !host.includes(".")) { msg.textContent = "Enter a site like github.com."; return; }
+  const rules = (linkCfg.rules || []).filter((r) => r.match !== host).concat([{ match: host, target: $("links-target").value }]);
+  $("links-host").value = "";
+  saveLinks({ rules }, msg);
+};
+
+
+async function refreshSecond() {
+  let r; try { r = await api("/api/settings/second-display"); } catch { return; }
+  if (!r.settings) return;
+  setSwitch($("second-toggle"), r.settings.enabled);
+}
+$("second-toggle").onclick = async () => {
+  const b = $("second-toggle"); const on = !isOn(b); b.disabled = true;
+  try {
+    const r = await api("/api/settings/second-display", { method: "POST", body: JSON.stringify({ enabled: on }) });
+    if (!r.ok) toast("Couldn't change the setting.", "bad");
+    else $("second-note").textContent = "Saved. macOS needs to restart to apply it: shut it down, then open any Mac app.";
+  } catch { toast("Couldn't change the setting.", "bad"); }
+  b.disabled = false; refreshSecond();
 };
 
 async function refreshAutoStart() {
@@ -1013,6 +1355,64 @@ function captureHotkey() {
 $("hk-toggle").onclick = captureHotkey;
 $("hk-off").onclick = async () => { if (await postHotkey("", "Shortcut turned off.")) await refreshDesktop(); };
 
+// ---------- global shortcuts (Settings) ----------
+// GET /api/settings/hotkeys -> {hotkeys:[{action,label,chord,default,status}], conflicts:[{a,b,chord}]}; POST {action, chord} ("" = off, "default" = reset).
+let hotkeys = null, hkCapturing = null;
+async function refreshHotkeys() {
+  try {
+    const r = await fetch(API + "/api/settings/hotkeys");
+    if (!r.ok) throw 0;
+    hotkeys = await r.json(); $("hotkeys-section").hidden = false; renderHotkeys();
+  } catch { $("hotkeys-section").hidden = true; }
+}
+function hkStatusText(h) {
+  if (!h.chord) return "Off.";
+  return h.status === "ok" ? "Works from any window." : `Not active: ${h.status}`;
+}
+function renderHotkeys() {
+  const g = $("hotkeys-group"); if (!hotkeys || hkCapturing) return;
+  g.replaceChildren(...hotkeys.hotkeys.map((h) => {
+    const row = document.createElement("div"); row.className = "row"; row.dataset.action = h.action;
+    const conflict = hotkeys.conflicts.find((c) => c.a === h.action || c.b === h.action);
+    row.innerHTML = `<div><div class="t">${esc(h.label)}</div><div class="d hk-d"></div></div><div class="ctl"><kbd>${esc(h.chord || "Off")}</kbd><button class="btn sm" type="button" data-do="change">Change</button>` +
+      `<button class="btn sm subtle" type="button" data-do="off"${h.chord ? "" : " hidden"}>Turn off</button><button class="btn sm subtle" type="button" data-do="reset"${h.chord === h.default ? " hidden" : ""}>Reset</button></div>`;
+    row.querySelector(".hk-d").textContent = conflict ? `Same shortcut as another action (${conflict.chord}).` : hkStatusText(h);
+    row.querySelector('[data-do="change"]').onclick = () => captureShortcut(row, h);
+    row.querySelector('[data-do="off"]').onclick = () => postShortcut(h.action, "", row);
+    row.querySelector('[data-do="reset"]').onclick = () => postShortcut(h.action, "default", row);
+    return row;
+  }));
+}
+async function postShortcut(action, chord, row) {
+  try {
+    const r = await fetch(API + "/api/settings/hotkeys", { method: "POST", body: JSON.stringify({ action, chord }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) { const d = row.querySelector(".hk-d"); d.textContent = j.error || "That shortcut can't be used."; d.classList.add("bad"); return false; }
+    hotkeys = j; renderHotkeys(); return true;
+  } catch { toast(NO_SERVICE, "bad"); return false; }
+}
+function captureShortcut(row, h) {
+  if (hkCapturing) return;
+  hkCapturing = true;
+  const btn = row.querySelector('[data-do="change"]'), kbd = row.querySelector("kbd"), d = row.querySelector(".hk-d");
+  btn.textContent = "Cancel"; kbd.textContent = "Press keys"; d.textContent = "Press the new shortcut, including Ctrl, Alt, Shift or Win. Esc cancels.";
+  const done = () => { document.removeEventListener("keydown", onKey, true); hkCapturing = null; renderHotkeys(); };
+  const onKey = async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
+    if (e.key === "Escape") { done(); return; }
+    if (!(e.ctrlKey || e.altKey || e.shiftKey || e.metaKey)) { d.textContent = "Include Ctrl, Alt, Shift or Win."; return; }
+    const key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toUpperCase() : e.key.replace(/^Arrow/, "");
+    const combo = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Win", key].filter(Boolean).join("+");
+    document.removeEventListener("keydown", onKey, true);
+    hkCapturing = null;
+    const ok = await postShortcut(h.action, combo, row);
+    if (!ok) { hkCapturing = true; document.addEventListener("keydown", onKey, true); kbd.textContent = "Press keys"; }
+  };
+  document.addEventListener("keydown", onKey, true);
+  btn.onclick = done;
+}
+
 // ---------- clipboard helper ----------
 async function copyText(text, msg) {
   try { await navigator.clipboard.writeText(text); }
@@ -1188,8 +1588,11 @@ async function refreshFiles() {
   $("files-soon").hidden = live;
   ["files-open", "files-start", "files-stop"].forEach((id) => ($(id).disabled = !live));
   if (live) {
-    $("files-state").textContent = s.running ? "Running. The WSM Mac folder is available in File Explorer." : "Stopped. The WSM Mac folder is empty until it starts.";
-    $("files-start").disabled = s.running; $("files-stop").disabled = !s.running;
+    const c = s.counters && typeof s.counters === "object" ? s.counters : null;
+    $("files-state").textContent = s.installed === false ? "wsmfs.exe isn't installed next to WSM."
+      : s.running ? "Running. The WSM Mac folder is available in File Explorer." + (c && c.reads != null ? ` ${c.reads} reads so far.` : "")
+      : s.mac_running ? "Stopped. The WSM Mac folder is empty until it starts." : "Stopped. Start macOS first, then start the file provider.";
+    $("files-start").disabled = s.running || s.installed === false || s.mac_running === false; $("files-stop").disabled = !s.running;
     if (s.path) $("files-path").textContent = s.path;
   }
 }
@@ -1203,6 +1606,61 @@ $("files-stop").onclick = filesCall("stop", "Stopped the file provider.");
 $("files-copy").onclick = () => copyText($("files-path").textContent, "Path copied.");
 
 // ---------- developer ----------
+// GET /api/dev/status {mac:"running"|"off", refreshing, checked_ms_ago, report:{xcode,clt,simulators,identities}}; POST /api/dev/refresh. Read-only; the daemon never
+// starts macOS for it, so with the Mac off the page shows the last report (if any) and says so. POST /api/terminal/open opens Windows Terminal.
+function agoText(ms) {
+  if (ms == null || ms < 0) return "never";
+  const s = Math.round(ms / 1000);
+  if (s < 5) return "just now";
+  if (s < 60) return `${s} s ago`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min ago`;
+  return `${Math.round(m / 60)} h ago`;
+}
+let devData = null, devTimer = 0;
+async function refreshDev() {
+  let r; try { r = await api("/api/dev/status"); } catch { r = null; }
+  if (!r || !r.mac) { devData = null; $("dev-note").textContent = "Not available in this version of WSM."; $("dev-refresh").disabled = true; return; }
+  devData = r; renderDev();
+  clearTimeout(devTimer);
+  if (currentView === "developer" && (r.refreshing || (r.mac === "running" && !r.report))) devTimer = setTimeout(refreshDev, 2000);
+}
+function renderDev() {
+  const r = devData; if (!r) return;
+  const off = r.mac !== "running", rep = r.report;
+  $("dev-refresh").disabled = off || !!r.refreshing;
+  $("dev-refresh").textContent = r.refreshing ? "Checking..." : "Check now";
+  $("dev-note").textContent = off ? (rep ? `Mac is off. Showing the last check (${agoText(r.checked_ms_ago)}).` : "Mac is off. Start macOS to check; WSM does not start it for this.")
+    : r.refreshing ? "Checking inside macOS..." : rep ? `Checked ${agoText(r.checked_ms_ago)}. Nothing here changes macOS.` : "Waiting for the first check...";
+  const dash = off && !rep ? "Mac is off" : "–";
+  if (!rep) { for (const id of ["dev-xcode", "dev-clt", "dev-sims", "dev-ids"]) $(id).textContent = dash; return; }
+  $("dev-xcode").textContent = rep.xcode.installed ? `Xcode ${rep.xcode.version}${rep.xcode.build ? " (" + rep.xcode.build + ")" : ""} at ${rep.xcode.path}` : "Not installed";
+  $("dev-clt").textContent = rep.clt.installed ? `Installed, version ${rep.clt.version}` : "Not installed";
+  const booted = rep.simulators.filter((x) => x.state === "Booted").length;
+  $("dev-sims").textContent = rep.simulators.length ? `${rep.simulators.length} available${booted ? `, ${booted} running` : ""}: ` + rep.simulators.slice(0, 6).map((x) => `${x.name} (${x.runtime})`).join(", ") + (rep.simulators.length > 6 ? ", ..." : "")
+    : rep.xcode.installed ? "None available" : "Needs Xcode";
+  $("dev-ids").textContent = rep.identities.length ? rep.identities.map((x) => x.name).join("; ") : "None";
+}
+$("dev-refresh").onclick = async () => {
+  const r = await api("/api/dev/refresh", { method: "POST" }).catch(() => ({ ok: false }));
+  if (r.ok === false) toast(r.error || "That didn't work.", "bad");
+  refreshDev();
+};
+async function openTerminal() {
+  const r = await api("/api/terminal/open", { method: "POST" }).catch(() => ({ ok: false }));
+  toast(r.ok ? "Opening a terminal in macOS." : r.error || "Couldn't open a terminal.", r.ok ? "ok" : "bad");
+}
+$("ssh-open").onclick = openTerminal;
+async function refreshClipboard() {
+  let r; try { r = await api("/api/clipboard"); } catch { r = null; }
+  if (!r || r.shared === undefined) return;
+  const parts = [];
+  if (r.to_mac_ms_ago >= 0) parts.push(`Windows to Mac ${agoText(r.to_mac_ms_ago)}`);
+  if (r.from_mac_ms_ago >= 0) parts.push(`Mac to Windows ${agoText(r.from_mac_ms_ago)}`);
+  $("clip-note").textContent = parts.length ? "Last copied across: " + parts.join(", ") + "." : "Text you copy in Windows or in a Mac app is available in the other. Nothing has crossed yet this session.";
+  $("clip-state").textContent = r.mac === "running" ? "On" : "Mac is off";
+  $("clip-state").className = "tag " + (r.mac === "running" ? "ok" : "soon");
+}
 $("ssh-copy").onclick = () => copyText($("ssh-cmd").textContent, "Command copied.");
 
 // ---------- diagnostics ----------
@@ -1231,6 +1689,7 @@ function paletteSource() {
   const pages = [["library", "Apps"], ["desktop", "Mac desktop"], ["files", "Files"], ["developer", "Developer"], ["snapshots", "Snapshots"], ["performance", "Performance"], ["network", "Network"], ["settings", "Settings"]];
   pages.forEach(([v, l]) => items.push({ label: `Go to ${l}`, hint: "Page", run: () => showView(v) }));
   items.push({ label: desk && desk.active ? "Back to app windows" : "Open Mac desktop", hint: "Action", run: toggleDesktop });
+  if (sess && sessAvail !== false) items.push({ label: ["active", "login_screen", "signing_in"].includes(sess.state) ? "Show macOS full session" : "Start macOS full session", hint: "Action", run: () => { showView("desktop"); sessPrimary(); } });
   items.push({ label: "Install app", hint: "Action", run: addApp });
   items.push({ label: AWAKE.includes(state.runtime) ? "Sleep macOS" : "Wake macOS", hint: "Action", run: () => $("rt-toggle").click() });
   items.push({ label: "Shut down macOS", hint: "Action", run: () => $("rt-stop").click() });
@@ -1240,6 +1699,11 @@ function paletteSource() {
   items.push({ label: "Copy SSH command", hint: "Action", run: () => copyText($("ssh-cmd").textContent, "Command copied.") });
   items.push({ label: "Copy bug report details", hint: "Action", run: () => $("copy-report").click() });
   items.push({ label: "Save logs", hint: "Action", run: () => $("export-report").click() });
+  items.push({ label: "Open Mac files folder", hint: "Action", run: () => { showView("files"); $("files-open").click(); } });
+  items.push({ label: "Open Windows Terminal (ssh wsm)", hint: "Action", run: openTerminal });
+  items.push({ label: "Check developer tools", hint: "Action", run: () => { showView("developer"); setTimeout(() => $("dev-refresh").click(), 50); } });
+  items.push({ label: "Start Mac file provider", hint: "Action", run: () => { showView("files"); setTimeout(() => $("files-start").click(), 50); } });
+  items.push({ label: "Stop Mac file provider", hint: "Action", run: () => { showView("files"); setTimeout(() => $("files-stop").click(), 50); } });
   items.push({ label: "Copy Mac Files path", hint: "Action", run: () => copyText($("files-path").textContent, "Path copied.") });
   state.apps.forEach((a) => items.push({ label: `Open ${a.name}`, hint: "App", run: () => openApp(a) }));
   return items;
@@ -1281,6 +1745,146 @@ function toast(msg, tone = "") {
   toastTimer = setTimeout(() => (t.hidden = true), tone === "bad" ? 7000 : 4200);
 }
 
+// ---------- macOS full session (docs/full-session.md) ----------
+// GET /api/session, POST /api/session/{start,stop,show,settings,shortcut}. A daemon without them keeps the section hidden.
+// The password never travels through the HTTP API: "Reveal" asks WSM's own window (WebView2 message) to read it.
+let sess = null, sessAvail = null, sessSettingsBusy = false, sessPwTimer = null;
+const SESS_BUSY_TEXT = {
+  starting_vm: "Starting macOS", preparing_account: "Preparing the account", leaving_rootless: "Closing the app-window session",
+  signing_in: "Signing in", stopping: "Signing out", returning_rootless: "Going back to app windows",
+};
+const SESS_RESERVED = ["wsm", "root", "admin", "daemon", "nobody", "guest", "shared", "sudo", "staff", "wheel", "system", "operator", "ftp", "mail", "www", "sshd", "wsmd"];
+function sessAccountProblem(v) {
+  if (!/^[a-z][a-z0-9_]{0,30}$/.test(v)) return "Use 1 to 31 lowercase letters, digits or _, starting with a letter.";
+  if (SESS_RESERVED.includes(v)) return v === "wsm" ? "wsm is the app-window account. Pick another name." : "That name is reserved by macOS.";
+  return "";
+}
+async function sessCall(path, body) {
+  try {
+    const r = await fetch(API + path, body === undefined ? {} : { method: "POST", body: JSON.stringify(body) });
+    if (r.status === 404 || r.status === 405 || r.status === 501) { sessAvail = false; return null; }
+    const j = await r.json().catch(() => ({}));
+    sessAvail = true;
+    if (j.error === "restart_required") return { restart_required: true, from: j.from, to: j.to, message: j.message };
+    if (!r.ok || j.ok === false) return { error: j.error || "That didn't work." };
+    return j;
+  } catch { return null; }
+}
+async function refreshSession() {
+  const j = await sessCall("/api/session");
+  if (j && typeof j.state === "string") sess = j;        // (a failed session carries its own "error" text)
+  renderSession();
+}
+function renderSession() {
+  const off = sessAvail === false;
+  $("session-group").hidden = off || !sess; $("g-session").hidden = off || !sess;
+  $("open-session").hidden = off || !sess;
+  if (off || !sess) return;
+  const st = sess.state, S = sess.settings || {};
+  const busy = !!sess.busy, active = st === "active", login = st === "login_screen", running = active || login || st === "signing_in";
+  const unreachable = state.runtime === "unreachable" || state.runtime === "not_installed";
+  const title = busy ? `${SESS_BUSY_TEXT[st] || "Working"}…` : active ? "Full session is running" : login ? "Waiting at the macOS login window" : st === "failed" ? "Full session didn't start" : "Full session is off";
+  $("session-state-title").textContent = title;
+  $("session-state-note").textContent = busy ? "This takes a short while. Keep this window open or close it; WSM carries on."
+    : active ? (sess.desktop_open ? "The whole Mac is open on your screen. Press Ctrl+Alt+M to hide the picture; the session keeps running." : "Signed in, but its screen is closed. Choose Show screen.")
+    : login ? (S.sign_in === "auto" ? (sess.note || "Automatic sign-in is taking longer than usual.") : `Sign in as ${S.account} with the password below.`)
+    : "The whole Mac with its own account: login window, Dock, menu bar and every app on one screen. App windows are not used while it runs.";
+  const start = $("session-start"), stop = $("session-stop");
+  start.hidden = running && !!sess.desktop_open;
+  start.textContent = running ? "Show screen" : "Start full session";
+  start.disabled = busy || unreachable;
+  stop.hidden = !running; stop.disabled = busy;
+  const label = $("open-session-label");
+  label.textContent = running ? (sess.desktop_open ? "Full session" : "Show full session") : "macOS full session";
+  $("open-session").disabled = busy || unreachable;
+  const er = $("session-error-row");
+  er.hidden = st !== "failed" || !sess.error;
+  if (!er.hidden) $("session-error").textContent = sess.error;
+  const locked = busy || running;                                     // the account can't change while it is in use
+  if (!sessSettingsBusy) {
+    if (document.activeElement !== $("session-account")) $("session-account").value = S.account || "";
+    $("session-signin").value = S.sign_in || "login_window";
+    setSwitch($("session-admin"), !!S.admin); setSwitch($("session-region"), !!S.match_windows_region);
+    setSwitch($("session-tz"), !!S.set_time_zone); setSwitch($("session-force"), !!S.force_logout);
+    setSwitch($("session-lnk"), !!sess.shortcut);
+  }
+  $("session-account").disabled = locked; $("session-admin").disabled = locked; $("session-signin").disabled = busy;
+  $("session-pw-show").disabled = !sess.password_saved;
+  $("session-pw-note").textContent = sess.password_saved
+    ? "WSM made a strong random password and keeps it on this PC, protected by Windows. It is only shown when you choose Reveal."
+    : "WSM creates a strong random password the first time you start the session. You never have to pick one.";
+}
+async function sessSave(patch, okMsg) {
+  sessSettingsBusy = true;
+  const j = await sessCall("/api/session/settings", patch);
+  sessSettingsBusy = false;
+  if (!j || j.error) toast((j && j.error) || "Couldn't save that.", "bad"); else if (okMsg) toast(okMsg);
+  await refreshSession();
+}
+async function sessStart(restart) {
+  const j = await sessCall("/api/session/start", restart ? { restart_for_profile: true } : {});
+  if (j && j.restart_required) {
+    const ok = await confirmDialog("Restart macOS with more resources?", `Open Mac apps will close. (${profileText(j.from)} → ${profileText(j.to)})`, "Restart and start");
+    if (ok) return sessStart(true);
+    return;
+  }
+  if (!j || j.error) toast((j && j.error) || "The full session couldn't start.", "bad");
+  await refreshSession();
+}
+async function sessPrimary() {
+  if (!sess) return;
+  if (["active", "login_screen", "signing_in"].includes(sess.state)) {
+    const j = await sessCall("/api/session/show", {});
+    if (!j || j.error) toast((j && j.error) || "The screen couldn't be opened.", "bad");
+    return refreshSession();
+  }
+  await sessStart(false);
+}
+$("session-start").onclick = sessPrimary;
+$("open-session").onclick = sessPrimary;
+$("session-stop").onclick = async () => {
+  if (!(await confirmDialog("Sign out of the full session?", "Apps in the full session close. App windows come back.", "Sign out"))) return;
+  const j = await sessCall("/api/session/stop", {});
+  if (!j || j.error) toast((j && j.error) || "It couldn't be stopped.", "bad");
+  await refreshSession();
+};
+$("session-signin").onchange = () => sessSave({ sign_in: $("session-signin").value });
+const sessAccountCommit = async () => {
+  const v = $("session-account").value.trim().toLowerCase();
+  const msg = $("session-account-msg"), row = $("session-account-msg-row");
+  const problem = sessAccountProblem(v);
+  row.hidden = !problem; msg.textContent = problem;
+  if (problem || !sess || v === (sess.settings || {}).account) return;
+  await sessSave({ account: v }, "Account name saved.");
+};
+$("session-account").onchange = sessAccountCommit;
+$("session-account").onkeydown = (e) => { if (e.key === "Enter") sessAccountCommit(); };
+[["session-admin", "admin"], ["session-region", "match_windows_region"], ["session-tz", "set_time_zone"], ["session-force", "force_logout"]].forEach(([id, key]) => {
+  $(id).onclick = () => { const b = $(id); const on = !isOn(b); setSwitch(b, on); sessSave({ [key]: on }); };
+});
+$("session-lnk").onclick = async () => {
+  const b = $("session-lnk"); const on = !isOn(b); setSwitch(b, on);
+  await sessCall("/api/session/shortcut", on); await refreshSession();
+};
+function sessHidePassword() {
+  clearTimeout(sessPwTimer);
+  $("session-pw").textContent = ""; $("session-pw-copy").hidden = true; $("session-pw-show").textContent = "Reveal";
+}
+$("session-pw-show").onclick = () => {
+  if ($("session-pw").textContent) { sessHidePassword(); return; }
+  if (!window.chrome?.webview) { toast("Open WSM Manager to reveal the password.", "bad"); return; }
+  window.chrome.webview.postMessage("full-session-password:get");
+};
+$("session-pw-copy").onclick = async () => {
+  try { await navigator.clipboard.writeText($("session-pw").textContent); toast("Password copied."); } catch { toast("Couldn't copy. Select the password and copy it.", "bad"); }
+};
+window.chrome?.webview?.addEventListener("message", (e) => {
+  if (e.data?.type !== "fullSessionPassword") return;
+  if (!e.data.ok) { toast(e.data.message || "The password isn't available.", "bad"); return; }
+  $("session-pw").textContent = e.data.password; $("session-pw-copy").hidden = false; $("session-pw-show").textContent = "Hide";
+  clearTimeout(sessPwTimer); sessPwTimer = setTimeout(sessHidePassword, 30000);       // never left on screen
+});
+
 // ---------- polling ----------
 async function refreshApps() {
   try { const a = await api("/api/apps"); state.apps = Array.isArray(a) ? a : []; } catch { /* keep the last list while the service is unreachable */ }
@@ -1297,7 +1901,7 @@ async function refreshRuntime() {
   renderStatus(); renderPerf();
   renderApps();
   if (deskAvailable !== false) refreshDesktop(); else renderDesktop();
-  refreshProfiles();
+  refreshProfiles(); refreshSession();
 }
 
 // The runtime's disk speed matters more than anything else. Say so once if it's a hard disk.
@@ -1317,7 +1921,7 @@ async function checkStorage() {
 
 $("free-space").onclick = async () => {
   const r = await api("/api/vm/compact", { method: "POST" }).catch(() => null);
-  toast(r && r.ok ? "WSM will free up space the next time no Mac app is open for a few minutes." : "Couldn't schedule that. Try again.", r && r.ok ? "ok" : "bad");
+  toast(r && r.ok ? "WSM will free up space the next time no Mac app is open for a few minutes." : (r && r.error) || "Couldn't schedule that. Try again.", r && r.ok ? "ok" : "bad");
 };
 
 refreshApps();

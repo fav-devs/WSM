@@ -77,6 +77,14 @@ add_executable(wsm_resource_profiles_tests wsm_resource_profiles_tests.cpp)
 target_include_directories(wsm_resource_profiles_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_resource_profiles_tests COMMAND wsm_resource_profiles_tests)
 
+add_executable(wsm_restore_points_tests wsm_restore_points_tests.cpp)
+target_include_directories(wsm_restore_points_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_restore_points_tests COMMAND wsm_restore_points_tests)
+
+add_executable(wsm_restore_manager_tests wsm_restore_manager_tests.cpp)
+target_link_libraries(wsm_restore_manager_tests PRIVATE wsm-appman)
+add_test(NAME wsm_restore_manager_tests COMMAND wsm_restore_manager_tests)
+
 add_executable(wsm_handle_inheritance_tests wsm_handle_inheritance_tests.cpp)
 target_link_libraries(wsm_handle_inheritance_tests PRIVATE wsm-appman ws2_32)
 add_test(NAME wsm_handle_inheritance_tests COMMAND wsm_handle_inheritance_tests)
@@ -87,17 +95,69 @@ add_executable(wsm_window_sync_tests wsm_window_sync_tests.cpp)
 target_link_libraries(wsm_window_sync_tests PRIVATE wsm-compositor)
 add_test(NAME wsm_window_sync_tests COMMAND wsm_window_sync_tests)
 
+add_executable(wsm_gpu_select_tests wsm_gpu_select_tests.cpp)
+target_include_directories(wsm_gpu_select_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_gpu_select_tests COMMAND wsm_gpu_select_tests)
+
+add_executable(wsm_full_session_tests wsm_full_session_tests.cpp)
+target_link_libraries(wsm_full_session_tests PRIVATE wsm-appman)
+add_test(NAME wsm_full_session_tests COMMAND wsm_full_session_tests)
 add_executable(wsm_net_tests wsm_net_tests.cpp)
 target_include_directories(wsm_net_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_net_tests COMMAND wsm_net_tests)
 
+add_executable(wsm_vk_probe_tests wsm_vk_probe_tests.cpp)
+target_link_libraries(wsm_vk_probe_tests PRIVATE wsm-core)
+add_test(NAME wsm_vk_probe_tests COMMAND wsm_vk_probe_tests)
 add_executable(wsm_storage_disk_tests wsm_storage_disk_tests.cpp)
 target_include_directories(wsm_storage_disk_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_storage_disk_tests COMMAND wsm_storage_disk_tests)
 
+<<<<<<< HEAD
 add_executable(wsm_virtiofs_tests wsm_virtiofs_tests.cpp)
 target_link_libraries(wsm_virtiofs_tests PRIVATE wsm-virtiofs)
 add_test(NAME wsm_virtiofs_tests COMMAND wsm_virtiofs_tests)
 
 add_executable(wsm_virtiofs_bench wsm_virtiofs_bench.cpp)
 target_link_libraries(wsm_virtiofs_bench PRIVATE wsm-virtiofs)
+=======
+foreach(t tray_menu hotkeys host_resources thumbnail shell_frame guest_drop audio_input dev_tools)
+    add_executable(wsm_${t}_tests wsm_${t}_tests.cpp)
+    target_include_directories(wsm_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include" "${PROJECT_SOURCE_DIR}/src/wsm-compositor/include")
+    add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)
+endforeach()
+
+add_executable(wsm_hotkey_manager_tests wsm_hotkey_manager_tests.cpp)
+target_include_directories(wsm_hotkey_manager_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+target_link_libraries(wsm_hotkey_manager_tests PRIVATE dwmapi user32)
+add_test(NAME wsm_hotkey_manager_tests COMMAND wsm_hotkey_manager_tests)
+
+add_executable(wsm_host_governor_tests wsm_host_governor_tests.cpp)
+target_include_directories(wsm_host_governor_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_host_governor_tests COMMAND wsm_host_governor_tests)
+
+add_executable(wsm_dwm_thumbnail_probe wsm_dwm_thumbnail_probe.cpp)
+target_link_libraries(wsm_dwm_thumbnail_probe PRIVATE wsm-compositor dwmapi gdi32 user32)
+add_test(NAME wsm_dwm_thumbnail_probe COMMAND wsm_dwm_thumbnail_probe)
+target_link_libraries(wsm_shell_frame_tests PRIVATE dwmapi user32 advapi32)
+
+add_executable(wsm_dpi_probe wsm_dpi_probe.cpp)
+target_link_libraries(wsm_dpi_probe PRIVATE wsm-compositor gdi32 user32)
+add_test(NAME wsm_dpi_probe COMMAND wsm_dpi_probe)
+
+add_executable(wsm_drop_target_tests wsm_drop_target_tests.cpp)
+target_link_libraries(wsm_drop_target_tests PRIVATE wsm-compositor ole32 shell32 user32)
+add_test(NAME wsm_drop_target_tests COMMAND wsm_drop_target_tests)
+
+add_executable(wsm_notify_tests wsm_notify_tests.cpp)
+target_include_directories(wsm_notify_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_notify_tests COMMAND wsm_notify_tests)
+
+add_executable(wsm_second_display_tests wsm_second_display_tests.cpp)
+target_include_directories(wsm_second_display_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_second_display_tests COMMAND wsm_second_display_tests)
+
+add_executable(wsm_backup_export_tests wsm_backup_export_tests.cpp)
+target_include_directories(wsm_backup_export_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_backup_export_tests COMMAND wsm_backup_export_tests)
+>>>>>>> origin/feature/ui-winui

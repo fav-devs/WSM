@@ -63,10 +63,16 @@ public:
         double sharpen = 0.0;             // 0..1
         std::string span;                 // "" | "all" | "0,2": one window across several monitors
         bool toolbar = true;              // fullscreen toolbar
+        bool full_session = false;        // the full macOS session (docs/full-session.md): no rootless guest prep, no wsm session needed
     };
     bool desktop_open(const DesktopOptions& options, std::string& err);
     void desktop_close();
     bool desktop_active() const noexcept { return desktop_active_.load(); }
+    // Full session (docs/full-session.md): the console belongs to another macOS account, so everything that only
+    // makes sense for the rootless account stops (window reporter, per-window capture, trim, app scans, idle rules,
+    // the "stuck at the login window" restart). Turning it off brings all of it back.
+    void set_full_session(bool on);
+    bool full_session() const noexcept { return full_session_.load(); }
     std::string desktop_state_json() const;
     void debug_key(const std::string& qcode);   // diagnostics: a key press through the real input path
     bool on_window_action(const proto::WindowActionEvent& ev);
@@ -90,6 +96,15 @@ public:
     // set_guest_clipboard puts Windows' clipboard text on the Mac pasteboard.
     void set_on_guest_clipboard(std::function<void(const std::string&)> f) { on_guest_clipboard_ = std::move(f); }
     void set_guest_clipboard(const std::string& text);
+    // When the clipboard last crossed, in ms since the Unix epoch (0 = not since WSM started). Windows -> Mac, Mac -> Windows.
+    int64_t clipboard_to_mac_ms() const { return clip_to_mac_ms_.load(); }
+    int64_t clipboard_from_mac_ms() const { return clip_from_mac_ms_.load(); }
+    // Guest -> host events on the same line channel as the clipboard: `N <b64 json>` (a Mac notification)
+    // and `U <b64 url>` (open this link on Windows). `kind` is 'N' or 'U', `payload` the text after the prefix.
+    void set_on_guest_event(std::function<void(char kind, const std::string& payload)> f) { on_guest_event_ = std::move(f); }
+    // Host -> guest command (`OPENURL <b64>`, `NOTIFY_ACK <id>`): appended as a line to
+    // ~/Library/Caches/WSM/host-commands in the guest (docs/notifications.md). False if the Mac isn't up.
+    bool send_guest_command(const std::string& line);
     // The Windows drives in macOS at ~/Windows (WebDavServer's URL); mounted each time the runtime
     // comes up, unmounted when switched off. Safe to call any time.
     void set_share(const std::string& url, bool on);
@@ -179,6 +194,8 @@ private:
     void apply_window_list(const std::string& line);
     void sync_host_window(GuestWin& g);
     bool lookup(uint64_t host_id, GuestWin& out) const;
+    std::vector<std::string> stage_dropped_files(const std::vector<std::wstring>& list, bool share_on);
+    void open_staged_files(const std::string& bundle, const std::vector<std::string>& guest_paths);
     bool focus_guest_window(const GuestWin& window, bool pointer_click = false, int x = 0, int y = 0);
     void queue_events(const std::string& events_json, bool urgent = true);
 public:
@@ -186,6 +203,9 @@ public:
     // shared Windows drive are opened in place (~/Windows/C/...), so saving writes the Windows
     // file; anything else (network shares, sharing off) is copied to ~/Downloads first.
     void open_dropped_files(uint64_t host_window_id, const std::vector<std::wstring>& paths);
+    // The same drop with the pointer position (window-local runtime points): a real drop through the guest-side dropper when it is
+    // installed, else the same as open_dropped_files.
+    void drop_files_at(uint64_t host_window_id, int local_x, int local_y, const std::vector<std::wstring>& paths);
     // Finder at the Windows drives (Settings > Files).
     void reveal_windows_drives();
 private:
@@ -199,6 +219,7 @@ private:
     std::string ssh_base() const;
     // Desktop mode internals
     std::atomic<bool> desktop_active_{false};
+    std::atomic<bool> full_session_{false};
     mutable std::mutex desktop_mu_;
     std::unique_ptr<DesktopWindow> desktop_;
     DesktopOptions desktop_opts_;
@@ -307,6 +328,8 @@ private:
     std::string hidden_bundle_;        // started hidden by prewarm_apps; its windows stay
     int64_t hidden_until_ms_ = 0;      // off Windows until the user opens it (guarded by mu_)
     std::function<void(const std::string&)> on_guest_clipboard_;
+    std::atomic<int64_t> clip_to_mac_ms_{0}, clip_from_mac_ms_{0};
+    std::function<void(char, const std::string&)> on_guest_event_;
     std::mutex share_mu_;
     std::string share_url_;
     bool share_on_ = false;

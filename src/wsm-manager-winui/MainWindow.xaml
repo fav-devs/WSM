@@ -1,0 +1,103 @@
+<Window x:Class="WsmManager.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Grid x:Name="Root">
+    <Grid.KeyboardAccelerators>
+      <KeyboardAccelerator Modifiers="Control" Key="K" Invoked="Palette_Invoked"/>
+      <KeyboardAccelerator Modifiers="Control" Key="E" Invoked="Search_Invoked"/>
+    </Grid.KeyboardAccelerators>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+
+    <!-- Title bar, PowerToys style: small icon and name on the left, search centered on the window (Ctrl+E) with the
+         command palette button beside it (Ctrl+K), caption buttons drawn by Windows over the right column. The search box
+         and the button are passthrough regions (MainWindow.xaml.cs); everything else drags the window. -->
+    <Grid x:Name="TitleBar" Height="48">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <StackPanel Orientation="Horizontal" Spacing="12" Padding="16,0,0,0" VerticalAlignment="Center">
+        <Image Source="ms-appx:///Assets/wsm.png" Width="16" Height="16" VerticalAlignment="Center"/>
+        <TextBlock x:Name="TitleText" Text="WSM" VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}"/>
+      </StackPanel>
+      <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+        <AutoSuggestBox x:Name="Search" Width="420" PlaceholderText="Search for settings" VerticalAlignment="Center"
+                        QueryIcon="Find" AutomationProperties.Name="Search for settings" SizeChanged="Search_SizeChanged"
+                        TextChanged="Search_TextChanged" SuggestionChosen="Search_SuggestionChosen" QuerySubmitted="Search_QuerySubmitted"/>
+        <Button x:Name="PaletteButton" Width="34" Height="32" Padding="0" Background="Transparent" BorderThickness="0" Click="PaletteButton_Click"
+                ToolTipService.ToolTip="Command palette (Ctrl+K)" AutomationProperties.Name="Command palette" SizeChanged="Search_SizeChanged">
+          <FontIcon Glyph="&#xE945;" FontSize="16"/>
+        </Button>
+      </StackPanel>
+    </Grid>
+
+    <!-- Left pane: top-level pages and groups that expand (they only expand, they aren't pages); the runtime panel at the bottom. -->
+    <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Auto" IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
+                    OpenPaneLength="260" ExpandedModeThresholdWidth="1000" CompactModeThresholdWidth="0" IsTitleBarAutoPaddingEnabled="False"
+                    SelectionChanged="Nav_SelectionChanged" PaneOpening="Nav_PaneOpening" PaneClosing="Nav_PaneClosing" DisplayModeChanged="Nav_DisplayModeChanged" Loaded="Nav_Loaded">
+      <NavigationView.MenuItems>
+        <NavigationViewItem Content="Apps" Tag="Library">
+          <NavigationViewItem.Icon><FontIcon Glyph="&#xE71D;"/></NavigationViewItem.Icon>
+          <NavigationViewItem.InfoBadge><InfoBadge x:Name="AppCount" Visibility="Collapsed" Style="{StaticResource AttentionValueInfoBadgeStyle}"/></NavigationViewItem.InfoBadge>
+        </NavigationViewItem>
+        <NavigationViewItem Content="General" Tag="Settings"><NavigationViewItem.Icon><FontIcon Glyph="&#xE713;"/></NavigationViewItem.Icon></NavigationViewItem>
+        <NavigationViewItemSeparator/>
+        <NavigationViewItem Content="Mac" SelectsOnInvoked="False" IsExpanded="True">
+          <NavigationViewItem.Icon><FontIcon Glyph="&#xE7F8;"/></NavigationViewItem.Icon>
+          <NavigationViewItem.MenuItems>
+            <NavigationViewItem Content="Desktop" Tag="Desktop"><NavigationViewItem.Icon><FontIcon Glyph="&#xE7F4;"/></NavigationViewItem.Icon></NavigationViewItem>
+            <NavigationViewItem Content="Files" Tag="Files"><NavigationViewItem.Icon><FontIcon Glyph="&#xE8B7;"/></NavigationViewItem.Icon></NavigationViewItem>
+            <NavigationViewItem Content="Network" Tag="Network"><NavigationViewItem.Icon><FontIcon Glyph="&#xE968;"/></NavigationViewItem.Icon></NavigationViewItem>
+            <NavigationViewItem Content="Snapshots" Tag="Snapshots"><NavigationViewItem.Icon><FontIcon Glyph="&#xE722;"/></NavigationViewItem.Icon></NavigationViewItem>
+            <NavigationViewItem Content="Performance" Tag="Performance"><NavigationViewItem.Icon><FontIcon Glyph="&#xEC4A;"/></NavigationViewItem.Icon></NavigationViewItem>
+          </NavigationViewItem.MenuItems>
+        </NavigationViewItem>
+        <NavigationViewItem Content="Integration" SelectsOnInvoked="False" IsExpanded="True">
+          <NavigationViewItem.Icon><FontIcon Glyph="&#xE8F1;"/></NavigationViewItem.Icon>
+          <NavigationViewItem.MenuItems>
+            <NavigationViewItem Content="Notifications" Tag="Notifications"><NavigationViewItem.Icon><FontIcon Glyph="&#xEA8F;"/></NavigationViewItem.Icon></NavigationViewItem>
+            <NavigationViewItem Content="Links" Tag="Links"><NavigationViewItem.Icon><FontIcon Glyph="&#xE71B;"/></NavigationViewItem.Icon></NavigationViewItem>
+            <NavigationViewItem Content="Devices" Tag="Devices"><NavigationViewItem.Icon><FontIcon Glyph="&#xE88E;"/></NavigationViewItem.Icon></NavigationViewItem>
+          </NavigationViewItem.MenuItems>
+        </NavigationViewItem>
+        <NavigationViewItem Content="Developer" Tag="Developer"><NavigationViewItem.Icon><FontIcon Glyph="&#xE756;"/></NavigationViewItem.Icon></NavigationViewItem>
+      </NavigationView.MenuItems>
+
+      <!-- The macOS runtime at a glance, two lines so the pane never clips it at 900 x 600. Hidden while the pane is compact. -->
+      <NavigationView.PaneFooter>
+        <Grid x:Name="RuntimePanel" Margin="8,4,8,8" Padding="12,8,8,10" RowSpacing="6" ColumnSpacing="4" CornerRadius="8"
+              Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <Ellipse x:Name="RtDot" Width="8" Height="8" VerticalAlignment="Center" Fill="{ThemeResource SystemFillColorNeutralBrush}"/>
+            <TextBlock x:Name="RtLabel" Text="Checking" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.LiveSetting="Polite"/>
+          </StackPanel>
+          <Button x:Name="RtToggle" Grid.Column="1" Width="32" Height="30" Padding="0" Background="Transparent" BorderThickness="0" Click="RtToggle_Click"
+                  ToolTipService.ToolTip="Sleep" AutomationProperties.Name="Sleep">
+            <FontIcon x:Name="RtToggleIcon" Glyph="&#xE708;" FontSize="14"/>
+          </Button>
+          <Button x:Name="RtStop" Grid.Column="2" Width="32" Height="30" Padding="0" Background="Transparent" BorderThickness="0" Click="RtStop_Click"
+                  ToolTipService.ToolTip="Shut down macOS" AutomationProperties.Name="Shut down macOS">
+            <FontIcon Glyph="&#xE7E8;" FontSize="14"/>
+          </Button>
+          <Grid Grid.Row="1" Grid.ColumnSpan="3" ColumnSpacing="8" Margin="0,0,4,0">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <ProgressBar x:Name="RtMeter" Maximum="100" Value="0" VerticalAlignment="Center" AutomationProperties.Name="Memory in use by macOS"/>
+            <TextBlock x:Name="RtMem" Grid.Column="1" Text="–" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+          </Grid>
+        </Grid>
+      </NavigationView.PaneFooter>
+
+      <Grid>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <!-- Restart for the Mac desktop profile, or the Mac desktop is open: shown on every page. -->
+        <Grid x:Name="BannerHost" Visibility="Collapsed" MaxWidth="960" Padding="30,8,30,0" HorizontalAlignment="Stretch"><InfoBar x:Name="Banner" IsOpen="False" IsClosable="False"/></Grid>
+        <Frame x:Name="PageFrame" Grid.Row="1"/>
+      </Grid>
+    </NavigationView>
+
+    <!-- First-time setup replaces the whole shell. -->
+    <Frame x:Name="SetupFrame" Grid.Row="1" Visibility="Collapsed"/>
+
+    <InfoBar x:Name="ToastBar" Grid.Row="1" IsOpen="False" IsClosable="True" VerticalAlignment="Bottom" HorizontalAlignment="Center"
+             MaxWidth="600" Margin="24" Background="{ThemeResource SolidBackgroundFillColorTertiaryBrush}"/>
+  </Grid>
+</Window>

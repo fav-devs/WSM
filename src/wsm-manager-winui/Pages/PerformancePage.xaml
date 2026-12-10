@@ -1,0 +1,162 @@
+<Page x:Class="WsmManager.Pages.PerformancePage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:tk="using:CommunityToolkit.WinUI.Controls"
+      xmlns:local="using:WsmManager">
+  <local:PageShell Title="Performance">
+    <StackPanel Style="{StaticResource CardStack}">
+
+      <!-- Live usage: big tiles with pictures instead of sentences. -->
+      <Grid ColumnSpacing="8" RowSpacing="8" AutomationProperties.Name="Live usage">
+        <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+
+        <Border Grid.ColumnSpan="2" Style="{StaticResource Tile}">
+          <Grid RowSpacing="2">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <Grid ColumnSpacing="6">
+              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <TextBlock Text="macOS memory" Style="{StaticResource TileLabel}" VerticalAlignment="Center"/>
+              <local:Badge x:Name="AppsBadge" Grid.Column="1" Tone="accent" Glyph="&#xE71D;" Visibility="Collapsed"/>
+              <local:Badge x:Name="StateBadge" Grid.Column="2" Text="Checking"/>
+            </Grid>
+            <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+              <TextBlock x:Name="MemText" Text="–" Style="{StaticResource TileValue}"/>
+              <TextBlock x:Name="MemSub" Style="{StaticResource TileLabel}" VerticalAlignment="Bottom" Margin="0,0,0,6"/>
+            </StackPanel>
+            <Grid x:Name="SparkHost" Grid.Row="2" Height="76" Margin="0,8,0,0" SizeChanged="Spark_SizeChanged"
+                  AutomationProperties.Name="Memory in use over the last minutes">
+              <Line X1="0" X2="1" Stretch="Fill" VerticalAlignment="Bottom" Stroke="{ThemeResource CardStrokeColorDefaultBrush}" StrokeThickness="1"/>
+              <Polygon x:Name="SparkArea" Fill="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0.18"/>
+              <Polyline x:Name="Spark" Stroke="{ThemeResource AccentFillColorDefaultBrush}" StrokeThickness="2" StrokeLineJoin="Round"/>
+              <!-- No samples yet (macOS off or just started): a flat dashed line and a sleeping Mac instead of an empty box. -->
+              <Grid x:Name="SparkEmpty" Visibility="Collapsed">
+                <Line X1="0" X2="1" Stretch="Fill" VerticalAlignment="Center" Stroke="{ThemeResource ControlStrongStrokeColorDefaultBrush}" StrokeThickness="2" StrokeDashArray="3,3"/>
+                <Border HorizontalAlignment="Center" VerticalAlignment="Center" Padding="10,0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                  <FontIcon Glyph="&#xE708;" FontSize="28" Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
+                </Border>
+              </Grid>
+            </Grid>
+          </Grid>
+        </Border>
+
+        <Border Grid.Column="2" Style="{StaticResource Tile}">
+          <StackPanel Spacing="2">
+            <TextBlock Text="Windows memory" Style="{StaticResource TileLabel}"/>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock x:Name="HostText" Text="–" Style="{StaticResource TileValue}"/>
+              <TextBlock x:Name="HostSub" Style="{StaticResource TileLabel}" VerticalAlignment="Bottom" Margin="0,0,0,6"/>
+            </StackPanel>
+            <Grid x:Name="HostBar" Height="12" CornerRadius="6" Margin="0,14,0,10" Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                  AutomationProperties.Name="Windows memory: macOS, other programs and free">
+              <Grid.ColumnDefinitions><ColumnDefinition x:Name="BarMac" Width="0*"/><ColumnDefinition x:Name="BarOther" Width="0*"/><ColumnDefinition x:Name="BarFree" Width="1*"/></Grid.ColumnDefinitions>
+              <Rectangle Fill="{ThemeResource AccentFillColorDefaultBrush}"/>
+              <Rectangle Grid.Column="1" Fill="{ThemeResource ControlStrongFillColorDefaultBrush}"/>
+            </Grid>
+            <StackPanel Orientation="Horizontal" Spacing="14">
+              <StackPanel Orientation="Horizontal" Spacing="6"><Ellipse Width="8" Height="8" Fill="{ThemeResource AccentFillColorDefaultBrush}" VerticalAlignment="Center"/><TextBlock Text="macOS" Style="{StaticResource TileLabel}"/></StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="6"><Ellipse Width="8" Height="8" Fill="{ThemeResource ControlStrongFillColorDefaultBrush}" VerticalAlignment="Center"/><TextBlock Text="Other" Style="{StaticResource TileLabel}"/></StackPanel>
+              <StackPanel Orientation="Horizontal" Spacing="6"><Ellipse Width="8" Height="8" Fill="{ThemeResource ControlFillColorSecondaryBrush}" Stroke="{ThemeResource CardStrokeColorDefaultBrush}" VerticalAlignment="Center"/><TextBlock Text="Free" Style="{StaticResource TileLabel}"/></StackPanel>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+
+        <Border Grid.Row="1" Style="{StaticResource Tile}">
+          <StackPanel Spacing="2">
+            <TextBlock Text="CPU cores" Style="{StaticResource TileLabel}"/>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock x:Name="CpusText" Text="–" Style="{StaticResource TileValue}"/>
+              <TextBlock x:Name="CpusSub" Style="{StaticResource TileLabel}" VerticalAlignment="Bottom" Margin="0,0,0,6"/>
+            </StackPanel>
+            <VariableSizedWrapGrid x:Name="CoreGrid" Orientation="Horizontal" ItemWidth="18" ItemHeight="18" MaximumRowsOrColumns="10" Margin="0,10,0,0"
+                                   AutomationProperties.Name="CPU cores given to macOS"/>
+          </StackPanel>
+        </Border>
+        <Border Grid.Row="1" Grid.Column="1" Style="{StaticResource Tile}">
+          <Grid ColumnSpacing="14">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <FontIcon x:Name="OpenGlyph" Glyph="&#xE71D;" FontSize="32" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center"/>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+              <TextBlock x:Name="OpenLabel" Text="Open apps" Style="{StaticResource TileLabel}"/>
+              <TextBlock x:Name="OpenText" Text="–" Style="{StaticResource TileValue}"/>
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <FontIcon Glyph="&#xE823;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <TextBlock x:Name="UptimeText" Text="–" Style="{StaticResource TileLabel}" AutomationProperties.Name="Uptime"/>
+              </StackPanel>
+            </StackPanel>
+          </Grid>
+        </Border>
+        <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource Tile}">
+          <Grid ColumnSpacing="14">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <FontIcon Glyph="&#xE7F4;" FontSize="32" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center"/>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+              <TextBlock Text="Graphics" Style="{StaticResource TileLabel}"/>
+              <TextBlock x:Name="GpuText" Text="–" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+          </Grid>
+        </Border>
+      </Grid>
+
+      <TextBlock Text="Allocation" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsCard x:Name="ResourcesCard" Header="Memory and CPU cores" Visibility="Collapsed">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE950;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <ComboBox x:Name="MemBox" MinWidth="130" Header="Memory" SelectionChanged="Res_Changed"/>
+          <ComboBox x:Name="CpuBox" MinWidth="110" Header="CPU cores" SelectionChanged="Res_Changed"/>
+          <Button x:Name="ApplyButton" Content="Apply" IsEnabled="False" VerticalAlignment="Bottom" Click="Apply_Click"/>
+        </StackPanel>
+      </tk:SettingsCard>
+      <tk:SettingsCard x:Name="HostUseCard" Header="Share of this PC" Visibility="Collapsed">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE9D9;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="HostUseBadge" Visibility="Collapsed"/>
+          <ComboBox x:Name="HostUseBox" MinWidth="140" SelectionChanged="HostUse_Changed" AutomationProperties.Name="Share of this PC">
+            <ComboBoxItem Content="Balanced" Tag="balanced" ToolTipService.ToolTip="Full speed while you use a Mac window, gentler in the background."/>
+            <ComboBoxItem Content="Low" Tag="low" ToolTipService.ToolTip="At most half of macOS's cores, a quarter in the background."/>
+            <ComboBoxItem Content="Unlimited" Tag="unlimited" ToolTipService.ToolTip="macOS may use all its cores at any time."/>
+          </ComboBox>
+        </StackPanel>
+      </tk:SettingsCard>
+      <tk:SettingsCard x:Name="IdleCard" Header="Sleep when idle" Description="Shuts macOS down after the last app closes.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE708;"/></tk:SettingsCard.HeaderIcon>
+        <ToggleSwitch x:Name="IdleSwitch" Toggled="Idle_Toggled"/>
+      </tk:SettingsCard>
+      <tk:SettingsCard IsEnabled="False">
+        <tk:SettingsCard.Header>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="Idle time before shutting down"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon" FontSize="12"/></Border>
+          </StackPanel>
+        </tk:SettingsCard.Header>
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE916;"/></tk:SettingsCard.HeaderIcon>
+        <ComboBox SelectedIndex="0" MinWidth="130" AutomationProperties.Name="Idle time before shutting down"><ComboBoxItem Content="Default"/></ComboBox>
+      </tk:SettingsCard>
+
+      <StackPanel x:Name="ProfilesSection" Visibility="Collapsed" Spacing="4">
+        <TextBlock Text="Resource profiles" Style="{StaticResource SectionHeader}"/>
+        <tk:SettingsExpander x:Name="ProfilesCard" Header="Use resource profiles" IsExpanded="True">
+          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE9F5;"/></tk:SettingsExpander.HeaderIcon>
+          <ToggleSwitch x:Name="ProfilesSwitch" Toggled="Profiles_Toggled"/>
+          <tk:SettingsExpander.Items>
+            <tk:SettingsCard x:Name="LeanCard" Header="App windows (lean)">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <NumberBox x:Name="LeanCpus" Header="CPU cores" SpinButtonPlacementMode="Inline" SmallChange="1" MinWidth="130" ValueChanged="Profile_ValueChanged" AutomationProperties.Name="CPU cores for app windows"/>
+                <NumberBox x:Name="LeanMem" Header="Memory (GB)" SpinButtonPlacementMode="Inline" SmallChange="1" MinWidth="130" ValueChanged="Profile_ValueChanged" AutomationProperties.Name="Memory in GB for app windows"/>
+              </StackPanel>
+            </tk:SettingsCard>
+            <tk:SettingsCard x:Name="DesktopCard" Header="Mac desktop" Description="WSM asks before restarting macOS for it.">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <NumberBox x:Name="DeskCpus" Header="CPU cores" SpinButtonPlacementMode="Inline" SmallChange="1" MinWidth="130" ValueChanged="Profile_ValueChanged" AutomationProperties.Name="CPU cores for the Mac desktop"/>
+                <NumberBox x:Name="DeskMem" Header="Memory (GB)" SpinButtonPlacementMode="Inline" SmallChange="1" MinWidth="130" ValueChanged="Profile_ValueChanged" AutomationProperties.Name="Memory in GB for the Mac desktop"/>
+              </StackPanel>
+            </tk:SettingsCard>
+            <tk:SettingsCard x:Name="LimitsCard">
+              <tk:SettingsCard.Header><TextBlock x:Name="LimitsText" TextWrapping="Wrap" Style="{StaticResource Note}" AutomationProperties.LiveSetting="Polite"/></tk:SettingsCard.Header>
+            </tk:SettingsCard>
+          </tk:SettingsExpander.Items>
+        </tk:SettingsExpander>
+      </StackPanel>
+    </StackPanel>
+  </local:PageShell>
+</Page>

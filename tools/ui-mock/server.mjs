@@ -26,6 +26,10 @@ export const SCENARIOS = {
   "attention":      "macOS setup needs attention.",
   "app-installing": "Ready, with an app install in progress.",
   "desktop":        "Ready with the Mac desktop open on monitor 2.",
+  "snapshots":      "Mac shut down, three restore points (two manual, one automatic) and one clone: the Snapshots page.",
+  "snapshots-running": "Ready (macOS running) with restore points: actions offer to shut the Mac down first.",
+  "snapshots-lowspace": "Shut down, one restore point, only 7 GB free: creating and cloning are blocked with the reason.",
+  "session":        "Ready; the full macOS session card is on the Desktop page. Start walks the real states; &fail=1 ends in a failure; &signin=auto; &speed=N runs faster.",
   "no-desktop":     "Ready, daemon without /api/desktop (404).",
   "profiles":       "Ready, resource profiles on, macOS running lean: opening the Mac desktop asks to restart. &speed=N runs the restart faster.",
   "offline":        "Daemon unreachable: every API call fails.",
@@ -37,10 +41,25 @@ const DESK = { active: false, monitors: 2, monitor: 0, scale: "fit", fullscreen:
   filter: "auto", source: "2560x1440", client: "3440x1440", frames_rendered: 0, uploads: 0, gpu: "NVIDIA GeForce RTX 3060", vnc: true, guest_resolution_changed: false };
 const HK = { text: "Ctrl+Alt+M" };
 const deskState = () => (DESK.active ? { ...DESK } : { ...DESK, monitor: 0, source: "0x0", client: "0x0", keys_captured: false, focused: false });
+// Mac Files, Terminal, Developer tools, Clipboard (docs/feature-roadmap-ui.md). ?dev=full|clt|none picks the developer report, ?files=1 starts with the file provider running.
+const MAC = { files: false, filesFail: false, dev: "full", devCheckedAt: 0, devRefreshing: 0, terminalVia: "wt", clipTo: -1, clipFrom: -1, installed: true };
+const DEV_REPORTS = {
+  full: { xcode: { installed: true, version: "15.4", build: "15F31d", path: "/Applications/Xcode.app/Contents/Developer" }, clt: { installed: true, version: "15.3.0.0.1.1708646388" },
+    simulators: [{ name: "iPhone 15", runtime: "iOS 17.5", state: "Booted" }, { name: "iPhone 15 Pro", runtime: "iOS 17.5", state: "Shutdown" }, { name: "iPad Air (5th generation)", runtime: "iOS 17.5", state: "Shutdown" }],
+    identities: [{ hash: "0123456789ABCDEF0123456789ABCDEF01234567", name: "Apple Development: Jane Doe (AB12CD34EF)" }] },
+  clt: { xcode: { installed: false, version: "", build: "", path: "" }, clt: { installed: true, version: "15.3.0.0.1.1708646388" }, simulators: [], identities: [] },
+  none: { xcode: { installed: false, version: "", build: "", path: "" }, clt: { installed: false, version: "" }, simulators: [], identities: [] },
+};
+const macUp = () => state() === "ready";
+const filesJson = () => ({ running: MAC.files && macUp(), path: "C:\\Users\\you\\WSM-Mac", installed: MAC.installed, mac_running: macUp(), counters: MAC.files && macUp() ? { reads: 128, listings: 14 } : null });
+const HOSTUSE = { mode: "balanced", bg: true };
+
+const HKS = { desktop: "Ctrl+Alt+M", "show-hide": "Ctrl+Alt+H", launcher: "Ctrl+Alt+Space", "pause-resume": "Ctrl+Alt+P" };
+const HKS_BUSY = new Set(["Ctrl+Alt+Space"]);   // pretend another program owns this one (shows the conflict message)
 const deskGet = () => ({ ...deskState(), hotkey: HK.text, hotkey_status: HK.text ? "ok" : "off" });
 const now = () => Date.now();
 
-const S = { scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
+const S = { second: { enabled: false, monitor: -1, width: 0, height: 0 }, notify: { enabled: false, respect_focus_assist: true, show_body: true, rate_per_minute: 20, rate_per_app_per_minute: 6, apps: [] }, links: { rules: [{ match: "github.com", target: "mac" }, { match: "*.corp.example", target: "windows" }], default: "windows", mac_to_windows: false, ask_first: [] }, scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
   res: { cpus: 4, memory_mib: 5120 }, scale: "auto", password: "correct horse", failInstall: false, jobs: 0, appJob: null, update: { available: false, checking: false, checked_at: Math.floor(now() / 1000) - 7200 } };
 
 // Resource profiles (GET /api/vm/profile, /api/settings/resource-profiles; POST /api/desktop may answer 409 restart_required / 202).
@@ -76,11 +95,40 @@ const SYSTEM = ["Finder", "System Settings", "Console", "Disk Utility", "Message
 const SYSTEM_IDS = { Finder: "com.apple.finder", "System Settings": "com.apple.systempreferences", Console: "com.apple.Console", "Disk Utility": "com.apple.DiskUtility", Messages: "com.apple.MobileSMS", FaceTime: "com.apple.FaceTime", Terminal: "com.apple.Terminal", "Activity Monitor": "com.apple.ActivityMonitor" };
 
 const state = () => S.scenario;
-const READY_LIKE = ["ready", "desktop", "no-desktop", "profiles"];
+// Snapshots & backups (GET/POST /api/snapshots, GET /api/snapshots/space, GET /api/vms, POST /api/vm/clone|activate).
+const GB = 1024 ** 3;
+const SNAP = { seq: 4, points: [], settings: { max_auto: 3, reserve_gb: 8, auto_update: true, auto_repair: true, safety_before_restore: true }, job: { op: "", state: "idle", message: "", error: "", percent: -1 },
+  vms: [], free: 25 * GB, timer: null };
+function snapReset(sc) {
+  const t = Math.floor(now() / 1000);
+  SNAP.seq = 4; SNAP.job = { op: "", state: "idle", message: "", error: "", percent: -1 };
+  SNAP.free = sc === "snapshots-lowspace" ? 7 * GB : 25 * GB;
+  SNAP.points = sc === "snapshots-lowspace" ? [{ seq: 1, name: "Before Xcode 26", notes: "", kind: "manual", reason: "", created: t - 86400 * 3, disk_bytes: 46 * GB, grown_bytes: 1.2 * GB, in_image: true }] : [
+    { seq: 3, name: "Before WSM update", notes: "", kind: "auto", reason: "update", created: t - 3600 * 5, disk_bytes: 48.1 * GB, grown_bytes: 0.4 * GB, in_image: true },
+    { seq: 2, name: "Xcode installed and signed in", notes: "Command line tools, simulators for iOS 26 downloaded.", kind: "manual", reason: "", created: t - 86400 * 2, disk_bytes: 47.5 * GB, grown_bytes: 1.1 * GB, in_image: true },
+    { seq: 1, name: "Fresh macOS", notes: "Right after setup.", kind: "manual", reason: "", created: t - 86400 * 9, disk_bytes: 21.3 * GB, grown_bytes: 26.8 * GB, in_image: true }];
+  SNAP.vms = [{ dir: "wsm-default", label: "Original Mac", active: true, disk_bytes: 48.1 * GB, ssh_port: 2222, mac: "52:54:00:30:70:2c", created: 0, source: "" }];
+  if (sc === "snapshots") SNAP.vms.push({ dir: "wsm-clone-xcode-beta", label: "Xcode beta", active: false, disk_bytes: 31.4 * GB, ssh_port: 2223, mac: "52:54:00:7e:11:90", created: t - 86400, source: "restore point 2" });
+}
+snapReset("snapshots");
+function snapJob(op, ms, fn, shutdown) {
+  SNAP.job = { op, state: "running", message: shutdown ? "Shutting the Mac down" : "Working", error: "", percent: op === "clone" ? 0 : -1 };
+  if (shutdown) S.scenario = "stopped";
+  const t0 = now();
+  clearInterval(SNAP.timer);
+  SNAP.timer = setInterval(() => {
+    const f = Math.min(1, (now() - t0) / ms * S.speed);
+    if (op === "clone") { SNAP.job.percent = Math.round(f * 100); SNAP.job.message = "Copying the Mac's disk"; }
+    else SNAP.job.message = op === "restore" ? "Restoring" : op === "delete" ? "Deleting" : "Working";
+    if (f >= 1) { clearInterval(SNAP.timer); fn(); SNAP.job = { ...SNAP.job, state: "done", message: "Done", percent: 100 }; }
+  }, 200);
+}
+const snapRunning = () => READY_LIKE.includes(state());
+const READY_LIKE = ["ready", "desktop", "no-desktop", "profiles", "session", "snapshots-running"];
 const appList = () => state() === "ready-empty" || state() === "fresh" || state() === "installing" ? [] :
   [...APPS.map(([id, name, version]) => ({ id, name, version, min_macos: "13.0", bundle_path: "/Applications/" + name + ".app", executable_path: "", arch: name === "Nova" ? "arm64" : "x86_64", requires_arm64_translation: name === "Nova" })),
    ...SYSTEM.slice(0, 5).map((name) => ({ id: SYSTEM_IDS[name], name, version: "26.0", min_macos: "26.0", bundle_path: "/System/Applications/" + name + ".app", executable_path: "", arch: "x86_64", requires_arm64_translation: false }))];
-const openWindows = () => (["ready", "desktop", "no-desktop", "profiles", "app-installing"].includes(state()) ? [{ id: 1, pid: 410, title: "Xcode", width: 1280, height: 800, frames: 9000 }, { id: 2, pid: 512, title: "Safari", width: 1100, height: 760, frames: 4000 }] : []);
+const openWindows = () => (["ready", "desktop", "no-desktop", "profiles", "session", "app-installing", "snapshots-running"].includes(state()) ? [{ id: 1, pid: 410, title: "Xcode", width: 1280, height: 800, frames: 9000 }, { id: 2, pid: 512, title: "Safari", width: 1100, height: 760, frames: 4000 }] : []);
 
 function setupProgress() {
   const sc = state();
@@ -101,7 +149,7 @@ function setupProgress() {
 }
 const vmStatus = () => {
   const sc = state();
-  const map = { ready: "ready", profiles: "ready", desktop: "ready", "no-desktop": "ready", "ready-empty": "ready", "app-installing": "ready", paused: "paused", stopped: "stopped", waking: "booting", crashed: "crashed", attention: "setup_attention", installing: "stopped", fresh: "stopped" };
+  const map = { ready: "ready", session: "ready", "snapshots-running": "ready", snapshots: "stopped", "snapshots-lowspace": "stopped", profiles: "ready", desktop: "ready", "no-desktop": "ready", "ready-empty": "ready", "app-installing": "ready", paused: "paused", stopped: "stopped", waking: "booting", crashed: "crashed", attention: "setup_attention", installing: "stopped", fresh: "stopped" };
   const st = map[sc] || "stopped";
   const live = ["ready", "booting", "setup_attention"].includes(st);
   return { state: st, working_set_mb: st === "ready" ? 3180 : st === "paused" ? 2650 : 0, pid: live ? 4120 : 0, uptime_ms: live ? 1000 * 60 * 94 + 12000 : 0, guest_connected: live,
@@ -123,6 +171,24 @@ function installStatus() {
   if (state() === "app-installing" && j.pinned) return { job: j.id, running: true, done: false, ok: false, percent: 46, stage: "Copying into macOS", error: "", file: j.file, opens: true, apps: [] };
   if (percent >= 100) { S.appJob = null; return { job: j.id, running: false, done: true, ok: true, percent: 100, stage: "Done", error: "", file: j.file, opens: true, apps: [{ id: "com.example.New", name: j.file.replace(/\.\w+$/, "") }] }; }
   return { job: j.id, running: true, done: false, ok: false, percent, stage: percent < 40 ? "Mounting the disk image" : "Copying into macOS", error: "", file: j.file, opens: true, apps: [] };
+}
+// Full session mock: start walks through the real states over ~6 s (x speed); stop back to off over ~3 s.
+const SESS = { t0: 0, stopT0: 0, passwordSaved: false, desktopOpen: false, shortcut: true, fail: false,
+  settings: { account: "wsmfull", sign_in: "login_window", admin: false, force_logout: false, match_windows_region: true, set_time_zone: false, desktop_profile: true } };
+function sessState() {
+  if (SESS.stopT0) { const t = (now() - SESS.stopT0) / 1000 * S.speed; if (t > 3) { SESS.stopT0 = 0; SESS.t0 = 0; SESS.desktopOpen = false; return "off"; } return t < 1.5 ? "stopping" : "returning_rootless"; }
+  if (!SESS.t0) return "off";
+  const t = (now() - SESS.t0) / 1000 * S.speed;
+  if (SESS.fail && t > 3) return "failed";
+  const order = [[1, "starting_vm"], [2.5, "preparing_account"], [4, "leaving_rootless"], [5.5, "login_screen"], [7, "signing_in"]];
+  for (const [lim, name] of order) if (t < lim) { if (name === "signing_in" && SESS.settings.sign_in !== "auto") return "login_screen"; return name; }
+  return SESS.settings.sign_in === "auto" ? "active" : "login_screen";            // login window mode: the person signs in by hand
+}
+function sessStatus() {
+  const st = sessState();
+  return { state: st, active: st === "active", busy: !["off", "active", "failed", "login_screen"].includes(st), rootless_suspended: !["off", "starting_vm", "preparing_account", "failed"].includes(st),
+    password_saved: SESS.passwordSaved, note: "", error: st === "failed" ? "A Mac app in the app-window session did not quit (it may be asking to save). Save or close it, or turn on \"Force the app-window session to log out\" in the full-session settings." : "",
+    settings: SESS.settings, desktop_open: SESS.desktopOpen && st !== "off", vm_running: true, shortcut: SESS.shortcut };
 }
 const json = (res, obj, code = 200) => { res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(obj)); };
 
@@ -219,6 +285,57 @@ function api(req, res, url, body) {
     if (m === "POST") { const v = body.trim(); if (v && !/^((ctrl|alt|shift|win)\+)+[a-z0-9]$|^((ctrl|alt|shift|win)\+)+f\d+$/i.test(v)) return json(res, { ok: false, error: "not a hotkey (use for example Ctrl+Alt+M)" }, 400); HK.text = v; return json(res, { ok: true }); }
     return json(res, { hotkey: HK.text, status: HK.text ? "ok" : "off" });
   }
+  if (p === "/api/files/status") return json(res, filesJson());
+  if (p === "/api/files/open") return json(res, { ok: true });
+  if (p === "/api/files/start") { if (!macUp()) return json(res, { ok: false, error: "macOS isn't running. Start it first; WSM does not start it for this." }, 409); MAC.files = true; return json(res, filesJson()); }
+  if (p === "/api/files/stop") { MAC.files = false; return json(res, filesJson()); }
+  if (p === "/api/terminal/open") return json(res, { ok: true, via: MAC.terminalVia });
+  if (p === "/api/dev/status") {
+    const up = macUp(); if (MAC.devRefreshing && now() - MAC.devRefreshing > 1200) { MAC.devRefreshing = 0; MAC.devCheckedAt = now(); }
+    if (up && !MAC.devCheckedAt && !MAC.devRefreshing) MAC.devRefreshing = now();
+    const out = { mac: up ? "running" : "off", refreshing: !!MAC.devRefreshing, checked_ms_ago: MAC.devCheckedAt ? now() - MAC.devCheckedAt : -1 };
+    if (MAC.devCheckedAt && DEV_REPORTS[MAC.dev]) out.report = DEV_REPORTS[MAC.dev];
+    return json(res, out);
+  }
+  if (p === "/api/dev/refresh") { if (!macUp()) return json(res, { ok: false, error: "Mac is off" }, 409); MAC.devRefreshing = now(); return json(res, { ok: true }, 202); }
+  if (p === "/api/clipboard") { const t = now(); return json(res, { shared: true, mac: macUp() ? "running" : "off", to_mac_ms_ago: MAC.clipTo < 0 ? -1 : t - MAC.clipTo, from_mac_ms_ago: MAC.clipFrom < 0 ? -1 : t - MAC.clipFrom }); }
+  if (p === "/api/settings/audio-input") { if (m === "POST") HOSTUSE.mic = body.trim() === "on"; return json(res, { enabled: !!HOSTUSE.mic, windows_consent: "allowed", applies: "next macOS start" }); }
+
+  if (p === "/api/settings/native-resample") { if (m === "POST") HOSTUSE.native = body.trim() === "on"; return json(res, { enabled: !!HOSTUSE.native }); }
+
+  if (p === "/api/settings/iconic-thumbnails") { if (m === "POST") HOSTUSE.iconic = body.trim() === "on"; return json(res, { enabled: !!HOSTUSE.iconic }); }
+
+  if (p === "/api/settings/host-usage") {
+    if (m === "POST") { const v = body.trim().toLowerCase(); if (!["balanced", "low", "unlimited"].includes(v)) return json(res, { ok: false, error: "mode must be balanced, low or unlimited" }, 400); HOSTUSE.mode = v; }
+    const bg = HOSTUSE.mode !== "unlimited" && state() === "ready" && HOSTUSE.bg;
+    const cap = HOSTUSE.mode === "low" ? (bg ? 25 : 50) : HOSTUSE.mode === "balanced" && bg ? 60 : 0;
+    return json(res, { mode: HOSTUSE.mode, background: bg, attached: state() === "ready", cpu_cap_supported: true, cap_pct_of_vcpus: cap, priority: cap ? "below_normal" : "normal", eco_qos: bg, qemu_cpu_cores: 0.4, vcpus: 4, host_logical: 16 });
+  }
+  if (p === "/api/settings/hotkeys") {
+    const labels = { desktop: "Mac Desktop", "show-hide": "Show or hide all Mac windows", launcher: "Quick launcher", "pause-resume": "Pause or resume macOS" };
+    const defs = { desktop: "Ctrl+Alt+M", "show-hide": "Ctrl+Alt+H", launcher: "Ctrl+Alt+Space", "pause-resume": "Ctrl+Alt+P" };
+    HKS.desktop = HK.text;
+    const view = () => {
+      const keys = Object.keys(defs), conflicts = [];
+      for (let i = 0; i < keys.length; i++) for (let j = i + 1; j < keys.length; j++) if (HKS[keys[i]] && HKS[keys[i]] === HKS[keys[j]]) conflicts.push({ a: keys[i], b: keys[j], chord: HKS[keys[i]] });
+      return { hotkeys: keys.map((k) => ({ action: k, label: labels[k], chord: HKS[k], default: defs[k], status: !HKS[k] ? "off" : HKS_BUSY.has(HKS[k]) ? "another program already uses " + HKS[k] : "ok" })), conflicts };
+    };
+    if (m === "POST") {
+      let b; try { b = JSON.parse(body); } catch { b = {}; }
+      if (!(b.action in defs)) return json(res, { ok: false, error: "unknown action" }, 400);
+      let c = b.chord === "default" ? defs[b.action] : (b.chord || "");
+      if (c) {
+        const parts = c.replace(/\s/g, "").split("+"), key = parts.pop();
+        if (!parts.length || !parts.every((x) => /^(ctrl|alt|shift|win)$/i.test(x)) || !/^([a-z0-9]|f\d{1,2}|space|enter|tab|up|down|left|right)$/i.test(key)) return json(res, { ok: false, error: "not a hotkey (use for example Ctrl+Alt+H)" }, 409);
+        const order = ["Ctrl", "Alt", "Shift", "Win"], mods = order.filter((o) => parts.some((x) => x.toLowerCase() === o.toLowerCase()));
+        c = [...mods, key.length === 1 ? key.toUpperCase() : key[0].toUpperCase() + key.slice(1).toLowerCase()].join("+").replace(/\+F(\d+)$/i, "+F$1");
+        const other = Object.keys(defs).find((k) => k !== b.action && HKS[k] === c);
+        if (other) return json(res, { ok: false, error: `${c} is already used by ${labels[other]}` }, 409);
+      }
+      HKS[b.action] = c; if (b.action === "desktop") HK.text = c;
+    }
+    return json(res, view());
+  }
   if (p === "/api/share") { if (m === "POST") { S.toggles.share = body.includes("on"); return json(res, { ok: true, enabled: S.toggles.share }); } return json(res, { enabled: S.toggles.share, mac_path: "~/Windows" }); }
   if (p === "/api/system") return json(res, { cpu_name: "AMD Ryzen 7 5800X", logical_cpus: 16, total_ram_mb: 32768, avail_ram_mb: state() === "ready" ? 17400 : 24000, gpu: "NVIDIA GeForce RTX 3060", storage_free_gb: 412 });
   if (p === "/api/vm/profile" || p === "/api/settings/resource-profiles") {
@@ -231,6 +348,66 @@ function api(req, res, url, body) {
       return json(res, { ok: true, adjusted: false, status: profStatus() });
     }
     return json(res, profStatus());
+  }
+  if (p === "/api/snapshots/space") {
+    const disk = 48.1 * GB, reserve = SNAP.settings.reserve_gb * GB, can = SNAP.free >= reserve + 8 * 1024 * 1024, canClone = SNAP.free >= 40 * GB + reserve;
+    return json(res, { ok: true, disk_file_bytes: disk, disk_virtual_bytes: 128 * GB, free_bytes: SNAP.free, reserve_bytes: reserve, sidecar_bytes: 6 * 1024 * 1024, clone_need_bytes: 40 * GB,
+      points_estimate_bytes: SNAP.points.reduce((a, x) => a + x.grown_bytes, 0), can_create: can, can_clone: canClone,
+      create_blocked_reason: can ? "" : `Only ${Math.round(SNAP.free / 1048576)} MB is free on this drive; at least ${Math.round((reserve + 8388608) / 1048576)} MB is needed so the Mac keeps room to grow. Delete a restore point or free up space.`,
+      clone_blocked_reason: canClone ? "" : `A clone needs about ${Math.round(40 + SNAP.settings.reserve_gb)} GB free (the Mac's data plus a safety margin); ${Math.round(SNAP.free / GB)} GB is free.` });
+  }
+  if (p === "/api/snapshots" && m === "GET") return json(res, { ok: true, vm_running: snapRunning(), installed: true, journal_pending: false, error: "", settings: SNAP.settings, job: SNAP.job, points: SNAP.points });
+  if (p === "/api/snapshots" && m === "POST") {
+    let b = {}; try { b = JSON.parse(body); } catch {}
+    const sd = !!b.shutdown_first;
+    if (b.action === "settings") { for (const k of Object.keys(SNAP.settings)) if (b[k] !== undefined) SNAP.settings[k] = b[k]; return json(res, { ok: true, settings: SNAP.settings }); }
+    if (b.action === "rename") { const x = SNAP.points.find((q) => q.seq === b.seq); if (x) { x.name = b.name || x.name; x.notes = b.notes || ""; } return json(res, { ok: true }); }
+    if (snapRunning() && !sd) return json(res, { ok: false, error: "Shut the Mac down first: restore points and clones are made while it is off." }, 409);
+    if (SNAP.job.state === "running") return json(res, { ok: false, error: "Another restore point operation is still running." }, 409);
+    if (b.action === "create") { snapJob("create", 2500, () => SNAP.points.unshift({ seq: ++SNAP.seq, name: b.name || "Restore point", notes: b.notes || "", kind: "manual", reason: "", created: Math.floor(now() / 1000), disk_bytes: 48.1 * GB, grown_bytes: 0, in_image: true }), sd); }
+    else if (b.action === "restore") { snapJob("restore", 4000, () => { if (SNAP.settings.safety_before_restore && !b.skip_safety) SNAP.points.unshift({ seq: ++SNAP.seq, name: "Before restore", notes: "Taken automatically before restoring an earlier restore point.", kind: "auto", reason: "restore", created: Math.floor(now() / 1000), disk_bytes: 48.1 * GB, grown_bytes: 0, in_image: true }); }, sd); }
+    else if (b.action === "export") { if (!/^([A-Za-z]:[\\/]|\\\\)/.test(b.dest || "")) return json(res, { ok: false, error: "Enter the full path of a folder, for example E:\WSM backups." }, 400); snapJob("export", 4000, () => { SNAP.exports = (SNAP.exports || []).concat([{ seq: b.seq, dest: b.dest }]); }, sd); }
+    else if (b.action === "import") { if (!b.dir) return json(res, { ok: false, error: "Enter the backup folder." }, 400); snapJob("import", 4000, () => SNAP.vms.push({ dir: "wsm-clone-imported", label: "Imported backup", active: false, disk_bytes: 24 * GB, ssh_port: 2230, source: "backup" }), sd); }
+    else if (b.action === "delete") { snapJob("delete", 1500, () => { SNAP.points = SNAP.points.filter((q) => q.seq !== b.seq); }, sd); }
+    else return json(res, { ok: false, error: "Unknown action." }, 400);
+    return json(res, { ok: true, job: SNAP.job }, 202);
+  }
+  if (p === "/api/vms") return json(res, { ok: true, vms: SNAP.vms, job: SNAP.job });
+  if (p === "/api/vm/clone" && m === "POST") {
+    let b = {}; try { b = JSON.parse(body); } catch {}
+    if (snapRunning() && !b.shutdown_first) return json(res, { ok: false, error: "Shut the Mac down first: restore points and clones are made while it is off." }, 409);
+    snapJob("clone", 9000, () => SNAP.vms.push({ dir: "wsm-clone-" + String(b.label || "clone").toLowerCase().replace(/[^a-z0-9]+/g, "-"), label: b.label || "Clone", active: false, disk_bytes: 31 * GB, ssh_port: 2224 + SNAP.vms.length, mac: "52:54:00:aa:bb:0" + SNAP.vms.length, created: Math.floor(now() / 1000), source: b.from_seq ? "restore point " + b.from_seq : "the Mac as it was" }), !!b.shutdown_first);
+    return json(res, { ok: true, job: SNAP.job }, 202);
+  }
+  if (p === "/api/vm/activate" && m === "POST") {
+    let b = {}; try { b = JSON.parse(body); } catch {}
+    if (snapRunning() && !b.shutdown_first) return json(res, { ok: false, error: "Shut the Mac down first: restore points and clones are made while it is off." }, 409);
+    snapJob("activate", 2000, () => { SNAP.vms.forEach((v) => (v.active = v.dir === b.dir)); }, !!b.shutdown_first);
+    return json(res, { ok: true, job: SNAP.job }, 202);
+  }
+  if (p.startsWith("/api/session")) {                              // full macOS session (docs/full-session.md)
+    if (state() === "no-desktop") return json(res, { error: "not_found" }, 404);
+    let b = {}; try { b = JSON.parse(body || "{}"); } catch {}
+    const st = sessState();
+    if (p === "/api/session" && m === "GET") return json(res, sessStatus());
+    if (p === "/api/session/settings") {
+      if (m === "POST") {
+        if (b.account !== undefined && (!/^[a-z][a-z0-9_]{0,30}$/.test(b.account) || ["wsm", "root", "admin"].includes(b.account))) return json(res, { ok: false, error: "account must be 1-31 lowercase letters, digits or _, start with a letter, and not be wsm/root/admin" }, 400);
+        Object.assign(SESS.settings, b);
+      }
+      return json(res, { ok: true, settings: SESS.settings });
+    }
+    if (p === "/api/session/shortcut") { SESS.shortcut = String(body).indexOf("false") < 0; return json(res, { ok: true, shortcut: SESS.shortcut }); }
+    if (p === "/api/session/start") {
+      if (st !== "off" && st !== "failed") return json(res, { ok: true, status: sessStatus() }, 202);
+      if (PROF.enabled && !(PROF.active.cpus >= PROF.desktop.cpus && PROF.active.memory_mib >= PROF.desktop.memory_mib) && !b.restart_for_profile)
+        return json(res, { ok: false, error: "restart_required", profile: "desktop", from: { ...PROF.active, name: profName(PROF.active) }, to: { name: "desktop", ...PROF.desktop }, message: "Restart macOS with more resources?" }, 409);
+      if (b.restart_for_profile) PROF.active = { name: "desktop", ...PROF.desktop };
+      SESS.t0 = now(); SESS.stopT0 = 0; SESS.passwordSaved = true; SESS.desktopOpen = true;
+      return json(res, { ok: true, status: sessStatus() }, 202);
+    }
+    if (p === "/api/session/stop") { SESS.stopT0 = now(); return json(res, { ok: true, status: sessStatus() }, 202); }
+    if (p === "/api/session/show") { SESS.desktopOpen = true; return json(res, { ok: true }); }
   }
   if (p.startsWith("/api/net/")) return netApi(p, m, body, res);
   if (p === "/api/vm/status") return json(res, vmStatus());
@@ -249,6 +426,11 @@ function api(req, res, url, body) {
   if (p === "/api/vm/compact" || p === "/api/fs/open") return json(res, { ok: true });
   if (p === "/api/diagnostics/export") return json(res, { ok: true, path: "C:\\Users\\you\\Desktop\\wsm-diagnostics.zip" });
   if (p === "/api/system/storage") return json(res, { drive: "F:", bus: "nvme", spinning: false, slow: S.plan.includes("hdd") });
+  if (p === "/api/settings/gpu") {
+    if (m === "POST") { S.gpu = body === "auto" ? "" : body.trim(); return json(res, { ok: true, restart_needed: state() === "ready" }); }
+    return json(res, { selected: S.gpu || "", active: "NVIDIA GeForce RTX 3060", experimental: true, running: state() === "ready",
+      adapters: [{ name: "NVIDIA GeForce RTX 3060", id: "10de:2503", vram_mb: 12288, experimental: false }, { name: "AMD Radeon RX 5700", id: "1002:731f", vram_mb: 8176, experimental: true }] });
+  }
   if (p === "/api/settings/resources") {
     if (m === "POST" && PROF.enabled) return json(res, { ok: false, error: "Resource profiles are on. Change the sizes under Resource profiles instead." }, 409);
     if (m === "POST") { const [c, mem] = body.split(" ").map(Number); S.res = { cpus: c, memory_mib: mem }; return json(res, { ok: true, restart_needed: state() === "ready" }); }
@@ -256,6 +438,17 @@ function api(req, res, url, body) {
   }
   if (p === "/api/settings/ui-scale") { if (m === "POST") { S.scale = body; return json(res, { ok: true }); } return json(res, { setting: S.scale, scale: 150 }); }
   if (p === "/api/settings/idle-shutdown") { if (m === "POST") { S.toggles.idle = body === "on"; return json(res, { ok: true }); } return json(res, { enabled: S.toggles.idle, host_mib: 16384 }); }
+  if (p === "/api/settings/notifications") {
+    if (m === "POST") { if (body === "on" || body === "off") S.notify.enabled = body === "on"; else { try { Object.assign(S.notify, JSON.parse(body)); } catch { return json(res, { ok: false, error: "bad settings" }, 400); } } return json(res, { ok: true, settings: S.notify }); }
+    return json(res, S.notify);
+  }
+  if (p === "/api/settings/second-display") { if (m === "POST") { try { Object.assign(S.second, JSON.parse(body)); } catch { return json(res, { ok: false }, 400); } } return json(res, { ok: true, restart_needed: m === "POST", settings: S.second }); }
+  if (p === "/api/notify/test" && m === "POST") return json(res, { ok: true });
+  if (p === "/api/settings/links") {
+    if (m === "POST") { try { Object.assign(S.links, JSON.parse(body)); } catch { return json(res, { ok: false, error: "bad settings" }, 400); } return json(res, { ok: true, settings: S.links }); }
+    return json(res, S.links);
+  }
+  if (p === "/api/open-url" && m === "POST") { const ok = /"url":"(https?|mailto|tel):/.test(body) || /^(https?|mailto|tel):/.test(body); return json(res, ok ? { ok: true } : { ok: false, error: "That link isn't allowed (only http, https, mailto and tel)." }, ok ? 200 : 400); }
   if (p === "/api/settings/auto-start") { if (m === "POST") { S.toggles.auto = body === "on"; return json(res, { ok: true }); } return json(res, { enabled: S.toggles.auto }); }
   if (p === "/api/usb/devices") return json(res, { ok: true, devices: [{ kind: "iphone", vendor: 0x05ac, product: 0x12a8, bus: 1, address: 7, attached: false }] });
   if (p === "/api/usb/attach" || p === "/api/usb/detach") return json(res, { ok: true });
@@ -277,7 +470,8 @@ const WEBVIEW_STUB = `(() => { // window.chrome.webview stub
   window.chrome = window.chrome || {}; window.chrome.webview = {
     addEventListener: (t, h) => { if (t === "message") handlers.add(h); },
     postMessage: (m) => { console.log("[webview.postMessage]", String(m).replace(/^(runtime-password:set:).*/, "$1***"));
-      if (m === "runtime-password:capabilities") reply({ action: "capabilities", ok: true });
+      if (m === "full-session-password:get") setTimeout(() => handlers.forEach((h) => h({ data: { type: "fullSessionPassword", ok: true, password: "Kq7mWnR4xHs9TbVe2LcPdY3z" } })), 120);
+      else if (m === "runtime-password:capabilities") reply({ action: "capabilities", ok: true });
       else if (m === "runtime-password:get") reply({ action: "get", ok: true, password: pw });
       else if (String(m).startsWith("runtime-password:set:")) { pw = String(m).slice(21); reply({ action: "set", ok: true }); } },
     postMessageWithAdditionalObjects: (n) => console.log("[webview.install]", n),
@@ -291,11 +485,13 @@ http.createServer((req, res) => {
   let chunks = []; req.on("data", (c) => chunks.push(c)); req.on("end", () => {
     const body = Buffer.concat(chunks).toString();
     const q = url.searchParams;
-    if (q.get("scenario")) { PROF.enabled = q.get("scenario") === "profiles"; PROF.active = { name: "lean", ...PROF.lean }; PROF.job = null; PROF.error = ""; DESK.active = q.get("scenario") === "desktop"; HK.text = "Ctrl+Alt+M"; S.scenario = q.get("scenario"); S.started = now(); S.pin = q.get("p") != null ? Number(q.get("p")) : null; S.speed = Number(q.get("speed") || 1); S.plan = q.get("plan") || ""; S.appJob = null; }
+    if (q.get("scenario")) { if (q.get("scenario").startsWith("snapshots")) snapReset(q.get("scenario")); PROF.enabled = q.get("scenario") === "profiles"; PROF.active = { name: "lean", ...PROF.lean }; PROF.job = null; PROF.error = ""; DESK.active = q.get("scenario") === "desktop"; HK.text = "Ctrl+Alt+M"; S.scenario = q.get("scenario"); S.started = now(); S.pin = q.get("p") != null ? Number(q.get("p")) : null; S.speed = Number(q.get("speed") || 1); S.plan = q.get("plan") || ""; S.appJob = null; }
+    if (q.get("scenario")) { MAC.files = q.get("files") === "1"; MAC.dev = q.get("dev") || "full"; MAC.devCheckedAt = q.get("dev") === "off" ? 0 : (q.get("checked") === "0" ? 0 : now() - 95000); MAC.devRefreshing = 0; MAC.installed = q.get("wsmfs") !== "missing"; MAC.clipTo = q.get("clip") === "1" ? now() - 140000 : -1; MAC.clipFrom = q.get("clip") === "1" ? now() - 25000 : -1; }
     if (q.get("scenario")) {
       NET.mode = q.get("net") === "bridged" ? "bridged" : "nat"; NET.npcap = q.get("npcap") === "1"; NET.testFail = q.get("netfail") === "1"; NET.forwards = q.get("fwd") ? [{ proto: "tcp", bind: "127.0.0.1", host: 8080, guest: 80, label: "Dev server" }, { proto: "tcp", bind: "0.0.0.0", host: 3000, guest: 3000, label: "Next.js" }, { proto: "udp", bind: "0.0.0.0", host: 5353, guest: 5353, label: "mDNS" }] : [];
       NET.adapter = NET.mode === "bridged" && q.get("adapter") !== "none" ? "{8A3F-WIFI}" : ""; NET.applied = q.get("applied") || (NET.mode === "bridged" && NET.npcap ? "bridged" : "nat");
     }
+    if (q.get("scenario")) { SESS.t0 = 0; SESS.stopT0 = 0; SESS.desktopOpen = false; SESS.passwordSaved = false; SESS.fail = q.get("fail") === "1"; Object.assign(SESS.settings, { account: "wsmfull", sign_in: q.get("signin") || "login_window", admin: false }); }
     if (url.pathname.startsWith("/api/")) return api(req, res, url, body);
     if (url.pathname === "/mock") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });

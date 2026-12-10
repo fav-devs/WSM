@@ -1,4 +1,5 @@
 #include "wsm/child_processes.hpp"
+#include "wsm/guest_drop.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/winshot_client.hpp"
 #include "wsm/text_input.hpp"
@@ -123,7 +124,40 @@ var last = "", n = 0, lastSetup = null;
 var pb = $.NSPasteboard.generalPasteboard, pbKey = null, pbTick = 0;
 function pbText() { var t = pb.stringForType("public.utf8-plain-text"); return (t && !t.isNil()) ? t : null; }
 (function () { var t = pbText(); pbKey = t ? t.length + ":" + t.hash : ""; })();
+// Guest events (docs/guest-host-protocol.md): `wsm-guest-agent pump` runs the host's commands from
+// ~/Library/Caches/WSM/host-commands (send_guest_command) and prints queued "N "/"U " lines, which
+// are passed on here. It runs about once a second while something is waiting, else every 10 s
+// (that also tells the guest a host is listening). Without the agent installed nothing changes.
+var gfm = $.NSFileManager.defaultManager, gHome = "/Users/wsm";
+var gAgents = [gHome + "/bin/wsm-guest-agent", "/usr/local/bin/wsm-guest-agent"];
+var gOutbox = gHome + "/Library/Application Support/WSM/outbox", gCmds = gHome + "/Library/Caches/WSM/host-commands";
+var gTick = 0, gLast = 0, gCmdSize = -1;
+function guestPumpDue() {
+  var a = gfm.attributesOfItemAtPathError(gCmds, null), size = 0;
+  if (a && !a.isNil()) size = ObjC.unwrap(a.objectForKey("NSFileSize")) || 0;
+  if (size != gCmdSize) { gCmdSize = size; return true; }
+  var l = ObjC.deepUnwrap(gfm.contentsOfDirectoryAtPathError(gOutbox, null)) || [];
+  for (var i = 0; i < l.length; i++) if (/\.line$/.test(l[i])) return true;
+  return gTick - gLast >= 200;
+}
+function guestPump() {
+  gLast = gTick;
+  var path = null;
+  for (var i = 0; i < gAgents.length && !path; i++) if (gfm.isExecutableFileAtPath(gAgents[i])) path = gAgents[i];
+  if (!path) return;
+  try {
+    var t = $.NSTask.alloc.init, p = $.NSPipe.pipe, nul = $.NSFileHandle.fileHandleWithNullDevice;
+    t.launchPath = path; t.arguments = $(["pump"]);
+    t.standardOutput = p; t.standardError = nul; t.standardInput = nul;
+    t.launch;
+    var d = p.fileHandleForReading.readDataToEndOfFile;   // pump returns at once (OPENURL is detached)
+    t.waitUntilExit;
+    var s = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding)) || "";
+    s.split("\n").forEach(function (x) { if (/^[NU] [A-Za-z0-9+\/=]+$/.test(x)) out(x); });
+  } catch (e) {}
+}
 while (true) {
+  if (++gTick % 20 == 0 && guestPumpDue()) guestPump();
   if (++pbTick % 6 == 0) {
     var t = pbText(), key = t ? t.length + ":" + t.hash : "";
     if (key != pbKey) {                           // the app copied something: send it to Windows
@@ -408,9 +442,17 @@ void WindowStreamer::set_guest_clipboard(const std::string& text) {
         if (text == last_clip_) return;                            // came from the guest
         last_clip_ = text;
     }
+    clip_to_mac_ms_.store(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
     std::thread([this, text] {
         quick("printf %s '" + b64_encode(text) + "' | base64 -D | LANG=en_US.UTF-8 pbcopy", nullptr, 15000);
     }).detach();
+}
+
+bool WindowStreamer::send_guest_command(const std::string& line) {
+    if (!watching_.load() || line.empty() || line.size() > 4096) return false;
+    for (unsigned char c : line)       // base64, ids and spaces only: nothing a shell could interpret
+        if (!(std::isalnum(c) || c == '+' || c == '/' || c == '=' || c == '_' || c == '-' || c == '.' || c == ' ')) return false;
+    return quick("mkdir -p ~/Library/Caches/WSM && printf '%s\\n' '" + line + "' >> ~/Library/Caches/WSM/host-commands", nullptr, 15000, false) == 0;
 }
 
 bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
@@ -466,37 +508,9 @@ void WindowStreamer::set_share(const std::string& url, bool on) {
 }
 
 namespace {
-std::string utf8_of(const std::wstring& w) {
-    if (w.empty()) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(static_cast<size_t>(n > 0 ? n : 0), '\0');
-    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
-
-// C:\Users\x\file.txt -> $HOME/Windows/C/Users/x/file.txt (as the WebDAV share mounts it).
-// Empty for paths the share doesn't cover (\\server\share, \\?\ forms).
-std::string guest_path_of_windows(const std::wstring& path) {
-    if (path.size() < 3 || path[1] != L':' || (path[2] != L'\\' && path[2] != L'/')) return {};
-    const wchar_t drive = static_cast<wchar_t>(towupper(path[0]));
-    if (drive < L'A' || drive > L'Z') return {};
-    std::wstring rest = path.substr(3);
-    for (auto& c : rest) if (c == L'\\') c = L'/';
-    while (!rest.empty() && rest.back() == L'/') rest.pop_back();
-    return "$HOME/Windows/" + std::string(1, static_cast<char>(drive)) + (rest.empty() ? "" : "/" + utf8_of(rest));
-}
-
-// A double-quoted zsh word that keeps $HOME live and everything else literal.
-std::string dq_home(const std::string& p) {
-    std::string o = "\"";
-    for (size_t i = 0; i < p.size(); ++i) {
-        const char c = p[i];
-        if (c == '$' && p.compare(i, 5, "$HOME") == 0) { o += "$HOME"; i += 4; continue; }
-        if (c == '"' || c == '\\' || c == '$' || c == '`') o += '\\';
-        o += c;
-    }
-    return o + "\"";
-}
+std::string utf8_of(const std::wstring& w) { return guestdrop::utf8_of(w); }
+std::string guest_path_of_windows(const std::wstring& path) { return guestdrop::guest_path_of_windows(path); }
+std::string dq_home(const std::string& p) { return guestdrop::dq_home(p); }
 
 std::string known_folder_guest(REFKNOWNFOLDERID id) {
     PWSTR p = nullptr;
@@ -512,6 +526,41 @@ void WindowStreamer::reveal_windows_drives() {
     quick("mkdir -p ~/Windows; open ~/Windows", nullptr, 15000);
 }
 
+// Puts each dropped file where the guest can read it: in place on a shared Windows drive (~/Windows/C/...), else copied to
+// ~/Downloads/WSM. Returns the guest paths ($HOME may lead), skipping folders and files it could not copy. Slow (ssh): not on a UI thread.
+std::vector<std::string> WindowStreamer::stage_dropped_files(const std::vector<std::wstring>& list, bool share_on) {
+    std::vector<std::string> out;
+    if (share_on) mount_share();
+    for (const auto& w : list) {
+        std::string guest = share_on ? guest_path_of_windows(w) : std::string();
+        if (guest.empty()) {
+            // Not on a shared drive: copy it into the runtime first.
+            const std::wstring name = std::filesystem::path(w).filename().wstring();
+            const std::string safe = guestdrop::safe_name(utf8_of(name));
+            if (safe.empty() || std::filesystem::is_directory(w)) continue;
+            quick("mkdir -p ~/Downloads/WSM", nullptr, 10000);
+            std::string local;
+            try { local = std::filesystem::path(w).string(); } catch (...) { continue; }   // not representable in the ANSI code page
+            if (!copy_to_guest(local, "Downloads/WSM/" + safe)) continue;
+            guest = "$HOME/Downloads/WSM/" + safe;
+        }
+        out.push_back(guest);
+    }
+    return out;
+}
+
+void WindowStreamer::open_staged_files(const std::string& bundle, const std::vector<std::string>& guest_paths) {
+    if (guest_paths.empty()) return;
+    std::string args;
+    for (const auto& g : guest_paths) args += " " + dq_home(g);
+    bool ok_bundle = !bundle.empty();
+    for (char c : bundle) if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_')) ok_bundle = false;
+    // Finder: show the items; any other app: open them with it.
+    if (ok_bundle && bundle == "com.apple.finder") quick("open -R" + args, nullptr, 20000);
+    else if (ok_bundle) quick("open -b " + bundle + args, nullptr, 20000);
+    else quick("open" + args, nullptr, 20000);
+}
+
 void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vector<std::wstring>& paths) {
     GuestWin g;
     if (!lookup(host_window_id, g) || paths.empty()) return;
@@ -519,32 +568,29 @@ void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vect
     { std::lock_guard<std::mutex> lk(share_mu_); share_on = share_on_ && !share_url_.empty(); }
     const std::string bundle = g.bundle;
     std::vector<std::wstring> list = paths;
-    std::thread([this, bundle, list, share_on] {
-        if (share_on) mount_share();
-        std::string args;
-        for (const auto& w : list) {
-            std::string guest = share_on ? guest_path_of_windows(w) : std::string();
-            if (guest.empty()) {
-                // Not on a shared drive: copy it into the runtime first.
-                const std::wstring name = std::filesystem::path(w).filename().wstring();
-                std::string safe;
-                for (char c : utf8_of(name)) safe += (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_') ? c : '_';
-                if (safe.empty() || std::filesystem::is_directory(w)) continue;
-                quick("mkdir -p ~/Downloads/WSM", nullptr, 10000);
-                std::string local;
-                try { local = std::filesystem::path(w).string(); } catch (...) { continue; }   // not representable in the ANSI code page
-                if (!copy_to_guest(local, "Downloads/WSM/" + safe)) continue;
-                guest = "$HOME/Downloads/WSM/" + safe;
-            }
-            args += " " + dq_home(guest);
+    std::thread([this, bundle, list, share_on] { open_staged_files(bundle, stage_dropped_files(list, share_on)); }).detach();
+}
+
+// A real drop at the pointer: the files are staged as above, then the guest-side dropper (wsm_dropper, see docs/shell-integration.md)
+// drags them onto the point. Without the dropper, or when it fails, the app just opens them as before.
+void WindowStreamer::drop_files_at(uint64_t host_window_id, int local_x, int local_y, const std::vector<std::wstring>& paths) {
+    GuestWin g;
+    if (!lookup(host_window_id, g) || paths.empty()) return;
+    bool share_on;
+    { std::lock_guard<std::mutex> lk(share_mu_); share_on = share_on_ && !share_url_.empty(); }
+    const std::string bundle = g.bundle;
+    const auto pt = guestdrop::screen_point(g.x, g.y, local_x, local_y);
+    std::vector<std::wstring> list = paths;
+    std::thread([this, bundle, list, share_on, pt] {
+        const auto staged = stage_dropped_files(list, share_on);
+        if (staged.empty()) return;
+        std::string out;
+        const int rc = quick(guestdrop::dropper_command(pt.x, pt.y, staged), &out, 30000);
+        if (rc != 0) {
+            std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "drop at (" << pt.x << "," << pt.y << "): "
+                << (rc == guestdrop::kNoDropper ? "no dropper in the guest, opening instead" : "dropper failed (" + std::to_string(rc) + "): " + out) << "\n";
+            open_staged_files(bundle, staged);
         }
-        if (args.empty()) return;
-        bool ok_bundle = !bundle.empty();
-        for (char c : bundle) if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_')) ok_bundle = false;
-        // Finder: show the items; any other app: open them with it.
-        if (ok_bundle && bundle == "com.apple.finder") quick("open -R" + args, nullptr, 20000);
-        else if (ok_bundle) quick("open -b " + bundle + args, nullptr, 20000);
-        else quick("open" + args, nullptr, 20000);
     }).detach();
 }
 
@@ -761,6 +807,14 @@ void WindowStreamer::watch_loop() {
             Sleep(2000);
             continue;
         }
+        // Full session: the console is another account's. No reporter, no probes, no restart at the login window;
+        // "watching" stays true (the guest answers ssh), which keeps clean shutdown and the desktop picture working.
+        if (full_session_.load()) {
+            if (auto wp = watch_proc_) TerminateProcess(static_cast<HANDLE>(wp), 0);
+            watching_.store(true); setup_detection_known_.store(true); setup_active_.store(false);
+            Sleep(500);
+            continue;
+        }
         setup_detection_known_.store(false);
         std::string desktop;
         if (guest_exec(desktop_probe_command(), &desktop, 15000) != 0) { Sleep(2000); continue; }
@@ -876,7 +930,10 @@ void WindowStreamer::watch_loop() {
                         if (text == last_clip_) continue;          // our own paste coming back
                         last_clip_ = text;
                     }
+                    clip_from_mac_ms_.store(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
                     if (on_guest_clipboard_) on_guest_clipboard_(text);
+                } else if ((line.rfind("N ", 0) == 0 || line.rfind("U ", 0) == 0) && on_guest_event_) {
+                    on_guest_event_(line[0], line.substr(2));
                 } else if (line == "A 1") {
                     setup_detection_known_.store(true);
                     if (!setup_active_.exchange(true)) apply_window_list(kDisconnected);
@@ -1793,7 +1850,7 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
         return true;
     }
     if (!running_.load()) { err = "the window streamer is not running"; return false; }
-    if (!watching_.load()) { err = "macOS is not running yet (no desktop to show)"; return false; }
+    if (!watching_.load() && !o.full_session) { err = "macOS is not running yet (no desktop to show)"; return false; }
     mod_mode_ = mm;
     desktop_opts_ = o;
     DesktopWindow::Callbacks cb;
@@ -1857,7 +1914,7 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
     cap_cv_.notify_one();
     std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
         << "desktop mode: opened (monitor " << o.monitor << ", " << o.scale << (o.borderless ? ", fullscreen" : ", windowed") << ")\n";
-    std::thread([this, mr = o.match_resolution] { desktop_prepare_guest(true, mr); }).detach();
+    if (!o.full_session) std::thread([this, mr = o.match_resolution] { desktop_prepare_guest(true, mr); }).detach();
     return true;
 }
 
@@ -1876,7 +1933,7 @@ void WindowStreamer::desktop_close() {
     cap_kick_.store(true);
     cap_cv_.notify_one();
     std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: closed\n";
-    if (running_.load()) std::thread([this] { desktop_prepare_guest(false, false); }).detach();
+    if (running_.load() && !full_session_.load()) std::thread([this] { desktop_prepare_guest(false, false); }).detach();
 }
 
 std::string WindowStreamer::desktop_state_json() const {
@@ -2785,6 +2842,30 @@ void WindowStreamer::leave_native_fullscreen() {
             }
             compositor_.set_fullscreen(id, true);
         }).detach();
+    }
+}
+
+} // namespace wsm::runtime
+
+namespace wsm::runtime {
+// ===================================================================================================
+// Full session (docs/full-session.md)
+// ===================================================================================================
+
+void WindowStreamer::set_full_session(bool on) {
+    if (full_session_.exchange(on) == on) return;
+    std::ofstream(root_ + "\logs\window-stream.log", std::ios::app) << "full session: rootless machinery " << (on ? "stopped" : "restored") << "\n";
+    if (on) {
+        if (auto wp = watch_proc_) TerminateProcess(static_cast<HANDLE>(wp), 0);     // the JXA window reporter
+        if (winshot_) { winshot_->set_windows({}); winshot_->stop(); }              // no tunnel, no helper traffic
+        apply_window_list(std::string());                                          // the rootless windows close properly: the console is no longer theirs
+        compositor_.set_parked(true);                                              // nothing of them shows meanwhile
+    } else {
+        if (winshot_) winshot_->start();
+        if (!desktop_active_.load()) compositor_.set_parked(false);
+        watching_.store(false);                                                    // the watch loop re-detects the session, runs trim, prewarm, share
+        setup_detection_known_.store(false);
+        kick();
     }
 }
 

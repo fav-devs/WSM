@@ -1,0 +1,129 @@
+<Page x:Class="WsmManager.Pages.SettingsPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:tk="using:CommunityToolkit.WinUI.Controls"
+      xmlns:local="using:WsmManager">
+  <!-- General, after PowerToys' General page: version and updates first, then the runtime, then the rest. -->
+  <local:PageShell Title="General">
+    <StackPanel Style="{StaticResource CardStack}">
+      <TextBlock Text="Version" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
+      <tk:SettingsExpander x:Name="UpdateCard" Header="WSM" IsExpanded="True">
+        <tk:SettingsExpander.HeaderIcon><BitmapIcon UriSource="ms-appx:///Assets/wsm.png" ShowAsMonochrome="False"/></tk:SettingsExpander.HeaderIcon>
+        <Button x:Name="UpdateButton" Content="Check for updates" Click="Update_Click"/>
+        <tk:SettingsExpander.Items>
+          <tk:SettingsCard Header="Install updates automatically" Description="Only while macOS is shut down.">
+            <ToggleSwitch x:Name="AutoUpdateSwitch" Toggled="AutoUpdate_Toggled"/>
+          </tk:SettingsCard>
+        </tk:SettingsExpander.Items>
+      </tk:SettingsExpander>
+
+      <TextBlock Text="macOS runtime" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsCard x:Name="RuntimeCard" Header="macOS Tahoe">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7F8;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <TextBlock x:Name="RuntimeMem" Style="{StaticResource Note}" VerticalAlignment="Center"/>
+          <local:Badge x:Name="RuntimeBadge" Text="Checking"/>
+        </StackPanel>
+      </tk:SettingsCard>
+      <tk:SettingsCard Header="Start with Windows">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7E8;"/></tk:SettingsCard.HeaderIcon>
+        <ToggleSwitch x:Name="AutoStartSwitch" Toggled="AutoStart_Toggled"/>
+      </tk:SettingsCard>
+      <tk:SettingsCard x:Name="StorageCard" Header="Storage" Visibility="Collapsed">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEDA2;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="DriveBadge" Glyph="&#xEDA2;" Visibility="Collapsed"/>
+          <Button Content="Free up space" Click="FreeSpace_Click"
+                  ToolTipService.ToolTip="Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open."/>
+        </StackPanel>
+      </tk:SettingsCard>
+
+      <TextBlock Text="Appearance" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsCard x:Name="ScaleCard" Header="Mac app size">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE740;"/></tk:SettingsCard.HeaderIcon>
+        <ComboBox x:Name="ScaleBox" MinWidth="140" SelectionChanged="Scale_Changed" AutomationProperties.Name="Mac app size">
+          <ComboBoxItem Content="Auto" Tag="auto"/>
+          <ComboBoxItem Content="100%" Tag="100"/>
+          <ComboBoxItem Content="125%" Tag="125"/>
+          <ComboBoxItem Content="150%" Tag="150"/>
+          <ComboBoxItem Content="175%" Tag="175"/>
+          <ComboBoxItem Content="200%" Tag="200"/>
+          <ComboBoxItem Content="250%" Tag="250"/>
+        </ComboBox>
+      </tk:SettingsCard>
+      <tk:SettingsCard x:Name="GpuCard" Visibility="Collapsed" Description="Cards other than Auto, especially AMD, may render incorrectly.">
+        <tk:SettingsCard.Header>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="Graphics card for macOS"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
+          </StackPanel>
+        </tk:SettingsCard.Header>
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7F4;"/></tk:SettingsCard.HeaderIcon>
+        <ComboBox x:Name="GpuBox" MinWidth="220" SelectionChanged="Gpu_Changed" AutomationProperties.Name="Graphics card for macOS"/>
+      </tk:SettingsCard>
+      <tk:SettingsCard x:Name="NativeCard" Visibility="Collapsed" ToolTipService.ToolTip="Draws Mac windows at your screen's exact pixels instead of letting Windows blur them.">
+        <tk:SettingsCard.Header>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="Sharper Mac windows at 125% and 150%"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
+          </StackPanel>
+        </tk:SettingsCard.Header>
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8A3;"/></tk:SettingsCard.HeaderIcon>
+        <ToggleSwitch x:Name="NativeSwitch" Toggled="Native_Toggled" AutomationProperties.Name="Sharper Mac windows at 125% and 150%"/>
+      </tk:SettingsCard>
+
+      <StackPanel x:Name="ShortcutsSection" Visibility="Collapsed" Style="{StaticResource CardStack}">
+        <TextBlock Text="Keyboard shortcuts" Style="{StaticResource SectionHeader}"/>
+        <StackPanel x:Name="ShortcutList" Style="{StaticResource CardStack}"/>
+      </StackPanel>
+
+      <StackPanel x:Name="TaskbarSection" Visibility="Collapsed" Style="{StaticResource CardStack}">
+        <TextBlock Text="Taskbar" Style="{StaticResource SectionHeader}"/>
+        <tk:SettingsCard Header="WSM draws taskbar previews" Description="Previews then update about once a second."
+                         ToolTipService.ToolTip="Try it if taskbar and Alt+Tab previews of Mac windows are blank.">
+          <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7C4;"/></tk:SettingsCard.HeaderIcon>
+          <ToggleSwitch x:Name="IconicSwitch" Toggled="Iconic_Toggled" AutomationProperties.Name="WSM draws taskbar previews"/>
+        </tk:SettingsCard>
+      </StackPanel>
+
+      <StackPanel x:Name="AccountSection" Visibility="Collapsed" Style="{StaticResource CardStack}">
+        <TextBlock Text="macOS account" Style="{StaticResource SectionHeader}"/>
+        <tk:SettingsExpander x:Name="PasswordCard" Header="Runtime password">
+          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8D7;"/></tk:SettingsExpander.HeaderIcon>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock x:Name="PasswordText" Text="Hidden" VerticalAlignment="Center" IsTextSelectionEnabled="True" FontFamily="Cascadia Mono, Consolas"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <Button x:Name="PasswordCopy" Content="Copy" Visibility="Collapsed" Click="PasswordCopy_Click"/>
+            <Button x:Name="PasswordShow" Content="Show" Click="PasswordShow_Click"/>
+          </StackPanel>
+          <tk:SettingsExpander.Items>
+            <tk:SettingsCard Header="Change password" Description="8 to 128 printable ASCII characters.">
+              <StackPanel Spacing="8" MinWidth="260">
+                <PasswordBox x:Name="NewPassword" Header="New password" MaxLength="128"/>
+                <PasswordBox x:Name="ConfirmPassword" Header="Confirm new password" MaxLength="128" KeyDown="ConfirmPassword_KeyDown"/>
+                <Button x:Name="SavePassword" Content="Save password" Style="{StaticResource AccentButtonStyle}" Click="SavePassword_Click"/>
+              </StackPanel>
+            </tk:SettingsCard>
+          </tk:SettingsExpander.Items>
+        </tk:SettingsExpander>
+        <TextBlock x:Name="PasswordMessage" Style="{StaticResource Note}" Margin="2,2,0,0" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+      </StackPanel>
+
+      <TextBlock Text="Diagnostics" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsCard Header="Collect logs">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE9D9;"/></tk:SettingsCard.HeaderIcon>
+        <Button Content="Save logs" Click="SaveLogs_Click"/>
+      </tk:SettingsCard>
+      <tk:SettingsCard Header="Bug report details">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEBE8;"/></tk:SettingsCard.HeaderIcon>
+        <Button Click="CopyReport_Click">
+          <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE8C8;" FontSize="14"/><TextBlock Text="Copy details"/></StackPanel>
+        </Button>
+      </tk:SettingsCard>
+      <tk:SettingsCard Header="Repair the runtime" Description="Shared files are kept.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE90F;"/></tk:SettingsCard.HeaderIcon>
+        <Button Content="Repair" Click="Repair_Click"/>
+      </tk:SettingsCard>
+    </StackPanel>
+  </local:PageShell>
+</Page>

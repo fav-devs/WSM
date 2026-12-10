@@ -7,6 +7,7 @@
 #
 # Layout (paths the code resolves relative to the install root):
 #   bin\                      wsm.exe, wsmd.exe, WsmManager.exe, wsmlaunch.exe
+#   bin\winui\                the WinUI Manager, when built (scripts\build-manager-winui.ps1)
 #   ui\                       the WSM library and setup wizard
 #   src\wsm-guest\...         scripts WSM copies into macOS (install, trim, shrink, first boot)
 #   cache\cargo\bin\          reims-ctl.exe + reims-util.exe (runtime owner, OpenCore builder)
@@ -45,6 +46,14 @@ foreach ($exe in 'wsm.exe', 'wsmd.exe', 'WsmManager.exe', 'wsmlaunch.exe', 'wsm-
     Copy-Item $p "$stage\bin\" -Force
 }
 Copy-Dir (Join-Path $root 'src\wsm-manager') "$stage\ui"
+# The WinUI Manager is optional for now (WsmManager.exe starts it with --winui or runtime\config\manager-ui).
+# Shipped only when it was built: scripts\build-manager-winui.ps1 publishes it to bin\winui.
+if (Test-Path (Join-Path $BinDir 'winui\WsmManagerWinUI.exe')) {
+    $bridge = Join-Path $BinDir 'wsm_manager_bridge.dll'
+    if (-not (Test-Path $bridge)) { throw 'missing wsm_manager_bridge.dll - build first (cmake --build build\native)' }
+    Copy-Item $bridge "$stage\bin\" -Force
+    Copy-Dir (Join-Path $BinDir 'winui') "$stage\bin\winui"
+}
 foreach ($d in 'agent', 'provision') {
     Copy-Dir (Join-Path $root "src\wsm-guest\$d") "$stage\src\wsm-guest\$d"
 }

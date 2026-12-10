@@ -1,0 +1,6 @@
+#!/bin/sh
+# Mock: dseditgroup -o edit -a <user> -t user <group> ($7): records membership in $MOCK_DSLOCAL/groups/<group>.
+sh "$(dirname "$0")/_log" dseditgroup "$@"
+[ "$1 $2 $3" = "-o edit -a" ] || exit 2
+mkdir -p "$MOCK_DSLOCAL/groups"
+grep -qx "$4" "$MOCK_DSLOCAL/groups/$7" 2>/dev/null || echo "$4" >> "$MOCK_DSLOCAL/groups/$7"

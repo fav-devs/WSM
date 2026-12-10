@@ -77,7 +77,7 @@
       <div class="view" id="view-desktop" hidden aria-labelledby="desktop-title">
         <header class="toolbar">
           <div class="tb-title"><h1 id="desktop-title" tabindex="-1">Desktop</h1></div>
-          <div class="tb-actions"><button class="btn primary" id="desk-toggle" type="button">Open Mac desktop</button></div>
+          <div class="tb-actions"><button class="btn" id="open-session" type="button" hidden><span id="open-session-label">macOS full session</span></button><button class="btn primary" id="desk-toggle" type="button">Open Mac desktop</button></div>
         </header>
         <div class="content">
           <div class="group" id="desktop-unavailable" hidden><div class="row"><div><div class="t">Not available</div><div class="d">This version of WSM can't show it. Update WSM.</div></div></div></div>
@@ -86,6 +86,47 @@
             <dl class="hc-stats"><div><dt>Mac screen</dt><dd class="num" id="desk-guest">&ndash;</dd></div><div><dt>Window</dt><dd class="num" id="desk-client">&ndash;</dd></div><div><dt>Keys</dt><dd id="desk-keys">&ndash;</dd></div></dl>
           </section>
           <p class="note" id="desk-pending" hidden>Applied the next time you open the desktop.</p>
+          <h2 class="gh" id="g-session" hidden>macOS full session</h2>
+          <div class="group" id="session-group" hidden>
+            <div class="row">
+              <div><div class="t" id="session-state-title">Full session is off</div><div class="d" id="session-state-note">The whole Mac with its own account: login window, Dock, menu bar and every app on one screen. App windows are not used while it runs.</div></div>
+              <div class="ctl"><button class="btn primary" id="session-start" type="button">Start full session</button><button class="btn" id="session-stop" type="button" hidden>Stop</button></div>
+            </div>
+            <div class="row" id="session-error-row" hidden><div class="d" id="session-error" role="alert"></div></div>
+            <div class="row">
+              <div><div class="t"><label for="session-signin">Sign in</label></div><div class="d" id="session-signin-note">Login window: you type the account's password yourself. Automatically: WSM types it for you.</div></div>
+              <div class="ctl"><select id="session-signin"><option value="login_window">Login window</option><option value="auto">Sign in automatically</option></select></div>
+            </div>
+            <div class="row">
+              <div><div class="t"><label for="session-account">Account name</label></div><div class="d">A separate macOS account that is created for you. Your app-window account is never touched.</div></div>
+              <div class="ctl"><input id="session-account" type="text" maxlength="31" autocomplete="off" spellcheck="false" aria-describedby="session-account-msg"></div>
+            </div>
+            <div class="row" id="session-account-msg-row" hidden><div class="d" id="session-account-msg" role="status"></div></div>
+            <div class="row">
+              <div><div class="t" id="l-session-admin">Administrator</div><div class="d">Standard accounts can't change system settings or install for everyone. Takes effect when the session starts.</div></div>
+              <div class="sw"><span class="state" id="session-admin-state" aria-hidden="true">Off</span><button class="switch" id="session-admin" type="button" role="switch" aria-checked="false" aria-labelledby="l-session-admin"></button></div>
+            </div>
+            <div class="row">
+              <div><div class="t">Account password</div><div class="d" id="session-pw-note">WSM creates a strong random password the first time you start the session. You never have to pick one.</div></div>
+              <div class="ctl"><output class="num" id="session-pw" aria-live="polite"></output><button class="btn" id="session-pw-show" type="button">Reveal</button><button class="btn" id="session-pw-copy" type="button" hidden>Copy</button></div>
+            </div>
+            <div class="row">
+              <div><div class="t" id="l-session-region">Use my Windows language and keyboard</div><div class="d">Language, region and keyboard layout of the new account follow Windows.</div></div>
+              <div class="sw"><span class="state" id="session-region-state" aria-hidden="true">On</span><button class="switch" id="session-region" type="button" role="switch" aria-checked="true" aria-labelledby="l-session-region"></button></div>
+            </div>
+            <div class="row">
+              <div><div class="t" id="l-session-tz">Also set the Mac time zone</div><div class="d">The time zone is shared by every account, so this changes the clock in app-window mode too.</div></div>
+              <div class="sw"><span class="state" id="session-tz-state" aria-hidden="true">Off</span><button class="switch" id="session-tz" type="button" role="switch" aria-checked="false" aria-labelledby="l-session-tz"></button></div>
+            </div>
+            <div class="row">
+              <div><div class="t" id="l-session-force">Force the app-window session to log out</div><div class="d">Starting the full session logs the app-window account out. If a Mac app asks to save first, WSM waits and stops. Turn this on to close it anyway (unsaved work is lost).</div></div>
+              <div class="sw"><span class="state" id="session-force-state" aria-hidden="true">Off</span><button class="switch" id="session-force" type="button" role="switch" aria-checked="false" aria-labelledby="l-session-force"></button></div>
+            </div>
+            <div class="row">
+              <div><div class="t" id="l-session-lnk">Start menu shortcut</div><div class="d">"macOS (full session)" in the Start menu.</div></div>
+              <div class="sw"><span class="state" id="session-lnk-state" aria-hidden="true">On</span><button class="switch" id="session-lnk" type="button" role="switch" aria-checked="true" aria-labelledby="l-session-lnk"></button></div>
+            </div>
+          </div>
           <h2 class="gh">Display</h2>
           <div class="group">
             <div class="row"><div><div class="t"><label for="desk-monitor">Monitor</label></div></div><div class="ctl"><select id="desk-monitor"></select></div></div>
@@ -136,26 +177,105 @@
           <h2 class="gh">Terminal</h2>
           <div class="group">
             <div class="row"><div><div class="t">SSH into macOS</div><div class="path" id="ssh-cmd">ssh wsm</div></div>
-              <div class="ctl"><button class="btn sm" id="ssh-copy" type="button"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-copy"/></svg>Copy command</button><button class="btn sm" id="ssh-open" type="button" disabled>Open Windows Terminal <span class="tag soon">Soon</span></button></div></div>
+              <div class="ctl"><button class="btn sm" id="ssh-copy" type="button"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-copy"/></svg>Copy command</button><button class="btn sm" id="ssh-open" type="button">Open Windows Terminal</button></div></div>
           </div>
-          <h2 class="gh">Developer tools <span class="tag soon">Coming soon</span></h2>
-          <div class="group">
-            <div class="row"><div><div class="t">Xcode</div><div class="d" id="dev-xcode">Not checked</div></div><div class="ctl"><button class="btn sm" type="button" disabled>Check</button></div></div>
-            <div class="row"><div><div class="t">Command Line Tools</div><div class="d" id="dev-clt">Not checked</div></div><div class="ctl"><button class="btn sm" type="button" disabled>Install</button></div></div>
-            <div class="row"><div><div class="t">iOS Simulator</div></div><div class="ctl"><button class="btn sm" type="button" disabled>Launch</button></div></div>
-            <div class="row"><div><div class="t">Code signing identities</div></div><div class="ctl"><button class="btn sm" type="button" disabled>List</button></div></div>
+          <h2 class="gh">Developer tools</h2>
+          <div class="group" id="dev-group">
+            <div class="row"><div><div class="t">Read-only status from inside macOS</div><div class="d" id="dev-note" role="status">Not checked.</div></div><div class="ctl"><button class="btn sm" id="dev-refresh" type="button">Check now</button></div></div>
+            <div class="row"><div><div class="t">Xcode</div><div class="d" id="dev-xcode">&ndash;</div></div></div>
+            <div class="row"><div><div class="t">Command Line Tools</div><div class="d" id="dev-clt">&ndash;</div></div></div>
+            <div class="row"><div><div class="t">iOS Simulators</div><div class="d" id="dev-sims">&ndash;</div></div></div>
+            <div class="row"><div><div class="t">Code signing identities</div><div class="d" id="dev-ids">&ndash;</div></div></div>
           </div>
         </div>
       </div>
 
-      <!-- Snapshots -->
+      <!-- Snapshots: restore points, clones, which Mac is active (docs/snapshots.md) -->
       <div class="view" id="view-snapshots" hidden aria-labelledby="snapshots-title">
-        <header class="toolbar"><div class="tb-title"><h1 id="snapshots-title" tabindex="-1">Snapshots</h1></div><div class="tb-actions"><button class="btn primary" type="button" disabled>Take snapshot</button></div></header>
+        <header class="toolbar"><div class="tb-title"><h1 id="snapshots-title" tabindex="-1">Snapshots</h1><p>Save the Mac as it is now and come back to it later. The Mac is shut down while this happens.</p></div>
+          <div class="tb-actions"><button class="btn primary" id="snap-create" type="button">Create restore point</button></div></header>
         <div class="content">
-          <section class="empty" aria-labelledby="snap-t"><h2 id="snap-t">Snapshots are coming soon</h2>
-            <p>Save the macOS disk and go back to it later.</p></section>
-          <h2 class="gh">Backups</h2>
-          <div class="group"><div class="row"><div><div class="t">Last backup</div><div class="d">None</div></div><div class="ctl"><button class="btn sm" type="button" disabled>Back up now</button></div></div></div>
+          <section class="empty" id="snap-unavailable" aria-labelledby="snap-t" hidden><h2 id="snap-t">Snapshots aren't available</h2>
+            <p>This version of WSM's background service doesn't support restore points yet, or macOS isn't installed. Update WSM, then check here again.</p></section>
+          <div id="snap-group" class="content" hidden>
+            <div class="notice" id="snap-job-row" data-tone="info" role="status" hidden><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-info"/></svg>
+              <div><b id="snap-job-title">Working</b><span id="snap-job-text"></span>
+                <div class="bar" id="snap-job-bar" aria-hidden="true"><i></i></div></div></div>
+            <div class="notice" id="snap-blocked-row" data-tone="warn" role="status" hidden><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-warn"/></svg><div id="snap-blocked-text"></div></div>
+
+            <h2 class="gh">Disk space</h2>
+            <div class="group"><div class="row stack"><div>
+              <div class="t">Disk space</div>
+              <div class="d" id="snap-space-note">&ndash;</div>
+              <div class="meter wide" aria-hidden="true"><i id="snap-meter"></i></div>
+              <div class="d" id="snap-space-detail"></div>
+            </div></div></div>
+
+            <h2 class="gh">New restore point</h2>
+            <div class="group"><div class="row stack">
+              <div><div class="t" id="l-snap-new">Create a restore point</div>
+                <div class="d">Saves the Mac exactly as it is now. It takes a few seconds and almost no space at first; it grows as you change files.</div></div>
+              <div class="pw-line">
+                <input type="text" id="snap-name" maxlength="60" placeholder="Name, for example Before Xcode update" aria-labelledby="l-snap-new" />
+                <input type="text" id="snap-notes" maxlength="200" placeholder="Notes (optional)" aria-label="Notes for the restore point" />
+              </div>
+            </div></div>
+
+            <h2 class="gh">Restore points</h2>
+            <div class="group" id="snap-list" aria-label="Restore points"></div>
+
+            <h2 class="gh">Automatic restore points</h2>
+            <div class="group">
+              <div class="row">
+                <div><div class="t"><label for="snap-keep">Automatic restore points to keep</label></div><div class="d">WSM makes one before an update, before a repair and before it restores another. The oldest automatic ones are deleted past this number; yours are never deleted by WSM.</div></div>
+                <div class="ctl"><select id="snap-keep"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="5">5</option><option value="10">10</option><option value="-1">All</option></select></div>
+              </div>
+              <div class="row">
+                <div><div class="t" id="l-snap-upd">Before WSM updates</div><div class="d">Make a restore point when the Mac is shut down for an update.</div></div>
+                <div class="sw"><span class="state" id="snap-upd-state" aria-hidden="true">On</span><button class="switch" id="snap-upd" type="button" role="switch" aria-checked="true" aria-labelledby="l-snap-upd"></button></div>
+              </div>
+              <div class="row">
+                <div><div class="t" id="l-snap-rep">Before repairs</div><div class="d">Make a restore point before the repair action, when the Mac is shut down (a running Mac can't be saved).</div></div>
+                <div class="sw"><span class="state" id="snap-rep-state" aria-hidden="true">On</span><button class="switch" id="snap-rep" type="button" role="switch" aria-checked="true" aria-labelledby="l-snap-rep"></button></div>
+              </div>
+              <div class="row">
+                <div><div class="t"><label for="snap-reserve">Keep free on this drive</label></div><div class="d">WSM won't create a restore point or clone if less than this would stay free. A full drive can damage the Mac's disk.</div></div>
+                <div class="ctl"><select id="snap-reserve"><option value="4">4 GB</option><option value="8">8 GB</option><option value="16">16 GB</option><option value="32">32 GB</option></select></div>
+              </div>
+            </div>
+
+            <h2 class="gh">Backups outside this PC</h2>
+            <div class="group">
+              <div class="row stack">
+                <div><div class="t" id="l-snap-bk">Backup folder</div>
+                  <div class="d" id="snap-bk-note">Save a restore point to a USB drive or a network folder, so a dead disk doesn't take it too. Choose "Export" on a restore point above. The backup is a compressed copy of the Mac's disk with checksums, usually 20 to 40 GB, and takes a while. macOS is shut down while it runs.</div></div>
+                <div class="pw-line">
+                  <input type="text" id="snap-bk-dir" maxlength="240" placeholder="Full path, for example E:/WSM backups" aria-labelledby="l-snap-bk" autocomplete="off" />
+                </div>
+              </div>
+              <div class="row stack">
+                <div><div class="t" id="l-snap-imp">Import a backup</div>
+                  <div class="d">Makes a new Mac from a backup folder (the one named wsm-backup-...). The checksums are verified first. Your current Mac is not changed; switch to the imported one with "Make active" below.</div></div>
+                <div class="pw-line">
+                  <input type="text" id="snap-imp-dir" maxlength="240" placeholder="Path of the wsm-backup-... folder" aria-labelledby="l-snap-imp" autocomplete="off" />
+                  <button class="btn" id="snap-imp" type="button">Import</button>
+                </div>
+              </div>
+            </div>
+
+            <h2 class="gh">Clones</h2>
+            <div class="group">
+              <div class="row stack">
+                <div><div class="t" id="l-snap-clone">Clone this Mac</div>
+                  <div class="d" id="snap-clone-note">Makes a full copy of the Mac as a second Mac for experiments. The original is not changed.</div></div>
+                <div class="pw-line">
+                  <input type="text" id="snap-clone-name" maxlength="60" placeholder="Name for the clone" aria-labelledby="l-snap-clone" />
+                  <button class="btn" id="snap-clone" type="button">Clone</button>
+                </div>
+              </div>
+              <div id="snap-vms" aria-label="Macs"></div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -179,6 +299,8 @@
                 <div class="res-line"><label>Memory <select id="res-memory" aria-label="Memory for macOS"></select></label><label>CPU cores <select id="res-cpus" aria-label="CPU cores for macOS"></select></label></div></div>
               <div class="ctl"><button class="btn" id="res-apply" type="button" disabled>Apply</button></div>
             </div>
+            <div class="row" id="hostuse-row" hidden><div><div class="t" id="l-hostuse">Host resource usage</div><div class="d" id="hostuse-note">How much of this PC macOS may take.</div></div>
+              <div class="seg" role="radiogroup" aria-labelledby="l-hostuse" id="hostuse"><button type="button" role="radio" data-v="balanced">Balanced</button><button type="button" role="radio" data-v="low">Low</button><button type="button" role="radio" data-v="unlimited">Unlimited</button></div></div>
             <div class="row"><div><div class="t" id="l-idle">Sleep when idle</div><div class="d" id="idle-shutdown-note">Shut macOS down after the last app closes.</div></div>
               <div class="sw"><span class="state" id="idle-shutdown-state" aria-hidden="true">Off</span><button class="switch" id="idle-shutdown-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="l-idle"></button></div></div>
             <div class="row"><div><div class="t"><label for="idle-timeout">Idle time before shutting down</label> <span class="tag soon">Soon</span></div><div class="d">Fixed in this version.</div></div><div class="ctl"><select id="idle-timeout" disabled><option>Default</option></select></div></div>
@@ -297,15 +419,67 @@
             <div class="row" id="storage-row" hidden><div><div class="t">Storage</div><div class="d" id="storage-note">&ndash;</div></div><div class="ctl"><button class="btn sm" id="free-space" type="button" title="Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open.">Free up space</button></div></div>
           </div>
 
+          <section id="shell-section" hidden>
+          <h2 class="gh">Windows integration</h2>
+          <div class="group" id="shell-group">
+            <div class="row" id="iconic-row"><div><div class="t" id="l-iconic">Draw taskbar previews myself</div><div class="d">Taskbar and Alt+Tab previews of Mac windows are drawn by WSM from the last picture instead of by Windows. Try it if previews are blank. Previews then update about once a second.</div></div><div class="sw"><span class="state" id="iconic-state" aria-hidden="true">Off</span><button class="switch" id="iconic-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="l-iconic"></button></div></div>
+            <div class="row" id="mic-row" hidden><div><div class="t" id="l-mic">Microphone for macOS <span class="tag soon">Experimental</span></div><div class="d" id="mic-note">Adds a second sound card to macOS with a microphone input. Applies the next time macOS starts.</div></div><div class="sw"><span class="state" id="mic-state" aria-hidden="true">Off</span><button class="switch" id="mic-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="l-mic"></button></div></div>
+            <div class="row" id="native-row"><div><div class="t" id="l-native">Sharper Mac windows at 125% and 150%</div><div class="d">Draws Mac windows at your screen's exact pixels with a sharper scaling filter, instead of letting Windows blur them to the Mac app size. Experimental.</div></div><div class="sw"><span class="state" id="native-state" aria-hidden="true">Off</span><button class="switch" id="native-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="l-native"></button></div></div>
+          </div>
+          </section>
+
+          <section id="hotkeys-section" hidden>
+          <h2 class="gh">Keyboard shortcuts</h2>
+          <div class="group" id="hotkeys-group" aria-label="Global keyboard shortcuts"></div>
+          </section>
+
+          <h2 class="gh">Graphics</h2>
+          <div class="group">
+            <div class="row" id="gpu-row" hidden><div><div class="t"><label for="gpu-select">Graphics card for macOS</label> <span class="tag soon">Experimental</span></div><div class="d" id="gpu-note">Auto uses the best card. Other cards, especially AMD, may render incorrectly.</div></div><div class="ctl"><select id="gpu-select"></select></div></div>
+          </div>
+
           <h2 class="gh">Clipboard and drag and drop</h2>
           <div class="group">
             <div class="row"><div><div class="t">Drop files to install</div><div class="d">Drop a .dmg, .pkg, .zip or .app on the window.</div></div><div class="ctl"><span class="tag ok" id="dnd-state">Available</span></div></div>
-            <div class="row"><div><div class="t">Shared clipboard</div><div class="d">State isn't reported yet.</div></div><div class="ctl"><span class="tag soon">Status soon</span></div></div>
+            <div class="row"><div><div class="t">Shared clipboard</div><div class="d" id="clip-note">Text you copy in Windows or in a Mac app is available in the other.</div></div><div class="ctl"><span class="tag ok" id="clip-state">On</span></div></div>
           </div>
 
           <h2 class="gh">Notifications</h2>
+          <div class="group" id="notify-group">
+            <div class="row"><div><div class="t" id="l-notify">Show Mac notifications as Windows toasts</div><div class="d" id="notify-note">Off by default. Notifications from Mac apps appear as Windows notifications with the app's icon; clicking one brings that app forward.</div></div><div class="sw"><span class="state" id="notify-state" aria-hidden="true">Off</span><button class="switch" id="notify-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="l-notify"></button></div></div>
+            <div class="row"><div><div class="t" id="l-notify-dnd">Respect Do Not Disturb</div><div class="d">No toast while Windows Focus Assist is on or a full-screen app is running.</div></div><div class="sw"><span class="state" id="notify-dnd-state" aria-hidden="true">On</span><button class="switch" id="notify-dnd-toggle" type="button" role="switch" aria-checked="true" aria-labelledby="l-notify-dnd"></button></div></div>
+            <div class="row"><div><div class="t" id="l-notify-body">Show the message text</div><div class="d">Off shows only "New notification", so private messages stay off shared screens.</div></div><div class="sw"><span class="state" id="notify-body-state" aria-hidden="true">On</span><button class="switch" id="notify-body-toggle" type="button" role="switch" aria-checked="true" aria-labelledby="l-notify-body"></button></div></div>
+            <div class="row stack" id="notify-apps-row">
+              <div><div class="t" id="l-notify-apps">Per-app rules</div><div class="d">Mute an app, or let it show without sound.</div></div>
+              <ul class="net-fwd" id="notify-apps-list" aria-labelledby="l-notify-apps"></ul>
+            </div>
+            <div class="row"><div><div class="t">Try it</div><div class="d" id="notify-test-note" role="status" aria-live="polite">Sends a sample notification without needing the Mac.</div></div><div class="ctl"><button class="btn sm" id="notify-test" type="button">Send test notification</button></div></div>
+          </div>
+
+          <h2 class="gh">Links</h2>
+          <div class="group" id="links-group">
+            <div class="row"><div><div class="t" id="l-links-m2w">Open links from Mac apps in your Windows browser</div><div class="d">A link clicked in a Mac app opens in your default Windows browser. Only web, mail and phone links cross, never files or scripts.</div></div><div class="sw"><span class="state" id="links-m2w-state" aria-hidden="true">Off</span><button class="switch" id="links-m2w-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="l-links-m2w"></button></div></div>
+            <div class="row"><div><div class="t"><label for="links-default">Links with no rule open in</label></div><div class="d">Used by "Open in macOS" and when a rule below doesn't match.</div></div><div class="ctl"><select id="links-default"><option value="windows">Windows</option><option value="mac">macOS</option></select></div></div>
+            <div class="row stack">
+              <div><div class="t" id="l-links-rules">Sites that always open in one place</div><div class="d">A site matches its subdomains too (github.com covers gist.github.com). Windows links open in macOS with the "Open in macOS" entry on a .url shortcut, or <code>wsm open-url</code>.</div></div>
+              <ul class="net-fwd" id="links-rules-list" aria-labelledby="l-links-rules"></ul>
+              <form class="net-add" id="links-form" autocomplete="off">
+                <label>Site <input type="text" id="links-host" maxlength="80" placeholder="github.com" aria-describedby="links-msg"></label>
+                <label>Opens in <select id="links-target"><option value="mac">macOS</option><option value="windows">Windows</option></select></label>
+                <button class="btn" id="links-add" type="submit">Add rule</button>
+              </form>
+              <div class="d" id="links-msg" role="status" aria-live="polite"></div>
+            </div>
+          </div>
+
+          <h2 class="gh">Second Mac display</h2>
           <div class="group">
-            <div class="row"><div><div class="t" id="l-notify">Show Mac notifications as Windows toasts <span class="tag soon">Soon</span></div><div class="d">Needs a notification bridge in macOS.</div></div><div class="sw"><span class="state" aria-hidden="true">Off</span><button class="switch" id="notify-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="l-notify" disabled></button></div></div>
+            <div class="row"><div><div class="t" id="l-second">Give macOS a second display <span class="tag soon">Experimental</span></div><div class="d" id="second-note">Shows a second Mac screen in its own window on another monitor. Takes effect the next time macOS starts. Off by default.</div></div><div class="sw"><span class="state" id="second-state" aria-hidden="true">Off</span><button class="switch" id="second-toggle" type="button" role="switch" aria-checked="false" aria-labelledby="l-second"></button></div></div>
+          </div>
+
+          <h2 class="gh">Camera and microphone</h2>
+          <div class="group">
+            <div class="row"><div><div class="t">Webcam and microphone in macOS</div><div class="d">Not available yet. macOS has no camera or microphone input from Windows today. A USB webcam can be handed to the Mac, which takes it away from Windows meanwhile (experimental, <code>wsm usb list</code>). See docs/camera-mic.md.</div></div><div class="ctl"><span class="tag soon">Soon</span></div></div>
           </div>
 
           <h2 class="gh">Updates</h2>
