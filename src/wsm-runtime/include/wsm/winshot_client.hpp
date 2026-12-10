@@ -50,6 +50,15 @@ public:
     // Used for DISPLAY <w> <h> / DISPLAY RESTORE (guest resolution in Desktop mode).
     bool send_command(const std::string& line);
 
+    // The helper may set window frames: its HELLO says "ax=granted" (Accessibility for wsm_winshot).
+    bool ax() const noexcept { return usable_.load() && ax_.load(); }
+    struct Placed { int x = 0, y = 0, w = 0, h = 0; };
+    // Sets a Mac window's frame (runtime screen points, top-left origin) through the helper's PLACE
+    // command and waits for its answer, at most timeout_ms. True with the frame the window really has
+    // afterwards (an app may refuse a size); false when the helper cannot (not usable, no Accessibility,
+    // window not found: `why` says) or did not answer in time. Calls are serialized.
+    bool place(uint32_t wid, int x, int y, int w, int h, Placed& out, std::string* why = nullptr, int timeout_ms = 2000);
+
     std::string status() const;   // one line for diagnostics
 
 private:
@@ -76,6 +85,14 @@ private:
     std::string last_sub_;
     std::mutex send_mu_;
     std::string hello_;
+    std::atomic<bool> ax_{false};
+    // PLACE: one request in flight (place_mu_); its answer arrives on the receive thread (mu_, place_cv_).
+    std::mutex place_mu_;
+    std::condition_variable place_cv_;
+    uint32_t place_wid_ = 0;
+    int place_kind_ = 0;                // 0 waiting, 1 placed, 2 refused
+    Placed place_frame_;
+    std::string place_why_;
     std::mutex stop_mu_;
     std::condition_variable stop_cv_;
     // Counters for diagnostics (logged every ~10 s while frames flow).

@@ -2,6 +2,7 @@
 #include "wsm/guest_drop.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/winshot_client.hpp"
+#include "wsm/window_owner.hpp"
 #include "wsm/text_input.hpp"
 #include "wsm/desktop_input.hpp"
 #include "wsm/desktop_window.hpp"
@@ -1193,6 +1194,10 @@ void WindowStreamer::apply_window_list(const std::string& list) {
         if (disconnected || ++g.missing >= 3) gone.push_back(wid);
     }
     for (uint32_t wid : gone) {
+        // Windows destroys owned windows with their owner: a window that outlives its owner is let
+        // go first (it takes a taskbar button of its own again).
+        for (auto& [ow, o] : wins_)
+            if (o.owner_wid == wid && std::find(gone.begin(), gone.end(), ow) == gone.end()) { o.owner_wid = 0; sync_host_window(o); }
         compositor_.destroy_window(kIdBase | wid);
         wins_.erase(wid);
     }
@@ -1225,6 +1230,19 @@ void WindowStreamer::apply_window_list(const std::string& list) {
                         break;
                     }
                 }
+            }
+            // A sheet, dialog or panel of another window of the app becomes an owned Windows window:
+            // in front of it, no taskbar button of its own, minimized and moved with it.
+            if (app_layer(wins_[wid].layer) && !wins_[wid].menubar_child && !wins_[wid].toolbar_popup) {
+                auto as_owner = [](const GuestWin& w) {
+                    owner::Win o;
+                    o.wid = w.wid; o.pid = w.pid; o.layer = w.layer; o.x = w.x; o.y = w.y; o.w = w.w; o.h = w.h; o.z = w.z;
+                    o.menu = w.toolbar_popup || w.menubar_child || !app_layer(w.layer); o.owner = w.owner_wid;
+                    return o;
+                };
+                std::vector<owner::Win> others;
+                for (const auto& [ow, o] : wins_) if (ow != wid && ow != kMenuBarWid) others.push_back(as_owner(o));
+                wins_[wid].owner_wid = owner::pick(as_owner(wins_[wid]), others);
             }
             sync_host_window(wins_[wid]);
             if (s.bundle == "com.apple.iphonesimulator" && app_layer(s.layer)) tune_simulators();
@@ -1280,6 +1298,7 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
     d.pid = g.pid;
     d.style_flags = (1u << 3) | (!app_layer(g.layer) ? (1u << 6) : 0u);
     d.bounds = {g.x + off->second.first, g.y + off->second.second, g.w, g.h};
+    if (g.owner_wid && wins_.count(g.owner_wid)) d.parent_window_id = kIdBase | g.owner_wid;
     d.visible = 1;
     compositor_.create_or_update_window(d, g.owner);
     if (!g.created) {
@@ -2597,7 +2616,15 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
         // so later geometry updates from the runtime keep the Windows position.
         if (app_layer(g.layer)) {
             std::lock_guard<std::mutex> lk(mu_);
+            const auto before = pid_offset_.count(g.pid) ? pid_offset_[g.pid] : std::make_pair(INT32_MIN, INT32_MIN);
             pid_offset_[g.pid] = {ev.arg1 - g.x, ev.arg2 - g.y};
+            // Its sheets, dialogs and panels move with it (as on the Mac), and theirs with them.
+            if (before != pid_offset_[g.pid]) {
+                std::vector<uint32_t> parents{g.wid};
+                for (size_t i = 0; i < parents.size() && i < 64; ++i)
+                    for (auto& [ow, o] : wins_)
+                        if (o.owner_wid == parents[i] && ow != g.wid) { parents.push_back(ow); sync_host_window(o); }
+            }
         }
         return true;
     }
@@ -2699,8 +2726,9 @@ void WindowStreamer::request_place(const Place& p) {
 }
 
 void WindowStreamer::drag_place(const Place& p) {
-    // No Accessibility permission in the runtime: the window is moved by its title bar and sized
-    // by its bottom-right corner with the pointer, as a person would.
+    // With the Accessibility permission, wsm_winshot sets the frame in one step (PLACE): exact, and
+    // done in tens of milliseconds. Without it the window's edges are dragged with the pointer, as
+    // a person would: about half a second per edge, and an app may round or refuse sizes.
     for (int i = 0; i < 40; ++i) {
         std::lock_guard<std::mutex> hk(held_mu_);
         if (!held_buttons_) break;
@@ -2804,6 +2832,41 @@ void WindowStreamer::drag_place(const Place& p) {
         return true;
     };
     const sync::Rect target{p.x, p.y, tr - p.x, tb - p.y};
+    // Wherever macOS let it go (minimum sizes, the screen's edge): the Windows window keeps its
+    // origin and takes the size the app really has.
+    auto finish = [&] {
+        last_press_ms_ = now_ms();   // fast frames while the app redraws
+        std::lock_guard<std::mutex> lk(mu_);
+        auto it = wins_.find(p.wid);
+        if (it == wins_.end()) return;
+        pid_offset_[it->second.pid] = {hx - it->second.x, hy - it->second.y};
+        it->second.last_hash = 0;
+        sync_host_window(it->second);
+    };
+    if (winshot_ && winshot_->ax() && target.w > 0 && target.h > 0) {
+        WinshotClient::Placed got;
+        std::string why;
+        const int64_t t0 = now_ms();
+        const bool ok = winshot_->place(p.wid, target.x, target.y, target.w, target.h, got, &why);
+        {
+            std::ofstream log(root_ + "\\logs\\window-stream.log", std::ios::app);
+            log << "place " << p.wid << ": want " << target.x << "," << target.y << " " << target.w << "x" << target.h;
+            if (ok) log << ", got " << got.x << "," << got.y << " " << got.w << "x" << got.h << " via accessibility in " << (now_ms() - t0) << " ms";
+            else log << ": accessibility failed (" << why << "), dragging the edges";
+            log << "\n";
+        }
+        if (ok) {
+            {
+                // The window list confirms it on its next report; until then the frame is known.
+                std::lock_guard<std::mutex> lk(mu_);
+                if (auto it = wins_.find(p.wid); it != wins_.end()) {
+                    it->second.x = got.x; it->second.y = got.y; it->second.w = got.w; it->second.h = got.h;
+                }
+            }
+            finish();
+            return;
+        }
+    }
     sync::EdgePlanner planner(target, 2, 12);
     for (;;) {
         if (!settle(g)) return;
@@ -2833,15 +2896,7 @@ void WindowStreamer::drag_place(const Place& p) {
             << ", got " << g.x << "," << g.y << " " << g.w << "x" << g.h << " after " << planner.rounds() << " drags"
             << (learned.any() ? " (app limit reached)" : "") << "\n";
     }
-    last_press_ms_ = now_ms();   // fast frames while the app redraws
-    std::lock_guard<std::mutex> lk(mu_);
-    auto it = wins_.find(p.wid);
-    if (it == wins_.end()) return;
-    // Wherever macOS let it go (minimum sizes, the screen's edge): the Windows window keeps its
-    // origin and takes the size the app really has.
-    pid_offset_[it->second.pid] = {hx - it->second.x, hy - it->second.y};
-    it->second.last_hash = 0;
-    sync_host_window(it->second);
+    finish();
 }
 
 // Caller holds mu_.

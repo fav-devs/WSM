@@ -175,6 +175,7 @@ private:
         int missing = 0;
         bool menubar_child = false;   // a menu opened from WSM's menu bar: placed under it
         bool toolbar_popup = false;   // a list or popover hanging from a window's toolbar (shown as a menu)
+        uint32_t owner_wid = 0;       // the window it belongs to (sheet, dialog, panel: window_owner.hpp), 0 = none
         int covered_rects = -1;   // diagnostics: rects masked in its last rendered frame          // consecutive window lists without it (activation blips)
     };
 
