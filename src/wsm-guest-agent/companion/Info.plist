@@ -28,6 +28,9 @@
 	<string>public.app-category.utilities</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<!-- The full-session account's menu asks loginwindow to log out (Apple event aevtlogo / aevtrlgo). -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>WSM Companion asks macOS to log you out when you choose Log Out in its menu.</string>
 	<!-- Finder > Services > "Open on Windows" (docs/companion.md). pbs picks it up from ~/Applications;
 	     `wsmg install` runs `pbs -update` after publishing the app. -->
 	<key>NSServices</key>

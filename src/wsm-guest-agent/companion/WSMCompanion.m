@@ -9,9 +9,16 @@
 //   * "Open on Windows": a Finder Service (Info.plist NSServices) and a menu item with an open panel.
 //     Same code path as `wsmg open-on-windows <path>` (wsm_open_on_windows in common/wsm_apps.c).
 //   * A status panel: host, WSM version, VM state and resources, guest payload version.
+//   * Settings: the switches of `wsmg settings` (notifications, links, app mirror, ...) as a submenu
+//     (docs/wsm-menu.md). The only thing it runs on the Mac is ~/bin/wsmg, as this user.
 //
-// No Accessibility or other TCC grant is needed. It never runs anything itself: every request goes to
-// the host as data, and the host decides.
+// No Accessibility or other TCC grant is needed. Requests to Windows go to the host as data, and the
+// host decides.
+//
+// --session --rootless-user NAME: the menu for the full-session account (docs/full-session.md), started
+// by the system-wide LaunchAgent com.wsm.companion-session that `wsmg session-menu install` writes. It
+// offers "Log Out and Go Back to Windows Apps" (a request file the host picks up) and "Log Out…". In
+// the rootless account itself it exits at once.
 //
 // Build: build-companion.sh (clang -fobjc-arc, Cocoa). Runs as the LaunchAgent com.wsm.companion.
 #import <Cocoa/Cocoa.h>
@@ -47,6 +54,45 @@ static NSString *Mb(long long mb) {
     return [NSString stringWithFormat:@"%lld MB", mb];
 }
 
+// ---- full-session mode (--session)
+static BOOL gSessionMode = NO;
+static NSString *gRootlessUser = @"wsm";
+// Written by the full-session account, read and removed by the host (full_session.hpp session_request_command).
+static NSString *const kSessionRequest = @"/Users/Shared/WSM/session-request";
+static const NSTimeInterval kSessionRequestWait = 30.0;   // the host polls about every 8 s
+
+// ---- settings (wsmg settings --json)
+static const NSTimeInterval kSettingsFresh = 2.0;          // re-read at most this often when the menu opens
+static const NSUInteger kMaxToolOutput = 64 * 1024;
+
+static NSString *WsmgPath(void) { return [NSHomeDirectory() stringByAppendingPathComponent:@"bin/wsmg"]; }
+
+// Runs ~/bin/wsmg ARGS (no shell; arguments are passed as they are). Returns its exit code, or -1 if it
+// could not start; stdout and stderr together go to *out. Blocking: call it off the main thread.
+static int RunWsmg(NSArray<NSString *> *args, NSString **out) {
+    NSString *w = WsmgPath();
+    if (![[NSFileManager defaultManager] isExecutableFileAtPath:w]) { if (out) *out = @"~/bin/wsmg is not installed."; return -1; }
+    NSTask *t = [[NSTask alloc] init];
+    t.executableURL = [NSURL fileURLWithPath:@"/bin/sh"];
+    t.arguments = [@[w] arrayByAddingObjectsFromArray:args];
+    NSPipe *p = [NSPipe pipe];
+    t.standardOutput = p;
+    t.standardError = p;
+    t.standardInput = [NSFileHandle fileHandleWithNullDevice];
+    if (![t launchAndReturnError:nil]) { if (out) *out = @"Could not run ~/bin/wsmg."; return -1; }
+    NSData *d = [p.fileHandleForReading readDataToEndOfFile];
+    [t waitUntilExit];
+    if (d.length > kMaxToolOutput) d = [d subdataWithRange:NSMakeRange(0, kMaxToolOutput)];
+    if (out) *out = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] ?: @"";
+    return t.terminationStatus;
+}
+
+// "full" -> "Full"
+static NSString *ChoiceTitle(NSString *c) {
+    if (![c isKindOfClass:[NSString class]] || !c.length) return @"?";
+    return [[[c substringToIndex:1] uppercaseString] stringByAppendingString:[c substringFromIndex:1]];
+}
+
 @interface WSMCompanion : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property(strong) NSStatusItem *item;
 @property(strong) NSMenu *menu;
@@ -54,12 +100,18 @@ static NSString *Mb(long long mb) {
 @property(strong) NSTextField *statusText;
 @property(strong) NSTimer *timer;
 @property(copy) NSString *support;
+@property(strong) NSMenu *settingsMenu;
+@property(strong) NSDictionary *settings;          // last `wsmg settings --json`
+@property(strong) NSDate *settingsAt;
+@property(assign) BOOL settingsBusy;               // a wsmg run is in flight
+@property(strong) NSTimer *requestTimer;           // session mode: waiting for the host to take the request
 @end
 
 @implementation WSMCompanion
 
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     (void)n;
+    if (gSessionMode) { [self startSessionMode]; return; }
     char sup[1024];
     if (wsm_support_dir(sup, sizeof sup) != 0 || wsm_outbox_prepare(sup) != 0) {
         fprintf(stderr, "WSM Companion: no support directory (HOME not set?)\n");
@@ -81,6 +133,7 @@ static NSString *Mb(long long mb) {
     NSUpdateDynamicServices();
     self.timer = [NSTimer scheduledTimerWithTimeInterval:5.0 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     [self tick:nil];
+    [self refreshSettings];
 }
 
 // ------------------------------------------------------------------ state
@@ -166,6 +219,9 @@ static NSString *Mb(long long mb) {
 
 - (void)menuNeedsUpdate:(NSMenu *)menu {
     [menu removeAllItems];
+    if (gSessionMode) { [self buildSessionMenu:menu]; return; }
+    if (menu == self.settingsMenu) { [self buildSettingsMenu:menu]; return; }
+    [self refreshSettings];   // ready by the time the pointer reaches Settings
     NSDictionary *s = [self snapshot];
     BOOL on = [self connected];
     NSDictionary *host = [s[@"host"] isKindOfClass:[NSDictionary class]] ? s[@"host"] : @{};
@@ -244,12 +300,216 @@ static NSString *Mb(long long mb) {
     [menu addItem:open];
 
     [menu addItem:[NSMenuItem separatorItem]];
+    if (!self.settingsMenu) {
+        self.settingsMenu = [[NSMenu alloc] initWithTitle:@"Settings"];
+        self.settingsMenu.delegate = self;
+        self.settingsMenu.autoenablesItems = NO;
+    }
+    NSMenuItem *set = [[NSMenuItem alloc] initWithTitle:@"Settings" action:nil keyEquivalent:@""];
+    set.submenu = self.settingsMenu;
+    [menu addItem:set];
     NSMenuItem *st = [[NSMenuItem alloc] initWithTitle:@"Status…" action:@selector(showStatus:) keyEquivalent:@""];
     st.target = self;
     [menu addItem:st];
     NSMenuItem *q = [[NSMenuItem alloc] initWithTitle:@"Quit WSM Companion" action:@selector(terminate:) keyEquivalent:@"q"];
     q.target = NSApp;
     [menu addItem:q];
+}
+
+// ------------------------------------------------------------------ settings (wsmg settings)
+
+- (void)refreshSettings {
+    if (self.settingsBusy) return;
+    if (self.settingsAt && -[self.settingsAt timeIntervalSinceNow] < kSettingsFresh) return;
+    self.settingsBusy = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *out = nil;
+        int rc = RunWsmg(@[@"settings", @"--json"], &out);
+        id j = nil;
+        if (rc == 0) j = [NSJSONSerialization JSONObjectWithData:[out dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.settingsBusy = NO;
+            self.settingsAt = [NSDate date];
+            self.settings = [j isKindOfClass:[NSDictionary class]] ? j : nil;
+        });
+    });
+}
+
+- (void)buildSettingsMenu:(NSMenu *)menu {
+    NSArray *list = self.settings[@"settings"];
+    NSArray *acts = self.settings[@"actions"];
+    if (![list isKindOfClass:[NSArray class]]) {
+        [menu addItem:[self header:self.settingsBusy || !self.settingsAt ? @"Loading…"
+                                                                       : @"Settings need wsmg (Terminal: wsmg install)"]];
+        return;
+    }
+    for (NSDictionary *e in list) {
+        if (![e isKindOfClass:[NSDictionary class]]) continue;
+        NSString *ident = Str(e, @"id"), *value = Str(e, @"value"), *title = Str(e, @"title");
+        if (!ident.length) continue;
+        BOOL avail = ![value isEqualToString:@"unavailable"] && value.length;
+        if ([Str(e, @"kind") isEqualToString:@"choice"]) {
+            NSMenuItem *top = [[NSMenuItem alloc] initWithTitle:Clip(title) action:nil keyEquivalent:@""];
+            NSMenu *sub = [[NSMenu alloc] initWithTitle:title];
+            sub.autoenablesItems = NO;
+            NSArray *choices = [e[@"choices"] isKindOfClass:[NSArray class]] ? e[@"choices"] : @[];
+            for (NSString *c in choices) {
+                if (![c isKindOfClass:[NSString class]]) continue;
+                NSMenuItem *m = [[NSMenuItem alloc] initWithTitle:ChoiceTitle(c) action:@selector(setSetting:) keyEquivalent:@""];
+                m.target = self;
+                m.representedObject = @[ident, c];
+                m.state = [c isEqualToString:value] ? NSControlStateValueOn : NSControlStateValueOff;
+                m.enabled = avail;
+                [sub addItem:m];
+            }
+            top.submenu = sub;
+            top.toolTip = Str(e, @"detail");
+            top.enabled = avail;
+            [menu addItem:top];
+        } else {
+            NSString *t = avail ? title : [title stringByAppendingString:@" (not in this build)"];
+            NSMenuItem *m = [[NSMenuItem alloc] initWithTitle:Clip(t) action:@selector(setSetting:) keyEquivalent:@""];
+            m.target = self;
+            BOOL on = [value isEqualToString:@"on"];
+            m.representedObject = @[ident, on ? @"off" : @"on"];
+            m.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+            m.toolTip = Str(e, @"detail");
+            m.enabled = avail;
+            [menu addItem:m];
+        }
+    }
+    if ([acts isKindOfClass:[NSArray class]] && acts.count) {
+        [menu addItem:[NSMenuItem separatorItem]];
+        for (NSDictionary *a in acts) {
+            if (![a isKindOfClass:[NSDictionary class]] || !Str(a, @"id").length) continue;
+            NSMenuItem *m = [[NSMenuItem alloc] initWithTitle:Clip(Str(a, @"title")) action:@selector(runSettingAction:)
+                                                keyEquivalent:@""];
+            m.target = self;
+            m.representedObject = Str(a, @"id");
+            m.toolTip = Str(a, @"detail");
+            [menu addItem:m];
+        }
+    }
+}
+
+// Runs wsmg off the main thread; `done` gets the exit code and output on the main thread.
+- (void)wsmg:(NSArray<NSString *> *)args done:(void (^)(int rc, NSString *out))done {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *out = nil;
+        int rc = RunWsmg(args, &out);
+        dispatch_async(dispatch_get_main_queue(), ^{ done(rc, out ?: @""); });
+    });
+}
+
+- (void)setSetting:(NSMenuItem *)sender {
+    NSArray *ro = sender.representedObject;
+    if (![ro isKindOfClass:[NSArray class]] || ro.count != 2) return;
+    NSString *ident = ro[0], *value = ro[1];
+    if ([ident isEqualToString:@"companion"] && [value isEqualToString:@"off"]) {
+        NSAlert *a = [[NSAlert alloc] init];
+        a.messageText = @"Turn off WSM Companion?";
+        a.informativeText = @"This menu closes and does not come back at login. To turn it on again, run "
+                            @"\"wsmg settings set companion on\" in Terminal.";
+        [a addButtonWithTitle:@"Turn Off"];
+        [a addButtonWithTitle:@"Cancel"];
+        [NSApp activateIgnoringOtherApps:YES];
+        if ([a runModal] != NSAlertFirstButtonReturn) return;
+    }
+    [self wsmg:@[@"settings", @"set", ident, value] done:^(int rc, NSString *out) {
+        self.settingsAt = nil;
+        [self refreshSettings];
+        if (rc != 0) [self fail:@"Could not change the setting" reason:out.UTF8String];
+    }];
+}
+
+- (void)runSettingAction:(NSMenuItem *)sender {
+    NSString *ident = sender.representedObject;
+    if (![ident isKindOfClass:[NSString class]] || !ident.length) return;
+    [self wsmg:@[@"settings", @"run", ident] done:^(int rc, NSString *out) {
+        self.settingsAt = nil;
+        [self refreshSettings];
+        NSAlert *a = [[NSAlert alloc] init];
+        a.messageText = rc == 0 ? sender.title : [sender.title stringByAppendingString:@": something is wrong"];
+        a.informativeText = out.length ? out : @"Done.";
+        [NSApp activateIgnoringOtherApps:YES];
+        [a runModal];
+    }];
+}
+
+// ------------------------------------------------------------------ full-session mode (--session)
+
+- (void)startSessionMode {
+    if ([NSUserName() isEqualToString:gRootlessUser]) { [NSApp terminate:nil]; return; }   // exit 0: launchd leaves it
+    self.item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    NSImage *img = nil;
+    if (@available(macOS 11.0, *)) img = [NSImage imageWithSystemSymbolName:@"pc" accessibilityDescription:@"WSM"];
+    if (img) { img.template = YES; self.item.button.image = img; }
+    else self.item.button.title = @"WSM";
+    self.item.button.toolTip = @"WSM: full Mac session";
+    self.menu = [[NSMenu alloc] initWithTitle:@"WSM"];
+    self.menu.delegate = self;
+    self.menu.autoenablesItems = NO;
+    self.item.menu = self.menu;
+}
+
+- (void)buildSessionMenu:(NSMenu *)menu {
+    [menu addItem:[self header:@"WSM: full Mac session"]];
+    BOOL pending = self.requestTimer != nil;
+    NSMenuItem *back = [[NSMenuItem alloc] initWithTitle:pending ? @"Going back to Windows apps…"
+                                                                 : @"Log Out and Go Back to Windows Apps"
+                                                  action:@selector(goBackToWindowsApps:) keyEquivalent:@""];
+    back.target = self;
+    back.enabled = !pending;
+    back.toolTip = @"Logs this account out and signs the Windows apps' Mac account back in.";
+    [menu addItem:back];
+    NSMenuItem *out = [[NSMenuItem alloc] initWithTitle:@"Log Out…" action:@selector(logOut:) keyEquivalent:@""];
+    out.target = self;
+    [menu addItem:out];
+}
+
+// Asks loginwindow to log this user out. `confirm`: macOS's own "Are you sure" dialog first.
+- (BOOL)logOutConfirm:(BOOL)confirm {
+    NSString *src = confirm ? @"tell application \"loginwindow\" to \u00ABevent aevtlogo\u00BB"
+                            : @"tell application \"loginwindow\" to \u00ABevent aevtrlgo\u00BB";
+    NSDictionary *err = nil;
+    NSAppleScript *s = [[NSAppleScript alloc] initWithSource:src];
+    if ([s executeAndReturnError:&err]) return YES;
+    [self fail:@"Could not log out" reason:[Str(err, NSAppleScriptErrorMessage) UTF8String]];
+    return NO;
+}
+
+- (void)logOut:(id)sender {
+    (void)sender;
+    [self logOutConfirm:YES];
+}
+
+// The host's full-session monitor reads the request, logs this account out and signs the rootless account
+// back in (the same as Stop in the Manager). If it does not take the request, offer a plain log out.
+- (void)goBackToWindowsApps:(id)sender {
+    (void)sender;
+    NSError *e = nil;
+    if (![[@"stop\n" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:kSessionRequest options:NSDataWritingAtomic error:&e]) {
+        [self fail:@"Could not ask Windows to switch back" reason:e.localizedDescription.UTF8String];
+        return;
+    }
+    self.requestTimer = [NSTimer scheduledTimerWithTimeInterval:kSessionRequestWait target:self
+                                                       selector:@selector(sessionRequestTimedOut:) userInfo:nil repeats:NO];
+}
+
+- (void)sessionRequestTimedOut:(NSTimer *)t {
+    (void)t;
+    self.requestTimer = nil;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:kSessionRequest]) return;   // taken: the log out is under way
+    [fm removeItemAtPath:kSessionRequest error:nil];
+    NSAlert *a = [[NSAlert alloc] init];
+    a.messageText = @"Windows did not answer";
+    a.informativeText = [NSString stringWithFormat:@"WSM on Windows did not take the request (is it running?). You can "
+                         @"log out now and sign in as \"%@\" at the login window to get the Windows apps back.", gRootlessUser];
+    [a addButtonWithTitle:@"Log Out"];
+    [a addButtonWithTitle:@"Cancel"];
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([a runModal] == NSAlertFirstButtonReturn) [self logOutConfirm:NO];
 }
 
 // ------------------------------------------------------------------ actions
@@ -375,8 +635,11 @@ static NSString *Mb(long long mb) {
 @end
 
 int main(int argc, const char **argv) {
-    (void)argc; (void)argv;
     @autoreleasepool {
+        for (int i = 1; i < argc; ++i) {
+            if (strcmp(argv[i], "--session") == 0) gSessionMode = YES;
+            else if (strcmp(argv[i], "--rootless-user") == 0 && i + 1 < argc) gRootlessUser = [NSString stringWithUTF8String:argv[++i]];
+        }
         NSApplication *app = [NSApplication sharedApplication];
         app.activationPolicy = NSApplicationActivationPolicyAccessory;
         WSMCompanion *d = [[WSMCompanion alloc] init];
