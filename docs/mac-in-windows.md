@@ -68,9 +68,9 @@ of the data.
 |---|---|---|
 | 1 | Protocol, ring library, Mac server core, Windows client core, tests | **done, tested on Linux** |
 | 2 | QEMU device: reverse registers, shared mapping, doorbells | **written, compile-checked; needs your build** |
-| 3 | Kext user client + `wsm-macfsd` daemon | pending |
-| 4 | `wsm-macfs.exe` (WinFsp) | pending |
-| 5 | WinUI Files page, wsmd API, install scripts, docs | pending |
+| 3 | Kext user client + `wsm-macfsd` daemon | **written; portable logic tested on Linux, macOS code syntax-checked only; needs your Mac build** |
+| 4 | `wsm-macfs.exe` (WinFsp) | **written; mapping/config tested on Linux, Windows code compiled with mingw-w64 against WinFsp headers; needs your MSVC build** |
+| 5 | WinUI Files page, wsmd API, install scripts, docs | **written; wsmd mingw syntax-checked, unit tests pass; WinUI and scripts not built or run** |
 
 ### Stage 1: what exists and how it is checked
 
@@ -179,8 +179,8 @@ The executable is installed next to `wsmd.exe`.
   - It must run un-elevated: a drive letter mounted by an elevated process is invisible to Explorer.
 - `wsm-macfs.exe stop`: asks the running instance to unmount and exit (named event `Local\WSM-MacFS.Stop`), waiting up
   to 10 s.
-- `wsm-macfs.exe loopback <windows folder> --mount <X: or empty folder>`: development mode. It serves a Windows folder
-  through the same client stack (existing `FuseServer` behind an in-process ring) and needs no VM.
+- `wsm-macfs.exe loopback <windows folder> --mount <X: or a folder that does not exist yet>`: development mode. It serves
+  a Windows folder through the same client and WinFsp code (the existing `FuseServer`, called directly) and needs no VM.
 - `wsm-macfs.exe check`: prints whether WinFsp is installed and whether the shared region exists.
 
 **Exit codes**
@@ -192,24 +192,34 @@ The executable is installed next to `wsmd.exe`.
 | 3 | WinFsp missing |
 | 4 | another instance runs |
 | 5 | mount failed |
-| 6 | bad config |
+| 6 | bad config (reserved: a bad line is reported in the status `error` and skipped, so the service still runs) |
 
-**Config file** `<WSM root>\runtime\config\macfs.conf`: UTF-8, one `key=value` per line, `#` for comments. The service
-re-reads it within about a second when it changes.
+**Config file** `<WSM root>\runtime\config\macfs.conf`: UTF-8, one `key=value` per line. Comments are whole lines
+starting with `#` (wsmd's validator refuses text after a value). The service re-reads the file within about a second
+when it changes; a missing file means the defaults.
 
 ```
-enabled=1                      # wsmd starts the service when the Mac runs (0: only by hand)
-mount=M:                       # a drive letter "X:" or an existing empty folder
-home=1                         # the Mac user's home as "Home"
-disk=0                         # the whole Mac disk ("/") as "Macintosh HD"
-read_only=0                    # everything read-only
-folder=Projects|/Users/Shared/Projects|rw   # extra folders: Name|absolute Mac path|rw or ro (repeatable)
-hide_mac_files=1               # hide .DS_Store, ._*, .Spotlight-V100, ...
-user=                          # Mac short name to act as; empty = whoever is logged in on the Mac
+# wsmd starts the service when the Mac runs (0: only by hand)
+enabled=1
+# a drive letter D: to Z:, or a folder that does not exist yet (WinFsp creates it)
+mount=M:
+# the Mac user's home as "Home"
+home=1
+# the whole Mac disk ("/") as "Macintosh HD"
+disk=0
+# everything read-only
+read_only=0
+# extra folders: Name|absolute Mac path|rw or ro (repeatable, at most 30)
+folder=Projects|/Users/Shared/Projects|rw
+# hide .DS_Store, ._*, .Spotlight-V100, ...
+hide_mac_files=1
+# Mac short name to act as; empty = whoever is logged in on the Mac
+user=
 ```
 
 - `home`, `disk`, `read_only`, `folder` and `user` are passed unchanged to the Mac daemon (`macfs_parse_config`).
-- `mount` and `hide_mac_files` are used on Windows only. A change of `mount` remounts.
+- `mount` and `hide_mac_files` are used on Windows only. A change of `mount`, `read_only` or `hide_mac_files` remounts;
+  a change of the Mac keys only restarts the Mac side (Explorer windows stay open).
 - Defaults when the file is missing: `enabled=1, mount=M:, home=1, disk=0, read_only=0, hide_mac_files=1`.
 
 **Status file** (`--status`, normally `<WSM root>\runtime\state\macfs-status.json`): rewritten atomically (temp file +
@@ -239,3 +249,116 @@ A status file older than 5 s, or a dead `pid`, means the service is not running.
 
 **WinFsp detection**: registry `HKLM\SOFTWARE\WOW6432Node\WinFsp`, value `InstallDir`, and the file
 `<InstallDir>\bin\winfsp-x64.dll`.
+
+### wsmd ↔ WSM Manager
+
+| Endpoint | What |
+|---|---|
+| `GET /api/macfs` | `installed`, `winfsp`, `running` (mutex held, status fresh, pid alive), `rev_device` (`rev=on` in vm.toml), `mac_running`, `elevated`, `custom`, `config` (file text or defaults), `start_error`, `status` (the status file, or null) |
+| `POST /api/macfs/config` | body = the whole file; validated, then written atomically; 400 with `error` if refused |
+| `POST /api/macfs/start` | starts `wsm-macfs.exe run` un-elevated; waits up to 3 s and turns an early exit code into `start_error` |
+| `POST /api/macfs/stop` | `wsm-macfs.exe stop`; autostart then holds off until the next VM run |
+| `POST /api/macfs/open` | opens the mount in Explorer |
+| `/api/files/status`, `/start`, `/stop`, `/open` | the old names, kept as aliases |
+
+Autostart: when `enabled=1`, WinFsp is installed, wsmd is not elevated and the Mac runs, once per QEMU process, with a
+30 s back-off after a failed start. It never stops the service when the VM stops (the drive stays, answering "device not
+connected"). Quitting WSM stops it.
+
+## Stage 3: the Mac side
+
+### Kext (`src/wsm-fs-client/WsmFsRevUserClient.*`, `WsmFsPCI.*`, version 1.1.0)
+
+- `start()` reads FEATURES/ROFF/RSIZE once, before the interrupt and the forward channel exist. An old QEMU (or
+  `rev=off`) reads 0 and is never written. The result is the IORegistry property `WsmFsReverse`.
+- One user client at a time, root only. Every register write on its behalf holds a lock and checks a "stopped" flag that
+  `stop()` sets first, so nothing touches the device after stop begins; the BAR mappings live until the last reference.
+- The interrupt filter acknowledges exactly the bits it saw (INTx) and wakes WAIT through a generation counter; WAIT asserts
+  its wait before re-reading the counter, so a wake-up cannot be lost. Without an interrupt source ENABLE keeps
+  `RCTRL.IRQ` off and INFO reports kind 0: the daemon polls (100 ms latency).
+- The memory is a sub-range descriptor of exactly `[72 MiB, 128 MiB)` of BAR1. The forward channel is unchanged.
+
+### Daemon `wsm-macfsd` (`src/wsm-macfs-daemon/`)
+
+- A root LaunchDaemon (`com.wsm.macfsd`, `/Library/Application Support/WSM/WsmMacFS.app`). It attaches to the kext,
+  serves requests with 8 workers, and takes the served user's identity per thread (`pthread_setugid_np`; uid 0 refused).
+  So the Mac's own permission checks apply, as if that user opened the file.
+- The served user is the console user, or `user=`. Nobody logged in and no `user=`: only `/` read-only as nobody
+  (`GS_NO_USER`). A user change restarts the guest end (new epoch); an export change swaps the server only.
+- FSEvents over the exports' real paths feed the change ring; long paths and bursts collapse to SUBTREE events.
+- Extended attributes are off by default (the server answers ENOSYS).
+- A bad config keeps the last good exports and sets `GS_CONFIG_BAD` with the reason in `guest_msg`.
+
+### Full Disk Access (one time)
+
+macOS protects Desktop, Documents, Downloads, Mail, Photos and similar folders even from root. Without approval those
+folders answer "access denied" from Windows, and the Files page shows "Full Disk Access needed".
+
+1. On the Mac: System Settings > Privacy & Security > Full Disk Access.
+2. Press +, press Cmd+Shift+G, type `/Library/Application Support/WSM/WsmMacFS.app` and add it; make sure it is switched on.
+3. Restart the daemon: `sudo launchctl kickstart -k system/com.wsm.macfsd` (or reboot the Mac).
+
+The daemon is signed ad hoc, so macOS asks again after every rebuild of it.
+
+### Build and test (on the dev VM first, then the real Mac)
+
+1. Kext: `src/wsm-fs-client/build.sh` (checks every KPI import), inject with the existing OpenCore steps, boot. Check
+   `ioreg -l | grep WsmFsReverse` is `Yes` with a `rev=on` QEMU and `No` with an old one.
+2. Daemon: `src/wsm-macfs-daemon/build.sh`, then `sudo ./install-macfsd.sh` on the Mac. `log show --predicate
+   'process == "wsm-macfsd"' --last 5m` should show the attach and the exports.
+3. Kext edge cases: open the user client as non-root (refused), a second daemon (refused), `kill -9` the daemon during
+   traffic, then let launchd restart it.
+4. From Windows: `wsm-macfs-probe info` shows `session: VALID` and the guest info.
+
+## Stage 4: `wsm-macfs.exe` (`src/wsm-macfs/src/`)
+
+| File | Role |
+|---|---|
+| `win_host.*` | opens the region and events QEMU created; watches the QEMU pid; clock without sleep time |
+| `winfsp_fs.*` | the WinFsp volume over `FuseClient` |
+| `service_main.cpp` | `run`, `stop`, `loopback`, `check`; config reload; status file |
+| `fs_mapping.*`, `service_config.*` | portable, tested on Linux (`test_mapping`) |
+
+Behaviour Windows users see:
+
+- **Names**: case-insensitive and case-preserving; characters Windows forbids are shown escaped as `％XX` (the same scheme
+  as the old Cloud Files folder); names that are not valid UTF-8 are not shown.
+- **Attributes**: a file the Mac user cannot write is read-only; dotfiles and files with the Finder's hidden flag are
+  hidden; read-only is never shown on folders. Toggling read-only changes the Mac's write bits; toggling hidden changes
+  the Finder flag. Creation, modification and access times map both ways.
+- **Permissions**: the Mac decides. Windows shows one ACL (you, SYSTEM, Administrators); ACL changes are accepted and ignored.
+- **Symlinks**: reparse points. Relative links inside one export and absolute links into an export can be followed;
+  others show as links Windows cannot follow. `mklink` on the drive creates a Mac symlink.
+- **Locks**: byte-range locks and share modes apply among Windows programs only; the Mac does not see them.
+- **Deleting is permanent** (no Recycle Bin on this drive). A folder that holds only hidden Mac files (`.DS_Store`) can be
+  deleted.
+- **Caching**: attributes and listings are cached until the Mac's change feed says otherwise (the kernel's own cache is
+  1 s and is dropped by the same feed). Explorer windows update when files change on the Mac.
+- **Offline**: the drive stays while the service runs; with the VM off, opening it says the device is not connected.
+
+Build (Windows, after installing WinFsp with its "Developer" feature):
+
+```
+cmake -S . -B build -DWSM_BUILD_MACFS=ON
+cmake --build build --config Release --target wsm-macfs wsm-macfs-probe
+```
+
+Test without the VM first: `wsm-macfs.exe loopback C:\some\folder --mount Q:` and use Q: in Explorer (copy files in and
+out, rename, delete, `mklink`, read-only and hidden attributes). Then with the VM: `wsm-macfs.exe run --config
+<root>\runtime\config\macfs.conf --status %TEMP%\macfs.json`, open M: and measure:
+
+- Targets: large file copy from M: (hundreds of MB/s), `dir /s` of a big folder twice (the second run should
+be served from caches), editing a file on the Mac while its folder is open in Explorer (the window updates within a
+second).
+
+## Stage 5: WSM Manager, wsmd, scripts
+
+- Files page: the "Mac files in Explorer" card (state, one-line action, Start/Stop/Open, settings) replaces the old
+  "WSM Mac" tile. The legacy web UI is unchanged.
+- wsmd: the endpoints above; it no longer starts `wsmfs.exe`.
+- `packaging/qemu/virtio-fs-wsm/real-mac/install-macfs.ps1` (run it yourself; nothing elevates): checks WinFsp, the bundle
+  and the `wsm-fs-pci` device, then installs the service, a QEMU that knows `rev=on`, the updated kext and the daemon,
+  sets `,rev=on`, writes the default `macfs.conf`, and unregisters the old "WSM Mac" Cloud Files folder (the Mac's data
+  is untouched; `%USERPROFILE%\WSM-Mac` is left for you to delete). `uninstall-macfs.ps1` reverses it.
+- Not done yet: the release packaging (`wsm-setup`) does not ship `wsm-macfs.exe`; `wsmfs.exe` is still shipped but no
+  longer started. Some older docs still say "file provider".
