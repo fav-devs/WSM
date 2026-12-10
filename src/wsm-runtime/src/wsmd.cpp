@@ -21,6 +21,7 @@
 #include "wsm/runtime_host.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/notify_api.hpp"
+#include "wsm/guest_display_api.hpp"
 #include "wsmfile_service.hpp"
 #include "app_library_wiring.hpp"
 #include "wsm/notify_service.hpp"

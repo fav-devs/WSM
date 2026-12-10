@@ -316,6 +316,77 @@ WindowStreamer::WindowStreamer(compositor::RootlessCompositor& compositor, std::
     char tmp[MAX_PATH] = {};
     DWORD n = GetTempPathA(MAX_PATH, tmp);
     ppm_path_ = (n > 0 && n < MAX_PATH ? std::string(tmp) : root_ + "\\cache\\tmp\\") + "wsm_stream_frame.ppm";
+    char st[4]{};
+    stats_env_ = GetEnvironmentVariableA("WSM_WINDOW_STATS", st, sizeof(st)) > 0 && st[0] == '1';
+}
+
+// ---------------------------------------------------------------- statistics (docs/window-mode-resize.md)
+
+bool WindowStreamer::stats_on() const noexcept { return stats_env_ || now_ms() < stats_until_ms_.load(); }
+
+void WindowStreamer::stats_frame(uint32_t wid, const std::function<void(resize::WindowStats&)>& f) {
+    if (!stats_on()) return;
+    std::lock_guard<std::mutex> lk(stats_mu_);
+    f(stats_[wid]);
+}
+
+void WindowStreamer::stats_asked(uint32_t wid, int w, int h, bool dropped) {
+    if (!stats_on()) return;
+    std::lock_guard<std::mutex> lk(stats_mu_);
+    auto& s = stats_[wid];
+    if (dropped) { ++s.resize_dropped; return; }
+    ++s.resize_asks;
+    rt_[wid].asked(w, h, now_ms());
+}
+
+void WindowStreamer::stats_shown(uint32_t wid, int w, int h) {
+    if (!stats_on()) return;
+    std::lock_guard<std::mutex> lk(stats_mu_);
+    auto it = rt_.find(wid);
+    if (it == rt_.end()) return;
+    if (auto ms = it->second.shown(w, h, now_ms())) stats_[wid].round_trip.add(*ms);
+}
+
+void WindowStreamer::stats_tick() {
+    const bool on = stats_on();
+    if (winshot_) winshot_->set_stats(on);
+    const int64_t now = now_ms();
+    std::lock_guard<std::mutex> lk(stats_mu_);
+    if (!on) { stats_.clear(); rt_.clear(); stats_since_ms_ = 0; return; }
+    if (!stats_since_ms_) { stats_since_ms_ = now; return; }
+    const double sec = (now - stats_since_ms_) / 1000.0;
+    if (sec < 1.0) return;
+    stats_since_ms_ = now;
+    std::string lines, json = "{\"enabled\":true,\"seconds\":" + std::to_string(sec) + ",\"compressed\":" +
+                              ((winshot_ && winshot_->compressed()) ? "true" : "false") + ",\"windows\":[";
+    bool first = true;
+    auto stage = [](const char* n, const resize::Stage& st) {
+        char b[160];
+        std::snprintf(b, sizeof b, ",\"%s\":{\"n\":%zu,\"avg\":%.2f,\"p95\":%.2f,\"max\":%.2f}", n, st.count(), st.avg(), st.p95(), st.max());
+        return std::string(b);
+    };
+    for (auto& [wid, w] : stats_) {
+        if (!w.frames && !w.resize_asks && !w.round_trip.count()) continue;
+        lines += resize::format_stats(wid, w, sec) + " | slowest " + resize::slowest_stage(w) + "\n";
+        char head[200];
+        std::snprintf(head, sizeof head, "{\"wid\":%u,\"fps\":%.1f,\"mb_s\":%.2f,\"wire_mb_s\":%.2f,\"resize_asks\":%d,\"resize_coalesced\":%d",
+                      wid, w.frames / sec, w.bytes / sec / 1e6, w.wire_bytes / sec / 1e6, w.resize_asks, w.resize_dropped);
+        json += (first ? "" : ",") + std::string(head) + stage("capture_ms", w.capture) + stage("encode_ms", w.encode) +
+                stage("transfer_ms", w.transfer) + stage("queue_ms", w.queue) + stage("prepare_ms", w.prepare) +
+                stage("present_ms", w.present) + stage("resize_round_trip_ms", w.round_trip) +
+                ",\"slowest\":\"" + resize::slowest_stage(w) + "\"}";
+        first = false;
+        w.clear();
+    }
+    stats_json_ = json + "]}";
+    if (stats_env_ && !lines.empty())
+        std::ofstream(root_ + "\\logs\\window-stats.log", std::ios::app) << lines;
+}
+
+std::string WindowStreamer::window_stats_json(int keep_s) {
+    stats_until_ms_.store(now_ms() + std::clamp(keep_s, 1, 600) * 1000ll);
+    std::lock_guard<std::mutex> lk(stats_mu_);
+    return stats_json_.empty() ? "{\"enabled\":true,\"windows\":[],\"note\":\"collecting: ask again in a second\"}" : stats_json_;
 }
 
 WindowStreamer::~WindowStreamer() { stop(); }
@@ -958,6 +1029,8 @@ void WindowStreamer::watch_loop() {
                             std::lock_guard<std::mutex> lk(mu_);
                             screen_w_ = w; screen_h_ = h;
                         }
+                        // Edge drags stop at the Mac's screen (below its menu bar, ~25-37 pt): the Mac clamps there.
+                        compositor_.set_guest_screen(w, h - 24);
                         screen_size_changed(w, h);
                     }
                     if (!watching_.exchange(true)) {
@@ -1625,6 +1698,7 @@ void WindowStreamer::capture_loop() {
     uint64_t shot_seq = 0;                           // the dump_loop frame in `shot`
     std::map<uint32_t, std::vector<uint8_t>> prev;   // last presented pixels per window
     std::map<uint32_t, std::tuple<int, int, int, int>> prev_geom;
+    std::map<uint32_t, std::pair<int, int>> prev_dims;  // size of the pixels in `prev`
     // Per window: pixels known to be its own (taken only while the stack was settled). Covered
     // parts are filled from here, so another app's pixels can never get stuck in a window.
     std::map<uint32_t, std::vector<uint8_t>> clean;
@@ -1652,6 +1726,7 @@ void WindowStreamer::capture_loop() {
         auto alive = [&](uint32_t wid) { for (auto& g : list) if (g.wid == wid) return true; return false; };
         for (auto it = prev.begin(); it != prev.end();) it = alive(it->first) ? std::next(it) : prev.erase(it);
         for (auto it = prev_geom.begin(); it != prev_geom.end();) it = alive(it->first) ? std::next(it) : prev_geom.erase(it);
+        for (auto it = prev_dims.begin(); it != prev_dims.end();) it = alive(it->first) ? std::next(it) : prev_dims.erase(it);
         for (auto it = clean.begin(); it != clean.end();) it = alive(it->first) ? std::next(it) : clean.erase(it);
         const bool settled = now_ms() - stack_changed_ms_.load() > 250;
         {
@@ -1786,6 +1861,16 @@ void WindowStreamer::capture_loop() {
             if (winshot_ && winshot_->serving(g.wid)) {
                 WinshotClient::Frame wf;
                 if (!winshot_->take(g.wid, wf)) { ws_note[g.wid] = "winshot, no new frame"; continue; }   // unchanged: the last frame stays up
+                if (stats_on()) {
+                    const double now_d = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                    stats_frame(g.wid, [&](resize::WindowStats& s) {
+                        s.bytes += wf.raw_bytes; s.wire_bytes += wf.wire_bytes;
+                        s.transfer.add(wf.transfer_ms);
+                        s.queue.add(now_d - wf.arrived_ms);
+                        if (wf.capture_ms >= 0) s.capture.add(wf.capture_ms);
+                        if (wf.encode_ms >= 0) s.encode.add(wf.encode_ms);
+                    });
+                }
                 ++ws_taken[g.wid];
                 ws_note[g.wid] = "winshot, frame taken";
                 Out o{g.wid, wf.w, wf.h, 0, wf.h - 1, true, std::move(wf.bgra)};
@@ -1895,7 +1980,10 @@ void WindowStreamer::capture_loop() {
             if (line != ws_last_line) { ws_last_line = line; ws_log(line); }   // only when something changed
         }
 
+        const bool measure = stats_on();
+        auto clock_ms = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
         for (Out& o : outs) {
+            const double t_prep = measure ? clock_ms() : 0;
             const size_t stride = static_cast<size_t>(o.pw) * 4;
             if (bpp == 4) for (size_t i = 3; i < o.px.size(); i += 4) o.px[i] = 255;
             round_window_pixels(o.px.data(), o.pw, o.ph, o.radius);
@@ -1907,10 +1995,20 @@ void WindowStreamer::capture_loop() {
                 if (o.y0 == o.ph) continue;  // unchanged
                 while (o.y1 > o.y0 && std::memcmp(&last[o.y1 * stride], &o.px[o.y1 * stride], stride) == 0) --o.y1;
             }
+            const double t_present = measure ? clock_ms() : 0;
             bool ok = o.full ? compositor_.present_bgra_frame(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, o.px.data())
                              : compositor_.present_bgra_frame(kIdBase | o.wid, o.pw, o.ph, o.pw * 4, o.px.data(),
                                                               0, o.y0, o.pw, o.y1 - o.y0 + 1);
             if (!ok) continue;
+            if (measure) {
+                const double t_end = clock_ms();
+                stats_frame(o.wid, [&](resize::WindowStats& s) {
+                    ++s.frames;
+                    s.prepare.add(t_present - t_prep);
+                    s.present.add(t_end - t_present);
+                });
+                stats_shown(o.wid, static_cast<int>(std::lround(o.pw / sx)), static_cast<int>(std::lround(o.ph / sy)));
+            }
             frames_.fetch_add(1);
             if (diag_wait_.exchange(false)) diag_lat_ms_.store(now_ms() - last_input_ms_.load());
             // Find the yellow/green title-bar buttons (BGRA) in the top-left corner.
@@ -1930,13 +2028,30 @@ void WindowStreamer::capture_loop() {
                     if (gn > 30) { w->second.zoom_x = static_cast<int>(gx / gn); w->second.zoom_y = static_cast<int>(gy / gn); }
                 }
             }
-            {
+            if (resizing != (kIdBase | o.wid)) {
+                // (Not while the user drags this window's edge: one full copy less per frame; the first
+                // frame after the drag, or the catch-up below, brings it up to date.)
                 std::lock_guard<std::mutex> lk(frame_mu_);
                 Frame& fr = frames_by_win_[o.wid];
                 fr.w = o.pw; fr.h = o.ph; fr.px = o.px;
             }
+            prev_dims[o.wid] = {o.pw, o.ph};
             last = std::move(o.px);
         }
+        if (!resizing) {
+            // A drag ended with no new frame since: the hit-test copy takes the last presented pixels.
+            std::lock_guard<std::mutex> lk(frame_mu_);
+            for (auto& [wid, px] : prev) {
+                Frame& fr = frames_by_win_[wid];
+                auto d = prev_dims.find(wid);
+                if (d == prev_dims.end() || px.empty()) continue;
+                if (fr.w != d->second.first || fr.h != d->second.second) {
+                    const auto [w, h] = d->second;
+                    if (w > 0 && h > 0 && static_cast<size_t>(w) * h * 4 == px.size()) { fr.w = w; fr.h = h; fr.px = px; }
+                }
+            }
+        }
+        stats_tick();
 
         if (vnc) {
             // Event driven: wake when QEMU sends changed pixels or the window list changes.
@@ -2675,6 +2790,33 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
         std::lock_guard<std::mutex> lk(mu_);
         if (auto it = wins_.find(g.wid); it != wins_.end()) off = offset_of(it->second);
     }
+    static const bool live_ax = [] {
+        char v[8]{};
+        return GetEnvironmentVariableA("WSM_LIVE_RESIZE", v, sizeof(v)) > 0 && _stricmp(v, "ax") == 0;
+    }();
+    if (live_ax && winshot_ && winshot_->ax() && w >= 40 && h >= 40) {
+        // Accessibility sets the frame directly: no pointer press on the Mac edge, exact sizes, and only the
+        // newest size goes once the previous one is done (the Windows edge never waits behind a queue).
+        Place p;
+        p.wid = g.wid;
+        p.x = x - off.first; p.y = y - off.second; p.w = w; p.h = h;
+        p.has_host = true; p.host_x = x; p.host_y = y;
+        bool start = false;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (phase == 0) resize_window_ = window_id;          // live frames while it grows (capture_loop)
+            const int dropped = live_place_.dropped();
+            start = live_place_.submit(p);
+            if (live_place_.dropped() != dropped) stats_asked(g.wid, w, h, true);
+            if (phase == 2) {
+                resize_window_ = 0;
+                resize_end_ms_ = now_ms();
+                last_press_ms_ = now_ms();
+            }
+        }
+        if (start) std::thread([this, p] { live_place_loop(p); }).detach();
+        return;
+    }
     const bool left = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT || edge == WMSZ_TOPLEFT;
     const bool right = edge == WMSZ_RIGHT || edge == WMSZ_BOTTOMRIGHT || edge == WMSZ_TOPRIGHT;
     const bool bottom = edge == WMSZ_BOTTOM || edge == WMSZ_BOTTOMLEFT || edge == WMSZ_BOTTOMRIGHT;
@@ -2701,6 +2843,7 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
         if (resize_window_ != window_id) return;
     }
     // Target rectangle in runtime coordinates (the Windows window sits at runtime + offset).
+    stats_asked(g.wid, w, h);
     grab(x - off.first, y - off.second, w, h, px, py);
     queue_abs(px, py);
     if (phase == 2) {
@@ -2837,10 +2980,39 @@ void WindowStreamer::set_host_fullscreen(const GuestWin& g, bool on) {
     request_place(p);
 }
 
+void WindowStreamer::live_place_loop(Place p) {
+    for (;;) {
+        if (!running_.load() || !winshot_) { std::lock_guard<std::mutex> lk(mu_); while (live_place_.done()) {} return; }
+        stats_asked(p.wid, p.w, p.h);
+        GuestWin g;
+        bool have = false;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (auto it = wins_.find(p.wid); it != wins_.end()) {
+                g = it->second; have = true;
+                offsets_.set(g.wid, g.pid, {p.host_x - p.x, p.host_y - p.y}, own_offset(g));   // the Windows window stays put
+            }
+        }
+        WinshotClient::Placed got;
+        if (have && winshot_->place(p.wid, p.x, p.y, p.w, p.h, got, nullptr, 1000)) {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (auto it = wins_.find(p.wid); it != wins_.end()) {
+                it->second.x = got.x; it->second.y = got.y; it->second.w = got.w; it->second.h = got.h;
+            }
+        }
+        std::lock_guard<std::mutex> lk(mu_);
+        auto next = live_place_.done();
+        if (!next) return;
+        p = *next;
+    }
+}
+
 void WindowStreamer::request_place(const Place& p) {
     {
         std::lock_guard<std::mutex> lk(mu_);
+        const bool replaced = place_req_.count(p.wid) != 0;
         place_req_[p.wid] = p;
+        if (replaced) stats_asked(p.wid, p.w, p.h, true);   // the older size is never sent: only the newest
         if (place_busy_) return;
         place_busy_ = true;
     }
@@ -2857,6 +3029,7 @@ void WindowStreamer::request_place(const Place& p) {
                 next = place_req_.begin()->second;
                 place_req_.erase(place_req_.begin());
             }
+            stats_asked(next.wid, next.w, next.h);
             drag_place(next);
         }
     }).detach();

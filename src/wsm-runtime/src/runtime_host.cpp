@@ -2,6 +2,7 @@
 #include "wsm/child_processes.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/second_display.hpp"
+#include "wsm/guest_display_api.hpp"
 #include <sstream>
 #include "wsm/qmp_unix.hpp"
 #include "wsm/qemu_extra_args.hpp"
@@ -325,7 +326,13 @@ void RuntimeHost::apply_profile() {
     sd::Settings second;
     { std::ifstream f(root_ + "/runtime/config/second-display.json", std::ios::binary); std::stringstream ss; ss << f.rdbuf(); sd::from_json(ss.str(), sd::Settings{}, second); }
     const std::string second_args = sd::extra_args(second);
-    if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || sd::args_need_update(all, second) ||
+    // The Mac's screen size (Settings > Mac display; docs/window-mode-resize.md): by default the largest Windows
+    // monitor's, so window mode is 1:1 there instead of a 1920x1080 picture scaled up. Applied at a VM start.
+    const gd::Choice disp = gd::resolve(gd::load(root_, all), gd::windows_monitors());
+    const std::string disp_args = gd::extra_args(disp);
+    if (gd::args_need_update(all, disp))
+        std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "Mac display: " << (disp.width ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string("device default")) << " (" << disp.why << ")\n";
+    if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || sd::args_need_update(all, second) || gd::args_need_update(all, disp) ||
         all.find("l2-cache-size=32M") == std::string::npos ||
         net::has_lan_card(all) != !lan.empty() ||
         audio::has_mic_card(all) != !mic.empty() ||
@@ -333,7 +340,7 @@ void RuntimeHost::apply_profile() {
         reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") +
-              (lan.empty() ? "" : " " + lan) + (second_args.empty() ? "" : " " + second_args) + (mic.empty() ? "" : " " + mic) + (dev.empty() ? "" : " " + dev) + "\"");
+              (lan.empty() ? "" : " " + lan) + (second_args.empty() ? "" : " " + second_args) + (disp_args.empty() ? "" : " " + disp_args) + (mic.empty() ? "" : " " + mic) + (dev.empty() ? "" : " " + dev) + "\"");
     }
     std::string v = profile_state();
     if (v.empty() || v == "0") {

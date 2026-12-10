@@ -1,5 +1,8 @@
 # Window resize: Mac <-> Windows (rootless mode)
 
+Resize grips, resize speed, the Mac display resolution and the size feedback loop of window mode: see
+[window-mode-resize.md](window-mode-resize.md).
+
 ## Symptom
 Green traffic light (WSM fullscreen) or Windows Snap/Maximize left the Mac window at another size than the
 Windows window: black bars around the picture, or a Mac window shrunk to 220 pt after leaving fullscreen.

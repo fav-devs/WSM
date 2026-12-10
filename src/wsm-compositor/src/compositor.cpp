@@ -1,6 +1,7 @@
 #include "wsm/compositor.hpp"
 #include "wsm/window_viewport.hpp"
 #include "wsm/window_sync.hpp"
+#include "wsm/window_resize.hpp"
 #include "wsm/thumbnail.hpp"
 
 #include <windows.h>
@@ -22,6 +23,7 @@
 #include <chrono>
 #include <cmath>
 #include <optional>
+#include <utility>
 #include <cstring>
 #include <thread>
 
@@ -207,6 +209,7 @@ struct WindowEntry {
     bool focused = false;
     bool in_move = false;        // the user is dragging/sizing it (Windows modal move loop)
     int sizing_edge = 0;         // WMSZ_* while the user drags an edge, else 0
+    int64_t preview_until_ms = 0;  // after an edge drag: keep the resize preview until the Mac's frame catches up
     bool anchor_right = false;   // left-edge drag: content stays aligned to the right edge
     bool anchor_bottom = false;  // top-edge drag: content stays aligned to the bottom edge
     bool fullscreen = false;
@@ -251,6 +254,10 @@ struct WindowEntry {
     ComPtr<IDCompositionSurface> background_surface;
     uint32_t surface_w = 0;
     uint32_t surface_h = 0;
+    uint32_t alloc_w = 0, alloc_h = 0;        // swap chain buffer size (>= surface size while resizing)
+    bool native_stale = false;                // src_tex missed frames (skipped while resizing): next upload whole
+    uint32_t background_rgba = 0xff000000;   // what background_surface holds
+    uint32_t fill_rgba = 0xffececec;          // the frame's own background (bottom middle), for the fill preview
 };
 
 struct CreateUpdatePayload {
@@ -338,6 +345,11 @@ struct RootlessCompositor::Impl {
     std::atomic<float> ui_scale{1.0f};     // runtime points -> Windows pixels (requested)
     std::atomic<float> drawn_scale{1.0f};  // the scale the open windows are laid out with
     std::atomic<float> frame_density{1.0f}; // frame pixels per runtime point
+    std::atomic<int> guest_screen_w{0}, guest_screen_h{0};   // the Mac's usable screen (points); 0 = unknown
+    // While an edge is dragged the Windows window runs ahead of the Mac: 0 = the frame at its true size
+    // (the rest empty), 1 = the last frame scaled to the window at once (GPU, no cost), 2 = true size on
+    // the frame's own background colour. WSM_RESIZE_PREVIEW=none|stretch|fill, default stretch.
+    std::atomic<int> resize_preview{1};
     std::unordered_map<uint64_t, std::unique_ptr<WindowEntry>> windows;
     std::unordered_map<HWND, uint64_t> hwnd_to_id;
 
@@ -473,6 +485,9 @@ struct RootlessCompositor::Impl {
     // its runtime size x UI scale, never stretched: while an edge is dragged the Windows window
     // runs ahead of the runtime's, and stretching showed squashed content (or, cut from a
     // stale rectangle, a strip of the macOS desktop). Left-edge drags align it to the right.
+    bool resizing(const WindowEntry& e) const {
+        return !e.fullscreen && !e.menu && (e.sizing_edge != 0 || (e.preview_until_ms && steady_ms() < e.preview_until_ms));
+    }
     WindowViewport frame_view(const WindowEntry& entry, int client_w, int client_h) {
         const int sw = entry.surface_w ? static_cast<int>(entry.surface_w) : entry.bounds.width;
         const int sh = entry.surface_h ? static_cast<int>(entry.surface_h) : entry.bounds.height;
@@ -483,9 +498,21 @@ struct RootlessCompositor::Impl {
         // The frame at its true size (pixels / density x UI scale), top-left aligned; parts of
         // the window outside the runtime's screen stay empty instead of stretching the rest.
         WindowViewport v{0, 0, entry.bounds.width * k, entry.bounds.height * k};
+        const bool sizing = resizing(entry);
         if (entry.surface_w && entry.surface_h) {
-            v.width = std::min(v.width, entry.surface_w / d * k);
-            v.height = std::min(v.height, entry.surface_h / d * k);
+            if (sizing) {
+                // The newest frame is newer than the window list (~20 Hz) while sizing: its own size counts.
+                v.width = entry.surface_w / d * k;
+                v.height = entry.surface_h / d * k;
+            } else {
+                v.width = std::min(v.width, entry.surface_w / d * k);
+                v.height = std::min(v.height, entry.surface_h / d * k);
+            }
+        }
+        if (sizing && resize_preview.load() == 1 && !entry.letterbox && v.width > 0 && v.height > 0) {
+            // Instant feedback: the last frame scaled to the window the user is dragging out, until the
+            // Mac's frame of that size arrives (then the scale is ~1 again).
+            return WindowViewport{0, 0, static_cast<float>(client_w), static_cast<float>(client_h)};
         }
         if (entry.anchor_right) v.x = client_w - v.width;
         if (entry.anchor_bottom) v.y = client_h - v.height;
@@ -694,6 +721,7 @@ struct RootlessCompositor::Impl {
     // Native resample applies when it is on and the picture is shown at a scale other than 1:1.
     bool wants_native(const WindowEntry& e, const WindowViewport& v) {
         if (!native_resample.load() || e.menu || !e.surface_w || !e.surface_h || v.width < 1 || v.height < 1) return false;
+        if (resizing(e)) return false;   // a swap chain per size step is the slow part: DComp scales until it settles
         return std::fabs(v.width / e.surface_w - 1.0f) > 0.004f || std::fabs(v.height / e.surface_h - 1.0f) > 0.004f;
     }
     // Draws src_tex into native_sc (size = the picture's on-screen size). Caller holds the mutex.
@@ -768,6 +796,18 @@ struct RootlessCompositor::Impl {
         return true;
     }
 
+    // The 1x1 background's colour (premultiplied BGRA), redrawn only when it changes.
+    void set_background(WindowEntry& e, uint32_t bgra) {
+        if (!e.background_surface || e.background_rgba == bgra) return;
+        ComPtr<ID3D11Texture2D> texture; POINT offset{};
+        if (FAILED(e.background_surface->BeginDraw(nullptr, IID_PPV_ARGS(&texture), &offset))) return;
+        D3D11_BOX box{static_cast<UINT>(offset.x), static_cast<UINT>(offset.y), 0,
+            static_cast<UINT>(offset.x + 1), static_cast<UINT>(offset.y + 1), 1};
+        d3d_context->UpdateSubresource(texture.Get(), 0, &box, &bgra, 4, 0);
+        e.background_surface->EndDraw();
+        e.background_rgba = bgra;
+    }
+
     void layout(WindowEntry& entry) {
         if (!entry.dcomp_visual || !entry.surface_w || !entry.surface_h) return;
         RECT client{}; GetClientRect(entry.hwnd, &client);
@@ -795,7 +835,8 @@ struct RootlessCompositor::Impl {
             entry.dcomp_visual->SetTransform(transform);
         }
         background:
-        if ((entry.fullscreen || entry.letterbox) && !entry.background_visual) {
+        const bool fill = resizing(entry) && resize_preview.load() == 2;
+        if ((entry.fullscreen || entry.letterbox || fill) && !entry.background_visual) {
             if (SUCCEEDED(dcomp_device->CreateSurface(1, 1, DXGI_FORMAT_B8G8R8A8_UNORM,
                     DXGI_ALPHA_MODE_PREMULTIPLIED, &entry.background_surface))) {
                 ComPtr<ID3D11Texture2D> texture; POINT offset{};
@@ -815,7 +856,9 @@ struct RootlessCompositor::Impl {
         if (entry.background_visual) {
             D2D_MATRIX_3X2_F background{static_cast<float>(client.right), 0, 0, static_cast<float>(client.bottom), 0, 0};
             entry.background_visual->SetTransform(background);
-            entry.background_visual->SetContent((entry.fullscreen || entry.letterbox) ? entry.background_surface.Get() : nullptr);
+            if (fill && !entry.fullscreen && !entry.letterbox) set_background(entry, entry.fill_rgba);
+            else set_background(entry, 0xff000000);
+            entry.background_visual->SetContent((entry.fullscreen || entry.letterbox || fill) ? entry.background_surface.Get() : nullptr);
         }
         dcomp_device->Commit();
     }
@@ -909,14 +952,41 @@ struct RootlessCompositor::Impl {
     bool ensure_swapchain(WindowEntry& entry, uint32_t w, uint32_t h) {
         if (w == 0) w = 1;
         if (h == 0) h = 1;
-        if (entry.swap_chain && entry.surface_w == w && entry.surface_h == h) {
+        const bool sizing = resizing(entry);
+        if (entry.swap_chain && entry.surface_w == w && entry.surface_h == h &&
+            (sizing || (entry.alloc_w == w && entry.alloc_h == h))) {
             return true;
         }
         if (entry.swap_chain) {
-            HRESULT hr = entry.swap_chain->ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
-            if (SUCCEEDED(hr)) {
+            // Live resize: every frame has a new size. Buffers with room to spare (256 px steps) and only the
+            // used part shown (SetSourceSize) instead of ResizeBuffers per frame; exact again once it settles.
+            ComPtr<IDXGISwapChain2> sc2;
+            if (sizing && w <= entry.alloc_w && h <= entry.alloc_h && SUCCEEDED(entry.swap_chain.As(&sc2)) &&
+                SUCCEEDED(sc2->SetSourceSize(w, h))) {
                 entry.surface_w = w;
                 entry.surface_h = h;
+                entry.frames_presented = 0;
+                layout(entry);
+                return true;
+            }
+            const uint32_t aw = sizing ? (w + 255) / 256 * 256 : w, ah = sizing ? (h + 255) / 256 * 256 : h;
+            HRESULT hr = entry.swap_chain->ResizeBuffers(2, aw, ah, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
+            if (SUCCEEDED(hr) && ((aw == w && ah == h) || (SUCCEEDED(entry.swap_chain.As(&sc2)) && SUCCEEDED(sc2->SetSourceSize(w, h))))) {
+                entry.alloc_w = aw;
+                entry.alloc_h = ah;
+                entry.surface_w = w;
+                entry.surface_h = h;
+                entry.frames_presented = 0;     // the buffers are new: the next upload is whole
+                layout(entry);
+                return true;
+            }
+            if (SUCCEEDED(hr) && (aw != w || ah != h) &&
+                SUCCEEDED(entry.swap_chain->ResizeBuffers(2, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, 0))) {
+                entry.alloc_w = w;
+                entry.alloc_h = h;
+                entry.surface_w = w;
+                entry.surface_h = h;
+                entry.frames_presented = 0;
                 layout(entry);
                 return true;
             }
@@ -956,6 +1026,8 @@ struct RootlessCompositor::Impl {
         entry.dcomp_target->SetRoot(entry.root_visual.Get());
         dcomp_device->Commit();
 
+        entry.alloc_w = w;
+        entry.alloc_h = h;
         entry.surface_w = w;
         entry.surface_h = h;
         layout(entry);
@@ -1029,9 +1101,12 @@ struct RootlessCompositor::Impl {
                 for (auto& [id, entry] : self->windows) {
                     if (!entry->hwnd) continue;
                     if (!entry->in_move && !entry->fullscreen) {
+                        // The scale changed, not the Mac window: not a user resize (no Resize sent to the Mac).
                         const auto display = self->display_rect(*entry);
+                        entry->applying = true;
                         SetWindowPos(entry->hwnd, nullptr, display.left, display.top, display.right - display.left,
                                      display.bottom - display.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                        entry->applying = false;
                     }
                     self->layout(*entry);
                 }
@@ -1120,26 +1195,16 @@ struct RootlessCompositor::Impl {
                     POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                     ScreenToClient(hwnd, &pt);
                     if (self->callbacks.on_resize) {
-                        // Resize band along every edge. At the top it is thin (3 pt): just below it
-                        // is the title bar, where a press moves the window as in macOS.
+                        // Invisible resize grips just inside every edge (window_resize.hpp: 6 px sides and
+                        // bottom, 4 px top above the Mac title bar, 16 px diagonal corners, x DPI scale).
                         std::lock_guard<std::recursive_mutex> lock(self->mutex);
                         auto it = self->windows.find(wid);
                         if (it != self->windows.end() && !it->second->menu && !it->second->fullscreen && !IsZoomed(hwnd)) {
                             RECT client{}; GetClientRect(hwnd, &client);
-                            const int band = std::max(5, static_cast<int>(std::lround(4 * self->drawn_scale.load())));
-                            const int top_band = std::max(3, static_cast<int>(std::lround(3 * self->drawn_scale.load())));
-                            if (pt.y < top_band) {
-                                if (pt.x < 2 * band) return HTTOPLEFT;
-                                if (pt.x >= client.right - 2 * band) return HTTOPRIGHT;
-                                return HTTOP;
-                            }
-                            const bool l = pt.x < band, r = pt.x >= client.right - band;
-                            const bool b = pt.y >= client.bottom - band && pt.y > 52;
-                            if (b && l) return HTBOTTOMLEFT;
-                            if (b && r) return HTBOTTOMRIGHT;
-                            if (b) return HTBOTTOM;
-                            if (pt.y > 52 && l) return HTLEFT;
-                            if (pt.y > 52 && r) return HTRIGHT;
+                            const float dpi = static_cast<float>(GetDpiForWindow(hwnd)) / 96.0f;
+                            const int hit = resize::hit_test(client.right, client.bottom, pt.x, pt.y,
+                                                             resize::bands_for_scale(dpi > 0 ? dpi : self->drawn_scale.load()));
+                            if (hit != resize::kNone) return hit;
                         }
                     }
                     if (!self->map_point(wid, pt.x, pt.y)) return HTCLIENT;
@@ -1147,6 +1212,21 @@ struct RootlessCompositor::Impl {
                     { std::lock_guard<std::recursive_mutex> lock(self->mutex);
                       if (self->windows.at(wid)->fullscreen && ht == HTCAPTION) return HTCLIENT; }
                     return ht ? ht : HTCLIENT;
+                }
+                break;
+            case WM_SETCURSOR:
+                // A borderless popup (no WS_THICKFRAME) gets no sizing cursor from DefWindowProc, even when
+                // WM_NCHITTEST says HTLEFT...: show it here, so the edges are seen to resize.
+                if (reinterpret_cast<HWND>(wParam) == hwnd) {
+                    LPCWSTR id = nullptr;
+                    switch (resize::cursor_for(static_cast<short>(LOWORD(lParam)))) {
+                        case resize::Cursor::SizeWE: id = IDC_SIZEWE; break;
+                        case resize::Cursor::SizeNS: id = IDC_SIZENS; break;
+                        case resize::Cursor::SizeNWSE: id = IDC_SIZENWSE; break;
+                        case resize::Cursor::SizeNESW: id = IDC_SIZENESW; break;
+                        default: break;
+                    }
+                    if (id) { SetCursor(LoadCursorW(nullptr, id)); return TRUE; }
                 }
                 break;
             case WM_NCLBUTTONDOWN:
@@ -1228,6 +1308,7 @@ struct RootlessCompositor::Impl {
                         if (msg == WM_EXITSIZEMOVE && e.sizing_edge) {
                             ended_edge = e.sizing_edge;
                             e.sizing_edge = 0;
+                            e.preview_until_ms = steady_ms() + 1500;   // the Mac's last frames are still coming
                             GetWindowRect(hwnd, &last);
                             // The next geometry update from the runtime (~100 ms) sets the final
                             // size and place: the runtime may have refused the size (fixed-size
@@ -1256,8 +1337,20 @@ struct RootlessCompositor::Impl {
             }
             case WM_SIZING: {
                 if (!self->callbacks.on_resize) break;
-                const RECT* r = reinterpret_cast<const RECT*>(lParam);
+                RECT* r = reinterpret_cast<RECT*>(lParam);
                 const int edge = static_cast<int>(wParam);
+                {
+                    // Not bigger than the Mac's screen: the Mac would clamp it, and the window would jump back.
+                    const float k0 = self->drawn_scale.load();
+                    const int gw = self->guest_screen_w.load(), gh = self->guest_screen_h.load();
+                    const LONG mw = gw > 0 ? std::lround(gw * k0) : 0, mh = gh > 0 ? std::lround(gh * k0) : 0;
+                    if (mw > 0 && r->right - r->left > mw) {
+                        if (edge == WMSZ_LEFT || edge == WMSZ_TOPLEFT || edge == WMSZ_BOTTOMLEFT) r->left = r->right - mw; else r->right = r->left + mw;
+                    }
+                    if (mh > 0 && r->bottom - r->top > mh) {
+                        if (edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT) r->top = r->bottom - mh; else r->bottom = r->top + mh;
+                    }
+                }
                 int phase = 1;
                 {
                     std::lock_guard<std::recursive_mutex> lock(self->mutex);
@@ -1533,7 +1626,9 @@ struct RootlessCompositor::Impl {
             const bool popup = (desc.style_flags & (1u << 3)) != 0;
             const bool menu = (desc.style_flags & (1u << 6)) != 0;
             entry->menu = menu;
-            DWORD style = popup ? (WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX) : WS_OVERLAPPEDWINDOW;
+            // WS_MAXIMIZEBOX: Win+Up, the window menu's Maximize and the Snap Layouts flyout over the green
+            // button (HTMAXBUTTON) work as for any window; menus and popovers are not maximizable.
+            DWORD style = popup ? (WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | (menu ? 0 : WS_MAXIMIZEBOX)) : WS_OVERLAPPEDWINDOW;
             DWORD ex_style = WS_EX_NOREDIRECTIONBITMAP;
             // A sheet, dialog or panel of another streamed window: owned by it (no taskbar button).
             HWND owner = menu ? nullptr : owner_hwnd_for(desc.parent_window_id, desc.window_id);
@@ -1604,32 +1699,22 @@ struct RootlessCompositor::Impl {
                 const int64_t now = steady_ms();
                 RECT c{}; GetClientRect(entry.hwnd, &c);
                 const int cw = static_cast<int>(std::lround(c.right / k)), ch = static_cast<int>(std::lround(c.bottom / k));
-                const bool differs = !sync::sizes_match(entry.bounds.width, entry.bounds.height, cw, ch, 1);
                 const bool zoomed = windows_placed_it(entry.hwnd);   // maximized or snapped
-                const bool windows_auth = zoomed || now - entry.windows_size_ms < kWindowsWinsMs;
-                bool apply = true;
-                if (differs) {
-                    const auto d = entry.size_sync.mac_changed(entry.bounds.width, entry.bounds.height, now, windows_auth, cw, ch);
-                    if (windows_auth) {
-                        apply = false;
-                        if (d.act) ask_mac = std::make_pair(d.w, d.h);
-                        if (now - entry.windows_size_ms >= kWindowsWinsMs) {
-                            // The Mac had its chance and did not take Windows' size: it is at its
-                            // minimum/maximum. Remember that, and if Windows maximized or snapped it show
-                            // the Mac window 1:1 in the middle; otherwise the Windows window follows the Mac.
-                            entry.size_sync.mac_refused(cw, ch, now);
-                            sync::SizeLimits l;
-                            if (entry.bounds.width < cw - 1) l.max_w = entry.bounds.width; else if (entry.bounds.width > cw + 1) l.min_w = entry.bounds.width;
-                            if (entry.bounds.height < ch - 1) l.max_h = entry.bounds.height; else if (entry.bounds.height > ch + 1) l.min_h = entry.bounds.height;
-                            if (l.any()) entry.limits = l;
-                            if (zoomed) entry.letterbox = true; else apply = true;
-                        }
-                    }
-                } else {
-                    entry.letterbox = false;
-                }
-                if (apply) {
-                    if (!zoomed) entry.letterbox = false;
+                // One decision, unit tested with a clamping fake guest (window_sync.hpp): Windows is authoritative
+                // for a size it just chose; the Mac is asked at most twice per size; a size it refused is never asked
+                // again; then the Windows window follows the Mac once (an echo, not a new user size).
+                sync::MacReport rep;
+                rep.mac_w = entry.bounds.width; rep.mac_h = entry.bounds.height;
+                rep.win_w = cw; rep.win_h = ch;
+                rep.zoomed = zoomed;
+                rep.now_ms = now;
+                rep.windows_size_ms = entry.windows_size_ms;
+                rep.windows_wins_ms = kWindowsWinsMs;
+                const auto out = sync::reconcile_mac_report(entry.size_sync, rep, entry.letterbox);
+                if (out.ask_mac) ask_mac = std::make_pair(out.ask_w, out.ask_h);
+                if (out.learned.any()) entry.limits = out.learned;
+                entry.letterbox = out.letterbox;
+                if (out.place_windows) {
                     entry.applying = true;
                     SetWindowPos(entry.hwnd, nullptr, display.left, display.top,
                                  display.right - display.left, display.bottom - display.top,
@@ -1663,7 +1748,20 @@ struct RootlessCompositor::Impl {
     }
 };
 
-RootlessCompositor::RootlessCompositor() : impl_(std::make_unique<Impl>()) {}
+RootlessCompositor::RootlessCompositor() : impl_(std::make_unique<Impl>()) {
+    wchar_t v[16] = {};
+    if (GetEnvironmentVariableW(L"WSM_RESIZE_PREVIEW", v, 16)) {
+        if (!wcscmp(v, L"none") || !wcscmp(v, L"0")) impl_->resize_preview.store(0);
+        else if (!wcscmp(v, L"fill")) impl_->resize_preview.store(2);
+        else impl_->resize_preview.store(1);
+    }
+}
+
+void RootlessCompositor::set_guest_screen(int width_points, int height_points) {
+    impl_->guest_screen_w.store(std::max(0, width_points));
+    impl_->guest_screen_h.store(std::max(0, height_points));
+}
+void RootlessCompositor::set_resize_preview(int mode) { impl_->resize_preview.store(std::clamp(mode, 0, 2)); }
 
 void RootlessCompositor::set_ui_scale(float scale) {
     const float k = std::clamp(scale, 1.0f, 3.0f);
@@ -1847,8 +1945,20 @@ bool RootlessCompositor::present_bgra_frame(uint64_t window_id, uint32_t width, 
                     dirty_x + dirty_w <= width && dirty_y + dirty_h <= height &&
                     entry.frames_presented > 0);
 
-    // Keep a CPU copy of the frame for the taskbar / Alt+Tab thumbnails.
-    if (!entry.menu && impl_->iconic_enabled.load()) {
+    const bool sizing = impl_->resizing(entry);
+    if (sizing) {
+        // The fill preview's colour: the frame's bottom row, in the middle (the window's own background).
+        const uint8_t* p = bgra_pixels + static_cast<size_t>(height - 1) * stride + static_cast<size_t>(width / 2) * 4u;
+        if (!partial || dirty_y + dirty_h >= height) {
+            uint32_t c; std::memcpy(&c, p, 4);
+            entry.fill_rgba = c | 0xff000000u;
+        }
+    }
+
+    // Keep a CPU copy of the frame for the taskbar / Alt+Tab thumbnails (not while resizing: one full copy
+    // less per frame; the thumbnail is taken again from the first frame after).
+    if (sizing) { entry.shadow_w = entry.shadow_h = 0; }
+    else if (!entry.menu && impl_->iconic_enabled.load()) {
         const bool resized = entry.shadow_w != width || entry.shadow_h != height;
         if (resized) { entry.shadow.assign(static_cast<size_t>(width) * height * 4, 0); entry.shadow_w = width; entry.shadow_h = height; }
         if (partial && !resized) {
@@ -1866,8 +1976,11 @@ bool RootlessCompositor::present_bgra_frame(uint64_t window_id, uint32_t width, 
     }
 
     // Native device pixels: draw the frame with the bicubic pass instead of letting DComp bilinear-scale it.
-    if (impl_->native_resample.load() && !entry.menu && impl_->init_native() &&
-        impl_->upload_native_source(entry, width, height, stride, bgra_pixels, dirty_x, dirty_y, dirty_w, dirty_h, partial)) {
+    // Not while resizing: DComp scales the swap chain then, and the upload would be a second full copy.
+    if (sizing && impl_->native_resample.load()) entry.native_stale = true;
+    else if (impl_->native_resample.load() && !entry.menu && impl_->init_native() &&
+        impl_->upload_native_source(entry, width, height, stride, bgra_pixels, dirty_x, dirty_y, dirty_w, dirty_h,
+                                    partial && !std::exchange(entry.native_stale, false))) {
         RECT client{}; GetClientRect(entry.hwnd, &client);
         const auto view = impl_->frame_view(entry, client.right, client.bottom);
         if (impl_->wants_native(entry, view)) {
