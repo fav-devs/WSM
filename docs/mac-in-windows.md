@@ -1,0 +1,109 @@
+# Mac files in Explorer (native, no network)
+
+Status: in progress on `feature/mac-in-windows`. It replaces the "WSM Mac" folder (`src/wsm-files`, `wsmfs.exe`: Cloud
+Files over SFTP, 10-14 MB/s, about 13 ms per file).
+
+## Decision (ADR)
+
+**Context.** WSM already has a fast shared-memory channel between Windows and the Mac: the `wsm-fs-pci` QEMU device.
+BAR1 is a 128 MiB window of host RAM, and 32 slots carry FUSE requests from the Mac kext to `wsmfuse.dll`. It measures
+564 MB/s and 113k stat/s. Each request goes *Mac → Windows*. Explorer needs the opposite direction. It must be
+native-class (hundreds of MB/s, tens of thousands of stat/s warm), with no network, no sync engine and no second copy
+of the data.
+
+**Decision.**
+1. **The same device, a reverse channel.** The free tail of BAR1, `[72 MiB, 128 MiB)`, becomes a second, independent
+   ring set: Windows asks, the Mac answers. The layout and rules are in `src/wsm-fs-kext/wsm_fs_proto.h` ("REVERSE
+   CHANNEL").
+   - Header (4 KiB, one writer per field), request ring, completion ring, 256-entry change-event ring, then 24 slots
+     with the forward geometry (1 MiB + 64 KiB each way).
+   - Ring entries are `seq<<32 | slot`. Windows owns the slots. Completion may come in any order, and a stale `seq` is
+     ignored.
+   - REG_ID stays version 1: old kexts see nothing new. New registers are `FEATURES`, `RCTRL`, `RDOORBELL`, `ROFF` and
+     `RSIZE`, and `IRQ_STATUS` becomes write-1-to-clear (bit0 forward, bit1 reverse). The reverse bit is raised only
+     after `RCTRL.IRQ` is set.
+2. **Zero copy on Windows.** QEMU backs the reverse region with a named file mapping (`Local\WSM-MacFS`, using
+   `memory_region_init_ram_ptr`). The Windows service maps the same pages. QEMU only forwards doorbells and interrupts
+   (named events). Data goes straight from the Mac's `pread()` into the page that WinFsp copies to the caller.
+3. **Sessions that survive anything.** The session is valid iff `ready == 1 && host_ack == guest_epoch && guest_ack ==
+   host_epoch`.
+   - Only Windows resets the rings, and only after the Mac acknowledged quiescence. Quiescence means that no worker
+     reads a request area any more, so a WRITE can never copy bytes from a reused slot into a Mac file.
+   - The Mac daemon picks a random epoch at every start. A device reset bumps `dev_epoch`.
+   - Heartbeats: a silent peer (3 s, measured without sleep time) makes requests fail at once instead of hanging
+     Explorer.
+4. **Mac side: `wsm-macfsd`.** It is a root LaunchDaemon in an ad-hoc-signed app bundle, so that it can hold Full Disk
+   Access. It talks to the kext through a new IOKit user client on `WsmFsPCI`, which maps the region, waits for the
+   interrupt and rings the doorbell.
+   - Workers run with the console user's uid/gid (`pthread_setugid_np`), so Mac permissions apply unchanged.
+   - Listings use `getattrlistbulk`. xattrs are off. Nothing is followed through a symlink.
+   - It never enters `wsmfs`/network/devfs mounts. This prevents the loop in which Windows sees the Mac, which sees
+     Windows.
+   - FSEvents feeds the change-event ring.
+   - A missing Full Disk Access is reported (status bit plus message) and shown in WSM.
+5. **Windows side: `wsm-macfs.exe` on WinFsp.** WinFsp was chosen over Dokan (slower, less maintained), ProjFS (a
+   placeholder copy, not live) and Cloud Files (the old design: hydration, a sync engine).
+   - Path-based, with a case-insensitive attribute and listing cache that the Mac's change feed invalidates.
+   - Names that Windows cannot show are escaped with U+FF05 + hex, as wsmfs already did. Symlinks are reparse points.
+   - Mac metadata files are hidden.
+   - WinFsp is GPLv3 with a FLOSS exception. WSM (Apache-2.0) links it dynamically, which is allowed.
+6. **Protocol.** FUSE 7.31 framing and Linux errno, so the existing `FuseServer` can answer the same client in loopback
+   tests. There are also three WSM opcodes, negotiated in INIT (`flags2` bit 31):
+   - `LOOKUP_PATH` resolves a whole path in one round trip;
+   - `READDIRX` returns a listing plus attributes without taking references;
+   - `GETATTRX` adds birth time and BSD flags.
+
+**Consequences.**
+- One more kernel interface on the Mac (the user client). It is small and defensive: root only, one client at a time,
+  and it maps a sub-range of BAR1 only.
+- WinFsp must be installed on Windows (an MSI, which needs admin once). Defender scans files opened through the drive.
+  Drive letters made by an elevated process are not visible to the non-elevated Explorer, so the service runs
+  un-elevated.
+- The Mac must grant Full Disk Access once (re-approve after a rebuild of the ad-hoc-signed daemon).
+- Until the guest daemon runs, the drive shows "not connected" instead of stale data.
+
+## Stages
+
+| Stage | What | State |
+|---|---|---|
+| 1 | Protocol, ring library, Mac server core, Windows client core, tests | **done, tested on Linux** |
+| 2 | QEMU device: reverse registers, shared mapping, doorbells | pending |
+| 3 | Kext user client + `wsm-macfsd` daemon | pending |
+| 4 | `wsm-macfs.exe` (WinFsp) | pending |
+| 5 | WinUI Files page, wsmd API, install scripts, docs | pending |
+
+### Stage 1: what exists and how it is checked
+
+- `src/wsm-fs-kext/wsm_fs_proto.h`: reverse-channel layout, registers, rules, WSM opcodes, layout `static_assert`s.
+  The forward layout is unchanged.
+- `src/wsm-macfs/include/wsm_rev_ring.h`: header-only C primitives (rings, events, session, sleep handshake), shared by
+  QEMU, the daemon and the client.
+- `src/wsm-macfs-daemon/macfs_server.{h,c}`: FUSE server over POSIX (macOS and Linux).
+  `src/wsm-macfs-daemon/macfs_guest.{h,c}`: the guest end of the channel (dispatcher, workers, epochs, heartbeat,
+  events).
+- `src/wsm-macfs/src/`: `name_codec` (Mac ↔ Windows names), `rev_client` (the host end of the channel),
+  `fuse_client` (a path-based FUSE client with caches and forget accounting).
+- Tests in `src/wsm-macfs/tests/`:
+  - `test_ring`: FIFO, wrap, full, corrupt rings, sessions, device reset, event overflow, and a 200k-request threaded
+    out-of-order stress.
+  - `test_name_codec`: escapes, canonical decoding, reserved names, a 20k-name round-trip fuzz, paths, folding.
+  - `test_server`: the server driven by the real client, plus raw requests: read-only exports, refused names, symlinks
+    that point outside an export, forget accounting, and a truncated/corrupted-request fuzz.
+  - `test_loopback`: client → ring → guest threads → server over a temp directory. It covers attach in either order,
+    two daemon restarts, a service re-attach and a device reset, all under verified read/write traffic, plus a dead
+    guest, a slow guest with orphaned slots, configuration, status and change events.
+
+  They run on Linux with gcc and clang, under ASan/UBSan, and the loopback test under TSan.
+- Compile-checked only: the client sources with mingw-w64 (`x86_64-w64-mingw32-g++ -std=c++20`), and the MSVC branch of
+  `wsm_rev_ring.h` (clang in MSVC mode). MSVC itself has not built it yet.
+
+Run them (Linux, macOS or WSL):
+
+```
+cmake -S src/wsm-macfs -B build-macfs -DWSM_MACFS_SANITIZE=ON
+cmake --build build-macfs -j
+ctest --test-dir build-macfs --output-on-failure
+```
+
+On Windows the library builds with the rest of WSM only when `-DWSM_BUILD_MACFS=ON`; the tests need POSIX and are not
+built there.
