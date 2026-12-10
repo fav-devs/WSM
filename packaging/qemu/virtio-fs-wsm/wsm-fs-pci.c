@@ -6,9 +6,18 @@
  * the same shared memory. No virtqueues, no socket, no copy of the data through QEMU: the Windows file read lands directly in
  * the guest-visible response area. The wire contract is src/wsm-fs-kext/wsm_fs_proto.h (copied next to this file at build time).
  *
- * Build: copy this file and wsm_fs_proto.h to vendor/qemu/hw/virtio/ and add to hw/virtio/meson.build next to virtio-fs-wsm-pci.c:
+ * Build: copy this file, wsm_fs_proto.h and wsm_rev_ring.h (src/wsm-macfs/include) to vendor/qemu/hw/virtio/ and add to
+ * hw/virtio/meson.build next to virtio-fs-wsm-pci.c:
  *     system_virtio_ss.add(when: 'CONFIG_VIRTIO_PCI', if_true: files('wsm-fs-pci.c'))
- * Use:   -device wsm-fs-pci,dll=C:/path/wsmfuse.dll,root=C:/folder[,workers=4][,attr-ms=1000][,msi=on]
+ * Use:   -device wsm-fs-pci,dll=C:/path/wsmfuse.dll,root=C:/folder[,workers=4][,attr-ms=1000][,msi=on][,rev=on]
+ *
+ * Reverse channel (rev=on, off by default; docs/mac-in-windows.md): the tail of BAR1, [WSMFS_REV_OFF, 128 MiB), is not
+ * QEMU RAM but a view of a named Windows file mapping (rev-name, default "Local\WSM-MacFS"). wsm-macfs.exe maps the same
+ * pages, so Windows' requests and the Mac's replies never pass through QEMU. QEMU only (re)initialises the region's
+ * geometry (at creation and at every device reset), turns the host's doorbell event "<rev-name>.ToGuest" into an interrupt
+ * (IRQ_STATUS bit REV, only while the guest set RCTRL.IRQ) and turns the guest's RDOORBELL write into the event
+ * "<rev-name>.ToHost". A named mutex "<rev-name>.Owner" makes sure only one QEMU serves a given name. With rev=off (or an
+ * old kext) the device behaves exactly as before; REG_ID stays version 1.
  *
  * Threads: one scanner (spins briefly while requests keep arriving or CTRL.HOST_POLL is set, otherwise sleeps on a condition
  * variable that DOORBELL signals, with a 1 ms safety timeout so a lost doorbell cannot stall the guest) and N workers.
@@ -32,6 +41,8 @@
 #include "hw/pci/msi.h"
 #include "migration/vmstate.h"
 #include "wsm_fs_proto.h"
+#include "wsm_rev_ring.h"
+#include <sddl.h>
 
 #define TYPE_WSM_FS_PCI "wsm-fs-pci"
 OBJECT_DECLARE_SIMPLE_TYPE(WsmFsState, WSM_FS_PCI)
@@ -42,10 +53,24 @@ OBJECT_DECLARE_SIMPLE_TYPE(WsmFsState, WSM_FS_PCI)
 struct WsmFsState {
     PCIDevice parent_obj;
     MemoryRegion regs;          /* BAR0 */
-    MemoryRegion win;           /* BAR1 */
+    MemoryRegion win;           /* BAR1: the RAM itself (rev=off), or a container of fwd + rev_mr (rev=on) */
+    MemoryRegion fwd;           /* rev=on: [0, WSMFS_REV_OFF) QEMU RAM (slots, notify ring) */
+    MemoryRegion rev_mr;        /* rev=on: [WSMFS_REV_OFF, 128 MiB) the shared file mapping */
+    uint8_t *fwd_ptr;           /* host address of BAR1 offset 0 */
     char *dll, *root;
     uint32_t workers, attr_ms;
     bool use_msi;
+
+    /* reverse channel (rev=on) */
+    bool rev;
+    char *rev_name;
+    uint8_t *rev_ptr;           /* the mapped view, WSMFS_REV_SIZE bytes */
+    HANDLE rev_map, rev_ev_to_guest, rev_ev_to_host, rev_owner;
+    uint64_t rctrl;             /* qatomic: WSMFS_RCTRL_* */
+    uint64_t rev_irqs, rev_doorbells;   /* qatomic: statistics */
+    bool rev_quit;              /* qatomic */
+    QemuThread rev_thread;
+    bool rev_thread_started;
 
     /* backend (wsmfuse.dll) */
     void *srv;
@@ -77,15 +102,20 @@ struct WsmFsState {
 
 static uint8_t *slot_base(WsmFsState *s, uint32_t i)
 {
-    return (uint8_t *)memory_region_get_ram_ptr(&s->win) + WSMFS_SLOT_BASE + (size_t)i * WSMFS_SLOT_SIZE;
+    return s->fwd_ptr + WSMFS_SLOT_BASE + (size_t)i * WSMFS_SLOT_SIZE;
 }
+
+/* the forward slots end before the reverse region starts */
+QEMU_BUILD_BUG_ON((uint64_t)WSMFS_SLOT_BASE + (uint64_t)WSMFS_NSLOTS * WSMFS_SLOT_SIZE > WSMFS_REV_OFF);
+QEMU_BUILD_BUG_ON((uint64_t)WSMFS_REV_OFF + WSMFS_REV_SIZE != WSMFS_BAR1_SIZE);
+QEMU_BUILD_BUG_ON(WSMFS_REV_OFF % (64 * KiB) != 0);
 
 QEMU_BUILD_BUG_ON(sizeof(struct wsmfs_notify) != 128);
 QEMU_BUILD_BUG_ON(sizeof(struct wsmfs_notify_ring) > 4096 - WSMFS_NOTIFY_OFF);
 
 static struct wsmfs_notify_ring *wsm_fs_ring(WsmFsState *s)
 {
-    return (struct wsmfs_notify_ring *)((uint8_t *)memory_region_get_ram_ptr(&s->win) + WSMFS_NOTIFY_OFF);
+    return (struct wsmfs_notify_ring *)(s->fwd_ptr + WSMFS_NOTIFY_OFF);
 }
 
 /* host -> guest invalidations: drain the backend's queue into the shared ring (producer side of the ring in wsm_fs_proto.h) */
@@ -119,17 +149,34 @@ static void wsm_fs_pump_notify(WsmFsState *s)
 
 static bool wsm_fs_msi(WsmFsState *s) { return msi_enabled(PCI_DEVICE(s)); }
 
-/* ---- interrupt (main loop thread, BQL held) ---- */
-static void wsm_fs_raise_bh(void *opaque)
+/* ---- interrupt (main loop thread, BQL held) ----
+ * IRQ_STATUS is a set of causes (WSMFS_IRQ_FWD, WSMFS_IRQ_REV), cleared by writing 1s (old kexts write 1: FWD only). One
+ * MSI vector / the INTx line serves both; INTx stays asserted while any cause is pending. */
+static void wsm_fs_raise(WsmFsState *s, uint64_t cause)
 {
-    WsmFsState *s = opaque;
     PCIDevice *pdev = PCI_DEVICE(s);
 
-    s->irq_status = 1;
+    s->irq_status |= cause;
     if (wsm_fs_msi(s)) {
         msi_notify(pdev, 0);
     } else {
         pci_set_irq(pdev, 1);
+    }
+}
+
+static void wsm_fs_raise_bh(void *opaque)
+{
+    wsm_fs_raise(opaque, WSMFS_IRQ_FWD);
+}
+
+static void wsm_fs_raise_rev_bh(void *opaque)
+{
+    WsmFsState *s = opaque;
+
+    /* the guest may have detached between the doorbell and now: an old kext must never see the REV bit */
+    if (qatomic_read(&s->rctrl) & WSMFS_RCTRL_IRQ) {
+        qatomic_inc(&s->rev_irqs);
+        wsm_fs_raise(s, WSMFS_IRQ_REV);
     }
 }
 
@@ -294,6 +341,10 @@ static uint64_t wsm_fs_reg_read(WsmFsState *s, hwaddr reg)
     case WSMFS_REG_EPOCH:      return s->epoch;
     case WSMFS_REG_STATS_REQS: return qatomic_read(&s->stats_reqs);
     case WSMFS_REG_STATS_BUSY: return qatomic_read(&s->stats_busy_ns);
+    case WSMFS_REG_FEATURES:   return s->rev_ptr ? WSMFS_FEAT_REVERSE : 0;
+    case WSMFS_REG_RCTRL:      return qatomic_read(&s->rctrl);
+    case WSMFS_REG_ROFF:       return s->rev_ptr ? WSMFS_REV_OFF : 0;
+    case WSMFS_REG_RSIZE:      return s->rev_ptr ? WSMFS_REV_SIZE : 0;
     default:                   return 0;
     }
 }
@@ -332,12 +383,27 @@ static void wsm_fs_mmio_write(void *opaque, hwaddr addr, uint64_t val, unsigned 
         qemu_cond_signal(&s->wake);
         qemu_mutex_unlock(&s->lock);
         break;
-    case WSMFS_REG_IRQ_STATUS:
-        if (val & 1) {
-            s->irq_status = 0;
-            if (!wsm_fs_msi(s)) {
-                pci_set_irq(PCI_DEVICE(s), 0);
+    case WSMFS_REG_IRQ_STATUS:          /* write-1-to-clear */
+        s->irq_status &= ~(val & (WSMFS_IRQ_FWD | WSMFS_IRQ_REV));
+        if (s->irq_status == 0 && !wsm_fs_msi(s)) {
+            pci_set_irq(PCI_DEVICE(s), 0);
+        }
+        break;
+    case WSMFS_REG_RCTRL:
+        if (s->rev_ptr) {
+            qatomic_set(&s->rctrl, val & WSMFS_RCTRL_IRQ);
+            if (!(val & WSMFS_RCTRL_IRQ) && (s->irq_status & WSMFS_IRQ_REV)) {
+                s->irq_status &= ~(uint64_t)WSMFS_IRQ_REV;     /* detach: nothing of ours stays pending */
+                if (s->irq_status == 0 && !wsm_fs_msi(s)) {
+                    pci_set_irq(PCI_DEVICE(s), 0);
+                }
             }
+        }
+        break;
+    case WSMFS_REG_RDOORBELL:
+        if (s->rev_ev_to_host) {
+            qatomic_inc(&s->rev_doorbells);
+            SetEvent(s->rev_ev_to_host);
         }
         break;
     default:
@@ -352,6 +418,172 @@ static const MemoryRegionOps wsm_fs_mmio_ops = {
     .valid = { .min_access_size = 4, .max_access_size = 8 },
     .impl = { .min_access_size = 4, .max_access_size = 8 },
 };
+
+/* ---- reverse channel (rev=on) ---- */
+
+/* Host -> guest doorbell: wsm-macfs.exe sets "<rev-name>.ToGuest" (only when the Mac daemon said it sleeps); we raise the
+ * interrupt from the main loop. The wait has a timeout so exit never hangs on a lost event. */
+static void *wsm_fs_rev_thread(void *opaque)
+{
+    WsmFsState *s = opaque;
+
+    while (!qatomic_read(&s->rev_quit)) {
+        DWORD w = WaitForSingleObject(s->rev_ev_to_guest, 500);
+        if (qatomic_read(&s->rev_quit)) {
+            break;
+        }
+        if (w == WAIT_OBJECT_0 && (qatomic_read(&s->rctrl) & WSMFS_RCTRL_IRQ)) {
+            aio_bh_schedule_oneshot(qemu_get_aio_context(), wsm_fs_raise_rev_bh, s);
+        } else if (w == WAIT_FAILED) {
+            g_usleep(100 * 1000);   /* should not happen; never spin */
+        }
+    }
+    return NULL;
+}
+
+/* Security descriptor for the named objects: this Windows user, SYSTEM and Administrators get full access, with a medium
+ * integrity label so a non-elevated wsm-macfs.exe can open what an elevated QEMU created. NULL (default security) if that
+ * cannot be built. Free with LocalFree. */
+static PSECURITY_DESCRIPTOR wsm_fs_rev_sd(bool with_label)
+{
+    HANDLE tok = NULL;
+    DWORD n = 0;
+    TOKEN_USER *tu = NULL;
+    char *sid = NULL, *sddl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+        return NULL;
+    }
+    GetTokenInformation(tok, TokenUser, NULL, 0, &n);
+    if (n > 0 && n < 4096) {
+        tu = g_malloc0(n);
+        if (GetTokenInformation(tok, TokenUser, tu, n, &n) && ConvertSidToStringSidA(tu->User.Sid, &sid)) {
+            sddl = g_strdup_printf("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;%s)%s", sid, with_label ? "S:(ML;;NW;;;ME)" : "");
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(sddl, SDDL_REVISION_1, &sd, NULL)) {
+                sd = NULL;
+            }
+        }
+    }
+    if (sid) {
+        LocalFree(sid);
+    }
+    g_free(sddl);
+    g_free(tu);
+    CloseHandle(tok);
+    return sd;
+}
+
+static void wsm_fs_rev_close(WsmFsState *s)
+{
+    /* The view stays mapped: BAR1 may still point at it until the process ends (QEMU frees it then). */
+    if (s->rev_ev_to_guest) {
+        CloseHandle(s->rev_ev_to_guest);
+        s->rev_ev_to_guest = NULL;
+    }
+    if (s->rev_ev_to_host) {
+        CloseHandle(s->rev_ev_to_host);
+        s->rev_ev_to_host = NULL;
+    }
+    if (s->rev_owner) {
+        ReleaseMutex(s->rev_owner);
+        CloseHandle(s->rev_owner);
+        s->rev_owner = NULL;
+    }
+}
+
+/* Creates (or reuses) the named mapping and events and maps the view. Returns false with errp set. */
+static bool wsm_fs_rev_open(WsmFsState *s, Error **errp)
+{
+    const char *name;
+    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, FALSE };
+    PSECURITY_DESCRIPTOR sd = NULL;
+    char *n_owner, *n_guest, *n_host;
+    bool existed, ok = false;
+    DWORD w;
+
+    if (!s->rev_name || !*s->rev_name) {
+        g_free(s->rev_name);
+        s->rev_name = g_strdup("Local\\WSM-MacFS");
+    }
+    name = s->rev_name;
+    n_owner = g_strdup_printf("%s.Owner", name);
+    n_guest = g_strdup_printf("%s.ToGuest", name);
+    n_host = g_strdup_printf("%s.ToHost", name);
+
+    if (strlen(name) > 200 || strchr(name, '/') != NULL) {
+        error_setg(errp, "wsm-fs-pci: rev-name is not a valid object name");
+        goto out;
+    }
+    sd = wsm_fs_rev_sd(true);
+    sa.lpSecurityDescriptor = sd;
+    s->rev_owner = CreateMutexA(&sa, FALSE, n_owner);
+    if (!s->rev_owner && sd) {
+        /* a label above our own integrity level is refused: retry without it */
+        LocalFree(sd);
+        sd = wsm_fs_rev_sd(false);
+        sa.lpSecurityDescriptor = sd;
+        s->rev_owner = CreateMutexA(&sa, FALSE, n_owner);
+    }
+    if (!s->rev_owner) {
+        error_setg_win32(errp, GetLastError(), "wsm-fs-pci: cannot create %s", n_owner);
+        goto out_sd;
+    }
+    w = WaitForSingleObject(s->rev_owner, 0);
+    if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) {   /* abandoned: a previous QEMU died, the region is ours now */
+        error_setg(errp, "wsm-fs-pci: another VM already serves %s (set a different rev-name)", name);
+        CloseHandle(s->rev_owner);
+        s->rev_owner = NULL;
+        goto out_sd;
+    }
+    s->rev_map = CreateFileMappingA(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, WSMFS_REV_SIZE, name);
+    existed = GetLastError() == ERROR_ALREADY_EXISTS;
+    if (!s->rev_map) {
+        error_setg_win32(errp, GetLastError(), "wsm-fs-pci: cannot create the shared mapping %s", name);
+        goto out_close;
+    }
+    s->rev_ptr = MapViewOfFile(s->rev_map, FILE_MAP_ALL_ACCESS, 0, 0, WSMFS_REV_SIZE);
+    if (!s->rev_ptr) {
+        /* an existing mapping smaller than ours (an older build) cannot be used */
+        error_setg_win32(errp, GetLastError(), "wsm-fs-pci: cannot map %s", name);
+        goto out_close;
+    }
+    s->rev_ev_to_guest = CreateEventA(&sa, FALSE, FALSE, n_guest);
+    s->rev_ev_to_host = CreateEventA(&sa, FALSE, FALSE, n_host);
+    if (!s->rev_ev_to_guest || !s->rev_ev_to_host) {
+        error_setg_win32(errp, GetLastError(), "wsm-fs-pci: cannot create the events of %s", name);
+        goto out_close;
+    }
+    /* A mapping that outlived a previous QEMU (wsm-macfs.exe kept it open) keeps its host fields: a partial init bumps
+     * dev_epoch and the attached client resets its session. Anything unrecognisable is initialised from scratch. */
+    if (existed && wsmr_check_geometry(s->rev_ptr, WSMFS_REV_SIZE) == NULL) {
+        wsmr_device_init(s->rev_ptr, 0, (uint32_t)GetCurrentProcessId());
+    } else {
+        wsmr_device_init(s->rev_ptr, 1, (uint32_t)GetCurrentProcessId());
+    }
+    ok = true;
+    goto out_sd;
+
+out_close:
+    if (s->rev_ptr) {
+        UnmapViewOfFile(s->rev_ptr);
+        s->rev_ptr = NULL;
+    }
+    if (s->rev_map) {
+        CloseHandle(s->rev_map);
+        s->rev_map = NULL;
+    }
+    wsm_fs_rev_close(s);
+out_sd:
+    if (sd) {
+        LocalFree(sd);
+    }
+out:
+    g_free(n_owner);
+    g_free(n_guest);
+    g_free(n_host);
+    return ok;
+}
 
 /* ---- lifecycle ---- */
 static void wsm_fs_realize(PCIDevice *pdev, Error **errp)
@@ -387,8 +619,24 @@ static void wsm_fs_realize(PCIDevice *pdev, Error **errp)
         err = NULL;
     }
     memory_region_init_io(&s->regs, OBJECT(s), &wsm_fs_mmio_ops, s, "wsm-fs-regs", 4 * KiB);
-    if (!memory_region_init_ram(&s->win, OBJECT(s), "wsm-fs-window", WSMFS_BAR1_SIZE, errp)) {
-        return;
+    if (!s->rev) {
+        if (!memory_region_init_ram(&s->win, OBJECT(s), "wsm-fs-window", WSMFS_BAR1_SIZE, errp)) {
+            return;
+        }
+        s->fwd_ptr = memory_region_get_ram_ptr(&s->win);
+    } else {
+        if (!wsm_fs_rev_open(s, errp)) {
+            return;
+        }
+        memory_region_init(&s->win, OBJECT(s), "wsm-fs-bar1", WSMFS_BAR1_SIZE);
+        if (!memory_region_init_ram(&s->fwd, OBJECT(s), "wsm-fs-window", WSMFS_REV_OFF, errp)) {
+            wsm_fs_rev_close(s);
+            return;
+        }
+        memory_region_init_ram_ptr(&s->rev_mr, OBJECT(s), "wsm-fs-reverse", WSMFS_REV_SIZE, s->rev_ptr);
+        memory_region_add_subregion(&s->win, 0, &s->fwd);
+        memory_region_add_subregion(&s->win, WSMFS_REV_OFF, &s->rev_mr);
+        s->fwd_ptr = memory_region_get_ram_ptr(&s->fwd);
     }
     pci_register_bar(pdev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->regs);
     pci_register_bar(pdev, 1, PCI_BASE_ADDRESS_SPACE_MEMORY | PCI_BASE_ADDRESS_MEM_TYPE_64 |
@@ -411,12 +659,24 @@ static void wsm_fs_realize(PCIDevice *pdev, Error **errp)
     }
     qemu_thread_create(&s->scanner, "wsm-fs-scan", wsm_fs_scanner, s, QEMU_THREAD_JOINABLE);
     s->scanner_started = true;
+    if (s->rev_ptr) {
+        qemu_thread_create(&s->rev_thread, "wsm-fs-rev", wsm_fs_rev_thread, s, QEMU_THREAD_JOINABLE);
+        s->rev_thread_started = true;
+        info_report("wsm-fs-pci: reverse channel on %s (%s)", s->rev_name,
+                    wsmr_hdr(s->rev_ptr)->host_epoch ? "a client is attached" : "waiting for wsm-macfs");
+    }
 }
 
 static void wsm_fs_exit(PCIDevice *pdev)
 {
     WsmFsState *s = WSM_FS_PCI(pdev);
 
+    if (s->rev_thread_started) {
+        qatomic_set(&s->rev_quit, true);
+        SetEvent(s->rev_ev_to_guest);
+        qemu_thread_join(&s->rev_thread);
+        s->rev_thread_started = false;
+    }
     if (s->scanner_started) {
         qemu_mutex_lock(&s->lock);
         qatomic_set(&s->quit, true);
@@ -436,6 +696,7 @@ static void wsm_fs_exit(PCIDevice *pdev)
         s->fn_close(s->srv);
         s->srv = NULL;
     }
+    wsm_fs_rev_close(s);
     msi_uninit(pdev);
 }
 
@@ -444,9 +705,14 @@ static void wsm_fs_reset(DeviceState *dev)
     WsmFsState *s = WSM_FS_PCI(dev);
 
     qatomic_set(&s->ctrl, 0);
+    qatomic_set(&s->rctrl, 0);
     s->irq_status = 0;
     pci_set_irq(PCI_DEVICE(s), 0);
     s->epoch++;
+    if (s->rev_ptr) {
+        /* the guest (re)boots: whatever answered in the reverse region is gone; host fields stay so the client notices */
+        wsmr_device_init(s->rev_ptr, 0, (uint32_t)GetCurrentProcessId());
+    }
     {
         struct wsmfs_notify_ring *r = wsm_fs_ring(s);
         memset(r, 0, sizeof(*r));
@@ -469,6 +735,8 @@ static const Property wsm_fs_properties[] = {
     DEFINE_PROP_UINT32("workers", WsmFsState, workers, 4),
     DEFINE_PROP_UINT32("attr-ms", WsmFsState, attr_ms, 1000),
     DEFINE_PROP_BOOL("msi", WsmFsState, use_msi, true),
+    DEFINE_PROP_BOOL("rev", WsmFsState, rev, false),
+    DEFINE_PROP_STRING("rev-name", WsmFsState, rev_name),
 };
 
 static const VMStateDescription wsm_fs_vmstate = { .name = "wsm-fs-pci", .unmigratable = 1 };

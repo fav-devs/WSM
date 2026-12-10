@@ -421,6 +421,10 @@ struct FuseServer::Impl {
                 if (!(mask & (1u << (c - L'A')))) continue;
                 const std::wstring root = std::wstring(1, c) + L":\\";
                 if (drive_spec.empty() ? GetDriveTypeW(root.c_str()) != DRIVE_FIXED : drive_spec.find(c) == std::wstring::npos) continue;
+                // Never the drive that shows the Mac's own files (wsm-macfs): the Mac would see itself in a loop.
+                wchar_t fsname[MAX_PATH + 1] = {};
+                if (GetVolumeInformationW(root.c_str(), nullptr, 0, nullptr, nullptr, nullptr, fsname, MAX_PATH + 1) &&
+                    _wcsicmp(fsname, L"WSMMacFS") == 0) continue;
                 bool dup = false; for (auto& x : sh) if (lower(x.name) == lower(std::wstring(1, c))) dup = true;
                 if (!dup) { Share s2; s2.name = std::wstring(1, c); s2.path = root; sh.push_back(std::move(s2)); }
             }

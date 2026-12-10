@@ -5,7 +5,7 @@
       xmlns:local="using:WsmManager">
   <local:PageShell Title="Files">
     <StackPanel Style="{StaticResource CardStack}">
-      <!-- The Mac folder in Explorer and the Windows drives in macOS, as two picture tiles. -->
+      <!-- The Mac in Explorer and the Windows drives in macOS, as two picture tiles. -->
       <Grid ColumnSpacing="8">
         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
         <Border Style="{StaticResource Tile}">
@@ -15,9 +15,9 @@
             <FontIcon Glyph="&#xE8B7;" FontSize="40" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Top"/>
             <StackPanel Grid.Column="1" Spacing="6">
               <TextBlock Text="Mac files in Explorer" Style="{StaticResource BodyStrongTextBlockStyle}"/>
-              <TextBlock x:Name="PathText" Text="%USERPROFILE%\WSM-Mac" Style="{StaticResource TileLabel}" FontFamily="Cascadia Mono, Consolas"
+              <TextBlock x:Name="PathText" Text="M:\" Style="{StaticResource TileLabel}" FontFamily="Cascadia Mono, Consolas"
                          TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True"/>
-              <local:Badge x:Name="ProviderBadge" Text="Coming soon" Glyph="&#xE753;"/>
+              <local:Badge x:Name="MacfsBadge" Text="Checking"/>
             </StackPanel>
             <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="8">
               <Button x:Name="OpenButton" Content="Open in Explorer" IsEnabled="False" Click="Open_Click"/>
@@ -44,19 +44,64 @@
         </Border>
       </Grid>
 
-      <tk:SettingsCard x:Name="ProviderCard" Description="For now: wsmfs mount in a terminal." Margin="0,4,0,0">
-        <tk:SettingsCard.Header>
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <TextBlock Text="File provider"/>
-            <Border x:Name="SoonTag" Style="{StaticResource Tag}"><TextBlock Text="Coming soon" FontSize="12"/></Border>
-          </StackPanel>
-        </tk:SettingsCard.Header>
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE753;"/></tk:SettingsCard.HeaderIcon>
+      <!-- Mac files in Explorer (macfs): wsm-macfs.exe on WinFsp, configured by runtime\config\macfs.conf (GET/POST /api/macfs). -->
+      <TextBlock Text="Mac files in Explorer" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsCard x:Name="MacfsCard" Header="Checking" Description="Your Mac folders as a drive in Explorer, at native speed. No network.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8B7;"/></tk:SettingsCard.HeaderIcon>
         <StackPanel Orientation="Horizontal" Spacing="8">
-          <Button x:Name="StartButton" Content="Start" IsEnabled="False" Click="Start_Click"/>
-          <Button x:Name="StopButton" Content="Stop" IsEnabled="False" Click="Stop_Click"/>
+          <Button x:Name="StartButton" Content="Start" IsEnabled="False" Click="Start_Click" AutomationProperties.Name="Start Mac files in Explorer"/>
+          <Button x:Name="StopButton" Content="Stop" IsEnabled="False" Click="Stop_Click" AutomationProperties.Name="Stop Mac files in Explorer"/>
         </StackPanel>
       </tk:SettingsCard>
+      <tk:SettingsCard x:Name="MountCard" Header="Drive letter or folder" Description="A free drive letter from D: to Z:, or the full path of an empty folder.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEDA2;"/></tk:SettingsCard.HeaderIcon>
+        <TextBox x:Name="MountBox" PlaceholderText="M:" MaxLength="240" MinWidth="220" TextChanged="Mount_TextChanged"
+                 AutomationProperties.Name="Drive letter or folder for Mac files"/>
+      </tk:SettingsCard>
+      <tk:SettingsCard x:Name="HomeCard" Header="Mac home folder" Description="Your home folder on the Mac, shown as Home.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE80F;"/></tk:SettingsCard.HeaderIcon>
+        <ToggleSwitch x:Name="HomeSwitch" Toggled="Macfs_Toggled" OnContent="" OffContent="" MinWidth="0" AutomationProperties.Name="Show the Mac home folder"/>
+      </tk:SettingsCard>
+      <tk:SettingsCard x:Name="DiskCard" Header="Whole Mac disk" Description="Everything on the Mac (/), shown as Macintosh HD.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEDA2;"/></tk:SettingsCard.HeaderIcon>
+        <ToggleSwitch x:Name="DiskSwitch" Toggled="Macfs_Toggled" OnContent="" OffContent="" MinWidth="0" AutomationProperties.Name="Show the whole Mac disk"/>
+      </tk:SettingsCard>
+      <tk:SettingsCard x:Name="MacRoCard" Header="Everything read only" Description="Windows can open and copy Mac files, but not change them.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8D7;"/></tk:SettingsCard.HeaderIcon>
+        <ToggleSwitch x:Name="MacRoSwitch" Toggled="Macfs_Toggled" OnContent="" OffContent="" MinWidth="0" AutomationProperties.Name="Mac files read only"/>
+      </tk:SettingsCard>
+      <tk:SettingsExpander x:Name="MacFoldersCard" Header="More Mac folders" Description="Other folders on the Mac, each with its own name in Explorer." IsExpanded="False">
+        <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8F4;"/></tk:SettingsExpander.HeaderIcon>
+        <tk:SettingsExpander.ItemsHeader>
+          <StackPanel Margin="58,12,16,12" Spacing="8">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBox x:Name="MacFolderName" Header="Name in Explorer" PlaceholderText="Projects" MaxLength="63" Width="190"/>
+              <TextBox x:Name="MacFolderPath" Header="Mac path" PlaceholderText="/Users/Shared/Projects" MaxLength="1023" Width="300"/>
+              <ComboBox x:Name="MacFolderMode" Header="Access" SelectedIndex="0" MinWidth="150">
+                <ComboBoxItem Content="Read and write" Tag="rw"/>
+                <ComboBoxItem Content="Read only" Tag="ro"/>
+              </ComboBox>
+            </StackPanel>
+            <Button x:Name="MacFolderAdd" Content="Add folder" Click="MacFolderAdd_Click"/>
+            <TextBlock x:Name="MacFolderMsg" Style="{StaticResource Note}" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+          </StackPanel>
+        </tk:SettingsExpander.ItemsHeader>
+      </tk:SettingsExpander>
+      <tk:SettingsCard x:Name="HideCard" Header="Hide Mac system files" Description=".DS_Store, ._ files, .Spotlight-V100 and similar don't show in Explorer.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xED1A;"/></tk:SettingsCard.HeaderIcon>
+        <ToggleSwitch x:Name="HideSwitch" Toggled="Macfs_Toggled" OnContent="" OffContent="" MinWidth="0" AutomationProperties.Name="Hide Mac system files"/>
+      </tk:SettingsCard>
+      <tk:SettingsCard x:Name="AutoCard" Header="Start automatically" Description="Show the Mac in Explorer whenever macOS runs.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE768;"/></tk:SettingsCard.HeaderIcon>
+        <ToggleSwitch x:Name="AutoSwitch" Toggled="Macfs_Toggled" OnContent="" OffContent="" MinWidth="0" AutomationProperties.Name="Start Mac files automatically"/>
+      </tk:SettingsCard>
+      <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+        <Button x:Name="MacfsSave" Content="Save" Style="{StaticResource AccentButtonStyle}" IsEnabled="False" Click="MacfsSave_Click"
+                AutomationProperties.Name="Save Mac files settings"/>
+        <Button x:Name="MacfsUndo" Content="Undo changes" IsEnabled="False" Click="MacfsUndo_Click"/>
+        <TextBlock x:Name="MacfsMsg" Style="{StaticResource Note}" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="560"
+                   AutomationProperties.LiveSetting="Polite"/>
+      </StackPanel>
 
       <TextBlock Text="Windows folders in macOS (full speed)" Style="{StaticResource SectionHeader}"/>
       <tk:SettingsExpander x:Name="NfsCard" Header="Shared with the Mac" IsExpanded="True">

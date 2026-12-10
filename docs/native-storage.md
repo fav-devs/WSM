@@ -334,3 +334,46 @@ which writes `runtime\config\wsmfs.conf` (one setting per line: `all_drives=1`, 
 (`wsmfuse.dll`, started with `root=@<that file>`) re-reads it within about a second, restarts its change watchers and tells the Mac to drop its caches: no remount, no restart of macOS.
 Tested live: adding two shares changed `/Volumes/Windows` in the Mac within 3 seconds; invalid lines are rejected by the API. Only the WinUI Manager is touched; the WebView2 page is no longer used
 (`WsmManager.exe` starts only the WinUI app). Spotlight indexing is switched off on the share by the mount script (indexing a whole drive loaded the Mac).
+
+## Mac files in Explorer (macfs)
+
+The other direction: your Mac folders as a drive in Windows Explorer (`M:` by default), at native speed, with no network and no copy. It replaces the old
+"WSM Mac" folder (`wsmfs.exe`, Cloud Files over SFTP), which WSM no longer starts. Design, config keys and status states: `docs/mac-in-windows.md` ("Contracts").
+How it works in one line: `wsm-macfs.exe` (a WinFsp file system, next to `wsmd.exe`, run by WSM as you, not as administrator) asks the Mac over the free tail
+of the `wsm-fs-pci` shared memory (`rev=on` in `vm.toml`); the `WsmMacFS` daemon on the Mac answers with the logged-in user's permissions.
+
+Requirements:
+- **WinFsp** on Windows (an MSI, admin once): `winget install -e --id WinFsp.WinFsp` or https://winfsp.dev/rel/. WSM never installs it for you.
+- **Full Disk Access** for the Mac daemon, once (and again after the daemon is rebuilt): on the Mac, System Settings > Privacy & Security >
+  Full Disk Access > turn on WsmMacFS (if missing: +, then `/Library/Application Support/WSM/WsmMacFS.app`). Without it, Desktop, Documents
+  and Downloads stay closed.
+- The native shared folder (`install-real-mac.ps1`) already installed: macfs uses the same device.
+
+Install / uninstall (scripts in `packaging/qemu/virtio-fs-wsm/real-mac/`, run them yourself in a normal PowerShell; they never elevate):
+- `install-macfs.ps1 [-Bundle C:\wsmq\bundle]`: checks WinFsp; stops the Mac; copies `wsm-macfs.exe` next to `wsmd.exe`; updates QEMU if the bundle has
+  one and checks that it knows `rev=on`; adds `,rev=on` to the `wsm-fs-pci` line of `vm.toml` (backup `vm.toml.pre-macfs`); writes a default
+  `runtime\config\macfs.conf`; starts the Mac; injects the updated kext and installs the daemon (`install-macfsd.sh`, `sudo -n`); restarts the Mac once;
+  then retires the old WSM Mac folder (`wsmfs.exe unmount` + `unregister`: nothing on the Mac is touched, the folder keeps plain local leftovers).
+- `uninstall-macfs.ps1`: stops the service and removes `wsm-macfs.exe`, removes the daemon from the Mac, takes `rev=on` out of `vm.toml`. WinFsp and
+  `macfs.conf` stay.
+- Optional: Defender scans every Mac file opened through the drive. `defender-exclude.ps1 -Folder M:\` (elevated, once) skips that, at the cost of
+  no on-access scanning of those files.
+
+Use: WSM Manager > **Files** > "Mac files in Explorer": status, Start/Stop, Open, the drive letter or an empty folder, Mac home / whole Mac disk /
+read-only switches, extra Mac folders (name, Mac path, read-only), "Hide Mac system files", "Start automatically" (WSM then starts it once per
+macOS run; Stop keeps it stopped until the next one), and Save. The service applies a saved change within a second. API: `GET /api/macfs`,
+`POST /api/macfs/config|start|stop|open` (`/api/files/*` are aliases kept for older callers).
+
+Troubleshooting by the status shown:
+
+| Status | What to do |
+|---|---|
+| WinFsp missing | Install WinFsp (above), then press Start. |
+| Not installed | Run `install-macfs.ps1`. |
+| The VM has no reverse channel | `rev=on` is missing in `vm.toml`: run `install-macfs.ps1`, then restart macOS. |
+| VM off | Nothing: the drive comes back when macOS starts (it shows "not connected" meanwhile). |
+| Mac daemon not answering | Wait a minute after macOS starts; if it stays, restart the Mac or run `install-macfs.ps1` again. |
+| Full Disk Access needed | On the Mac: System Settings > Privacy & Security > Full Disk Access > turn on WsmMacFS. |
+| Nobody logged in | Log in on the Mac (or set `user=` in `macfs.conf`). |
+| Mount failed | The drive letter is taken or the folder isn't empty: pick another one and Save. |
+| WSM runs as administrator | Restart WSM normally: a drive made by an elevated process is invisible to Explorer. |

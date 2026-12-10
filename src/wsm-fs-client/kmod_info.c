@@ -10,7 +10,7 @@ extern kern_return_t _stop(kmod_info_t *ki, void *data);
 kern_return_t wsmfs_kext_start(kmod_info_t *ki, void *data);
 kern_return_t wsmfs_kext_stop(kmod_info_t *ki, void *data);
 
-__attribute__((visibility("default"))) KMOD_EXPLICIT_DECL(com.wsm.kext.WsmFsClient, "1.0.0", _start, _stop)
+__attribute__((visibility("default"))) KMOD_EXPLICIT_DECL(com.wsm.kext.WsmFsClient, "1.1.0", _start, _stop)
 __private_extern__ kmod_start_func_t *_realmain = wsmfs_kext_start;
 __private_extern__ kmod_stop_func_t *_antimain = wsmfs_kext_stop;
 __private_extern__ int _kext_apple_cc = __APPLE_CC__;

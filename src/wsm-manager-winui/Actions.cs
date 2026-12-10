@@ -206,7 +206,7 @@ public static class Diagnostics
         return string.Join("\n", lines);
     }
     public static async Task CopyBugReport() => Ui.Copy(await BugReportText(), "Bug report details copied.");
-    public const string MacFilesPath = "%USERPROFILE%\\WSM-Mac";
+    public const string MacFilesPath = "M:\\";      // Mac files in Explorer: the default drive (macfs.conf mount=M:)
 }
 
 // Update check and install (GET /api/update/status, POST /api/update/check, /api/update/install).
@@ -257,14 +257,14 @@ public static class Palette
         items.Add(new("Copy bug report details", "Action", Diagnostics.CopyBugReport));
         items.Add(new("Save logs", "Action", Diagnostics.SaveLogs));
         items.Add(new("Free up space", "Action", Diagnostics.FreeUpSpace));
-        items.Add(new("Open Mac files folder", "Action", () => MacTools.Files("open")));
-        items.Add(new("Start Mac file provider", "Action", async () => { await MacTools.Files("start"); main.Navigate("Files"); }));
-        items.Add(new("Stop Mac file provider", "Action", async () => { await MacTools.Files("stop"); main.Navigate("Files"); }));
+        items.Add(new("Open Mac files in Explorer", "Action", () => MacTools.Files("open")));
+        items.Add(new("Start Mac files in Explorer", "Action", async () => { await MacTools.Files("start"); main.Navigate("Files"); }));
+        items.Add(new("Stop Mac files in Explorer", "Action", async () => { await MacTools.Files("stop"); main.Navigate("Files"); }));
         items.Add(new("Open Windows Terminal (ssh wsm)", "Action", MacTools.OpenTerminal));
         items.Add(new("Check developer tools", "Action", async () => { await MacTools.CheckDevTools(); main.Navigate("Developer"); }));
-        items.Add(new("Copy Mac Files path", "Action", async () =>
+        items.Add(new("Copy Mac files path", "Action", async () =>
         {
-            // The live path when wsmd knows it (GET /api/files/status), else the default folder.
+            // The live drive or folder when wsmd knows it (GET /api/files/status, from macfs), else the default drive.
             var path = (await Api.Get("/api/files/status")).Json.S("path");
             Ui.Copy(string.IsNullOrEmpty(path) ? Diagnostics.MacFilesPath : path, "Path copied.");
         }));

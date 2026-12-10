@@ -24,7 +24,7 @@ public sealed partial class MainWindow : Window
         ("Install app", "Library"), ("System Apps", "Library"), ("Open Mac desktop", "Desktop"), ("Monitor", "Desktop"), ("Scaling", "Desktop"),
         ("Window style", "Desktop"), ("Picture sharpness", "Desktop"), ("Hide the Windows cursor", "Desktop"), ("Match the window's resolution", "Desktop"),
         ("Use Ctrl as Command", "Desktop"), ("Send system keys to the Mac", "Desktop"), ("Open or close the desktop shortcut", "Desktop"),
-        ("Release keyboard and mouse", "Desktop"), ("WSM Mac folder", "Files"), ("File provider", "Files"), ("Windows drives in macOS", "Files"),
+        ("Release keyboard and mouse", "Desktop"), ("Mac files in Explorer", "Files"), ("Mac drive letter", "Files"), ("WinFsp", "Files"), ("Windows drives in macOS", "Files"),
         ("Show in Finder", "Files"), ("SSH into macOS", "Developer"), ("Open Windows Terminal", "Developer"), ("Xcode", "Developer"), ("Command Line Tools", "Developer"),
         ("iOS Simulators", "Developer"), ("Code signing identities", "Developer"), ("Share of this PC", "Performance"), ("CPU limit", "Performance"),
         ("Keyboard shortcuts", "Settings"), ("Quick launcher", "Settings"), ("Show or hide all Mac windows", "Settings"), ("Pause or resume macOS", "Settings"),

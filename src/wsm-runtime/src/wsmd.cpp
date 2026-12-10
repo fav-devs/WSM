@@ -32,6 +32,7 @@
 #include "wsm/host_governor.hpp"
 #include "wsm/audio_input.hpp"
 #include "wsm/dev_tools.hpp"
+#include "wsm/macfs_api.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/app_installer.hpp"
 #include "wsm/diagnostic_output.hpp"
@@ -1516,20 +1517,6 @@ int main(int argc, char** argv) {
             dev_cache.refreshing = false;
         }).detach();
     };
-    const std::string wsmfs_exe = [&] { wchar_t self[32768]{}; GetModuleFileNameW(nullptr, self, 32768); return (std::filesystem::path(self).parent_path() / "wsmfs.exe").string(); }();
-    auto mac_files_dir = [] { const char* up = std::getenv("USERPROFILE"); return std::filesystem::path(up ? up : ".") / "WSM-Mac"; };
-    auto files_status_json = [&] {
-        HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\WSMFS-Mount");
-        const bool running = m != nullptr; if (m) CloseHandle(m);
-        std::string counters = "null";
-        if (const char* la = std::getenv("LOCALAPPDATA")) {
-            std::string s = read_file_text((std::filesystem::path(la) / "WSM-Files" / "status.json").string());
-            while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
-            if (running && !s.empty() && s.front() == '{' && s.back() == '}') counters = s;
-        }
-        return std::string("{\"running\":") + (running ? "true" : "false") + ",\"path\":\"" + json_escape_str(mac_files_dir().string()) + "\",\"installed\":" +
-               (std::filesystem::exists(wsmfs_exe) ? "true" : "false") + ",\"mac_running\":" + (mac_running() ? "true" : "false") + ",\"counters\":" + counters + "}";
-    };
     auto run_hidden = [](const std::wstring& exe, const std::wstring& args, bool wait, DWORD wait_ms) {
         std::wstring cmd = L"\"" + exe + L"\" " + args;
         STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
@@ -1538,6 +1525,154 @@ int main(int argc, char** argv) {
         CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
         return true;
     };
+
+    // ---- Mac files in Explorer (docs/mac-in-windows.md, "Contracts"): wsm-macfs.exe on WinFsp, installed next to wsmd.
+    // It reads runtime\config\macfs.conf (live) and rewrites runtime\state\macfs-status.json every second. It replaces
+    // wsmfs.exe (Cloud Files over SFTP); /api/files/* stay as thin aliases for the web Manager and wsm.toml.
+    // The service must run un-elevated (a drive letter made by an elevated process is invisible to Explorer): wsmd starts it
+    // as itself, so an elevated wsmd refuses to start it.
+    namespace mfs = wsm::runtime::macfs;
+    const std::string macfs_exe = (std::filesystem::path(wsm_bin_dir) / "wsm-macfs.exe").string();
+    const std::string macfs_conf_file = wsm_root + "\\runtime\\config\\macfs.conf";
+    const std::string macfs_status_file = wsm_root + "\\runtime\\state\\macfs-status.json";
+    const std::string macfs_vm_toml = wsm_root + "\\runtime\\reims-ctl\\vms\\wsm-default\\vm.toml";
+    const bool macfs_elevated = [] {
+        HANDLE token = nullptr; TOKEN_ELEVATION te{}; DWORD n = 0;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+        const bool up = GetTokenInformation(token, TokenElevation, &te, sizeof(te), &n) && te.TokenIsElevated;
+        CloseHandle(token);
+        return up;
+    }();
+    auto macfs_installed = [&] { std::error_code ec; return std::filesystem::exists(macfs_exe, ec); };
+    auto macfs_winfsp = [] {           // contract: HKLM\SOFTWARE\WOW6432Node\WinFsp InstallDir + bin\winfsp-x64.dll
+        char dir[1024]{}; DWORD size = sizeof(dir);
+        if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\WinFsp", "InstallDir", RRF_RT_REG_SZ, nullptr, dir, &size) != ERROR_SUCCESS || !dir[0]) return false;
+        std::error_code ec;
+        return std::filesystem::exists(std::filesystem::path(dir) / "bin" / "winfsp-x64.dll", ec);
+    };
+    auto macfs_pid_alive = [](uint32_t pid) {
+        HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        if (!h) return GetLastError() == ERROR_ACCESS_DENIED;      // exists, at another integrity level
+        const bool alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+        CloseHandle(h);
+        return alive;
+    };
+    struct MacfsNow { mfs::Status st; bool held = false, running = false; };
+    // Running = the service's mutex exists (held) and its status file is fresh (< 5 s) from a live pid.
+    auto macfs_now = [&] {
+        MacfsNow n;
+        n.st = mfs::parse_status(read_file_text(macfs_status_file));
+        HANDLE m = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\WSM-MacFS.Service");
+        n.held = m != nullptr || GetLastError() == ERROR_ACCESS_DENIED;
+        if (m) CloseHandle(m);
+        n.running = n.held && mfs::status_fresh(n.st, now_epoch_ms()) && macfs_pid_alive(n.st.pid);
+        return n;
+    };
+    auto macfs_config_text = [&] { std::string t = read_file_text(macfs_conf_file); return t.empty() ? std::string(mfs::default_config()) : t; };
+    std::mutex macfs_mu;                 // one start/stop at a time; guards macfs_auto
+    mfs::Autostart macfs_auto;
+    std::mutex macfs_err_mu;             // guards macfs_start_error only (never held while waiting)
+    std::string macfs_start_error;       // why the last start failed ("" after a good one)
+    auto macfs_json = [&] {
+        const MacfsNow n = macfs_now();
+        const std::string conf = read_file_text(macfs_conf_file);
+        std::string start_error; { std::lock_guard<std::mutex> lk(macfs_err_mu); start_error = n.running ? std::string() : macfs_start_error; }
+        std::ostringstream o;
+        o << "{\"installed\":" << (macfs_installed() ? "true" : "false") << ",\"winfsp\":" << (macfs_winfsp() ? "true" : "false")
+          << ",\"running\":" << (n.running ? "true" : "false") << ",\"rev_device\":" << (mfs::rev_device_on(read_file_text(macfs_vm_toml)) ? "true" : "false")
+          << ",\"mac_running\":" << (mac_running() ? "true" : "false") << ",\"elevated\":" << (macfs_elevated ? "true" : "false")
+          << ",\"custom\":" << (conf.empty() ? "false" : "true") << ",\"config\":\"" << json_escape_str(conf.empty() ? std::string(mfs::default_config()) : conf) << "\""
+          << ",\"start_error\":\"" << json_escape_str(start_error) << "\",\"status\":" << (n.running ? n.st.raw : std::string("null")) << "}";
+        return o.str();
+    };
+    // Why Start can't work now, as one line for WSM Manager ("" = it can).
+    auto macfs_refusal = [&]() -> std::string {
+        if (!macfs_installed()) return "wsm-macfs.exe isn't installed next to WSM. Run install-macfs.ps1 (packaging\\qemu\\virtio-fs-wsm\\real-mac).";
+        if (!macfs_winfsp()) return "WinFsp isn't installed. Install WinFsp from winfsp.dev, then press Start.";
+        if (macfs_elevated) return "WSM runs as administrator, so Explorer couldn't see the Mac drive. Restart WSM normally.";
+        if (!mac_running()) return "macOS isn't running. Start it first; WSM does not start it for this.";
+        return {};
+    };
+    // Starts the service as this user and waits up to 3 s for its status. "" = it runs (or is still starting).
+    auto macfs_launch = [&]() -> std::string {
+        std::lock_guard<std::mutex> lk(macfs_mu);
+        std::string err;
+        const MacfsNow before = macfs_now();
+        if (before.held && !before.running) {
+            for (int i = 0; i < 30 && !macfs_now().running; ++i) Sleep(100);      // another start is under way: let it report
+        } else if (!before.running) {
+            std::error_code ec; std::filesystem::create_directories(std::filesystem::path(macfs_status_file).parent_path(), ec);
+            std::wstring cmd = L"\"" + std::filesystem::path(macfs_exe).wstring() + L"\" run --config \"" + std::filesystem::path(macfs_conf_file).wstring() +
+                               L"\" --status \"" + std::filesystem::path(macfs_status_file).wstring() + L"\"";
+            const std::wstring cwd = std::filesystem::path(wsm_bin_dir).wstring();
+            STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
+            if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, cwd.c_str(), &si, &pi)) {
+                err = "Couldn't start wsm-macfs.exe (Windows error " + std::to_string(GetLastError()) + ").";
+            } else {
+                CloseHandle(pi.hThread);
+                for (int i = 0; i < 30; ++i) {
+                    if (WaitForSingleObject(pi.hProcess, 100) == WAIT_OBJECT_0) {
+                        DWORD code = 0; GetExitCodeProcess(pi.hProcess, &code);
+                        err = mfs::exit_message(code);
+                        break;
+                    }
+                    if (macfs_now().running) break;
+                }
+                CloseHandle(pi.hProcess);
+            }
+        }
+        { std::lock_guard<std::mutex> el(macfs_err_mu); macfs_start_error = err; }
+        if (err.empty()) macfs_auto.running_for(qemu_pid_cache.load());
+        return err;
+    };
+    auto macfs_stop = [&] {
+        std::lock_guard<std::mutex> lk(macfs_mu);
+        if (macfs_installed()) run_hidden(std::filesystem::path(macfs_exe).wstring(), L"stop", true, 11000);   // it waits up to 10 s itself
+        for (int i = 0; i < 20 && macfs_now().running; ++i) Sleep(100);
+        macfs_auto.stopped_by_user(qemu_pid_cache.load());      // stays stopped until the next VM run
+        std::lock_guard<std::mutex> el(macfs_err_mu); macfs_start_error.clear();
+    };
+    // Opens the mount in Explorer. "" = opened.
+    auto macfs_open = [&]() -> std::string {
+        const MacfsNow n = macfs_now();
+        if (!n.running) return "Mac files aren't running. Press Start first.";
+        if (!n.st.mounted) return "The Mac drive isn't mounted" + (n.st.error.empty() ? std::string(".") : ": " + n.st.error);
+        const std::string mount = !n.st.mount.empty() ? n.st.mount : mfs::parse_config(macfs_config_text()).mount;
+        const std::wstring target = std::filesystem::u8path(mfs::open_target(mount)).wstring();
+        ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return {};
+    };
+    // The old /api/files/status shape, from macfs (read by the web Manager and wsm.toml).
+    auto files_status_json = [&] {
+        const MacfsNow n = macfs_now();
+        const std::string mount = n.running && !n.st.mount.empty() ? n.st.mount : mfs::parse_config(macfs_config_text()).mount;
+        return std::string("{\"running\":") + (n.running ? "true" : "false") + ",\"path\":\"" + json_escape_str(mfs::open_target(mount)) + "\",\"installed\":" +
+               (macfs_installed() ? "true" : "false") + ",\"mac_running\":" + (mac_running() ? "true" : "false") + ",\"counters\":null}";
+    };
+    // Autostart: with enabled=1, start the service once per VM run when macOS runs; 30 s between failed tries.
+    // A VM that stops leaves it running (it shows no_guest/offline by itself).
+    std::thread([&] {
+        for (int i = 0; i < 50 && g_running.load(); ++i) Sleep(100);
+        while (g_running.load()) {
+            for (int i = 0; i < 20 && g_running.load(); ++i) Sleep(100);
+            if (macfs_elevated || !mac_running() || !macfs_installed()) continue;
+            if (!mfs::parse_config(macfs_config_text()).enabled || !macfs_winfsp()) continue;
+            const uint32_t vm_pid = qemu_pid_cache.load();
+            const MacfsNow n = macfs_now();
+            const bool running = n.running || n.held;           // held without a fresh status: starting or stopping
+            bool due;
+            {
+                std::lock_guard<std::mutex> lk(macfs_mu);
+                if (running) macfs_auto.running_for(vm_pid);
+                due = macfs_auto.due(true, running, vm_pid, static_cast<int64_t>(GetTickCount64()));
+            }
+            if (!due) continue;
+            const std::string err = macfs_launch();
+            std::lock_guard<std::mutex> lk(macfs_mu);
+            macfs_auto.started(err.empty(), vm_pid, static_cast<int64_t>(GetTickCount64()));
+            if (!err.empty()) std::fprintf(stderr, "[wsmd] Mac files didn't start: %s\n", err.c_str());
+        }
+    }).detach();
 
     std::mutex api_mutex;
     while (g_running.load()) {
@@ -1554,10 +1689,11 @@ int main(int argc, char** argv) {
             }).detach();
         }
         if (tray_action == static_cast<int>(TA::OpenFiles)) {
-            if (const char* up = std::getenv("USERPROFILE")) {
-                const std::filesystem::path dir = std::filesystem::path(up) / "WSM-Mac";
-                std::error_code ec; std::filesystem::create_directories(dir, ec);
-                ShellExecuteW(nullptr, L"open", L"explorer.exe", dir.wstring().c_str(), nullptr, SW_SHOWNORMAL);
+            // The Mac drive (macfs). Not running: WSM Manager's Files page says why and has Start.
+            if (!macfs_open().empty()) {
+                wchar_t executable[32768]{}; GetModuleFileNameW(nullptr, executable, 32768);
+                const auto manager = std::filesystem::path(executable).parent_path() / "WsmManager.exe";
+                ShellExecuteW(nullptr, L"open", manager.c_str(), L"--page Files", manager.parent_path().c_str(), SW_SHOWNORMAL);
             }
         }
         if (tray_action == static_cast<int>(TA::Snapshots)) {
@@ -1584,6 +1720,8 @@ int main(int argc, char** argv) {
                 std::string stop_error; runtime.shutdown(stop_error);
             }
             wsm::runtime::stop_child_processes();
+            // Mac files in Explorer: WSM is closing, so its drive goes too (the helper waits for the unmount by itself).
+            if (macfs_installed()) run_hidden(std::filesystem::path(macfs_exe).wstring(), L"stop", false, 0);
             // A VM can predate this daemon (hot-swap). Its verified QMP endpoint is
             // installation-local; never terminate QEMU processes by their name.
             if (runtime.status().pid) {
@@ -1889,29 +2027,40 @@ int main(int argc, char** argv) {
                 std::ofstream(host_usage_file, std::ios::trunc) << wsm::runtime::hostres::mode_name(m) << "\n";
                 resp = http_response(200, "OK", host_usage_json());
             }
+        } else if (method == "GET" && path == "/api/macfs") {
+            // Mac files in Explorer (docs/mac-in-windows.md): {installed, winfsp, running, rev_device, mac_running, elevated, custom,
+            // config (macfs.conf or the defaults), start_error, status (the service's status object, or null when it isn't running)}.
+            resp = http_response(200, "OK", macfs_json());
+        } else if (method == "POST" && path == "/api/macfs/config") {
+            // The whole macfs.conf as text; checked against the contract, then replaced atomically. The service applies it within a second.
+            const std::string body = extract_http_body(req);
+            std::string err;
+            if (!mfs::validate_config(body, err)) {
+                resp = http_response(400, "Bad Request", std::string("{\"ok\":false,\"error\":\"") + json_escape_str(err) + "\"}");
+            } else {
+                const std::string dir = wsm_root + "\\runtime\\config", tmp = macfs_conf_file + ".tmp";
+                std::error_code ec; std::filesystem::create_directories(dir, ec);
+                bool ok = false;
+                { std::ofstream f(tmp, std::ios::binary | std::ios::trunc); f << body; f.flush(); ok = static_cast<bool>(f); }
+                ok = ok && MoveFileExA(tmp.c_str(), macfs_conf_file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+                if (!ok) std::filesystem::remove(tmp, ec);
+                resp = ok ? http_response(200, "OK", macfs_json()) : http_response(500, "Internal Server Error", "{\"ok\":false,\"error\":\"Couldn't save the Mac files settings.\"}");
+            }
+        } else if (method == "POST" && (path == "/api/macfs/start" || path == "/api/files/start")) {
+            // /api/files/start: the old Mac Files provider's route, now this service (same answers: 409 when it can't, else the old status shape).
+            const std::string why = macfs_refusal();
+            const std::string err = why.empty() ? macfs_launch() : why;
+            if (!why.empty()) resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_escape_str(why) + "\"}");
+            else if (!err.empty()) resp = http_response(500, "Internal Server Error", "{\"ok\":false,\"error\":\"" + json_escape_str(err) + "\"}");
+            else resp = http_response(200, "OK", path == "/api/macfs/start" ? macfs_json() : files_status_json());
+        } else if (method == "POST" && (path == "/api/macfs/stop" || path == "/api/files/stop")) {
+            macfs_stop();
+            resp = http_response(200, "OK", path == "/api/macfs/stop" ? macfs_json() : files_status_json());
+        } else if (method == "POST" && (path == "/api/macfs/open" || path == "/api/files/open")) {
+            const std::string err = macfs_open();
+            resp = err.empty() ? http_response(200, "OK", "{\"ok\":true}") : http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_escape_str(err) + "\"}");
         } else if (method == "GET" && path == "/api/files/status") {
             resp = http_response(200, "OK", files_status_json());
-        } else if (method == "POST" && (path == "/api/files/open" || path == "/api/files/start" || path == "/api/files/stop")) {
-            if (path == "/api/files/open") {
-                const auto dir = mac_files_dir();
-                std::error_code ec; std::filesystem::create_directories(dir, ec);
-                ShellExecuteW(nullptr, L"open", L"explorer.exe", dir.wstring().c_str(), nullptr, SW_SHOWNORMAL);
-                resp = http_response(200, "OK", "{\"ok\":true}");
-            } else if (!std::filesystem::exists(wsmfs_exe)) {
-                resp = http_response(404, "Not Found", "{\"ok\":false,\"error\":\"wsmfs.exe is not installed next to WSM.\"}");
-            } else if (path == "/api/files/start") {
-                if (!mac_running()) resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"macOS isn't running. Start it first; WSM does not start it for this.\"}");
-                else {
-                    const bool already = files_status_json().find("\"running\":true") != std::string::npos;
-                    if (!already) run_hidden(std::filesystem::path(wsmfs_exe).wstring(), L"mount", false, 0);
-                    for (int i = 0; i < 30 && !already; ++i) { Sleep(100); if (files_status_json().find("\"running\":true") != std::string::npos) break; }
-                    resp = http_response(200, "OK", files_status_json());
-                }
-            } else {
-                run_hidden(std::filesystem::path(wsmfs_exe).wstring(), L"unmount", true, 5000);
-                for (int i = 0; i < 30; ++i) { if (files_status_json().find("\"running\":false") != std::string::npos) break; Sleep(100); }
-                resp = http_response(200, "OK", files_status_json());
-            }
         } else if (method == "POST" && path == "/api/terminal/open") {
             const char* up = std::getenv("USERPROFILE");
             const std::string cfg = up ? read_file_text((std::filesystem::path(up) / ".ssh" / "config").string()) : std::string();
