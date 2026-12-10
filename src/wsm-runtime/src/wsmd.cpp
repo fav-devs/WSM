@@ -1576,6 +1576,57 @@ int main() {
             resp = http_response(200, "OK", netsvc.test_json());
         } else if (method == "GET" && path == "/api/health") {
             resp = http_response(200, "OK", "{\"status\":\"ok\",\"version\":\"0.1.0\",\"service\":\"wsmd\"}");
+        } else if (method == "GET" && path == "/api/wsmfs") {
+            // Native shared folders (wsmfs): the file server watches this text file and applies changes within about a second.
+            const std::string cfgp = wsm_root + "\\runtime\\config\\wsmfs.conf";
+            std::string text = read_file_text(cfgp);
+            const bool custom = !text.empty();
+            if (!custom) text = "all_drives=1
+protect_system=1
+read_only=0
+";
+            const std::string toml = read_file_text(wsm_root + "\\runtime\\reims-ctl\\vms\\wsm-default\\vm.toml");
+            std::ostringstream o; o << "{\"ok\":true,\"installed\":" << (toml.find("wsm-fs-pci") != std::string::npos ? "true" : "false")
+                                    << ",\"custom\":" << (custom ? "true" : "false") << ",\"config\":\"" << json_escape_str(text) << "\",\"drives\":[";
+            bool first = true; const DWORD mask = GetLogicalDrives();
+            for (int i = 0; i < 26; ++i) {
+                if (!(mask & (1u << i))) continue;
+                const std::string root = std::string(1, static_cast<char>('A' + i)) + ":\\";
+                if (GetDriveTypeA(root.c_str()) != DRIVE_FIXED) continue;
+                o << (first ? "" : ",") << "\"" << static_cast<char>('A' + i) << "\""; first = false;
+            }
+            o << "]}";
+            resp = http_response(200, "OK", o.str());
+        } else if (method == "POST" && path == "/api/wsmfs") {
+            std::string body = extract_http_body(req);
+            std::string err;
+            if (body.size() > 16384 || body.find('\0') != std::string::npos) err = "The folder list is too large.";
+            std::istringstream in(body); std::string line;
+            while (err.empty() && std::getline(in, line)) {
+                while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+                if (line.empty() || line[0] == '#') continue;
+                const auto eq = line.find('=');
+                if (eq == std::string::npos) { err = "A line has no setting."; break; }
+                const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+                if (k == "all_drives" || k == "protect_system" || k == "read_only") continue;
+                if (k == "protect") { if (v.empty()) err = "An empty protected folder."; continue; }
+                if (k == "share") {
+                    const auto a = v.find('|'), b = v.rfind('|');
+                    if (a == std::string::npos || b == a || a == 0 || b == a + 1 || (v.substr(b + 1) != "rw" && v.substr(b + 1) != "ro")) { err = "A shared folder needs a name, a path and rw or ro."; break; }
+                    if (v.substr(0, a).find_first_of("\\/:*?\"<>|") != std::string::npos) { err = "A folder name contains characters macOS cannot use."; break; }
+                    continue;
+                }
+                err = "Unknown setting: " + k; break;
+            }
+            if (!err.empty()) {
+                resp = http_response(400, "Bad Request", std::string("{\"ok\":false,\"error\":\"") + json_escape_str(err) + "\"}");
+            } else {
+                const std::string dir = wsm_root + "\\runtime\\config", cfgp = dir + "\\wsmfs.conf", tmp = cfgp + ".tmp";
+                std::error_code ec; std::filesystem::create_directories(dir, ec);
+                { std::ofstream f(tmp, std::ios::binary | std::ios::trunc); f << body; }
+                const bool ok = MoveFileExA(tmp.c_str(), cfgp.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+                resp = http_response(ok ? 200 : 500, ok ? "OK" : "Internal Server Error", ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"Couldn't save the folder list.\"}");
+            }
         } else if (method == "GET" && path == "/api/share") {
             resp = http_response(200, "OK", std::string("{\"enabled\":") + (share.enabled() ? "true" : "false") +
                                  ",\"mac_path\":\"~/Windows\"}");
