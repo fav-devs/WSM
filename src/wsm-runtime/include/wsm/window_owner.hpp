@@ -57,4 +57,15 @@ inline uint32_t pick(const Win& c, const std::vector<Win>& others) {
     return best ? best->wid : 0;
 }
 
+// An owned window that blocks its owner, as on the Mac: a sheet or dialog (normal layer) or a modal panel
+// (layer 8, kCGModalPanelWindowLevel). Floating panels and utility windows (inspectors, palettes) do not.
+// On Windows a click on the owner then flashes this window and gives it the focus.
+inline bool modal(const Win& c, uint32_t owner_wid) {
+    return owner_wid != 0 && !c.menu && (c.layer == 0 || c.layer == 8);
+}
+
+// A window that appeared without an owner is looked at again for this long: a sheet's window can be
+// reported a list before its parent (windows are listed by id, not by age).
+constexpr int64_t kLateOwnerMs = 3000;
+
 } // namespace wsm::runtime::owner

@@ -74,6 +74,8 @@ and the fallback.
 
 Env: `WSM_WINSHOT=1` enable, `WSM_WINSHOT_PORT` (guest port, default 4445), `WSM_WINSHOT_INTERVAL` (ms per
 poll, default 33, clamp 10..2000). Log lines go to `logs\window-stream.log` (`winshot: ...`).
+`WSM_MATCH_MONITOR=0`: do not grow the Mac screen to the largest monitor in window mode (`DISPLAY`, see
+[window-resize.md](window-resize.md)).
 
 ### How to tell winshot from fallback (WSM_WINSHOT=1)
 

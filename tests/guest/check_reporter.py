@@ -1,6 +1,6 @@
 """The host's window reporter (JXA inside window_streamer.cpp) runs `wsm-guest-agent pump` and
 passes its N/U/A/M/L lines on. Checks that the hook is there and, when node is installed, that the
-script still parses as JavaScript.
+script still parses as JavaScript and reports a changed screen size (reporter_screen.js).
     python3 -I check_reporter.py <repo root> <tmp dir>"""
 import os
 import re
@@ -28,6 +28,12 @@ else:
         r = subprocess.run([node, "--check", path], capture_output=True, text=True)
         if r.returncode:
             problems.append("reporter does not parse: " + r.stderr.strip())
+        else:
+            # Run its loop with stub macOS APIs: a display mode change is reported as a new "S" line.
+            r = subprocess.run([node, os.path.join(os.path.dirname(os.path.abspath(__file__)), "reporter_screen.js"), path],
+                               capture_output=True, text=True, timeout=60)
+            if r.returncode:
+                problems.append("reporter does not report a screen size change: " + (r.stdout + r.stderr).strip())
     else:
         print("node not installed: parse check skipped")
 for p in problems:

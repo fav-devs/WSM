@@ -2,6 +2,7 @@
 // owned by their window; menus, new document windows and other apps' windows are not.
 #include "wsm/window_owner.hpp"
 
+#include <cstdint>
 #include <iostream>
 #include <vector>
 
@@ -60,6 +61,15 @@ int main(int, char**) {
     CHECK(pick(win(71, 500, 0, 450, 130, 400, 300, 3), {}) == 0);
     // Itself is not a candidate.
     CHECK(pick(settings, wins) == 0);
+
+    // Modal: sheets/dialogs and modal panels block their owner; floating panels and unowned windows do not.
+    CHECK(wsm::runtime::owner::modal(win(11, 500, 0, 450, 130, 400, 300, 3), 10));
+    CHECK(wsm::runtime::owner::modal(win(11, 500, 8, 450, 130, 400, 300, 3), 10));
+    CHECK(!wsm::runtime::owner::modal(win(31, 500, 3, 1900, 100, 250, 400, 6), 30));
+    CHECK(!wsm::runtime::owner::modal(win(31, 500, 19, 1900, 100, 250, 400, 6), 30));
+    CHECK(!wsm::runtime::owner::modal(win(11, 500, 0, 450, 130, 400, 300, 3), 0));
+    Win menu = win(11, 500, 0, 450, 130, 400, 300, 3); menu.menu = true;
+    CHECK(!wsm::runtime::owner::modal(menu, 10));
 
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }
     std::cout << "window owner: sheets, dialogs and panels owned by their window; menus, documents and other apps not.\n";

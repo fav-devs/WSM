@@ -105,7 +105,22 @@ try {
   if (!cur || cur.isNil() || ObjC.unwrap(cur.path) != png) ws.setDesktopImageURLForScreenOptionsError(u, sc, $(), null);
 } catch (e) {}
 var f = $.NSScreen.mainScreen.frame;
-out("S " + Math.round(f.size.width) + " " + Math.round(f.size.height));
+var scrW = Math.round(f.size.width), scrH = Math.round(f.size.height), scrTick = 0;
+out("S " + scrW + " " + scrH);
+// The host may change the resolution (DISPLAY): the size is read again about once a second, from the
+// window server (NSScreen caches it in a process without a run loop).
+function screenSize() {
+  try {                                         // the mode's size in points: plain integers, safe to bridge
+    var m = $.CGDisplayCopyDisplayMode($.CGMainDisplayID());
+    if (m) {
+      var mw = Number($.CGDisplayModeGetWidth(m)), mh = Number($.CGDisplayModeGetHeight(m));
+      $.CGDisplayModeRelease(m);
+      if (mw > 0 && mh > 0) return [Math.round(mw), Math.round(mh)];
+    }
+  } catch (e) {}
+  try { var b = $.CGDisplayBounds($.CGMainDisplayID()); if (b && b.size && b.size.width > 0) return [Math.round(b.size.width), Math.round(b.size.height)]; } catch (e) {}
+  return null;
+}
 var skip = {"Window Server":1,"Dock":1,"SystemUIServer":1,"Control Center":1,"Spotlight":1,
   "Notification Center":1,"NotificationCenter":1,"WindowManager":1,"Wallpaper":1,"loginwindow":1,
   "TextInputMenuAgent":1,"TextInputSwitcher":1,"universalAccessAuthWarn":1,"CursorUIViewService":1,
@@ -162,6 +177,10 @@ function guestPump() {
 }
 while (true) {
   if (++gTick % 20 == 0 && guestPumpDue()) guestPump();
+  if (++scrTick % 20 == 0) {
+    var z = screenSize();
+    if (z && (z[0] != scrW || z[1] != scrH)) { scrW = z[0]; scrH = z[1]; out("S " + scrW + " " + scrH); }
+  }
   if (++pbTick % 6 == 0) {
     var t = pbText(), key = t ? t.length + ":" + t.hash : "";
     if (key != pbKey) {                           // the app copied something: send it to Windows
@@ -182,7 +201,7 @@ while (true) {
     if (skip[o] || w.kCGWindowAlpha === 0) continue;
     var b = w.kCGWindowBounds;
     if (b.Width < 24 || b.Height < 16) continue;
-    if (b.Width > 2 * f.size.width || b.Height > 2 * f.size.height) continue;   // backdrops, not windows
+    if (b.Width > 2 * scrW || b.Height > 2 * scrH) continue;   // backdrops, not windows
     var bundle = bid(w.kCGWindowOwnerPID);
     if (bundle === "__WSM_RESTORE_PLACEHOLDER__") continue; // frozen session previews are not app windows
     r.push([w.kCGWindowNumber, w.kCGWindowOwnerPID, L, Math.round(b.X), Math.round(b.Y),
@@ -934,8 +953,11 @@ void WindowStreamer::watch_loop() {
                 if (line.rfind("S ", 0) == 0) {
                     int w = 0, h = 0;
                     if (std::sscanf(line.c_str() + 2, "%d %d", &w, &h) == 2 && w > 0 && h > 0) {
-                        std::lock_guard<std::mutex> lk(mu_);
-                        screen_w_ = w; screen_h_ = h;
+                        {
+                            std::lock_guard<std::mutex> lk(mu_);
+                            screen_w_ = w; screen_h_ = h;
+                        }
+                        screen_size_changed(w, h);
                     }
                     if (!watching_.exchange(true)) {
                         std::thread([this] {
@@ -1107,6 +1129,7 @@ void WindowStreamer::post_setup_cleanup() {
 }
 
 void WindowStreamer::apply_window_list(const std::string& list) {
+    match_monitor_size();
     std::map<uint32_t, GuestWin> seen;
     std::stringstream ss(list);
     std::string item;
@@ -1177,7 +1200,7 @@ void WindowStreamer::apply_window_list(const std::string& list) {
             if (t - it->second > 2500) {
                 uint32_t pid = it->first;
                 std::thread([this, pid] { quick("kill -TERM " + std::to_string(pid), nullptr, 15000); }).detach();
-                pid_offset_.erase(pid);
+                offsets_.forget_app(pid);
                 it = pid_empty_since_.erase(it);
                 continue;
             }
@@ -1199,6 +1222,7 @@ void WindowStreamer::apply_window_list(const std::string& list) {
         for (auto& [ow, o] : wins_)
             if (o.owner_wid == wid && std::find(gone.begin(), gone.end(), ow) == gone.end()) { o.owner_wid = 0; sync_host_window(o); }
         compositor_.destroy_window(kIdBase | wid);
+        offsets_.forget(wid);
         wins_.erase(wid);
     }
     for (auto& [wid, s] : seen) {
@@ -1233,24 +1257,19 @@ void WindowStreamer::apply_window_list(const std::string& list) {
             }
             // A sheet, dialog or panel of another window of the app becomes an owned Windows window:
             // in front of it, no taskbar button of its own, minimized and moved with it.
-            if (app_layer(wins_[wid].layer) && !wins_[wid].menubar_child && !wins_[wid].toolbar_popup) {
-                auto as_owner = [](const GuestWin& w) {
-                    owner::Win o;
-                    o.wid = w.wid; o.pid = w.pid; o.layer = w.layer; o.x = w.x; o.y = w.y; o.w = w.w; o.h = w.h; o.z = w.z;
-                    o.menu = w.toolbar_popup || w.menubar_child || !app_layer(w.layer); o.owner = w.owner_wid;
-                    return o;
-                };
-                std::vector<owner::Win> others;
-                for (const auto& [ow, o] : wins_) if (ow != wid && ow != kMenuBarWid) others.push_back(as_owner(o));
-                wins_[wid].owner_wid = owner::pick(as_owner(wins_[wid]), others);
-            }
+            wins_[wid].born_ms = now_ms();
+            wins_[wid].owner_wid = pick_owner(wins_[wid]);
             sync_host_window(wins_[wid]);
             if (s.bundle == "com.apple.iphonesimulator" && app_layer(s.layer)) tune_simulators();
         } else {
             GuestWin& g = it->second;
             bool moved = g.x != s.x || g.y != s.y || g.w != s.w || g.h != s.h;
             g.x = s.x; g.y = s.y; g.w = s.w; g.h = s.h; g.layer = g.toolbar_popup ? kPopupLayer : s.layer; g.z = s.z;
-            if (moved) { g.last_hash = 0; g.changed_ms = now_ms(); sync_host_window(g); }
+            bool resync = false;
+            if (moved) { g.last_hash = 0; g.changed_ms = now_ms(); resync = true; }
+            // Its parent may have been reported after it: look again for a moment.
+            if (!g.owner_wid && now_ms() - g.born_ms < owner::kLateOwnerMs && (g.owner_wid = pick_owner(g))) resync = true;
+            if (resync) sync_host_window(g);
             // An app still launching reports no bundle ID with its first window (macOS has not
             // registered it yet): its taskbar button had no icon and no group of its own for
             // good. Once the ID comes, the window takes them.
@@ -1276,11 +1295,11 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
         compositor_.create_or_update_window(d, g.wid == kMenuBarWid ? "Menu bar" : g.owner);
         return;
     }
-    auto off = pid_offset_.find(g.pid);
-    if (off == pid_offset_.end()) {
+    auto known = offsets_.get(g.wid, g.pid, g.owner_wid, own_offset(g));
+    if (!known) {
         // First window of this app: place it where it is in the runtime, kept inside the
-        // primary monitor's work area. Later windows of the app keep the same offset so menus
-        // and sheets line up with their parent.
+        // primary monitor's work area. Later windows of the app start with the same offset
+        // (sheets with their window's, menus with the active window's: window_offsets.hpp).
         RECT wa{};
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
         // Window geometry is in runtime points; the compositor multiplies it by its UI scale.
@@ -1291,14 +1310,21 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
         if (g.y + g.h > wa.bottom) oy = wa.bottom - (g.y + g.h);
         if (g.x + ox < wa.left) ox = wa.left - g.x;
         if (g.y + oy < wa.top) oy = wa.top - g.y;
-        off = pid_offset_.emplace(g.pid, std::make_pair(ox, oy)).first;
+        offsets_.set_app(g.pid, {ox, oy});
+        known = offsets_.get(g.wid, g.pid, g.owner_wid, own_offset(g));
     }
+    const std::pair<int, int> off = known.value_or(std::make_pair(0, 0));
     proto::WindowDescriptor d{};
     d.window_id = kIdBase | g.wid;
     d.pid = g.pid;
     d.style_flags = (1u << 3) | (!app_layer(g.layer) ? (1u << 6) : 0u);
-    d.bounds = {g.x + off->second.first, g.y + off->second.second, g.w, g.h};
-    if (g.owner_wid && wins_.count(g.owner_wid)) d.parent_window_id = kIdBase | g.owner_wid;
+    d.bounds = {g.x + off.first, g.y + off.second, g.w, g.h};
+    if (g.owner_wid && wins_.count(g.owner_wid)) {
+        d.parent_window_id = kIdBase | g.owner_wid;
+        owner::Win me;
+        me.layer = g.layer; me.menu = g.toolbar_popup || g.menubar_child;
+        if (owner::modal(me, g.owner_wid)) d.style_flags |= 1u << 4;   // a click on the parent flashes it
+    }
     d.visible = 1;
     compositor_.create_or_update_window(d, g.owner);
     if (!g.created) {
@@ -1325,6 +1351,80 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
             }
         }).detach();
     }
+}
+
+namespace {
+BOOL CALLBACK collect_monitor(HMONITOR, HDC, LPRECT r, LPARAM out) {
+    reinterpret_cast<std::vector<RECT>*>(out)->push_back(*r);
+    return TRUE;
+}
+} // namespace
+
+void WindowStreamer::match_monitor_size() {
+    static const bool enabled = [] {
+        char v[8]{};
+        return !(GetEnvironmentVariableA("WSM_MATCH_MONITOR", v, sizeof(v)) > 0 && v[0] == '0');
+    }();
+    if (!enabled || desktop_active_.load() || full_session_.load() || !winshot_ || !winshot_->usable()) return;
+    const int64_t now = now_ms();
+    std::pair<int, int> want{0, 0};
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (now - match_check_ms_ < 10000) return;
+        match_check_ms_ = now;
+        if (match_pending_ && now - match_sent_ms_ < 15000) return;
+        match_pending_ = false;
+        // The largest monitor, in runtime points (its pixels / the UI scale).
+        std::vector<RECT> mons;
+        EnumDisplayMonitors(nullptr, nullptr, collect_monitor, reinterpret_cast<LPARAM>(&mons));
+        const float k = compositor_.ui_scale() > 0 ? compositor_.ui_scale() : 1.0f;
+        long long best = 0;
+        for (const RECT& r : mons) {
+            const int w = static_cast<int>(std::lround((r.right - r.left) / k)), h = static_cast<int>(std::lround((r.bottom - r.top) / k));
+            if (1ll * w * h > best) { best = 1ll * w * h; want = {w, h}; }
+        }
+        // Only ever bigger, and each size asked once (the virtual display may not offer it).
+        if (want.first <= 0 || (want.first <= screen_w_ && want.second <= screen_h_) || want == match_asked_) return;
+        match_asked_ = want;
+        match_from_ = {screen_w_, screen_h_};
+        match_pending_ = true;
+        match_sent_ms_ = now;
+    }
+    const bool sent = winshot_->send_command("DISPLAY " + std::to_string(want.first) + " " + std::to_string(want.second));
+    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+        << "screen: the largest monitor is " << want.first << "x" << want.second << " pt, bigger than the Mac's "
+        << match_from_.first << "x" << match_from_.second << ": " << (sent ? "asked for it" : "helper not reachable") << "\n";
+}
+
+void WindowStreamer::screen_size_changed(int w, int h) {
+    bool undo = false;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!match_pending_ || (w == match_from_.first && h == match_from_.second)) return;
+        match_pending_ = false;
+        // The helper picks the closest mode of the monitor's shape: never accept a smaller screen.
+        undo = 1ll * w * h < 1ll * match_from_.first * match_from_.second;
+    }
+    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+        << "screen: the Mac screen is now " << w << "x" << h << " pt" << (undo ? ", smaller than before: restored" : "") << "\n";
+    if (undo && winshot_) winshot_->send_command("DISPLAY RESTORE");
+}
+
+std::pair<int, int> WindowStreamer::offset_of(const GuestWin& g) {
+    return offsets_.get(g.wid, g.pid, g.owner_wid, own_offset(g)).value_or(std::make_pair(0, 0));
+}
+
+uint32_t WindowStreamer::pick_owner(const GuestWin& g) const {
+    if (!app_layer(g.layer) || g.menubar_child || g.toolbar_popup || g.wid == kMenuBarWid) return 0;
+    auto as_owner = [](const GuestWin& w) {
+        owner::Win o;
+        o.wid = w.wid; o.pid = w.pid; o.layer = w.layer; o.x = w.x; o.y = w.y; o.w = w.w; o.h = w.h; o.z = w.z;
+        o.menu = w.toolbar_popup || w.menubar_child || !app_layer(w.layer); o.owner = w.owner_wid;
+        return o;
+    };
+    std::vector<owner::Win> others;
+    for (const auto& [ow, o] : wins_) if (ow != g.wid && ow != kMenuBarWid) others.push_back(as_owner(o));
+    return owner::pick(as_owner(g), others);
 }
 
 bool WindowStreamer::lookup(uint64_t host_id, GuestWin& out) const {
@@ -1998,6 +2098,13 @@ void WindowStreamer::desktop_close() {
     cap_kick_.store(true);
     cap_cv_.notify_one();
     std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: closed\n";
+    {
+        // Desktop mode may put the Mac's resolution back (DISPLAY RESTORE): fit the monitor again, after it settled.
+        std::lock_guard<std::mutex> lk(mu_);
+        match_asked_ = {0, 0};
+        match_pending_ = false;
+        match_check_ms_ = now_ms();
+    }
     if (running_.load() && !full_session_.load()) std::thread([this] { desktop_prepare_guest(false, false); }).detach();
 }
 
@@ -2463,7 +2570,11 @@ void WindowStreamer::fit_offscreen_windows() {
         if (dy >= 0) continue;
         {
             std::lock_guard<std::mutex> lk(mu_);
-            pid_offset_[f.pid].second -= dy;   // the Windows window doesn't move
+            if (auto it = wins_.find(f.wid); it != wins_.end()) {
+                auto o = offset_of(it->second);
+                o.second -= dy;                    // the Windows window doesn't move
+                offsets_.set(f.wid, f.pid, o, own_offset(it->second));
+            }
         }
         queue_abs(point->first, point->second);
         queue_events("E{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}");
@@ -2561,15 +2672,17 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
     std::pair<int, int> off{0, 0};
     {
         std::lock_guard<std::mutex> lk(mu_);
-        if (auto it = pid_offset_.find(g.pid); it != pid_offset_.end()) off = it->second;
+        if (auto it = wins_.find(g.wid); it != wins_.end()) off = offset_of(it->second);
     }
-    const bool left = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT;
-    const bool right = edge == WMSZ_RIGHT || edge == WMSZ_BOTTOMRIGHT;
+    const bool left = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT || edge == WMSZ_TOPLEFT;
+    const bool right = edge == WMSZ_RIGHT || edge == WMSZ_BOTTOMRIGHT || edge == WMSZ_TOPRIGHT;
     const bool bottom = edge == WMSZ_BOTTOM || edge == WMSZ_BOTTOMLEFT || edge == WMSZ_BOTTOMRIGHT;
-    if (!left && !right && !bottom) return;
+    const bool top = edge == WMSZ_TOP || edge == WMSZ_TOPLEFT || edge == WMSZ_TOPRIGHT;
+    if (!left && !right && !bottom && !top) return;
+    // The top edge: macOS's resize band at the very top of the title bar (its first point).
     auto grab = [&](int rx, int ry, int rw, int rh, int& px, int& py) {
         px = left ? rx : right ? rx + rw - 1 : rx + rw / 2;
-        py = bottom ? ry + rh - 1 : ry + rh / 2;
+        py = bottom ? ry + rh - 1 : top ? ry : ry + rh / 2;
     };
     int px = 0, py = 0;
     if (phase == 0) {
@@ -2591,10 +2704,22 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
     queue_abs(px, py);
     if (phase == 2) {
         queue_events("E{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}");
-        std::lock_guard<std::mutex> lk(mu_);
-        resize_window_ = 0;
-        resize_end_ms_ = now_ms();
-        last_press_ms_ = now_ms();   // fast frames while the app redraws at its new size
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            resize_window_ = 0;
+            resize_end_ms_ = now_ms();
+            last_press_ms_ = now_ms();   // fast frames while the app redraws at its new size
+        }
+        // The pointer drag can end a few points short (the last move still on its way, an app that
+        // sizes in steps): with Accessibility the final frame is then set exactly, once the drag has
+        // settled (request_place waits). The app's own limits still win; the reply says what it took.
+        if (winshot_ && winshot_->ax() && w >= 40 && h >= 40) {
+            Place p;
+            p.wid = g.wid;
+            p.x = x - off.first; p.y = y - off.second; p.w = w; p.h = h;
+            p.has_host = true; p.host_x = x; p.host_y = y;
+            request_place(p);
+        }
     }
 }
 
@@ -2604,6 +2729,7 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus)) {
         release_held_input(false);
         if (app_layer(g.layer)) focused_host_id_.store(ev.window_id);
+        if (app_layer(g.layer)) { std::lock_guard<std::mutex> lk(mu_); offsets_.focus(g.wid); }   // its menus open at it
     }
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus) && app_layer(g.layer) && !g.bundle.empty()) {
         // A real pointer press can focus naturally; injecting another click first
@@ -2616,14 +2742,21 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
         // so later geometry updates from the runtime keep the Windows position.
         if (app_layer(g.layer)) {
             std::lock_guard<std::mutex> lk(mu_);
-            const auto before = pid_offset_.count(g.pid) ? pid_offset_[g.pid] : std::make_pair(INT32_MIN, INT32_MIN);
-            pid_offset_[g.pid] = {ev.arg1 - g.x, ev.arg2 - g.y};
+            const auto before = offsets_.get(g.wid, g.pid, g.owner_wid, own_offset(g));
+            const std::pair<int, int> now{ev.arg1 - g.x, ev.arg2 - g.y};
+            // Only this window (and the app's menus): the app's other windows stay where they are.
+            offsets_.set(g.wid, g.pid, now, own_offset(g));
             // Its sheets, dialogs and panels move with it (as on the Mac), and theirs with them.
-            if (before != pid_offset_[g.pid]) {
+            if (before != now) {
                 std::vector<uint32_t> parents{g.wid};
                 for (size_t i = 0; i < parents.size() && i < 64; ++i)
                     for (auto& [ow, o] : wins_)
-                        if (o.owner_wid == parents[i] && ow != g.wid) { parents.push_back(ow); sync_host_window(o); }
+                        if (o.owner_wid == parents[i] && ow != g.wid) {
+                            parents.push_back(ow);
+                            offsets_.set(ow, o.pid, now, own_offset(o));
+                            sync_host_window(o);
+                        }
+                offsets_.set(g.wid, g.pid, now, own_offset(g));   // the app's offset: the moved window's
             }
         }
         return true;
@@ -2686,7 +2819,8 @@ void WindowStreamer::set_host_fullscreen(const GuestWin& g, bool on) {
         if (compositor_.window_screen_rect(id, l, t, r, b)) { p.host_x = std::lround(l / k); p.host_y = std::lround(t / k); }
         std::lock_guard<std::mutex> lk(mu_);
         if (host_fullscreen_.count(g.wid)) return;
-        const auto off = pid_offset_.count(g.pid) ? pid_offset_[g.pid] : std::make_pair(0, 0);
+        std::pair<int, int> off{0, 0};
+        if (auto it = wins_.find(g.wid); it != wins_.end()) off = offset_of(it->second);
         host_fullscreen_[g.wid] = {g.x, g.y, g.w, g.h, g.x + off.first, g.y + off.second};
         const int top = menubar_h_ > 0 ? menubar_h_ : 30;
         p.x = 0; p.y = top; p.w = screen_w_; p.h = screen_h_ - top;
@@ -2711,8 +2845,10 @@ void WindowStreamer::request_place(const Place& p) {
     }
     std::thread([this] {
         for (;;) {
-            // Windows sends a few sizes in a row (Snap animates): act on the last one.
-            Sleep(150);
+            // Windows sends a few sizes in a row (Snap animates): act on the last one. With Accessibility
+            // a placement takes tens of milliseconds, so a shorter wait; the pointer fallback costs
+            // seconds per attempt and waits longer for the final size.
+            Sleep(winshot_ && winshot_->ax() ? 60 : 150);
             Place next;
             {
                 std::lock_guard<std::mutex> lk(mu_);
@@ -2744,7 +2880,7 @@ void WindowStreamer::drag_place(const Place& p) {
         if (it == wins_.end() || resize_window_) return;
         g = it->second;
         sw = screen_w_; sh = screen_h_;
-        if (auto o = pid_offset_.find(g.pid); o != pid_offset_.end()) off = o->second;
+        off = offset_of(it->second);
     }
     const int hx = p.has_host ? p.host_x : g.x + off.first;
     const int hy = p.has_host ? p.host_y : g.y + off.second;
@@ -2791,7 +2927,7 @@ void WindowStreamer::drag_place(const Place& p) {
     {
         // The Windows window keeps its origin while the Mac window changes under it.
         std::lock_guard<std::mutex> lk(mu_);
-        pid_offset_[g.pid] = {hx - p.x, hy - p.y};
+        offsets_.set(g.wid, g.pid, {hx - p.x, hy - p.y}, own_offset(g));
     }
     const int tr = std::min(p.x + p.w, sw), tb = std::min(p.y + p.h, sh);
     // A point of the edge no other window covers (a press there would go to that window),
@@ -2839,7 +2975,7 @@ void WindowStreamer::drag_place(const Place& p) {
         std::lock_guard<std::mutex> lk(mu_);
         auto it = wins_.find(p.wid);
         if (it == wins_.end()) return;
-        pid_offset_[it->second.pid] = {hx - it->second.x, hy - it->second.y};
+        offsets_.set(it->second.wid, it->second.pid, {hx - it->second.x, hy - it->second.y}, own_offset(it->second));
         it->second.last_hash = 0;
         sync_host_window(it->second);
     };
