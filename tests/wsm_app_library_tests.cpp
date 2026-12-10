@@ -4,6 +4,13 @@
 #include "wsm/app_library_api.hpp"
 
 #include <iostream>
+#include <fstream>
+#include <cstdio>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include <map>
 
 using namespace wsm::library;
@@ -496,8 +503,127 @@ static void wsmg_tests() {
     CHECK(prefer_wsmg("config", "wsm-guest-config.sh", " apply").find("\"$W\" config apply; else sh ~/Library/Caches/WSM/lib/wsm-guest-config.sh apply; fi; }") != std::string::npos);
 }
 
+// The Mac's switches from Windows (docs/wsm-menu.md): GET/POST /api/guest/settings.
+static const char* kGuestSettingsJson =
+    R"J({"settings":[{"id":"notifications","kind":"toggle","title":"Mac notifications on Windows","detail":"d1","value":"on","choices":[]},)J"
+    R"J({"id":"notify-content","kind":"choice","title":"What notifications show","detail":"d2","value":"full","choices":["full","title","none","Bad Choice"]},)J"
+    R"J({"id":"links","kind":"toggle","title":"Open links on Windows","detail":"","value":"","choices":[]},)J"
+    R"J({"id":"Bad ID","kind":"toggle","title":"x","detail":"","value":"on","choices":[]},)J"
+    R"J({"id":"weird","kind":"slider","title":"x","detail":"","value":"on","choices":[]},)J"
+    R"J({"id":"nochoice","kind":"choice","title":"x","detail":"","value":"a","choices":[]}],)J"
+    R"J("actions":[{"id":"restart-helpers","title":"Restart WSM helpers","detail":"d3"},{"id":"doctor","title":"Check WSM","detail":"d4","extra":1},{"id":"$(reboot)","title":"x"}]})J";
+
+static void guest_settings_tests() {
+    namespace gs = wsm::runtime::guest_settings;
+    CHECK(gs::valid_word("notify-content") && gs::valid_word("a1") && !gs::valid_word("") && !gs::valid_word("1a") &&
+          !gs::valid_word("On") && !gs::valid_word("a b") && !gs::valid_word("a;b") && !gs::valid_word(std::string(33, 'a')) &&
+          !gs::valid_word("-a") && gs::valid_word(std::string(32, 'a')));
+    CHECK(gs::set_command("links", "on").find("\"$W\" settings set 'links' 'on'") != std::string::npos);
+    CHECK(gs::run_command("doctor").find("\"$W\" settings run 'doctor'") != std::string::npos);
+    CHECK(gs::read_command().find("grep -qx settings || exit 198") != std::string::npos && gs::read_command().find("exit 199") != std::string::npos);
+    CHECK(gs::last_line("a\nwsmg: settings: unknown setting 'x'\n\n") == "settings: unknown setting 'x'");
+    CHECK(gs::status_for(gs::kNoWsmg) == 409 && gs::status_for(2) == 400 && gs::status_for(-1) == 504 && gs::status_for(1) == 500);
+    CHECK(gs::error_for(gs::kOldWsmg, "").find("too old") != std::string::npos && gs::error_for(3, "").find("not available") != std::string::npos);
+
+    std::string view, err;
+    CHECK(gs::sanitize(kGuestSettingsJson, view, err));
+    mj::Value v;
+    CHECK(mj::parse(view, v) && v.is_obj());
+    const mj::Value* st = v.get("settings");
+    CHECK(st && st->is_arr() && st->a.size() == 3);                       // bad id, unknown kind, choice without choices: dropped
+    if (st && st->a.size() == 3) {
+        CHECK(st->a[0].str("id") == "notifications" && st->a[0].str("value") == "on" && st->a[0].str("detail") == "d1");
+        const mj::Value* ch = st->a[1].get("choices");
+        CHECK(ch && ch->a.size() == 3);                                   // "Bad Choice" dropped
+        CHECK(st->a[2].str("value") == "unavailable");                   // empty value
+    }
+    const mj::Value* ac = v.get("actions");
+    CHECK(ac && ac->a.size() == 2 && ac->a[1].str("id") == "doctor" && !ac->a[1].get("extra"));
+    CHECK(!gs::sanitize("not json", view, err) && !gs::sanitize("{\"actions\":[]}", view, err) && !err.empty());
+    std::string big = "{\"settings\":[{\"id\":\"a\",\"kind\":\"toggle\",\"title\":\"" + std::string(5000, 'x') + "\",\"value\":\"on\"}]}";
+    CHECK(gs::sanitize(big, view, err) && view.size() < 1000);
+
+    // The endpoint against the fake Host.
+    FakeHost h;
+    h.replies["settings --json"] = kGuestSettingsJson;
+    h.replies["settings set"] = "wsmg: notifications on";
+    h.replies["settings run"] = "ok   version\nwarn agents: notify is off";
+    Library lib(h);
+    Resp r = call(lib, "GET", "/api/guest/settings");
+    CHECK(r.code == 200 && r.v.boolean("ok", false) && r.v.get("settings") && r.v.get("settings")->a.size() == 3 && !r.v.get("output"));
+    const size_t before = h.commands.size();
+    r = call(lib, "POST", "/api/guest/settings", R"({"id":"notify-content","value":"title"})");
+    CHECK(r.code == 200 && r.v.get("settings") && r.v.get("output"));
+    CHECK(h.commands.size() == before + 2 && h.commands[before].find("settings set 'notify-content' 'title'") != std::string::npos &&
+          h.commands[before + 1].find("settings --json") != std::string::npos);   // the change, then a fresh list
+    r = call(lib, "POST", "/api/guest/settings", R"({"action":"doctor"})");
+    CHECK(r.code == 200 && r.v.str("output").find("warn agents") != std::string::npos);
+    const size_t n = h.commands.size();
+    CHECK(call(lib, "POST", "/api/guest/settings", R"({"id":"links","value":"on; reboot"})").code == 400);
+    CHECK(call(lib, "POST", "/api/guest/settings", R"({"id":"links'","value":"on"})").code == 400);
+    CHECK(call(lib, "POST", "/api/guest/settings", R"({"action":"doctor","id":"links"})").code == 400);
+    CHECK(call(lib, "POST", "/api/guest/settings", R"({"id":"links"})").code == 400);
+    CHECK(call(lib, "POST", "/api/guest/settings", "nope").code == 400);
+    CHECK(call(lib, "DELETE", "/api/guest/settings").code == 405);
+    CHECK(h.commands.size() == n);                                         // nothing refused reached macOS
+    h.codes["settings set"] = 2;
+    h.replies["settings set"] = "wsmg: settings: unknown setting 'nope'";
+    r = call(lib, "POST", "/api/guest/settings", R"({"id":"nope","value":"on"})");
+    CHECK(r.code == 400 && r.v.str("error") == "settings: unknown setting 'nope'");
+    h.codes["settings --json"] = gs::kNoWsmg;
+    r = call(lib, "GET", "/api/guest/settings");
+    CHECK(r.code == 409 && r.v.str("error").find("not installed") != std::string::npos);
+    h.codes.erase("settings --json");
+    h.replies["settings --json"] = "garbage";
+    CHECK(call(lib, "GET", "/api/guest/settings").code == 500);
+    h.running = false;
+    const size_t m = h.commands.size();
+    CHECK(call(lib, "GET", "/api/guest/settings").code == 409 && call(lib, "POST", "/api/guest/settings", R"({"action":"doctor"})").code == 409);
+    CHECK(h.commands.size() == m);
+}
+
+#ifndef _WIN32
+// The commands run for real against a fake ~/bin/wsmg.
+static int sh_rc(const std::string& home, const std::string& script, std::string& out) {
+    const std::string f = home + "/cmd.sh";
+    { std::ofstream(f) << script; }
+    FILE* p = popen(("HOME='" + home + "' /bin/sh '" + f + "' 2>&1").c_str(), "r");
+    out.clear();
+    if (!p) return -1;
+    char buf[512];
+    while (fgets(buf, sizeof buf, p)) out += buf;
+    const int st = pclose(p);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+static void guest_settings_shell_tests() {
+    namespace gs = wsm::runtime::guest_settings;
+    char tmpl[] = "/tmp/wsm-gs.XXXXXX";
+    const char* d = mkdtemp(tmpl);
+    CHECK(d != nullptr);
+    if (!d) return;
+    const std::string home = d;
+    std::string out;
+    CHECK(sh_rc(home, gs::read_command(), out) == gs::kNoWsmg);
+    mkdir((home + "/bin").c_str(), 0755);
+    const std::string w = home + "/bin/wsmg";
+    { std::ofstream(w) << "#!/bin/sh\n[ \"$1\" = commands ] && { echo install; exit 0; }\nexit 9\n"; }
+    chmod(w.c_str(), 0755);
+    CHECK(sh_rc(home, gs::read_command(), out) == gs::kOldWsmg);
+    { std::ofstream(w) << "#!/bin/sh\n[ \"$1\" = commands ] && { printf 'install\\nsettings\\n'; exit 0; }\nprintf '%s|' \"$@\"\n[ \"$3\" = bad ] && exit 2\nexit 0\n"; }
+    CHECK(sh_rc(home, gs::read_command(), out) == 0 && out == "settings|--json|");
+    CHECK(sh_rc(home, gs::set_command("notify-content", "title"), out) == 0 && out == "settings|set|notify-content|title|");
+    CHECK(sh_rc(home, gs::run_command("doctor"), out) == 0 && out == "settings|run|doctor|");
+    CHECK(sh_rc(home, gs::set_command("bad", "on"), out) == 2);
+    if (std::system(("rm -rf '" + home + "'").c_str()) != 0) std::cerr << "note: left " << home << "\n";
+}
+#endif
+
 int main() {
     wsmg_tests();
+    guest_settings_tests();
+#ifndef _WIN32
+    guest_settings_shell_tests();
+#endif
     version_tests();
     schedule_tests();
     settings_tests();

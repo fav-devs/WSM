@@ -1790,7 +1790,7 @@ int main(int argc, char** argv) {
         iss >> method >> path;
         // wsm.toml requests call this daemon's own endpoints: served on their own thread (docs/wsmfile.md).
         if (wsm::runtime::wsmfile_service::take(client, req, method, path.substr(0, path.find('?')), wsm_root)) continue;
-        if (library.take(client, req, method, path)) continue;   // /api/library/*, /api/guest/config: their own threads too
+        if (library.take(client, req, method, path)) continue;   // /api/library/*, /api/guest/config, /api/guest/settings: their own threads too
         std::unique_lock<std::mutex> apps_lock(apps_mu);
         if (auto q = path.find('?'); q != std::string::npos) { query = path.substr(q + 1); path = path.substr(0, q); }
 
