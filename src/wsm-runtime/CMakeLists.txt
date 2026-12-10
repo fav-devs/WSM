@@ -130,7 +130,7 @@ target_include_directories(wsmlaunch PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/includ
 # scripts/Install-MacMode.ps1 copies it to %ProgramFiles%\WSM\MacMode (admin-only) and points the account's shell there.
 add_executable(wsm-macmode WIN32 src/wsm_mac_mode.cpp)
 target_include_directories(wsm-macmode PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(wsm-macmode PRIVATE ws2_32 iphlpapi wtsapi32 advapi32 user32 gdi32 shell32 ole32 uuid)
+target_link_libraries(wsm-macmode PRIVATE ws2_32 iphlpapi wtsapi32 advapi32 user32 gdi32 shell32 ole32 uuid bcrypt)
 
 # App icon: compiled with rc.exe directly (the Ninja RC rule passes "-I dir", which this rc rejects).
 set(WSM_RES "${CMAKE_CURRENT_BINARY_DIR}/wsm.res")

@@ -39,6 +39,7 @@
 #include <thread>
 #include <vector>
 
+#include "wsm/api_auth.hpp"
 #include "wsm/desktop_input.hpp"
 #include "wsm/mac_mode.hpp"
 
@@ -49,6 +50,7 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "bcrypt.lib")
 
 namespace fs = std::filesystem;
 namespace mm = wsm::macmode;
@@ -368,15 +370,7 @@ int services_main(const std::vector<std::wstring>& args) {
 
 // =============================================================== the shell
 
-std::string g_token;   // wsmd's access token (Authorization: Bearer), when this wsmd uses one
-
-std::string read_token() {
-    const fs::path p = known_folder(FOLDERID_LocalAppData, L"") / L"WSM" / L"api-token";
-    std::string t = read_text(p);
-    while (!t.empty() && (t.back() == '\r' || t.back() == '\n' || t.back() == ' ')) t.pop_back();
-    if (t.size() != 64 || t.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) return {};
-    return t;
-}
+std::string g_token;   // wsmd's access token (wsm/api_auth.hpp: %LOCALAPPDATA%\WSM\api-token of this account)
 
 // One HTTP/1.1 request to wsmd on 127.0.0.1. Returns the status code (0 = no answer); body in *out.
 int http(const std::string& method, const std::string& path, const std::string& body, std::string* out, int timeout_ms) {
@@ -390,9 +384,9 @@ int http(const std::string& method, const std::string& path, const std::string& 
     a.sin_port = htons(kApiPort);
     inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
     if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) { closesocket(s); return 0; }
-    if (g_token.empty()) g_token = read_token();
+    if (g_token.empty()) g_token = wsm::api_auth::read_token();
     const std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
-                            (g_token.empty() ? std::string() : "Authorization: Bearer " + g_token + "\r\n") +
+                            wsm::api_auth::header_line(g_token) +
                             "Content-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
     send(s, req.data(), static_cast<int>(req.size()), 0);
     std::string resp;
@@ -402,7 +396,7 @@ int http(const std::string& method, const std::string& path, const std::string& 
     closesocket(s);
     int code = 0;
     if (resp.rfind("HTTP/1.", 0) == 0 && resp.size() > 12) code = std::atoi(resp.c_str() + 9);
-    if (code == 401) g_token = read_token();   // wsmd made a new token (it restarted): read it again next time
+    if (code == 401) g_token = wsm::api_auth::read_token();   // wsmd made a new token (it restarted): read it again next time
     if (out) { const auto p = resp.find("\r\n\r\n"); *out = p == std::string::npos ? std::string() : resp.substr(p + 4); }
     return code;
 }
