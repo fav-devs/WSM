@@ -1,19 +1,14 @@
-// WSM UI mock harness. Serves src/wsm-manager exactly as wsmd does (/, /setup, /ui/*) and stubs the
-// daemon API and window.chrome.webview with canned data. Development only: nothing here ships.
-//   node tools/ui-mock/server.mjs [port]      then open  http://127.0.0.1:17500/mock
+// Mock wsmd: answers the daemon API (/api/*) with canned scenarios, so the WinUI Manager can be looked at page by page
+// without a macOS runtime. Development only: nothing here ships. The Manager always talks to 127.0.0.1:17421, so run it
+// there while the real wsmd is stopped:
+//   node tools/mock-wsmd/server.mjs 17421      then GET /mock?scenario=<name> to choose the state (list at /mock)
+// scripts/smoke-winui.ps1 -Mock <scenario> does both. Response shapes follow src/wsm-runtime/src/wsmd.cpp.
 import http from "node:http";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const UI = path.resolve(here, "../../src/wsm-manager");
 const PORT = Number(process.argv[2] || process.env.PORT || 17500);
-const MIME = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8",
-  ".png": "image/png", ".svg": "image/svg+xml", ".webp": "image/webp" };
 
 export const SCENARIOS = {
-  "fresh":          "No runtime yet. Open /setup to walk the wizard.",
+  "fresh":          "No runtime yet: the Manager shows the setup wizard.",
   "installing":     "Setup running. Add &p=35 to pin a percent, or &speed=30 to run faster than real time.",
   "setup-failed":   "Setup stopped with an error.",
   "setup-done":     "Setup finished (success screen).",
@@ -464,21 +459,6 @@ function api(req, res, url, body) {
   json(res, { error: "not_found" }, 404);
 }
 
-const WEBVIEW_STUB = `(() => { // window.chrome.webview stub
-  const handlers = new Set(); let pw = ${JSON.stringify(S.password)};
-  const reply = (o) => setTimeout(() => handlers.forEach((h) => h({ data: { type: "runtimePassword", ...o } })), 120);
-  window.chrome = window.chrome || {}; window.chrome.webview = {
-    addEventListener: (t, h) => { if (t === "message") handlers.add(h); },
-    postMessage: (m) => { console.log("[webview.postMessage]", String(m).replace(/^(runtime-password:set:).*/, "$1***"));
-      if (m === "full-session-password:get") setTimeout(() => handlers.forEach((h) => h({ data: { type: "fullSessionPassword", ok: true, password: "Kq7mWnR4xHs9TbVe2LcPdY3z" } })), 120);
-      else if (m === "runtime-password:capabilities") reply({ action: "capabilities", ok: true });
-      else if (m === "runtime-password:get") reply({ action: "get", ok: true, password: pw });
-      else if (String(m).startsWith("runtime-password:set:")) { pw = String(m).slice(21); reply({ action: "set", ok: true }); } },
-    postMessageWithAdditionalObjects: (n) => console.log("[webview.install]", n),
-  };
-  if (new URLSearchParams(location.search).get("pwfail")) window.chrome.webview.postMessage = (m) => reply({ action: String(m).split(":")[1], ok: false, message: "Password could not be changed." });
-})();`;
-const MOCK_CSS = `<style id="mock-mica">/* stand-in for the host's window chrome, mock only */html{background:#101219}@media (prefers-color-scheme:light){html{background:#f3f3f3}}</style>`;
 
 http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
@@ -495,16 +475,11 @@ http.createServer((req, res) => {
     if (url.pathname.startsWith("/api/")) return api(req, res, url, body);
     if (url.pathname === "/mock") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      return res.end(`<!doctype html><meta charset=utf-8><title>WSM UI mock</title><body style="font:14px Segoe UI,sans-serif;max-width:720px;margin:32px auto"><h1>WSM UI mock</h1>
-<p>Current: <b>${S.scenario}</b>. Library: <a href="/">/</a> &middot; <a href="/#settings">/#settings</a> &middot; wizard: <a href="/setup">/setup</a></p><ul>
-${Object.entries(SCENARIOS).map(([k, v]) => `<li><a href="/?scenario=${k}">${k}</a> (<a href="/setup?scenario=${k}">setup</a>) &ndash; ${v}</li>`).join("")}</ul>
-<p>Plan variants for the Review step: add <code>&amp;plan=hdd</code>, <code>lowspace</code>, <code>whpx</code>, <code>arm</code>, <code>reuse</code>. <code>&amp;pwfail=1</code> makes password changes fail.</p>`);
+      return res.end(`<!doctype html><meta charset=utf-8><title>Mock wsmd</title><body style="font:14px Segoe UI,sans-serif;max-width:720px;margin:32px auto"><h1>Mock wsmd</h1>
+<p>Current: <b>${S.scenario}</b>. Choose a scenario, then open or restart the WSM Manager (it talks to 127.0.0.1:17421).</p><ul>
+${Object.entries(SCENARIOS).map(([k, v]) => `<li><a href="/mock?scenario=${k}">${k}</a> &ndash; ${v}</li>`).join("")}</ul>
+<p>Plan variants for the setup Review step: add <code>&amp;plan=hdd</code>, <code>lowspace</code>, <code>whpx</code>, <code>arm</code>, <code>reuse</code>.</p>`);
     }
-    let file = url.pathname === "/" || url.pathname === "/index.html" ? "index.html" : url.pathname === "/setup" || url.pathname === "/setup.html" ? "setup.html" : url.pathname.startsWith("/ui/") ? url.pathname.slice(4) : null;
-    const full = file && path.resolve(UI, file);
-    if (!full || !full.startsWith(UI) || !fs.existsSync(full) || !fs.statSync(full).isFile()) { res.writeHead(404); return res.end("not found"); }
-    let data = fs.readFileSync(full); const ext = path.extname(full);
-    if (ext === ".html") data = Buffer.from(data.toString().replace("<head>", `<head><script>${WEBVIEW_STUB}</script>${MOCK_CSS}`));
-    res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream", "Cache-Control": "no-store" }); res.end(data);
+    res.writeHead(404, { "Content-Type": "application/json" }); res.end('{"ok":false,"error":"not found"}');
   });
-}).listen(PORT, "127.0.0.1", () => console.log(`WSM UI mock on http://127.0.0.1:${PORT}/mock`));
+}).listen(PORT, "127.0.0.1", () => console.log(`Mock wsmd on http://127.0.0.1:${PORT}/mock`));

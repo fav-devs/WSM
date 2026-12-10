@@ -601,9 +601,6 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-    const std::string ui_dir = std::filesystem::exists(wsm_root + "\\src\\wsm-manager\\index.html")
-        ? (wsm_root + "\\src\\wsm-manager")
-        : (wsm_root + "\\ui");
 
     wsm::core::VmManager vm;
     wsm::core::VmConfig vm_cfg;
@@ -1654,14 +1651,6 @@ int main(int argc, char** argv) {
             resp = http_response(204, "No Content", "");
         } else if (na) {
             resp = http_response(na_code, na_code == 200 ? "OK" : "Error", na_json);
-        } else if (method == "GET" && (path == "/" || path == "/index.html")) {
-            std::string html = read_file_text(ui_dir + "\\index.html");
-            resp = html.empty() ? http_response(404, "Not Found", "UI not found", "text/plain")
-                                : http_response(200, "OK", html, "text/html; charset=utf-8");
-        } else if (method == "GET" && (path == "/setup" || path == "/setup.html")) {
-            std::string html = read_file_text(ui_dir + "\\setup.html");
-            resp = html.empty() ? http_response(404, "Not Found", "Setup not found", "text/plain")
-                                : http_response(200, "OK", html, "text/html; charset=utf-8");
         } else if ((method == "GET" && path == "/api/usb/devices") ||
                    (method == "POST" && (path == "/api/usb/attach" || path == "/api/usb/detach"))) {
             // These QMP devices last only for the current QEMU process.
@@ -1782,22 +1771,6 @@ int main(int argc, char** argv) {
             std::string rp_result = (safe && vm_name == "wsm-default") ? snaps.auto_point("repair", "Before repair") : "skipped_other_vm";
             if (safe && provisioner.repair_first_boot(vm_name, port, err)) resp = http_response(200, "OK", "{\"ok\":true,\"restore_point\":\"" + json_escape_str(rp_result) + "\"}");
             else resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(err) + "\"}");
-        } else if (method == "GET" && path.rfind("/ui/", 0) == 0 &&
-                   path.find("..") == std::string::npos && path.find('\\') == std::string::npos &&
-                   std::filesystem::is_regular_file(ui_dir + "\\" + path.substr(4))) {
-            // Any file of the UI folder (styles, scripts, images), typed by extension.
-            std::string name = path.substr(4);
-            std::ifstream f(ui_dir + "\\" + name, std::ios::binary);
-            std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-            auto ext = std::filesystem::path(name).extension().string();
-            const char* ct = ext == ".css" ? "text/css; charset=utf-8"
-                           : ext == ".js" ? "application/javascript; charset=utf-8"
-                           : ext == ".png" ? "image/png"
-                           : ext == ".svg" ? "image/svg+xml"
-                           : ext == ".webp" ? "image/webp" : "application/octet-stream";
-            resp = http_response(200, "OK", data, ct);
-        } else if (method == "GET" && path == "/ui/setup.js") {
-            resp = http_response(200, "OK", read_file_text(ui_dir + "\\setup.js"), "application/javascript; charset=utf-8");
         } else if (method == "GET" && path == "/api/apps/icon") {
             std::string id = query.rfind("id=", 0) == 0 ? url_decode(query.substr(3, query.find('&') == std::string::npos ? std::string::npos : query.find('&') - 3)) : "";
             // &size=<css px * devicePixelRatio>: the Manager asks for what it will draw.
@@ -1817,10 +1790,6 @@ int main(int argc, char** argv) {
             bool ok = export_diagnostics(wsm_root, out);
             resp = http_response(200, "OK", std::string("{\"ok\":") + (ok ? "true" : "false") +
                                  ",\"path\":\"" + json_escape_str(out) + "\"}");
-        } else if (method == "GET" && path == "/ui/styles.css") {
-            resp = http_response(200, "OK", read_file_text(ui_dir + "\\styles.css"), "text/css; charset=utf-8");
-        } else if (method == "GET" && path == "/ui/app.js") {
-            resp = http_response(200, "OK", read_file_text(ui_dir + "\\app.js"), "application/javascript; charset=utf-8");
         } else if (method == "GET" && path == "/api/desktop") {
             std::string st = streamer.desktop_state_json();
             st.pop_back();
