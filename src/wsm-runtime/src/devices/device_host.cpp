@@ -86,6 +86,8 @@ struct DeviceHost::Impl : input::HidSink {
     DeviceSettings settings;
     std::string last_error;
     std::vector<std::string> chan_lines;  // open bus channels, refreshed each second by the bus thread (status())
+    bus::mem::Settings mem_settings;      // adaptive memory: what the host block says
+    std::string mem_json;                 // the last state (bus thread, each second); empty = bus not open
     std::unique_ptr<camera::UvcFeeder> uvc;
     // Shared: copied under `mu` and called outside it (InputHost calls back into the sink, which takes `mu`).
     std::shared_ptr<input::InputHost> input_host;
@@ -402,7 +404,8 @@ struct DeviceHost::Impl : input::HidSink {
                     }
                 }
             }
-            ULONGLONG last_status = 0, last_lines = 0;
+            ULONGLONG last_status = 0, last_lines = 0, last_mem = 0;
+            mem_fresh.reset();
             while (!quit) {
                 if (hb.run_once(50) < 0) break;   // corrupt control ring: start over with a new epoch
                 drain_ops(hb);
@@ -414,6 +417,10 @@ struct DeviceHost::Impl : input::HidSink {
                     last_lines = GetTickCount64();
                     publish_lines();
                 }
+                if (GetTickCount64() - last_mem > 1000) {
+                    last_mem = GetTickCount64();
+                    update_memory();
+                }
             }
             for (auto& [c, ch] : chans) on_close(c);
             publish_lines();
@@ -423,9 +430,34 @@ struct DeviceHost::Impl : input::HidSink {
                 if (wake_h) CloseHandle(wake_h);
                 wake_h = nullptr;
             }
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                mem_json.clear();
+            }
             transport.close();
             bus_open = session = false;
         }
+    }
+
+    // Adaptive memory, once a second while the bus is open (docs/adaptive-memory.md).
+    bus::mem::Freshness mem_fresh;        // bus thread only
+    void update_memory() {
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof(ms);
+        GlobalMemoryStatusEx(&ms);
+        bus::mem::Settings s;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            s = mem_settings;
+        }
+        const auto host = bus::mem::make_host(s, ms.ullTotalPhys >> 20, ms.ullAvailPhys >> 20, 0, qpc_ns());
+        bus::mem::write_host(transport.shm(), host);
+        wsmbus_mem_guest g{};
+        const bool have = bus::mem::read_guest(transport.shm(), g);
+        const uint64_t age = have ? mem_fresh.age_ms(g, GetTickCount64()) : 0;
+        std::string js = bus::mem::state_json(have, g, age, host);
+        std::lock_guard<std::mutex> lk(mu);
+        mem_json = std::move(js);
     }
 
     void stop_all() {
@@ -517,6 +549,21 @@ DeviceHost::Status DeviceHost::status() const {
         for (auto& d : ih->devices())
             st.devices.push_back(std::string(input::kind_name(d.dev.kind)) + " " + input::device_key(d.dev) + ": " + input::forward_name(d.forward));
     return st;
+}
+
+void DeviceHost::set_memory_settings(const bus::mem::Settings& s) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    impl_->mem_settings = s;   // the bus thread writes it to the host block within a second
+}
+
+std::string DeviceHost::memory_json() const {
+    std::string js;
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        js = impl_->mem_json;
+    }
+    if (js.empty()) return "{\"bus_open\":false,\"reported\":false}";
+    return "{\"bus_open\":true," + js.substr(1);
 }
 
 std::string DeviceHost::endpoints_json() {
