@@ -1,0 +1,9 @@
+# expect-error: 6:8 devices.camera.mode: must be one of "off", "uvc", "extension" (got "webcam")
+# expect-error: 8:10 devices.audio.output: cannot be "off"
+# expect-error: 9:1 devices.audio.speakers: unknown key
+schema_version = 1
+[devices.camera]
+mode = "webcam"
+[devices.audio]
+output = "off"
+speakers = true

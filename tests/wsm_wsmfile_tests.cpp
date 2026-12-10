@@ -5,6 +5,7 @@
 #include "wsm/wsmfile/engine.hpp"
 #include "wsm/local_origin.hpp"
 #include "wsm/wsmfile/cli.hpp"
+#include "wsm/devices/device_settings.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -195,6 +196,8 @@ struct FakeWsmd {
     std::string lib_settings = "{\"update_policy\":\"ask\",\"update_check\":\"daily\",\"update_time\":\"\",\"start_vm\":false}";
     struct App { std::string id, name, source, policy, pin; };
     std::vector<App> apps{{"com.apple.Safari", "Safari", "builtin:/Applications/Safari.app", "", ""}};
+    wsm::devices::DeviceSettings devices;                    // /api/settings/devices, parsed by wsmd's own code
+    std::map<std::string, std::string> usb_remember;        // device -> mac|windows
     std::string state = "ready";
     std::set<std::string> guest_done;   // op lines in place
     std::vector<std::string> log;       // POSTs received
@@ -259,6 +262,12 @@ struct FakeWsmd {
             else if (path == "/api/settings/native-resample") out = "{\"enabled\":" + b(native) + "}";
             else if (path == "/api/session") out = "{\"shortcut\":" + b(shortcut) + "}";
             else if (path == "/api/snapshots") out = "{\"settings\":" + snaps + ",\"points\":[]}";
+            else if (path == "/api/settings/devices") {
+                std::string r = "[";
+                for (auto& kv : usb_remember) r += std::string(r.size() > 1 ? "," : "") + "{\"device\":" + mj::quote(kv.first) + ",\"choice\":" + mj::quote(kv.second) + "}";
+                const std::string js = wsm::devices::to_json(devices);
+                out = "{\"ok\":true," + js.substr(1, js.size() - 2) + ",\"usb_remember\":" + r + "],\"status\":{\"bus_open\":false}}";
+            }
             else if (path.rfind("/api/library/job", 0) == 0 || path.rfind("/api/guest/config/job", 0) == 0) {
                 if (++polls < 3) { out = "{\"done\":false}"; return 200; }
                 out = job_result; return 200;
@@ -294,6 +303,15 @@ struct FakeWsmd {
         if (path == "/api/snapshots") {
             mj::Value p = v; p.o.erase(p.o.begin());   // drop "action"
             snaps = merge(snaps, dump(p)); out = "{\"ok\":true}"; return 200;
+        }
+        if (path == "/api/settings/devices") {   // like wsmd: usb_remember replaces the list, the rest merges
+            const std::string problem = wsm::devices::merge_json(devices, body);
+            if (!problem.empty()) { out = "{\"ok\":false,\"error\":" + mj::quote(problem) + "}"; return 400; }
+            if (const mj::Value* ur = v.get("usb_remember")) {
+                usb_remember.clear();
+                for (auto& e : ur->a) if (e.str("choice") != "ask") usb_remember[e.str("device")] = e.str("choice");
+            }
+            out = "{\"ok\":true}"; return 200;
         }
         if (path == "/api/settings/hotkeys") {
             const std::string a = v.str("action"), c = v.str("chord");
@@ -378,6 +396,10 @@ static void engine_tests(const fs::path& dir) {
         CHECK(d.links.find("github.com") != std::string::npos && d.notify.find("\"show_body\":false") != std::string::npos);
         CHECK(d.snaps.find("\"max_auto\":5") != std::string::npos && d.integration.find("\"desktop_shortcuts\":false") != std::string::npos);
         CHECK(d.apps.size() == 4);   // Safari was there; firefox, slack, coteditor installed
+        CHECK(d.devices.wifi_status && d.devices.audio.enabled && d.devices.audio.output == "Speakers (Realtek(R) Audio)" && d.devices.audio.input == "off");
+        CHECK(d.devices.camera.mode == "uvc" && d.devices.camera.device == "Integrated Camera" && d.devices.camera.transfer == "iso");
+        CHECK(d.devices.input.enabled && d.devices.input.rules.size() == 2 && d.devices.input.rules[1].match == "045e:028e");
+        CHECK(d.usb_remember.size() == 2 && d.usb_remember["0a12:0001@1-4"] == "mac" && d.usb_remember["046d:c52b/ABC123"] == "windows");
         CHECK(d.guest_done.size() == 10);
         CHECK(files.count(env.journal_path) && files[env.journal_path].find("\"state\":\"applied\"") != std::string::npos);
         Plan again = plan_for(text, env);
@@ -394,10 +416,38 @@ static void engine_tests(const fs::path& dir) {
         CHECK(d.cpus == 4 && d.mib == 5120 && d.gpu == "" && !d.auto_start && d.ui_scale == "auto" && d.host_usage == "balanced");
         CHECK(d.forwards.empty() && d.net_mode == "nat" && !d.iconic);
         CHECK(d.hotkeys["launcher"] == "Ctrl+Alt+Space");
+        CHECK(!d.devices.wifi_status && !d.devices.audio.enabled && d.devices.audio.output == "default" && d.devices.camera.mode == "off");
+        CHECK(!d.devices.input.enabled && d.devices.input.rules.empty() && d.usb_remember.empty());
         CHECK(!rb.rolled_back);    // guest steps can't be undone: reported, not hidden
         CHECK(files[env.journal_path].find("\"undone\"") != std::string::npos);
         ApplyResult rb2 = rollback(env, err);
         (void)rb2;
+    }
+    // 1b. [devices]: QEMU-level fields need a restart, input and USB choices do not; "ask" means "not remembered".
+    {
+        FakeWsmd d; std::map<std::string, std::string> files; Env env = make_env(d, files);
+        Plan p = plan_for("schema_version = 1\n[devices.usb]\nremember = [ { device = \"0a12:0001\", choice = \"ask\" } ]\n", env);
+        CHECK_MSG(p.empty(), plan_text(p));
+        p = plan_for("schema_version = 1\n[devices.input]\nenabled = true\n[devices.usb]\nremember = [ { device = \"0A12:0001\", choice = \"mac\" } ]\n", env);
+        CHECK(p.steps.size() == 2 && !p.restart_needed());
+        ApplyResult r = apply(p, env);
+        CHECK_MSG(r.ok, r.error);
+        CHECK(d.devices.input.enabled && d.usb_remember["0a12:0001"] == "mac");
+        CHECK_MSG(plan_for("schema_version = 1\n[devices.usb]\nremember = [ { device = \"0a12:0001\", choice = \"mac\" } ]\n", env).empty(), "remember is idempotent");
+        p = plan_for("schema_version = 1\n[devices.camera]\nmode = \"uvc\"\ntransfer = \"bulk\"\n", env);
+        CHECK(p.steps.size() == 1 && p.restart_needed() && p.steps[0].call.body == "{\"camera\":{\"mode\":\"uvc\",\"transfer\":\"bulk\"}}");
+        CHECK(p.steps[0].undo.body == "{\"camera\":{\"mode\":\"off\",\"transfer\":\"iso\"}}");
+        // An older wsmd without the endpoint: the step is still planned, with a note and no undo.
+        Loaded L = load_text("schema_version = 1\n[devices]\nwifi_status = true\n", env.config_path, env.read_file);
+        Live live = gather(L.config, env);
+        live.unreadable.push_back("GET /api/settings/devices");
+        live.c.devices = {};
+        Plan old = diff(L.config, live);
+        CHECK(old.steps.size() == 1 && old.steps[0].undo.empty() && !old.notes.empty());
+        // Two microphones: a warning, not an error.
+        Loaded W = load_text("schema_version = 1\n[vm]\naudio_input = true\n[devices.audio]\nenabled = true\n", "w.toml", {});
+        bool warned = false; for (auto& x : W.diags) warned |= x.sev == Diag::Sev::Warning && x.message.find("two microphones") != std::string::npos;
+        CHECK(W.ok() && warned);
     }
     // 2. A failure rolls back what was done before it, and skips the rest.
     {
