@@ -17,21 +17,28 @@ SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"
 # shellcheck disable=SC2086
 if ! echo 'int main(void){return 0;}' | $CC $SAN -x c - -o "$TMP/probe" 2>/dev/null; then SAN=""; fi
 WARN="-Wall -Wextra -Werror"
-INC="-I$ROOT/src/wsm-runtime/include -I$ROOT/src/wsm-runtime/include/wsm/bus -I$ROOT/src/wsm-guest-agent/bus -I$HERE"
+INC="-I$ROOT/src/wsm-runtime/include -I$ROOT/src/wsm-runtime/include/wsm/bus -I$ROOT/src/wsm-guest-agent/bus -I$ROOT/src/wsm-guest-agent/audio -I$HERE"
 fail=0
 run() { if "$@"; then :; else echo "FAILED: $*"; fail=1; fi; }
 
-echo "== guest C core"
-for f in wsm_bus_ring wsm_bus_core; do
+echo "== guest C cores"
+GUEST_OBJS=""
+for f in bus/wsm_bus_ring bus/wsm_bus_core audio/wsm_audio_link; do
+    o="$TMP/$(basename "$f").o"
     # shellcheck disable=SC2086  # word lists on purpose
-    $CC -std=c11 -O1 -g $WARN -Wconversion -Wno-sign-conversion -Wshadow $SAN $INC -c "$ROOT/src/wsm-guest-agent/bus/$f.c" -o "$TMP/$f.o"
+    $CC -std=c11 -O1 -g $WARN -Wconversion -Wno-sign-conversion -Wshadow $SAN $INC -c "$ROOT/src/wsm-guest-agent/$f.c" -o "$o"
+    GUEST_OBJS="$GUEST_OBJS $o"
 done
 
 for t in "$HERE"/wsm_*_tests.cpp; do
     name=$(basename "$t" .cpp)
     echo "== $name"
     extra=""
-    [ "$name" = wsm_bus_tests ] && extra="-DWSM_BUS_WITH_C_GUEST $TMP/wsm_bus_ring.o $TMP/wsm_bus_core.o"
+    # wsm_bus_tests also builds on Windows (CMake) without the guest; *_guest_tests.cpp are Linux-only (guest C cores).
+    case "$name" in
+        wsm_bus_tests) extra="-DWSM_BUS_WITH_C_GUEST $GUEST_OBJS" ;;
+        *_guest_tests) extra="$GUEST_OBJS" ;;
+    esac
     # shellcheck disable=SC2086
     run $CXX -std=c++20 -O1 -g $WARN $SAN $INC "$t" $extra -o "$TMP/$name" -lpthread
     [ -x "$TMP/$name" ] && run "$TMP/$name"
