@@ -1,227 +1,258 @@
-<p align="center"><img src="assets/branding/wsm-icon.png" width="128" alt="WSM icon"></p>
+<p align="center"><img src="assets/brand/wsm-256.png" width="128" alt="WSM logo"></p>
 <h1 align="center">WSM</h1>
-<p align="center"><strong>Windows Subsystem for macOS</strong><br>Like WSL — but for macOS apps.</p>
-<p align="center"><img src="assets/branding/release-badge.svg" alt="Release 0.2.6"> <img src="assets/branding/platform-badge.svg" alt="Windows x64 and Windows on ARM64"> <img src="assets/branding/runtime-badge.svg" alt="macOS Tahoe"></p>
+<p align="center"><strong>Windows Subsystem for macOS</strong><br>Mac apps in their own windows on your Windows desktop, with a Mac that runs quietly in the background.</p>
+<p align="center">
+<a href="LICENSE"><img src="https://img.shields.io/github/license/fav-devs/WSM" alt="License: Apache-2.0"></a>
+<img src="assets/branding/platform-badge.svg" alt="Windows x64 and Windows on ARM64">
+<img src="assets/branding/runtime-badge.svg" alt="macOS Tahoe">
+</p>
 
-WSM brings macOS applications to your Windows desktop. Inspired by the convenience of WSL, it manages a virtualized macOS runtime in the background and presents supported apps in their own windows alongside your Windows applications.
+<p align="center">
+<a href="docs/getting-started.md">Get started</a> ·
+<a href="#what-you-get">Features</a> ·
+<a href="#status">Status</a> ·
+<a href="docs/architecture.md">Architecture</a> ·
+<a href="docs/faq.md">FAQ</a> ·
+<a href="docs/troubleshooting.md">Troubleshooting</a> ·
+<a href="docs/README.md">All docs</a>
+</p>
 
-After setup, add an app through the WSM library or open a supported Mac installer from File Explorer. WSM integrates app windows with the Windows taskbar, offers Start menu and desktop shortcuts, and provides shared clipboard and Windows drive access. The runtime can pause when idle and resume when needed.
+WSM runs macOS 26 (Tahoe) in a hardware-accelerated virtual machine that you never have to look at. You open a Mac
+app from the Start menu, and it appears as a normal Windows window with its own taskbar button. When you want the
+whole Mac, open it in one window, full screen, or as its own signed-in session. Everything runs on your PC, and
+nothing about you is sent anywhere.
 
-> **Still in development — for users and media:** WSM is not yet fully stable or a finished product. Version 0.2.6 improves responsiveness with approximately 60 fps app streaming and roughly 30 ms input-to-picture response in development measurements. It adds AMD and Windows-on-ARM support paths and regular iOS Simulator support. Hardware and application compatibility still vary; physical AMD/ARM64 validation remains limited, and software emulation on ARM64 is substantially slower.
+> **Status: in active development.** The core (per-app windows, the app library, Xcode and iOS Simulator) comes from
+> the 0.2.6 release and is in daily use. Much of the newer work in this repository is written and unit-tested but
+> has **not yet run on a real Windows PC with a Mac guest**. The [status table](#status) marks each feature honestly.
 
-Please search existing [issues](https://github.com/mxhm11cr/WSM/issues) before opening a new one. Add useful details and diagnostics to an existing report when it matches your problem, rather than posting duplicates or repeated requests for updates. This project is still at the beginning: we need time to investigate, test and improve it. Thank you for giving us room to work and helping with clear, respectful reports.
+<p align="center"><img src="docs/media/s4.png" width="820" alt="Xcode running as a Windows window on the Windows 11 desktop"></p>
 
-[Download 0.2.6](https://github.com/mxhm11cr/WSM/releases/download/v0.2.6/WSM-Setup-0.2.6.exe) · [Getting started](#getting-started) · [Discord](https://discord.gg/xYSAg4SfAJ) · [Features](#features) · [Screenshots](#screenshots) · [Performance](#performance) · [How it works](#how-it-works) · [FAQ](#faq)
+## What you get
 
-## See it running
-
-### iOS Simulator on Windows
-
-https://github.com/user-attachments/assets/9007e6b3-848b-4b0f-9528-843d5ef581c4
-
-[Watch the full iOS Simulator video](docs/media/ios.mp4)
-
-iOS Simulator is now a supported feature, rather than experimental. For the best experience, use a PC with **at least 16 GB RAM**, and allocate **at least 8 GB RAM and preferably 6 or more vCPUs** to the macOS runtime in WSM Settings.
-
-### Xcode on Windows
-
-https://github.com/user-attachments/assets/7b23a0ef-dd69-4a2f-863e-96a033fb521e
-
-[Watch the full Xcode video](docs/media/xcode.mp4)
-
-### GarageBand on Windows
-
-https://github.com/user-attachments/assets/bd40b507-60a3-48b9-a1b2-0593067ff6a4
-
-[Watch the full GarageBand video](docs/media/garage.mp4)
-
-### Logic Pro — community screenshot
-
-![Logic Pro running in WSM — screenshot contributed by a user](docs/media/logicpro.webp)
-
-Logic Pro screenshot contributed by a WSM user. Individual app results and workflows may vary.
-
-### Safari on Windows
-
-https://github.com/user-attachments/assets/e5e10dcc-f928-4ec8-910c-68377bc18349
-
-[Watch the full Safari video](assets/videos/safari.mp4)
-
-### WSM App Library
-
-https://github.com/user-attachments/assets/dc418428-faef-4d71-acfd-998a7267f0c0
-
-[Watch the full library video](assets/videos/library.mp4)
-
-## Features
-
-- **Individual app windows** — macOS applications appear alongside Windows applications, with their own taskbar icons.
-- **Native-style sizing and menus** — resize app windows from their edges; app scaling follows Windows display scaling, and the app's real File, Edit and View menus appear on hover.
-- **Fullscreen apps** — use the green window button, F11 or Alt+Enter; press Esc to return to the previous window size.
-- **App library and installation** — manage apps from WSM or open supported `.dmg`, `.pkg`, and `.app` files.
-- **System Apps folder** — 38 built-in macOS apps, including Finder, System Settings, Terminal, Activity Monitor, Console, Disk Utility, Calculator, Notes and Preview.
-- **Xcode workflows** — automated first-launch component setup and license handling, including after Xcode updates.
-- **iOS Simulator** — run simulator devices alongside Windows applications, with a lighter device profile and regular support in 0.2.6.
-- **Responsive streaming and input** — approximately 60 fps app windows, lower key/click latency and preserved macOS animations in new installations.
-- **GPU acceleration on supported hosts** — a virtual GPU exposes Metal support; graphics-driver and hardware compatibility still apply.
-- **One installer for x64 and ARM64 PCs** — hardware virtualization on supported Intel/AMD systems, and a slower software-emulated runtime on Windows on ARM64.
-- **Desktop integration** — shortcuts, clipboard sharing, AltGr input, file drag and drop, and Windows folders in Finder.
-- **The Mac's command line in Windows** — type `wsm` in any terminal for a macOS shell in the current folder, `wsm -- make test` to run one command, or open the macOS profile in Windows Terminal, much like WSL ([docs/mac-shell.md](docs/mac-shell.md)). Not yet tested on real hardware.
-- **AI agents** — `wsm mcp` lets MCP agents such as Claude Code run commands, edit files and use apps on the Mac, behind switches in the Manager and with an activity log ([docs/agents.md](docs/agents.md)). Not yet tested on real hardware.
-- **WSM menu on the Mac** — every Mac-side switch (Windows notifications, links opening on Windows, the app mirror) in one place: `wsmg settings`, `wsmg menu`, or Settings in the WSM menu-bar app. In a full Mac session the same menu has **Log Out and Go Back to Windows Apps** ([docs/wsm-menu.md](docs/wsm-menu.md)). Not yet tested on real hardware.
-- **Runtime settings and updates** — choose CPU and memory allocations, reclaim memory when idle, change the runtime password and check for WSM updates.
-
-## Getting started
-
-### Requirements
-
-- Windows 10 (21H2 or newer) or Windows 11 on Intel/AMD x64; Windows 11 on ARM64 with x64 emulation uses the same installer.
-- For x64 hardware acceleration: virtualization enabled in firmware and Windows Hypervisor Platform available and running.
-- 6 GB RAM minimum; more memory is recommended for multitasking.
-- A Vulkan-capable GPU; an SSD and sufficient free disk space for macOS are recommended.
-- An internet connection for initial setup.
-
-### Xcode and iOS Simulator resources
-
-| Workload | Minimum RAM in the Windows PC | RAM allocated to macOS | CPU allocation |
-| --- | --- | --- | --- |
-| Xcode without iOS Simulator | 8 GB | About 4 GB | Allocate according to the workload and available cores |
-| iOS Simulator | 16 GB | At least 8 GB | 6 or more vCPUs recommended for the best experience |
-
-These allocations are configured in WSM Settings. Leave enough memory and CPU resources for Windows and other applications. Large projects and multiple simulator devices can need more resources.
-
-### Windows on ARM64
-
-`WSM-Setup-0.2.6.exe` also installs on Windows on ARM64, including Snapdragon PCs. WSM runs through Windows' x64 emulation, while the x86-64 macOS guest uses QEMU's TCG software CPU emulation. Setup, first boot and CPU-heavy apps can take several times longer than on an x64 PC using WHPX. Graphics-driver availability remains relevant, and the x86-64 guest retains its app-architecture limitations.
-
-The AMD/ARM support changes were developer-tested on an Intel PC; real AMD and ARM64 hardware coverage is still being expanded. Include a WSM diagnostic report when reporting a platform-specific failure.
-
-### Installation
-
-1. Download [WSM-Setup-0.2.6.exe](https://github.com/mxhm11cr/WSM/releases/download/v0.2.6/WSM-Setup-0.2.6.exe).
-2. Run the installer and choose where to install WSM.
-3. Open WSM and follow the setup wizard to prepare the macOS runtime.
-4. Add a supported app or choose a built-in app from the library, then launch it from WSM or its shortcut.
-
-The WSM package does not include a macOS disk image; setup downloads macOS from Apple. The first launch after a full shutdown takes longer than launching an app when the runtime is already running.
-
-Allow approximately **40–60 minutes for the complete initial setup on an SSD on a hardware-accelerated x64 PC**, including the macOS download and installation. This is an estimate: internet speed, storage, hardware and background load affect the total, and slower drives or ARM64 software emulation can take substantially longer. Setup identifies the drive type and warns before using a slow drive. An initial clean runtime uses around 20 GB after setup in development testing; downloads and installation need additional temporary space, and installed apps increase usage.
-
-To update an existing installation, save your Mac documents, quit WSM from the system tray and run the new installer over the same WSM installation. Keep the existing runtime disk; an ordinary WSM update does not require downloading or installing macOS again.
+| Area | What it does | Docs |
+|---|---|---|
+| **Mac apps as Windows windows** | Each Mac window is its own Windows window: taskbar button, icon, Alt+Tab, Snap and Maximize. Captured per window, so covered windows still draw correctly. | [per-window-capture](docs/per-window-capture.md), [window-resize](docs/window-resize.md) |
+| **The whole Mac when you want it** | *Desktop mode* puts the macOS desktop in one window or full screen (Ctrl+Alt+M). A *full session* signs in to a separate macOS account, full screen, like switching to another PC. | [desktop-mode](docs/desktop-mode.md), [full-session](docs/full-session.md) |
+| **App library** | Install from the Manager, from a `.dmg`/`.pkg`/`.app` in Explorer ("Add to WSM"), or with Homebrew. A **Mac Apps** folder in the Start menu stays in sync. Apps can update themselves on a schedule you set, with rollback. | [app-library](docs/app-library.md) |
+| **Native Manager** | A WinUI 3 app (.NET 9, Windows App SDK) for setup, apps, settings, snapshots, networking and devices. It does not need WebView2. | [ui-winui](docs/ui-winui.md) |
+| **One config file** | `wsm.toml` describes the whole setup: VM size, apps, links, shortcuts, network, guest provisioning. `wsm config validate / diff / apply / export / rollback`. | [wsmfile](docs/wsmfile.md) |
+| **Files both ways** | Windows drives in the Mac under `~/Windows`. The Mac's home folder in Explorer as **WSM Mac**. An optional native shared folder through WSM's own kernel extension and a shared-memory device, without network sharing. | [mac-files](docs/mac-files.md), [native-storage](docs/native-storage.md) |
+| **Windows integration** | Tray menu, global hotkeys, live CPU caps for the VM, taskbar thumbnails, drag and drop, clipboard text, images and rich text, download progress and Dock badges on the taskbar. | [shell-integration](docs/shell-integration.md), [hotkeys](docs/hotkeys.md), [host-resources](docs/host-resources.md), [clipboard](docs/clipboard.md), [drag-out](docs/drag-out.md) |
+| **Notifications and links** | Mac notifications become Windows toasts. Links clicked in the Mac can open in your Windows browser, by rules you set, and the other way round. | [notifications](docs/notifications.md), [link-router](docs/link-router.md) |
+| **Snapshots and backups** | Restore points, clones for experiments, and verified export/import of a restore point to a USB drive or NAS. | [snapshots](docs/snapshots.md) |
+| **Resources** | Size the Mac at setup. Optional profiles start it lean for app windows and larger for the desktop. | [resource-profiles](docs/resource-profiles.md) |
+| **Networking** | NAT by default (nothing can reach the Mac), port forwards, or a real LAN address through a bridged adapter. | [networking](docs/networking.md) |
+| **Command line and agents** | `wsm` gives a macOS shell in any terminal, like `wsl`. `wsm mcp` lets MCP-capable AI agents use the Mac, behind switches, with an activity log. | [mac-shell](docs/mac-shell.md), [agents](docs/agents.md) |
+| **Inside the Mac** | One versioned guest payload (`wsmg`) that updates itself, a menu-bar Companion that shows Windows from the Mac, and running Mac apps mirrored in the tray. | [guest-bundle](docs/guest-bundle.md), [companion](docs/companion.md), [mac-apps-mirroring](docs/mac-apps-mirroring.md), [wsm-menu](docs/wsm-menu.md) |
+| **Unattended setup** | First-boot provisioning (account, locale, SSH, agent) and the macOS privacy grants WSM's helpers need, without clicking through dialogs. | [unattended-setup](docs/unattended-setup.md), [unattended-grants](docs/unattended-grants.md) |
+| **Virtual devices** | A shared-memory bus between Windows and the Mac for sound, microphone, camera, game controllers and dedicated USB devices. Windows keeps the hardware. | [wsm-bus](docs/wsm-bus.md), [virtual-devices](docs/virtual-devices.md) |
 
 ## Screenshots
 
-**Xcode on the Windows desktop**
+| | |
+|---|---|
+| ![GarageBand on the Windows desktop](docs/media/s3.png) | ![Mac App Store on the Windows desktop](assets/screenshots/s2.png) |
+| GarageBand next to Windows apps | The Mac App Store |
+| ![Safari on the Windows desktop](assets/screenshots/s1.png) | ![The WSM Manager, Apps page](docs/media/ui-winui/apps.png) |
+| Safari | The Manager (WinUI 3) |
 
-![Xcode on the full Windows desktop](docs/media/s4.png)
+Videos: [iOS Simulator](docs/media/ios.mp4) · [Xcode](docs/media/xcode.mp4) · [GarageBand](docs/media/garage.mp4) ·
+[Safari](assets/videos/safari.mp4) · [App library](assets/videos/library.mp4). A community screenshot of
+[Logic Pro](docs/media/logicpro.webp). Results vary by app.
 
-**GarageBand on the Windows desktop**
+## Quick start
 
-![GarageBand on the full Windows desktop](docs/media/s3.png)
+### Requirements
 
-**Mac App Store on the Windows desktop**
+| | |
+|---|---|
+| Windows | Windows 11, or Windows 10 21H2 or newer, on an Intel or AMD **x64** PC. Windows 11 on ARM64 installs the same build but runs macOS in software emulation (TCG), several times slower. |
+| Virtualization | Virtualization enabled in the firmware (BIOS/UEFI) and the **Windows Hypervisor Platform** (WHPX) feature turned on. |
+| GPU | A Vulkan-capable GPU. NVIDIA is the tested path. AMD Radeon does not work today; see [amd-gpu](docs/amd-gpu.md). |
+| Memory | 6 GB minimum. 8 GB or more for Xcode. 16 GB for the iOS Simulator, with at least 8 GB given to the Mac. |
+| Disk | An SSD. Setup checks for about 60 GB free: the macOS installer image (13-20 GB) plus the Mac's disk, which is about 20 GB after setup and grows with your apps. |
+| Other | An internet connection for setup, which downloads macOS from Apple. Windows' OpenSSH client (an optional feature, normally installed). |
 
-![Mac App Store on the full Windows desktop](assets/screenshots/s2.png)
+### Install
 
-**Safari on the Windows desktop**
+- **Installer:** releases of this repository are listed under [Releases](https://github.com/fav-devs/WSM/releases).
+  Until one is published there, build the installer yourself (next point). The 0.2.6 installer published by the
+  upstream project installs the 0.2.6 code, not this repository.
+- **From source:** see [CONTRIBUTING.md](CONTRIBUTING.md#building). In short: CMake + MSVC for the native parts,
+  the .NET 9 SDK for the Manager, `packaging\build-release.ps1` to stage a release, and Inno Setup to turn
+  `packaging\wsm-setup.iss` into `WSM-Setup-<version>.exe`.
 
-![Safari on the full Windows desktop](assets/screenshots/s1.png)
+### First run
 
-## Performance
+1. Open **WSM** from the Start menu. The setup wizard checks the PC, asks how much CPU and memory to give the
+   Mac, shows Apple's license for you to accept, then downloads and installs macOS.
+2. Setup takes about 40-60 minutes on an SSD with hardware acceleration. It can be resumed if it stops.
+3. When the Manager shows **Apps**, the Mac is ready.
 
-The following 0.2.6 development measurements describe the tested rendering/input path, not guaranteed timings for every host or application:
+### Open a Mac app
 
-| Measurement | Previous tested path | 0.2.6 |
-| --- | --- | --- |
-| App window streaming | About 30 fps | About 60 fps |
-| Key press to visible pixels | About 200 ms | 31 ms median |
-| Click to visible pixels | — | About 29 ms |
-| Full-screen content change | About 218 ms | About 57 ms |
+- Click an app on the Manager's **Apps** page, or open it from **Start > Mac Apps**.
+- Install more: **Install app** in the Manager, or right-click a `.dmg`/`.pkg`/`.app` in Explorer and choose **Add to WSM**.
+- Pin it to the taskbar like any Windows app. If the Mac was paused, it resumes when you open an app.
 
-Frames are read when macOS presents them, avoiding the earlier wait across display refreshes. Keyboard polling is now 1 ms rather than 8 ms. New installs retain macOS animations; existing installations keep their current Reduce Motion preference. The lighter iOS Simulator device profile reached about 57% runtime idle CPU with a device open in development testing; idle CPU use outside that workload was unchanged.
+### Use Desktop mode
 
-Initial setup on an SSD-equipped, hardware-accelerated x64 PC is estimated at **40–60 minutes in total**. For context, the following earlier **0.2.5 setup comparison on the same slower test PC** is retained; it is separate from the 0.2.6 input measurements:
-
-| Measurement | Before | 0.2.5 |
-| --- | --- | --- |
-| Complete setup on the slower test PC | 139 min | 82 min |
-| Installer preparation/copy phase | About 16 min | Under 4 min |
-| Disk preparation | 94 s | 30 s |
-| Disk selection | 65 s | 20 s |
-| Offline setup | 4.5 min | About 3 min |
-
-The installer normally runs directly from its installer disk, avoiding a roughly 17 GB copy and reducing peak setup disk usage by about the same amount. A copy-based fallback remains available if the direct path cannot be used.
-
-Results depend on hardware, storage, app, and configuration. See [performance notes](docs/PERFORMANCE.md) for more context.
-
-These are example measurements, not guaranteed timings or end-to-end latency for every app. Cold starts and first app launches can be much slower on a hard disk, and occasional input or display delays remain under investigation.
+Press **Ctrl+Alt+M**, click **Open Mac desktop** in the Manager, choose **Mac Desktop** in the tray menu, or run
+`wsm desktop`. Press Ctrl+Alt+M
+again to go back to app windows. Ctrl+Alt+Win releases the keyboard when full screen. Details:
+[desktop-mode.md](docs/desktop-mode.md). The step-by-step guide is [docs/getting-started.md](docs/getting-started.md).
 
 ## How it works
 
-WSM uses a virtualized macOS environment with hardware acceleration. Its host service manages the runtime, tracks macOS windows and forwards their contents and input to individual Windows windows. The manager provides setup and the app library; guest-side services handle application integration and shared resources.
-
-```text
-Windows desktop & WSM Manager
-        ↓
-Host service & window compositor
-        ↓
-Virtualized macOS runtime & guest services
-        ↓
-macOS applications
+```mermaid
+flowchart LR
+  subgraph Windows["Windows host"]
+    Manager["WinUI Manager"]
+    Tray["Tray and hotkeys"]
+    CLI["wsm.exe / wsmlaunch.exe"]
+    Wsmd["wsmd daemon<br/>HTTP API 127.0.0.1:17421"]
+    Comp["Compositor<br/>one window per Mac window"]
+    Dav["WebDAV share<br/>127.0.0.1:17422 (legacy)"]
+    Fs["wsmfs<br/>Mac files in Explorer"]
+  end
+  subgraph VM["QEMU + WHPX (reims-vgpu)"]
+    subgraph Mac["macOS guest"]
+      Ssh["sshd + wsm agent"]
+      Shot["wsm_winshot<br/>per-window capture"]
+      Wsmg["wsmg payload, Companion"]
+      Kext["WsmBus / WsmFs kexts"]
+    end
+    Bus["wsm-bus-pci / wsm-fs-pci<br/>shared memory"]
+    Vnc["VNC :5915, QMP socket"]
+  end
+  Manager --> Wsmd
+  Tray --> Wsmd
+  CLI --> Wsmd
+  Wsmd --> Comp
+  Wsmd -- "SSH 127.0.0.1:2222" --> Ssh
+  Wsmd -- "frames, SSH tunnel to :4445" --> Shot
+  Wsmd -- "input, screen, power" --> Vnc
+  Wsmd --> Bus --> Kext
+  Ssh -- "~/Windows" --> Dav
+  Fs -- "SFTP" --> Ssh
 ```
 
-## Project structure
+The daemon `wsmd` owns the VM. It talks to macOS over SSH with a per-PC key, reads each Mac window through the
+`wsm_winshot` helper, and hands frames to the compositor, which draws every Mac window as its own Windows window.
+Input goes back through QEMU. Newer channels use shared memory instead of the network: the WSM bus for devices and
+WSM's own file-system kext for the native shared folder. Every listener binds to `127.0.0.1` only. Full picture:
+[docs/architecture.md](docs/architecture.md).
 
-- `src/wsm-core` — host checks and runtime management.
-- `src/wsm-runtime` — background service, app management, setup and streaming.
-- `src/wsm-compositor` — Windows window composition.
-- `src/wsm-manager-winui` — the Manager: setup wizard, app library and settings (native WinUI 3).
-- `src/wsm-guest` and `src/wsm-guest-agent` — guest-side scripts and integration.
-- `src/wsm-services` and `src/wsm-proto` — services and shared protocol definitions.
-- `tests` — core tests; `packaging` — release packaging.
+## How WSM differs
 
-## FAQ
+WSM is a Windows-first frontend. It treats the Mac as a subsystem that serves app windows, not as a desktop in
+a box, and puts its effort into the parts where Windows and macOS meet: windows, files, links, notifications,
+devices and configuration.
 
-### Is WSM a virtual machine?
+- **Built on an open stack.** The virtual GPU ([reims-vgpu](https://github.com/steelbrain/reims-vgpu) with
+  [metal2vulkan](https://github.com/steelbrain/metal2vulkan)), [QEMU](https://www.qemu.org/),
+  [OpenCore](https://github.com/acidanthera/OpenCorePkg) and [EDK2](https://github.com/tianocore/edk2) do the hard
+  virtualization work. WSM would not exist without them. GPU bugs are reported upstream to them, with our data.
+- **Where it came from.** This project started from [mxhm11cr/WSM](https://github.com/mxhm11cr/WSM) at its 0.2.6
+  release. That release gave it per-app windows, the setup wizard, the app library and the Xcode and iOS
+  Simulator work. Since then it has added the native Manager, `wsm.toml`, Desktop mode and full sessions, Mac files
+  in Explorer, the native shared folder, snapshots, networking, notifications and links, the WSM bus, and more
+  ([changelog](docs/changelog.md)).
+- **Related projects.** [Reims-Go](https://github.com/Nwflower/Reims-Go) is an independent frontend for the same
+  runtime that shows a full macOS desktop in a VM window. Its unattended setup informed WSM's first-boot
+  provisioning ([unattended-setup.md](docs/unattended-setup.md)).
+- **Compared with a plain VM:** you get per-app windows, Start menu entries, file and clipboard integration, and
+  a background lifecycle (pause when idle, resume on demand). You still get the whole desktop when you want it.
 
-WSM uses a virtualized macOS runtime behind the scenes. Its goal is to integrate individual applications into your Windows workflow, rather than require you to work inside a separate desktop.
+## Status
 
-### Will every Mac app work?
+**Stable** has shipped in a release and is in regular use. **Experimental** is merged and built but has not
+been run end to end on a real Windows PC with a Mac guest, or has only partial live runs; the *Tested* column
+says how far it got. **Planned** is not merged, or exists only as a study.
 
-Compatibility varies with the app, its architecture, and its requirements. Some applications or integrations may not work yet.
-
-### Can I access Windows files?
-
-WSM exposes Windows drives inside macOS through `~/Windows`. An application may ask for permission to access a shared volume.
-
-### Why is the first launch slower?
-
-The macOS runtime needs to start after a full shutdown. Opening an app while it is already running or resuming from idle is generally faster. An SSD is recommended.
+| Feature | Status | Tested |
+|---|---|---|
+| Per-app windows, taskbar, fullscreen | Stable | 0.2.6 release |
+| App library, `.dmg`/`.pkg`/`.app` install, System Apps | Stable | 0.2.6 release |
+| Xcode first-launch setup, iOS Simulator | Stable | 0.2.6 release |
+| Clipboard text, `~/Windows` drives (WebDAV), idle pause/resume | Stable | 0.2.6 release |
+| Setup wizard (download and install macOS from Apple) | Stable | 0.2.6 release |
+| WinUI 3 Manager | Experimental | Runs on Windows against the daemon and a mock; smoke script |
+| Per-window capture (`wsm_winshot`) | Experimental | Guest helper verified in a live Mac; host path on by default |
+| Mac files in Explorer (`wsmfs`) | Experimental | Live test on Windows 11 against a live Mac |
+| Native shared folder (WsmFs kext + `wsm-fs-pci`) | Experimental | Runs on the owner's Mac; manual, reversible install scripts |
+| Full macOS session | Experimental | Steps exercised live by hand; daemon path not run live |
+| Desktop mode | Experimental | Unit and render tests on Windows; not run against the VM |
+| Global hotkeys | Experimental | Real `RegisterHotKey` tests on Windows |
+| Window snap/resize sync, Accessibility placement | Experimental | Unit tests; not run live |
+| `wsm.toml` and `wsm config` | Experimental | Engine unit-tested on Linux; Windows untested |
+| Mac Apps Start-menu folder, "Add to WSM", app updates | Experimental | Unit-tested on Linux; Windows and macOS untested |
+| Snapshots, clones, backup export/import | Experimental | Unit tests with scratch disks; not run on a real Mac disk |
+| Resource profiles | Experimental | Unit tests; daemon job not run against a VM |
+| Host resource caps, tray, thumbnails, DPI | Experimental | Unit tests and probes; not run with real Mac windows |
+| Bridged networking and port forwards | Experimental | Unit tests and a scratch QEMU; no real adapter |
+| Notifications to toasts, link handoff | Experimental | Both sides unit-tested; not run in macOS 26 |
+| Clipboard images and rich text, drag out, taskbar progress | Experimental | Pure parts unit-tested on Linux |
+| Guest payload `wsmg`, Companion, Mac apps in the tray | Experimental | Linux tests; wired into the daemon, not run on a Mac |
+| `wsm` shell and `wsm mcp` for agents | Experimental | Unit-tested on Linux |
+| Unattended first boot and privacy grants | Experimental | Linux tests with mocked macOS tools |
+| WSM bus, sound, microphone, camera, input, dedicated USB | Experimental | Linux tests only; QEMU device and kext not yet compiled for the target |
+| GPU selection | Experimental | Unit tests; AMD does not work yet |
+| Adaptive memory | Planned | On the unmerged `feature/adaptive-memory` branch |
+| Second Mac display | Planned | Settings and QEMU arguments in; reader and window not written |
+| AMD Radeon GPUs | Planned | Fault is upstream in metal2vulkan; see [amd-gpu.md](docs/amd-gpu.md) |
+| File clipboard, per-app jump lists, `/Applications` in Explorer | Planned | Not written |
+| Bluetooth LE bridge, Wi-Fi | Planned | Study only |
 
 ## Roadmap
 
-- Continue improving input latency, scrolling, app loading and setup reliability.
-- Broaden Xcode workflows and application compatibility across different hardware.
-- Investigate additional macOS integrations such as iMessage and AirDrop; a bundled application alone does not guarantee that its online services work.
-- Improve application compatibility and desktop integration.
-- Explore a lighter runtime mode.
+1. **Validate what is merged.** Run the Experimental items on a Windows PC with a Mac guest, in the order in
+   [windows-integration-roadmap.md](docs/windows-integration-roadmap.md#suggested-order): `wsm.toml` and the app
+   library, then the guest payload, then the WSM bus and devices on a disposable VM.
+2. **Publish a release of this repository** with its own installer and update channel.
+3. **Adaptive memory:** merge `feature/adaptive-memory` once it has run against a real guest.
+4. **AMD GPUs:** move to the upstream runtime that fixes the metal2vulkan fault and verify it.
+5. **Next integration work:** a second Mac display, files on the clipboard, per-app jump lists.
 
-## Building from source
+## FAQ
 
-The native components use C++20, CMake and MSVC. The Manager is a WinUI 3 app (`src/wsm-manager-winui`) and needs the .NET 9 SDK (x64): `cmake --build` publishes it self-contained to `bin\winui` (configure with `-DWSM_BUILD_WINUI_MANAGER=OFF` for a C++-only build, then `pwsh scripts\build-manager-winui.ps1`). Neither the build nor an installed WSM needs WebView2. `pwsh scripts\smoke-winui.ps1` checks that the Manager starts and every page draws. The Windows CI workflow documents a pinned SDK version and builds the native targets with selected headless tests. Release packaging additionally needs the prepared runtime binaries and firmware; CI does not prove that real macOS installation or app/device workflows work.
+**Is this legal?** WSM is software you run on your own PC; it does not include macOS. Setup downloads macOS from
+Apple, and you accept Apple's license during setup. Apple's macOS license permits running macOS only on
+Apple-branded hardware. Whether and how you use macOS is your responsibility. More in [docs/faq.md](docs/faq.md).
+
+**Does WSM sign in to my Apple Account?** No. Setup skips the Apple Account screen and never enters or submits
+Apple ID credentials. You sign in yourself, if you want to, inside the Mac.
+
+**What leaves my PC?** No telemetry, no accounts, no analytics. The only network traffic is what you would expect:
+the macOS download from Apple, a daily check for WSM updates, app downloads and updates from the sources you choose,
+and whatever the Mac apps you run do themselves.
+
+**How fast is it?** On a hardware-accelerated x64 PC with an NVIDIA GPU, app windows stream at about 60 fps with
+about 30 ms from key press to picture ([PERFORMANCE.md](docs/PERFORMANCE.md)). It is a virtual machine: heavy
+CPU or GPU work is slower than on a real Mac, and on Windows on ARM64 it is several times slower.
+
+**Why not my AMD card?** On the tested Radeon RX 5700, the Vulkan device is lost on the Mac's first draw. The fault
+is in the virtual GPU's Metal-to-Vulkan layer, not in WSM, and is reported upstream. Keep the Mac on an NVIDIA GPU
+for now. [docs/amd-gpu.md](docs/amd-gpu.md) has the diagnosis and the upstream report.
+
+More questions: [docs/faq.md](docs/faq.md). Problems: [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## Contributing, support and security
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR. Behavioral changes require real WSM testing before merging; untested work should remain a draft until a maintainer or trusted tester verifies it. Use the [issue forms](https://github.com/mxhm11cr/WSM/issues/new/choose) and [diagnostic instructions](SUPPORT.md) for setup and runtime problems. Please follow the [community conduct guidelines](CODE_OF_CONDUCT.md).
-
-Join the [WSM Discord community](https://discord.gg/xYSAg4SfAJ) for discussion, community help and testing feedback. Reproducible bug reports should still use GitHub's issue forms so logs and progress stay together.
-
-Report vulnerabilities privately following [SECURITY.md](SECURITY.md), rather than posting exploit details in public issues.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to build, test, and how branches work (`feature/*` into `feature/all`).
+- [SUPPORT.md](SUPPORT.md): how to report a problem with a diagnostic report.
+- [SECURITY.md](SECURITY.md): report vulnerabilities privately, not in a public issue.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License and attribution
 
-Original WSM code and documentation are licensed under [Apache-2.0](LICENSE), unless otherwise stated. Preserve applicable copyright, license and attribution notices, including [NOTICE](NOTICE), and identify modifications as required by the license. Third-party components retain their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Media, third-party application interfaces and trademarks are not relicensed as WSM source code.
+WSM's own code and documentation are licensed under [Apache-2.0](LICENSE). Keep the copyright, license and
+attribution notices, including [NOTICE](NOTICE), and mark your changes as the license requires. Third-party
+components keep their own licenses: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and
+[LICENSES/third-party](LICENSES/third-party). Media, third-party app interfaces and trademarks are not relicensed.
 
-## Acknowledgments
-
-WSM builds on work from QEMU, reims-vgpu, OpenCore, EDK2 and other upstream projects. macOS and related marks belong to Apple Inc.; Windows belongs to Microsoft Corporation. WSM is an independent project and is not affiliated with either company.
+WSM builds on QEMU, reims-vgpu, metal2vulkan, OpenCore, EDK2, maclator, rebar, .NET, the Windows App SDK and the
+Windows Community Toolkit, and it started from the WSM project by mxhm11cr. Thank you to all of them.
+macOS, Mac and Xcode are trademarks of Apple Inc.; Windows is a trademark of Microsoft Corporation. WSM is an
+independent project and is not affiliated with or endorsed by Apple or Microsoft.

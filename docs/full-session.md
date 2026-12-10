@@ -56,7 +56,7 @@ Fast user switching is kept as an open item: if Apple ships a scriptable entry a
 | | |
 |---|---|
 | Start menu | **macOS (full session)** (created once at first start of the daemon; `runtime\config\full-session-shortcut` records that, so deleting the shortcut by hand sticks; the Manager switch recreates it). Runs `wsmlaunch.exe --full-session`; with resource profiles on and a restart needed, it asks first. |
-| Manager | Settings -> **macOS full session** card, and the **macOS full session** button in the Apps header. |
+| Manager | Desktop page -> **macOS full session** card, and the **macOS full session** button in the Apps header. |
 | Tray | "macOS full session (start / stop)": starts; shows the screen when it is running without one; stops when the screen is open. |
 | CLI | `wsm session start [--restart-for-profile] | stop | show | status | settings [json]` (exit code 3 = restart needed, same as `wsm desktop`). |
 | Mac menu bar (in the full session) | WSM Companion > **Log Out and Go Back to Windows Apps**: the same as Stop (docs/wsm-menu.md). Installed by `wsmg session-menu install` at every start; without passwordless sudo or a current guest payload it is missing and Stop stays on Windows. |
@@ -141,7 +141,7 @@ desktop: a running macOS with less is **never** restarted silently (`409 restart
 
 ## Manager
 
-Settings -> **macOS full session**: status and Start/Stop/Show screen; Sign in (Login window / Sign in automatically); account
+Desktop page -> **macOS full session**: status and Start/Stop/Show screen; Sign in (Login window / Sign in automatically); account
 name (validated while typing, locked while the session runs); Administrator; **Account password** with Reveal/Copy; use my
 Windows language and keyboard; also set the Mac time zone; force the app-window session to log out; Start menu shortcut.
 In the WinUI Manager this is the full session section of the Desktop page (`Pages/DesktopPage.xaml`). The mock daemon
@@ -191,7 +191,7 @@ second session exists. A fast-user-switching design would keep every rootless pr
 1. Close macOS cleanly (Manager *Shut down*), swap `wsmd.exe`, `wsm.exe`, `wsmlaunch.exe`, `WsmManager.exe` and the `ui` and
    `src\wsm-guest` folders for the build of this branch, start WSM.
 2. Start menu -> **macOS (full session)** (or `wsm session start`). Expect: macOS boots (if off), the screen opens full screen
-   on the login window; sign in with the password from Settings -> Reveal (or let *Sign in automatically* do it).
+   on the login window; sign in with the password from the Manager's Desktop page -> Reveal (or let *Sign in automatically* do it).
 3. In the session: Dock and menu bar visible; **Ctrl+Alt+M** closes/opens the picture, `wsm session stop` (or the tray) logs out and
    returns to app windows; open a Mac app from the Start menu to confirm rootless is back.
 4. If anything is stuck at the login window: `wsm session stop`; worst case Manager *Shut down* then start again (the rootless
