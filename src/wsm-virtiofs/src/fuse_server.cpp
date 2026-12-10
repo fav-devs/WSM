@@ -89,6 +89,10 @@ struct FuseServer::Impl {
     struct HEnt { HANDLE h; int refs; Clock::time_point last; };
     std::unordered_map<std::wstring, HEnt> hcache;         // key: lowercase rel + (write ? L"|w" : L"|r")
     std::unordered_map<uint64_t, std::wstring> fhkey;      // open file handle id -> hcache key
+    std::unordered_map<uint64_t, HANDLE> fhh;              // open file handle id -> the Win32 handle it uses
+    // Handles still referenced when their path was renamed over / deleted / truncated (hdrop): no longer reachable by
+    // path (a new OPEN of that path must open the CURRENT file), closed when the last user releases them.
+    std::unordered_map<HANDLE, int> detached;
     Clock::time_point last_trim = Clock::now();
     // Closing a handle that wrote data makes the antivirus scan the file (milliseconds): do it on a helper thread, never in a request.
     std::mutex cmu; std::condition_variable ccv; std::vector<HANDLE> closeq; std::thread closer; bool closer_stop = false;
@@ -269,25 +273,35 @@ struct FuseServer::Impl {
     HANDLE hopen(const std::wstring& rel, bool write, uint64_t fh, DWORD disposition, DWORD& werr) {
         const std::wstring key = lower(rel) + (write ? L"|w" : L"|r");
         auto it = hcache.find(key);
-        if (it != hcache.end() && disposition == OPEN_EXISTING) { it->second.refs++; fhkey[fh] = key; return it->second.h; }
+        if (it != hcache.end() && disposition == OPEN_EXISTING) { it->second.refs++; fhkey[fh] = key; fhh[fh] = it->second.h; return it->second.h; }
         HANDLE h = CreateFileW(full(rel).c_str(), write ? (GENERIC_READ | GENERIC_WRITE) : GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                disposition, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, nullptr);
         if (h == INVALID_HANDLE_VALUE) { werr = GetLastError(); return h; }
-        hcache[key] = HEnt{h, 1, Clock::now()}; fhkey[fh] = key;
+        { auto old = hcache.find(key); if (old != hcache.end()) { if (old->second.refs > 0) detached[old->second.h] += old->second.refs; else defer_close(old->second.h); hcache.erase(old); } }
+        hcache[key] = HEnt{h, 1, Clock::now()}; fhkey[fh] = key; fhh[fh] = h;
         return h;
     }
     void hrelease(uint64_t fh) {
         auto k = fhkey.find(fh); if (k == fhkey.end()) return;
+        auto hh = fhh.find(fh);
+        const HANDLE h = hh != fhh.end() ? hh->second : INVALID_HANDLE_VALUE;
         auto e = hcache.find(k->second);
-        if (e != hcache.end() && --e->second.refs <= 0) { e->second.refs = 0; e->second.last = Clock::now(); }
-        fhkey.erase(k);
+        if (e != hcache.end() && e->second.h == h) {
+            if (--e->second.refs <= 0) { e->second.refs = 0; e->second.last = Clock::now(); }
+        } else if (auto d = detached.find(h); d != detached.end()) {
+            if (--d->second <= 0) { defer_close(h); detached.erase(d); }
+        }
+        fhkey.erase(k); if (hh != fhh.end()) fhh.erase(hh);
     }
     // Close idle handles of one path (before delete/rename/truncate: a lingering handle would leave a delete pending) or all idle ones older than max_idle_ms.
     void hdrop(const std::wstring& rel) {
         const std::wstring k = lower(rel), pre = k + L"\\";
         for (auto it = hcache.begin(); it != hcache.end();) {
             const std::wstring base = it->first.substr(0, it->first.size() - 2);
-            if (it->second.refs == 0 && (base == k || base.compare(0, pre.size(), pre) == 0)) { defer_close(it->second.h); it = hcache.erase(it); } else ++it;
+            if (base == k || base.compare(0, pre.size(), pre) == 0) {
+                if (it->second.refs == 0) defer_close(it->second.h); else detached[it->second.h] += it->second.refs;
+                it = hcache.erase(it);
+            } else ++it;
         }
     }
     void htrim(int64_t max_idle_ms) {
@@ -346,6 +360,7 @@ struct FuseServer::Impl {
         stop = true;
         if (watch_dir != INVALID_HANDLE_VALUE) { CancelIoEx(watch_dir, nullptr); if (watcher.joinable()) watcher.join(); CloseHandle(watch_dir); }
         for (auto& h : hcache) defer_close(h.second.h);
+        for (auto& d : detached) defer_close(d.first);
         { std::lock_guard<std::mutex> g(cmu); closer_stop = true; } ccv.notify_one(); if (closer.joinable()) closer.join();
         if (modes_dirty) modes_save();
         for (auto& f : files) (void)f;   // handles are owned by hcache

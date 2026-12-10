@@ -3295,6 +3295,14 @@ wsmfs_vnop_inactive(struct vnop_inactive_args *ap)
 		release_fh(n, io, FH_DIR, 0);
 	}
 	lck_mtx_unlock(io->mtx);
+	/* inactive: no users and no mappings left (a mapping holds a usecount), so the pager handle can go too; keeping it
+	 * would pin a host handle of a path that may soon be renamed over (git lock files) */
+	lck_mtx_lock(io->pg_mtx);
+	if (io->fh_pg != 0) {
+		(void)fuse_release(n->wm, n->nodeid, io->fh_pg, 0, 0);
+		io->fh_pg = 0;
+	}
+	lck_mtx_unlock(io->pg_mtx);
 	return 0;
 }
 
