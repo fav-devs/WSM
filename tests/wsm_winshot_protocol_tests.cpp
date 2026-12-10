@@ -124,6 +124,38 @@ int main() {
     // A frame announced but not delivered must not be reported.
     { auto f = full(5, 4, 4, 1, 0x44); f.pop_back(); FrameDecoder d; bool ok = false; auto g = decode(d, f, 1000, &ok); CHECK(ok && g.empty()); }
 
+    // PLACE: command, replies, the HELLO flag.
+    CHECK(place_command(41, 0, 25, 1280, 775) == "PLACE 41 0 25 1280 775");
+    CHECK(place_command(41, -20, -3, 10, 10) == "PLACE 41 -20 -3 10 10");
+    CHECK(place_command(0, 0, 0, 10, 10).empty());
+    CHECK(place_command(41, 0, 0, 0, 10).empty());
+    CHECK(place_command(41, 0, 0, 10, 40000).empty());
+    CHECK(place_command(41, -40000, 0, 10, 10).empty());
+    {
+        auto r = parse_place_reply("PLACED 41 0 25 1280 775");
+        CHECK(r.kind == PlaceReply::Placed && r.wid == 41 && r.x == 0 && r.y == 25 && r.w == 1280 && r.h == 775);
+        r = parse_place_reply("PLACED 41 -8 -2 500 300");
+        CHECK(r.kind == PlaceReply::Placed && r.x == -8 && r.y == -2);
+        r = parse_place_reply("ERR place 41 not found by accessibility");
+        CHECK(r.kind == PlaceReply::Error && r.wid == 41 && r.why == "not found by accessibility");
+        CHECK(parse_place_reply("ERR place bad arguments").kind == PlaceReply::None);
+        CHECK(parse_place_reply("PLACED 41 0 25 1280").kind == PlaceReply::None);
+        CHECK(parse_place_reply("PLACED 41 0 25 1280 775 9").kind == PlaceReply::None);
+        CHECK(parse_place_reply("PLACED 41 0 25 1280 775 ").kind == PlaceReply::None);
+        CHECK(parse_place_reply("PLACED 0 0 25 1280 775").kind == PlaceReply::None);
+        CHECK(parse_place_reply("PLACED 41 0 25 12x0 775").kind == PlaceReply::None);
+        CHECK(parse_place_reply("PLACED 41 0 25 99999 775").kind == PlaceReply::None);
+        CHECK(parse_place_reply("PLACED 41 0 25 1280 -").kind == PlaceReply::None);
+        CHECK(parse_place_reply("PLACED 99999999999 0 25 1280 775").kind == PlaceReply::None);
+        CHECK(parse_place_reply("PONG").kind == PlaceReply::None);
+        CHECK(parse_place_reply("ERR accessibility: grant Accessibility to wsm_winshot").kind == PlaceReply::None);
+    }
+    CHECK(hello_ax("HELLO v2 perm=granted backend=cg ax=granted"));
+    CHECK(!hello_ax("HELLO v2 perm=granted backend=cg ax=denied"));
+    CHECK(!hello_ax("HELLO v2 perm=granted backend=cg"));
+    CHECK(!hello_ax("HELLO v2 perm=granted backend=cg ax=grantedish"));
+    CHECK(hello_ax("HELLO v3 ax=granted later=1"));
+
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }
     std::cout << "wsm_winshot frame decoder: whole, partial, control, gone frames, fragmented input and malformed input handled.\n";
     return 0;
