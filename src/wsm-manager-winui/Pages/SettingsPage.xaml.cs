@@ -135,6 +135,11 @@ public sealed partial class SettingsPage : Page
         bool slow = known && s.B("slow");
         DriveBadge.Tone = slow ? "busy" : "neutral";
         StorageCard.Note(slow ? "On a hard disk: Mac apps start much faster from an SSD." : null);
+        // Freeing space rewrites the disk, which would discard restore points: say so while there are any.
+        var points = (await Api.Get("/api/snapshots")).Json.A("points").Items().Count();
+        ToolTipService.SetToolTip(FreeSpaceButton, points > 0
+            ? "Not available while restore points exist: it rewrites the disk and would discard them."
+            : "Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open.");
     }
     async void FreeSpace_Click(object s, RoutedEventArgs e) => await Diagnostics.FreeUpSpace();
 

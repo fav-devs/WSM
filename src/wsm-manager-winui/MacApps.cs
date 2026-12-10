@@ -2,9 +2,8 @@ using System.Text.Json.Nodes;
 namespace WsmManager;
 
 // What the "Running on the Mac" page and the guest-tools row on General show, decided from wsmd's JSON. No WinUI here,
-// so tests/manager-winui runs it on any OS. The texts match the web Manager (src/wsm-manager/app.js), which stays the
-// reference: GET /api/mac/apps (docs/mac-apps-mirroring.md), GET /api/companion/log (docs/companion.md) and
-// GET /api/guest/status (docs/guest-bundle.md).
+// so tests/manager-winui runs it on any OS. Endpoints: GET /api/mac/apps (docs/mac-apps-mirroring.md),
+// GET /api/companion/log (docs/companion.md) and GET /api/guest/status (docs/guest-bundle.md).
 public static class MacApps
 {
     public static string Plural(int n, string one, string many) => $"{n} {(n == 1 ? one : many)}";

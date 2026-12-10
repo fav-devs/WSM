@@ -95,7 +95,8 @@
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
         <!-- Restart for the Mac desktop profile, or the Mac desktop is open: shown on every page. -->
         <Grid x:Name="BannerHost" Visibility="Collapsed" MaxWidth="960" Padding="30,8,30,0" HorizontalAlignment="Stretch"><InfoBar x:Name="Banner" IsOpen="False" IsClosable="False"/></Grid>
-        <Frame x:Name="PageFrame" Grid.Row="1"/>
+        <!-- A Mac app dropped on any page installs (the Apps page draws its own drop target and handles it there). -->
+        <Frame x:Name="PageFrame" Grid.Row="1" AllowDrop="True" DragOver="PageFrame_DragOver" Drop="PageFrame_Drop"/>
       </Grid>
     </NavigationView>
 

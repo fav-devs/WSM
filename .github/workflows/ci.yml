@@ -18,24 +18,20 @@ jobs:
   windows:
     name: Windows build and headless tests
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Obtain pinned WebView2 SDK
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version = '1.0.4370.26'
-          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg"
-          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP/webview2.zip"
-          Expand-Archive -LiteralPath "$env:RUNNER_TEMP/webview2.zip" -DestinationPath third_party/webview2
       - name: Configure
-        run: cmake -S . -B build/ci -G "Visual Studio 17 2022" -A x64
+        run: cmake -S . -B build/ci -G "Visual Studio 17 2022" -A x64 -DWSM_BUILD_WINUI_MANAGER=OFF
       - name: Build native targets
         run: cmake --build build/ci --config Release --parallel
+      # The Manager (WinUI 3, .NET 9): build and publish it self-contained, the way packaging ships it.
+      - name: Build and publish the WinUI Manager
+        shell: pwsh
+        run: pwsh scripts/build-manager-winui.ps1 -BinDir build/ci/bin/Release
       - name: Run headless tests
         run: ctest --test-dir build/ci -C Release --output-on-failure -R "^(wsm_app_sync_tests|wsm_child_process_tests|wsm_qmp_input_tests|wsm_qmp_inheritance_tests|wsm_runtime_storage_tests)$"
       - name: Check required project notices

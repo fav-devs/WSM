@@ -2,8 +2,9 @@
 
 Native Windows 11 version of the Manager, laid out like PowerToys Settings: `NavigationView`, Mica, title-bar search,
 CommunityToolkit `SettingsCard`/`SettingsExpander` pages, light, dark and high-contrast themes, 900 x 600 minimum.
-It talks to wsmd on 127.0.0.1:17421 through the same endpoints as the web Manager in `src/wsm-manager`, which stays the
-feature reference.
+It is the only WSM Manager: the WebView2/HTML Manager (`src/wsm-manager`) was removed, see
+`docs/webview-removal-parity.md` for where each of its features is here. It talks to wsmd on 127.0.0.1:17421 (`/api/*`).
+Design rules: `docs/ui-winui.md`.
 
 ## Build
 
@@ -15,11 +16,12 @@ or, to publish a self-contained copy next to `WsmManager.exe` (`build\native\bin
 
     pwsh scripts\build-manager-winui.ps1
 
-CMake can do the same with `-DWSM_BUILD_WINUI_MANAGER=ON` (off by default, so a C++-only build doesn't need .NET).
+`cmake --build build\native` does the same (`WSM_BUILD_WINUI_MANAGER`, on by default; `-DWSM_BUILD_WINUI_MANAGER=OFF`
+for a C++-only build such as CI). The publish is self-contained and untrimmed: the .NET and Windows App SDK runtimes are
+in `bin\winui`, so the PC needs nothing installed.
 
 The runtime and full-session passwords never go over wsmd's HTTP API (it answers any local page). They are read and
-changed through `wsm_manager_bridge.dll`, a small C++ DLL built by CMake from the same code the WebView2 launcher runs
-in-process (`src/wsm-runtime/src/wsm_manager_bridge.cpp`). Without the DLL the password rows stay hidden.
+changed through `wsm_manager_bridge.dll`, a small C++ DLL built by CMake (`src/wsm-runtime/src/wsm_manager_bridge.cpp`). Without the DLL the password rows stay hidden.
 
 ## Check without Windows
 
@@ -33,12 +35,19 @@ XAML markup itself is only parsed, not compiled, so it doesn't replace a Windows
 
 ## Run
 
-    WsmManager.exe --winui
+    WsmManager.exe [--settings | --setup | --snapshots | --page <name>] [--screenshot <file.png>]
 
-`WsmManager.exe` starts wsmd, then starts `bin\winui\WsmManagerWinUI.exe` (passing `WSM_ROOT`, `--settings`, `--setup`)
-and keeps watching wsmd until the app closes. `WSM_MANAGER_UI=winui` or a `runtime\config\manager-ui` file containing
-`winui` do the same; `--webview` forces the WebView2 window. If the WinUI app is missing or crashes while starting, the
-WebView2 window opens as before.
+`WsmManager.exe` (in `bin\`, no window of its own) starts wsmd, keeps one Manager per WSM root (a second start brings
+the open one to the front), starts `bin\winui\WsmManagerWinUI.exe` with `WSM_ROOT` and the switches, and restarts
+wsmd while the app is open if it crashes. If the app is missing or dies while starting, it shows an error that says to
+repair WSM. `--winui`, `--webview`, `WSM_MANAGER_UI` and `runtime\config\manager-ui` are ignored now.
+
+- `--page <name>`: a page tag or title (`Library`/`Apps`, `Settings`/`General`, `Desktop`, `Files`, `Network`,
+  `Snapshots`, `Performance`, `Notifications`, `Links`, `Devices`, `Developer`, `Configuration`) or `Setup`.
+  Without setup done, every page but Setup falls back to the wizard.
+- `--screenshot <file.png>`: waits ~6 s for the page's data, saves the window content (RenderTargetBitmap, no title
+  bar caption buttons) and exits: 0 saved, 2 unknown page, 3 crash (reason in `<file>.error.txt`), 4 no picture.
+  `scripts/smoke-winui.ps1` runs it for every page, against the live wsmd or `tools/mock-wsmd` (`-Mock ready`).
 
 ## Layout
 
@@ -48,6 +57,7 @@ WebView2 window opens as before.
   resource profile restart tracking.
 - `Actions.cs`: app open/install/remove and the install job poller, system apps, diagnostics, updates, Ctrl+K palette.
 - `Bridge.cs`: P/Invoke to `wsm_manager_bridge.dll`.
+- `App.xaml.cs`, `Shot.cs`: startup switches (`StartOptions`) and `--screenshot`.
 - `PageShell.cs`: the frame every page uses, after PowerToys Settings: a fixed page title (with optional buttons beside
   it) and a 900 px column of cards centered in the window. No intro blurb.
 - `Visuals.cs`: `Badge` (colored status pill with a glyph), `MonitorPreview` (drawn monitor showing the Mac desktop's

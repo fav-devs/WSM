@@ -42,7 +42,7 @@
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEDA2;"/></tk:SettingsCard.HeaderIcon>
         <StackPanel Orientation="Horizontal" Spacing="12">
           <local:Badge x:Name="DriveBadge" Glyph="&#xEDA2;" Visibility="Collapsed"/>
-          <Button Content="Free up space" Click="FreeSpace_Click"
+          <Button x:Name="FreeSpaceButton" Content="Free up space" Click="FreeSpace_Click"
                   ToolTipService.ToolTip="Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open."/>
         </StackPanel>
       </tk:SettingsCard>

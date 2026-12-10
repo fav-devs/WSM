@@ -1,4 +1,5 @@
 #include "wsm/host_probe.hpp"
+#include "wsm/manager_window.hpp"
 #include "wsm/vm_manager.hpp"
 #include "wsm/qmp_unix.hpp"
 #include "wsm/compositor.hpp"
@@ -416,8 +417,9 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "snap-manager" && argc >= 3) {
-        // Dev aid: captures the WSM Manager window (including WebView2 content) to a BMP.
-        HWND h = FindWindowW(L"WsmNativeManagerWindow", nullptr);
+        // Dev aid: captures the WSM Manager window (the WinUI app) to a BMP. For a PNG of one page without the
+        // desktop around it: winui\WsmManagerWinUI.exe --page <name> --screenshot <file.png> (scripts/smoke-winui.ps1).
+        HWND h = wsm::runtime::find_manager_window();
         if (!h) { std::cerr << "WSM window not found\n"; return 1; }
         ShowWindow(h, SW_RESTORE); SetForegroundWindow(h); Sleep(500);
         RECT r{}; GetWindowRect(h, &r);

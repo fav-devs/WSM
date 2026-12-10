@@ -52,7 +52,7 @@ public sealed partial class PerformancePage : Page
             var usedH = total - host.D("avail_ram_mb");
             var mac = Math.Min(usedH, used);
             HostText.Text = Fmt.Gb(usedH);
-            HostSub.Text = $"of {Fmt.Gb(total)}";
+            HostSub.Text = $"of {Fmt.Gb(total)}" + (host.S("cpu_name") is { Length: > 0 } cpu ? $" · {cpu}" : "");
             BarMac.Width = new GridLength(mac, GridUnitType.Star);
             BarOther.Width = new GridLength(Math.Max(0, usedH - mac), GridUnitType.Star);
             BarFree.Width = new GridLength(Math.Max(0, total - usedH), GridUnitType.Star);
@@ -120,6 +120,7 @@ public sealed partial class PerformancePage : Page
             MemBox.SelectedItem = MemBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (int)i.Tag == mib);
             CpuBox.SelectedItem = CpuBox.Items.OfType<ComboBoxItem>().FirstOrDefault(i => (int)i.Tag == cpus);
             ApplyButton.IsEnabled = false;
+            ResourcesCard.Note(r.I("host_mib") > 0 && r.I("host_cpus") > 0 ? $"This PC has {Fmt.GbMib(r.I("host_mib"))} and {r.I("host_cpus")} cores." : null);
         }
         finally { rendering = false; }
         RenderProfiles();
@@ -216,7 +217,8 @@ public sealed partial class PerformancePage : Page
             var lean = p.N("profiles").N("lean"); var desk = p.N("profiles").N("desktop");
             LeanCpus.Value = lean.I("cpus"); LeanMem.Value = Math.Round(lean.D("memory_mib") / 1024, 1);
             DeskCpus.Value = desk.I("cpus"); DeskMem.Value = Math.Round(desk.D("memory_mib") / 1024, 1);
-            LimitsText.Text = $"{h.I("min_cpus")} to {h.I("max_cpus")} cores, {Fmt.GbMib(h.I("min_memory_mib"))} to {Fmt.GbMib(h.I("max_memory_mib"))}."
+            LimitsText.Text = $"This PC has {Fmt.GbMib(h.I("memory_mib"))} of memory and {h.I("cpus")} logical cores. "
+                + $"Choose {h.I("min_cpus")} to {h.I("max_cpus")} cores, {Fmt.GbMib(h.I("min_memory_mib"))} to {Fmt.GbMib(h.I("max_memory_mib"))} (half of this PC's memory at most)."
                 + (p.B("restart_pending") ? " The running macOS keeps its size until it restarts." : "");
         }
         finally { rendering = false; }

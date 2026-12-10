@@ -162,16 +162,14 @@ A Mac app's Dock badge (the `badge` field of `A`) appears over its windows' task
 
 ### Manager: "Running" page
 
-The web Manager has a **Running** page (`#running`, `src/wsm-manager/app.js` `refreshRunning`). It lists the
-same apps from `GET /api/mac/apps` every 3 s while it is open, with Show, Hide and Quit (Quit asks first and is
-missing for `can_quit:false`), the Dock badge, and "In front"/"Hidden" tags. Background helpers
-(`prohibited`) are folded into one line. The nav entry shows the count of apps, polled every 10 s. App names
-come from the guest, so the page builds rows with `textContent`, never `innerHTML`. The same page shows the WSM
-Companion log (`/api/companion/log`, with `now_ms` for "2 min ago") and a "Send now" button
+The Manager has a **Running on the Mac** page. It lists the apps from `GET /api/mac/apps` every 3 s while it
+is open, with Show, Hide and Quit (Quit asks first and is missing for `can_quit:false`), the Dock badge, and
+"In front"/"Hidden" tags. Background helpers (`prohibited`) are folded into one line. The same page shows the
+WSM Companion log (`/api/companion/log`, with `now_ms` for "2 min ago") and a "Send now" button
 (`/api/companion/push`).
 
-The WinUI Manager has the same page, **Running on the Mac** (first item of the Mac group, with the count
-as an info badge): `src/wsm-manager-winui/Pages/RunningPage.xaml(.cs)`. One card per app, rebuilt only when
+It is the first item of the Mac group, with the count
+as an info badge: `src/wsm-manager-winui/Pages/RunningPage.xaml(.cs)`. One card per app, rebuilt only when
 the answer changes so a poll never moves the keyboard focus. The texts and which buttons show come from
 `MacApps.cs`, which has no WinUI in it and is unit-tested on Linux (`tests/manager-winui`).
 

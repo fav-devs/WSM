@@ -242,10 +242,17 @@ public static class Palette
         var items = new List<Item>();
         foreach (var p in MainWindow.PageList) items.Add(new($"Go to {(p.Tag == "Desktop" ? "Mac desktop" : p.Title)}", "Page", () => { main.Navigate(p.Tag); return Task.CompletedTask; }));
         items.Add(new(Desk.Active ? "Back to app windows" : "Open Mac desktop", "Action", Desk.ToggleAsync));
+        items.Add(new("Start or show macOS full session", "Action", async () =>
+        {
+            main.Navigate("Desktop");
+            if (main.CurrentPage is Pages.DesktopPage d) await d.StartOrShowSessionAsync();
+        }));
         items.Add(new("Install app", "Action", AppActions.PickAndInstall));
         items.Add(new(Wsm.IsAwake ? "Sleep macOS" : "Wake macOS", "Action", Wsm.ToggleSleepAsync));
         items.Add(new("Shut down macOS", "Action", Wsm.ShutDownAsync));
         items.Add(new("Check for updates", "Action", async () => { await Updates.Run(); main.Navigate("Settings"); }));
+        items.Add(new("Test network connection", "Action", () => { main.Navigate("Network"); (main.CurrentPage as Pages.NetworkPage)?.RunTest(); return Task.CompletedTask; }));
+        items.Add(new("Add a port forward", "Action", () => { main.Navigate("Network"); (main.CurrentPage as Pages.NetworkPage)?.FocusNewForward(); return Task.CompletedTask; }));
         items.Add(new("Copy SSH command", "Action", () => { Ui.Copy("ssh wsm", "Command copied."); return Task.CompletedTask; }));
         items.Add(new("Copy bug report details", "Action", Diagnostics.CopyBugReport));
         items.Add(new("Save logs", "Action", Diagnostics.SaveLogs));
@@ -255,7 +262,12 @@ public static class Palette
         items.Add(new("Stop Mac file provider", "Action", async () => { await MacTools.Files("stop"); main.Navigate("Files"); }));
         items.Add(new("Open Windows Terminal (ssh wsm)", "Action", MacTools.OpenTerminal));
         items.Add(new("Check developer tools", "Action", async () => { await MacTools.CheckDevTools(); main.Navigate("Developer"); }));
-        items.Add(new("Copy Mac Files path", "Action", () => { Ui.Copy(Diagnostics.MacFilesPath, "Path copied."); return Task.CompletedTask; }));
+        items.Add(new("Copy Mac Files path", "Action", async () =>
+        {
+            // The live path when wsmd knows it (GET /api/files/status), else the default folder.
+            var path = (await Api.Get("/api/files/status")).Json.S("path");
+            Ui.Copy(string.IsNullOrEmpty(path) ? Diagnostics.MacFilesPath : path, "Path copied.");
+        }));
         foreach (var a in Wsm.Apps)
         {
             string id = a.S("id") ?? "", name = a.S("name") ?? id;

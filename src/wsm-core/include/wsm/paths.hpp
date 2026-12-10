@@ -11,7 +11,7 @@ namespace wsm::core {
 // Priority:
 //   1. %WSM_ROOT% environment variable (if set)
 //   2. %LOCALAPPDATA%\WSM\root.txt (user-selected storage folder in WSM Manager)
-//   3. Directory containing the executable if it contains a `runtime` or `ui` sibling
+//   3. A folder at or up to 3 levels above the executable holding `src\wsm-guest` (or a legacy `ui` folder)
 //   4. %LOCALAPPDATA%\WSM (universal default on any Windows 10/11 PC)
 inline std::string resolve_wsm_root() {
     namespace fs = std::filesystem;
@@ -42,7 +42,9 @@ inline std::string resolve_wsm_root() {
     if (GetModuleFileNameA(nullptr, exe_buf, MAX_PATH) > 0) {
         fs::path p = fs::path(exe_buf).parent_path();
         for (int up = 0; up < 4; ++up) {
-            if (fs::exists(p / "src" / "wsm-manager") || fs::exists(p / "ui")) {
+            // The root holds src\wsm-guest (installed and in the source tree). "ui" is the web Manager folder that
+            // installs before the WinUI-only Manager have; it stays a marker so their root doesn't move.
+            if (fs::exists(p / "src" / "wsm-guest") || fs::exists(p / "ui")) {
                 return p.string();
             }
             if (!p.has_parent_path() || p == p.parent_path()) break;

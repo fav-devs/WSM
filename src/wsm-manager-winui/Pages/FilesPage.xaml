@@ -67,7 +67,7 @@
           <local:Badge x:Name="ClipBadge" Text="Checking"/>
         </StackPanel>
       </tk:SettingsCard>
-      <tk:SettingsCard Header="Drop files on Apps to install">
+      <tk:SettingsCard Header="Drop a Mac app on WSM to install it">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE896;"/></tk:SettingsCard.HeaderIcon>
         <Border Style="{StaticResource Tag}"><TextBlock Text="Available"/></Border>
       </tk:SettingsCard>

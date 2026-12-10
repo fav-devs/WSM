@@ -1,5 +1,10 @@
 # Manager feature roadmap (UI v2)
 
+> The Manager is now the native WinUI 3 app (`src/wsm-manager-winui`) only; the web Manager this page was written
+> for (`src/wsm-manager`, `tools/ui-mock` flows) was removed. The features and daemon contracts below carry over
+> unchanged; where each one is in the WinUI app: [webview-removal-parity.md](webview-removal-parity.md). Design
+> rules: [ui-winui.md](ui-winui.md).
+
 Branch `feature/ui-v2`. The Manager keeps the flat Windows 11 look (no glass). This page says what each new
 entry is wired to, and the contract for the ones that need daemon work. "Real" means the page calls an endpoint
 that exists in `wsmd.cpp` on `feature/integration`; it has been run only against the mock harness, not the live

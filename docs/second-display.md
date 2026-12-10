@@ -20,7 +20,7 @@ line or the driver in macOS honours a second head is **not known**: that is the 
 | Monitor choice for head 1 (explicit, else the monitor right of head 0's, else any other; none with one monitor) | `sd::pick_monitor` |
 | Pointer mapping: window point -> head-local pixel; per-head absolute axes (`input-send-event` with `head`), or one global range over both heads | `sd::window_to_head`, `abs_per_head`, `abs_global` |
 | Head sizes (head 1 = own size or head 0's) | `sd::heads_for` |
-| Manager switch (Settings > Second Mac display, experimental) | `index.html`, `app.js` |
+| Manager switch (Devices > Second Mac display, experimental) | `src/wsm-manager-winui/Pages/DevicesPage.xaml(.cs)` |
 | Unit tests | `wsm_second_display_tests` |
 
 ## What is left (host side)

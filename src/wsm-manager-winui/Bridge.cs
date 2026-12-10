@@ -4,8 +4,8 @@ using System.Text;
 namespace WsmManager;
 
 // The macOS runtime password and the full-session password never travel through wsmd's HTTP API (any local
-// page can reach it). The WebView2 launcher reads and changes them in-process (wsm_manager_launcher.cpp);
-// this app calls the same C++ code (runtime_password.cpp, session_secret.cpp) through wsm_manager_bridge.dll.
+// page can reach it). This app reads and changes them through wsm_manager_bridge.dll, the C++ code in
+// runtime_password.cpp and session_secret.cpp (src/wsm-runtime).
 public static class Bridge
 {
     const string Dll = "wsm_manager_bridge.dll";

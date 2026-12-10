@@ -122,7 +122,7 @@ wsm terminal install
 wsm terminal remove          also stops wsmd from adding it again
 ```
 
-The Manager has the same button (Developer > Command line).
+The Manager has the same button (Developer > Terminal).
 
 ## How it connects
 

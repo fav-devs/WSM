@@ -48,8 +48,11 @@ public sealed partial class MainWindow : Window
     readonly DispatcherTimer toastTimer = new();
     bool polling;
     public string CurrentTag { get; private set; } = "";
+    public Page? CurrentPage => PageFrame.Content as Page;
+    bool storageChecked;
 
-    public MainWindow(bool openSettings, bool openSetup)
+    // startPage: a page tag or title (StartOptions.PageTag); null or unknown opens Apps.
+    public MainWindow(string? startPage, bool openSetup)
     {
         InitializeComponent();
         Title = "WSM";
@@ -70,14 +73,15 @@ public sealed partial class MainWindow : Window
         Desk.Changed += RenderRuntime;
         Closed += (_, _) => { runtimeTimer.Stop(); hostTimer.Stop(); appsTimer.Stop(); };
 
-        if (openSetup || !WsmRoot.RuntimeReady) _ = StartAsync(openSettings, checkSetup: !openSetup);
-        else ShowShell(openSettings ? "Settings" : "Library");
+        var tag = StartOptions.PageTag(startPage) ?? "Library";
+        if (openSetup || !WsmRoot.RuntimeReady) _ = StartAsync(tag, checkSetup: !openSetup);
+        else ShowShell(tag);
     }
 
     // Without runtime-ready.json: setup may have finished under another WSM root, so ask wsmd before showing the wizard.
-    async Task StartAsync(bool openSettings, bool checkSetup)
+    async Task StartAsync(string tag, bool checkSetup)
     {
-        if (checkSetup && (await Api.Get("/api/setup/progress")).Json.S("state") == "ready") { ShowShell(openSettings ? "Settings" : "Library"); return; }
+        if (checkSetup && (await Api.Get("/api/setup/progress")).Json.S("state") == "ready") { ShowShell(tag); return; }
         ShowSetup();
     }
 
@@ -128,6 +132,15 @@ public sealed partial class MainWindow : Window
         runtimeTimer.Start(); hostTimer.Start(); appsTimer.Start();
         _ = PollRuntime(); _ = Wsm.RefreshHostAsync(); _ = Wsm.RefreshAppsAsync(); _ = RefreshRunningCount();
         AppActions.Watch();
+        if (!storageChecked) { storageChecked = true; _ = CheckStorageAsync(); }
+    }
+
+    // The runtime's disk speed matters more than anything else: say it once per run when it is a hard disk.
+    static async Task CheckStorageAsync()
+    {
+        var s = (await Api.Get("/api/system/storage")).Json;
+        if (s.B("slow") && s.S("drive") is { Length: > 0 } drive)
+            Ui.Toast($"Mac apps are on a hard disk ({drive}), so they'll start slowly. An SSD makes them start in seconds.", InfoBarSeverity.Warning);
     }
 
     async Task PollRuntime()
@@ -181,6 +194,22 @@ public sealed partial class MainWindow : Window
         if (PageFrame.CurrentSourcePageType != p.Page) PageFrame.Navigate(p.Page);
         RenderRuntime();
     }
+    // Drag and drop install on every page but Apps (LibraryPage handles its own drops; the events bubble up to here).
+    void PageFrame_DragOver(object s, DragEventArgs e)
+    {
+        if (CurrentTag == "Library" || !e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
+        e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
+        e.DragUIOverride.Caption = "Install in WSM";
+    }
+    async void PageFrame_Drop(object s, DragEventArgs e)
+    {
+        if (CurrentTag == "Library" || !e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
+        var items = await e.DataView.GetStorageItemsAsync();
+        Navigate("Library");                                          // the install shows its progress there
+        foreach (var item in items)
+            if (!string.IsNullOrEmpty(item.Path)) await AppActions.InstallFile(item.Path);
+    }
+
     // The runtime panel shows only while the pane is open; the compact 48 px pane has no room for it.
     void Nav_PaneOpening(NavigationView s, object e) => RuntimePanel.Visibility = Visibility.Visible;
     void Nav_PaneClosing(NavigationView s, NavigationViewPaneClosingEventArgs e) => RuntimePanel.Visibility = Visibility.Collapsed;

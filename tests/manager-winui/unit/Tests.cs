@@ -1,5 +1,5 @@
 // MacApps (src/wsm-manager-winui/MacApps.cs): what the Running page and General's "WSM tools in macOS" row show,
-// from the JSON wsmd sends. The expected texts are the web Manager's (src/wsm-manager/app.js).
+// from the JSON wsmd sends.
 using System.Text.Json.Nodes;
 using WsmManager;
 

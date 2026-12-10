@@ -1,5 +1,8 @@
 # UI redesign: test report
 
+> Historical. This report is about the WebView2/HTML Manager (`src/wsm-manager`), which has since been removed; the
+> Manager is now the WinUI 3 app ([ui-winui.md](ui-winui.md), [webview-removal-parity.md](webview-removal-parity.md)).
+
 Branch `feature/ui-redesign`. Scope: `src/wsm-manager` only. No C++, installer or daemon
 code changed. **Nothing here was run against a real daemon, WebView2, or a macOS VM.**
 Per CONTRIBUTING.md this is a draft-level change until you test it live with a rebuilt
