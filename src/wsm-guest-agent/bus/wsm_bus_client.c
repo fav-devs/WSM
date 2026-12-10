@@ -32,7 +32,7 @@ int wsmbus_client_open(wsmbus_client **out)
     wsmbus_client *c;
 
     *out = NULL;
-    svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("WsmBusPCI"));
+    svc = IOServiceGetMatchingService(MACH_PORT_NULL /* = default main port on every macOS */, IOServiceMatching("WsmBusPCI"));
     if (svc == IO_OBJECT_NULL) return WSMBUS_E_NOENT;
     kr = IOServiceOpen(svc, mach_task_self(), WSMBUS_UC_TYPE, &conn);
     IOObjectRelease(svc);

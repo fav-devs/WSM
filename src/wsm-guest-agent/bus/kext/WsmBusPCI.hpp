@@ -99,6 +99,7 @@ private:
     IOReturn gatedMap(void *a0, void *a1, void *a2, void *a3);
     IOReturn gatedNotify(void *a0, void *a1, void *a2, void *a3);
     IOReturn gatedOpen(void *a0, void *a1, void *a2, void *a3);
+    IOReturn gatedStartCore(void *a0, void *a1, void *a2, void *a3);
     IOReturn gatedStop(void *a0, void *a1, void *a2, void *a3);
     IOReturn gatedWait(void *a0, void *a1, void *a2, void *a3);
     IOReturn serviceBusGated(void *a0, void *a1, void *a2, void *a3);

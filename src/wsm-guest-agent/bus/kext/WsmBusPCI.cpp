@@ -81,14 +81,12 @@ bool WsmBusPCI::start(IOService *provider)
 
     // A value that differs on every start (boot, kext reload): the host closes what an earlier guest instance held.
     epoch = (uint32_t)(mach_absolute_time() >> 10) | 1u;
-    fGate->closeGate();
-    if (wsmbus_guest_start(fCore, fShm, fShmSize, &kOps, this, epoch) != 0) {
-        fGate->openGate();
+    // closeGate()/openGate() are protected in IOEventSource: start the core through runAction like every other gated call.
+    if (fGate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &WsmBusPCI::gatedStartCore), &epoch) !=
+        kIOReturnSuccess) {
         IOLog("WsmBusPCI: shared window too small (%llu bytes)\n", fShmSize);
         goto fail;
     }
-    fCoreStarted = true;
-    fGate->openGate();
 
     if (!setupInterrupt()) IOLog("WsmBusPCI: no interrupt; the bus runs on the 1 s timer only (high latency)\n");
     wr64(WSMBUS_REG_CTRL, WSMBUS_CTRL_ENABLE | WSMBUS_CTRL_IRQ_ENABLE);
@@ -195,6 +193,13 @@ void WsmBusPCI::timerThunk(OSObject *owner, IOTimerEventSource *src)
     me->setProperty("WsmBusSession", me->fCore->session, 32);
     me->setProperty("WsmBusProtoErrors", me->fCore->proto_errors, 64);
     src->setTimeoutMS(kTimerMs);
+}
+
+IOReturn WsmBusPCI::gatedStartCore(void *a0, void *, void *, void *)
+{
+    if (wsmbus_guest_start(fCore, fShm, fShmSize, &kOps, this, *(uint32_t *)a0) != 0) return kIOReturnNoSpace;
+    fCoreStarted = true;
+    return kIOReturnSuccess;
 }
 
 IOReturn WsmBusPCI::serviceBusGated(void *, void *, void *, void *)
