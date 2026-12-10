@@ -1,0 +1,3 @@
+#!/bin/sh
+[ "$1" = -p ] && [ -f "$MOCK_STATE/clt" ] && { echo /Library/Developer/CommandLineTools; exit 0; }
+exit 2

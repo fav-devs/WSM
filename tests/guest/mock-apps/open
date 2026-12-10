@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "open $*" >> "${MOCK_LOG:-/dev/null}"

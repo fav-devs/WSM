@@ -1,0 +1,6 @@
+# expect-error: 5:20 links.rules[0].match: "https://github.com/" is not a host pattern
+# expect-error: 6:44 links.rules[1].target: must be one of "mac", "windows"
+schema_version = 1
+[links]
+rules = [{ match = "https://github.com/", target = "mac" },
+         { match = "example.com", target = "linux" }]

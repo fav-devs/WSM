@@ -1,6 +1,6 @@
 #!/bin/sh
 # ShellCheck for the guest-side shell scripts written for this feature set (and their tests).
-# Older zsh scripts (wsm-trim.sh & co.) are zsh, which shellcheck does not support: they are only
+# Older zsh scripts in src/wsm-guest/agent (wsm-trim.sh, wsm-install.sh & co.) are zsh, which shellcheck does not support: they are only
 # syntax-checked on a Mac (`zsh -n`).
 #   sh tests/guest/shellcheck.sh <repo root>
 set -eu
@@ -11,6 +11,9 @@ files=$(cd "$R" && ls \
     src/wsm-guest-agent/grants/*.sh \
     src/wsm-guest-agent/link_router/*.sh \
     src/wsm-guest/firstboot/*.sh \
+    src/wsm-guest/agent/wsm-guest-config.sh \
+    src/wsm-guest/agent/wsm-lib-*.sh \
+    tests/guest/mock-apps/* \
     tests/guest/*.sh 2>/dev/null || true)
 [ -n "$files" ] || { echo "no files"; exit 1; }
 cd "$R"

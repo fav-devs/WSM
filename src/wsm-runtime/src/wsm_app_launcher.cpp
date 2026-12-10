@@ -5,7 +5,8 @@
 // is asleep), and returns. If something goes wrong it says so in a normal Windows dialog.
 //
 //   wsmlaunch.exe <bundle-id>          open an installed Mac app
-//   wsmlaunch.exe --install <file>     install a .dmg/.pkg/.zip/.app (Explorer double-click)
+//   wsmlaunch.exe --install <file>     install a .dmg/.pkg/.zip/.app (Explorer double-click, "Add to WSM"), after
+//                                      showing what it holds (launcher_confirm.inc)
 //   wsmlaunch.exe --background         start WSM's service at sign-in (warms the runtime)
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -15,6 +16,8 @@
 
 #include <filesystem>
 #include <string>
+
+#include "wsm/app_library.hpp"
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -174,6 +177,8 @@ int install(const std::wstring& file) {
     return 0;
 }
 
+#include "launcher_confirm.inc"   // open_with_wsm: what a .dmg/.pkg holds, before installing it
+
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -188,7 +193,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
         if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
         AllowSetForegroundWindow(ASFW_ANY);
-        return install(argv[2]);
+        return open_with_wsm(argv[2]);
     }
     if (std::wstring(argv[1]) == L"--full-session" || std::wstring(argv[1]) == L"--full-session-stop") {
         // "macOS (full session)" in the Start menu: the daemon boots macOS if needed, swaps the console to the

@@ -205,6 +205,14 @@ public sealed partial class NetworkPage : Page
         await Refresh();
     }
 
+    // Command palette: "Test network connection", "Add a port forward".
+    public void RunTest() => Test_Click(this, new RoutedEventArgs());
+    public void FocusNewForward()
+    {
+        void Go() { FwdCard.IsExpanded = true; FwdHost.StartBringIntoView(); FwdHost.Focus(FocusState.Programmatic); }
+        if (IsLoaded) Go(); else Loaded += (_, _) => DispatcherQueue.TryEnqueue(Go);
+    }
+
     async void Test_Click(object s, RoutedEventArgs e)
     {
         TestButton.IsEnabled = false; TestButton.Content = "Testing";

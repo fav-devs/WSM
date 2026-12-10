@@ -1,0 +1,18 @@
+#!/bin/sh
+# Stand-in for curl: serves files from $MOCK_WEB, named after the URL (https:// dropped, '/' -> '_').
+# Refuses anything but https (like --proto =https). Writes to -o FILE or stdout; logs each URL.
+out=; url=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out=$2; shift ;;
+        --proto|--tlsv1.2|-z|--max-time|-m|-A|-H) case "$1" in --proto|-z|--max-time|-m|-A|-H) shift ;; esac ;;
+        -*) ;;
+        *) url=$1 ;;
+    esac
+    shift
+done
+echo "$url" >> "$MOCK_WEB/requests"
+case "$url" in https://*) ;; *) echo "curl: protocol refused" >&2; exit 1 ;; esac
+f="$MOCK_WEB/$(printf '%s' "${url#https://}" | tr '/' '_')"
+[ -f "$f" ] || { echo "curl: (22) 404" >&2; exit 22; }
+if [ -n "$out" ]; then cp "$f" "$out"; else cat "$f"; fi

@@ -1,0 +1,5 @@
+# expect-error: 5:8 guest.brew: needs Homebrew
+schema_version = 1
+[guest]
+homebrew = false
+brew = ["git"]

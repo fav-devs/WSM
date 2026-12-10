@@ -6,15 +6,17 @@
 # on the user's PC.
 #
 # Layout (paths the code resolves relative to the install root):
-#   bin\                      wsm.exe, wsmd.exe, WsmManager.exe, wsmlaunch.exe
-#   bin\winui\                the WinUI Manager, when built (scripts\build-manager-winui.ps1)
-#   ui\                       the WSM library and setup wizard
+#   bin\                      wsm.exe, wsmd.exe, WsmManager.exe, wsmlaunch.exe, wsm_manager_bridge.dll
+#   bin\winui\                the Manager (WinUI 3), self-contained: .NET and the Windows App SDK runtime included
 #   src\wsm-guest\...         scripts WSM copies into macOS (install, trim, shrink, first boot)
 #   cache\cargo\bin\          reims-ctl.exe + reims-util.exe (runtime owner, OpenCore builder)
 #   runtime\reims-ctl\qemu\current\   QEMU with reims-vgpu, x86-64 only, debug info stripped
 #   runtime\reims-ctl\prebuilt\       the GPU option ROM and macOS GPU kexts
 #   licenses\
-param([string]$Version = "0.2.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "")
+#
+# -BuildManager publishes the WinUI Manager to <BinDir>\winui first (scripts\build-manager-winui.ps1). Without it,
+# the Manager is published only when <BinDir>\winui doesn't have it yet (a CMake build already publishes it there).
+param([string]$Version = "0.2.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "", [switch]$BuildManager)
 
 $ErrorActionPreference = 'Stop'
 $root  = Split-Path -Parent $PSScriptRoot
@@ -33,11 +35,11 @@ function Copy-Dir($from, $to, [string[]]$excludeFiles = @(), [string[]]$excludeD
     if ($LASTEXITCODE -ge 8) { throw "copy failed: $from -> $to (robocopy $LASTEXITCODE)" }
 }
 
-# Fresh stage every time: an old stage once picked up a WebView2 browser cache.
+# Fresh stage every time: an old stage once picked up a browser cache (the old web Manager's WebView2 profile).
 $distRoot = [IO.Path]::GetFullPath((Join-Path $root 'dist')) + [IO.Path]::DirectorySeparatorChar
 if (-not [IO.Path]::GetFullPath($stage).StartsWith($distRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Stage must remain inside dist' }
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\ui", "$stage\licenses" | Out-Null
+New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\licenses" | Out-Null
 
 # 1. WSM itself.
 foreach ($exe in 'wsm.exe', 'wsmd.exe', 'WsmManager.exe', 'wsmlaunch.exe', 'wsm-netbridge.exe') {
@@ -45,15 +47,23 @@ foreach ($exe in 'wsm.exe', 'wsmd.exe', 'WsmManager.exe', 'wsmlaunch.exe', 'wsm-
     if (-not (Test-Path $p)) { throw "missing $exe - build first (cmake --build build\native)" }
     Copy-Item $p "$stage\bin\" -Force
 }
-Copy-Dir (Join-Path $root 'src\wsm-manager') "$stage\ui"
-# The WinUI Manager is optional for now (WsmManager.exe starts it with --winui or runtime\config\manager-ui).
-# Shipped only when it was built: scripts\build-manager-winui.ps1 publishes it to bin\winui.
-if (Test-Path (Join-Path $BinDir 'winui\WsmManagerWinUI.exe')) {
-    $bridge = Join-Path $BinDir 'wsm_manager_bridge.dll'
-    if (-not (Test-Path $bridge)) { throw 'missing wsm_manager_bridge.dll - build first (cmake --build build\native)' }
-    Copy-Item $bridge "$stage\bin\" -Force
-    Copy-Dir (Join-Path $BinDir 'winui') "$stage\bin\winui"
+# The Manager: WsmManager.exe starts bin\winui\WsmManagerWinUI.exe, which needs wsm_manager_bridge.dll for the passwords.
+# Built by "cmake --build build\native" (WSM_BUILD_WINUI_MANAGER is on by default) or scripts\build-manager-winui.ps1.
+# hostfxr/coreclr and Microsoft.WindowsAppRuntime.dll prove the publish is self-contained (no runtime to install).
+$bridge = Join-Path $BinDir 'wsm_manager_bridge.dll'
+if (-not (Test-Path $bridge)) { throw 'missing wsm_manager_bridge.dll - build first (cmake --build build\native)' }
+Copy-Item $bridge "$stage\bin\" -Force
+$winui = Join-Path $BinDir 'winui'
+if ($BuildManager -or -not (Test-Path (Join-Path $winui 'WsmManagerWinUI.exe'))) {
+    & (Join-Path $root 'scripts\build-manager-winui.ps1') -BinDir $BinDir
 }
+foreach ($f in 'WsmManagerWinUI.exe', 'WsmManagerWinUI.dll', 'hostfxr.dll', 'coreclr.dll', 'Microsoft.WindowsAppRuntime.dll',
+               'Microsoft.WinUI.dll', 'CommunityToolkit.WinUI.Controls.SettingsControls.dll', 'Assets\wsm.ico', 'Assets\wsm.png') {
+    if (-not (Test-Path (Join-Path $winui $f))) {
+        throw "missing winui\$f - build the Manager first (pwsh scripts\build-manager-winui.ps1 or cmake --build build\native)"
+    }
+}
+Copy-Dir $winui "$stage\bin\winui"
 foreach ($d in 'agent', 'provision') {
     Copy-Dir (Join-Path $root "src\wsm-guest\$d") "$stage\src\wsm-guest\$d"
 }

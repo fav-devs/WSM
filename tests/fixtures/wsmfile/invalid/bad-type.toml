@@ -1,0 +1,5 @@
+# expect-error: 4:8 vm.cpus: must be a whole number, not a string
+schema_version = 1
+[vm]
+cpus = "4"
+memory_mib = 8192

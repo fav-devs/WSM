@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stand-in for macOS defaults: values live in $MOCK_DEFAULTS/<domain>/<key>. Logs writes.
+[ "${1:-}" = -currentHost ] && { shift; host=.host; } || host=
+d="$MOCK_DEFAULTS/$2$host"
+case "$1" in
+    read) [ -f "$d/$3" ] || exit 1; cat "$d/$3" ;;
+    write) mkdir -p "$d"
+           case "$4" in -bool) case "$5" in true|YES|1) v=1 ;; *) v=0 ;; esac ;; *) v=$5 ;; esac
+           printf '%s\n' "$v" > "$d/$3"; echo "defaults write $2$host $3 $4 $5" >> "$MOCK_DEFAULTS/log" ;;
+    *) exit 1 ;;
+esac

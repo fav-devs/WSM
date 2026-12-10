@@ -1,0 +1,5 @@
+# expect-error: 5:18 \U needs 8 hexadecimal digits (Windows paths
+schema_version = 1
+[[apps.install]]
+id = "com.example.x"
+source = "file:C:\Users\me\x.dmg"

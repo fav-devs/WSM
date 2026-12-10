@@ -1,0 +1,4 @@
+# expect-error: 3:1 vm.display.second: give both width and height
+schema_version = 1
+[vm.display.second]
+width = 1920

@@ -1,0 +1,4 @@
+# expect-error: 4:39 a trailing comma is not allowed in an inline table
+schema_version = 1
+[resources.profiles]
+lean = { cpus = 3, memory_mib = 6144, }

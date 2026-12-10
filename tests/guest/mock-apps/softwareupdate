@@ -1,0 +1,5 @@
+#!/bin/sh
+case "$1" in
+    -l) printf 'Software Update found the following new or updated software:\n* Label: Command Line Tools for Xcode-16.0\n\tTitle: Command Line Tools for Xcode, Version: 16.0\n' ;;
+    -i) echo "softwareupdate -i $2" >> "$MOCK_LOG"; : > "$MOCK_STATE/clt" ;;
+esac

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include "wsm/process_identity.hpp"
+#include "wsm/manager_window.hpp"
 #include "wsm/host_probe.hpp"
 #include "wsm/gpu_select.hpp"
 #include "wsm/vm_manager.hpp"
@@ -20,6 +21,8 @@
 #include "wsm/runtime_host.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/notify_api.hpp"
+#include "wsmfile_service.hpp"
+#include "app_library_wiring.hpp"
 #include "wsm/notify_service.hpp"
 #include "wsm/desktop_api.hpp"
 #include "wsm/resource_profiles.hpp"
@@ -129,7 +132,7 @@ std::string pick_macos_file_dialog() {
     std::thread sta_dlg([&]() {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         wchar_t file_buf[MAX_PATH * 4] = {};
-        HWND owner = FindWindowW(L"WsmNativeManagerWindow", nullptr);
+        HWND owner = wsm::runtime::find_manager_window();
         if (owner) SetForegroundWindow(owner);
         OPENFILENAMEW ofn{};
         ofn.lStructSize = sizeof(ofn);
@@ -166,7 +169,7 @@ std::string pick_storage_folder() {
         if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&picker)))) {
             picker->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
             picker->SetTitle(L"Choose a drive or folder for the macOS runtime");
-            if (SUCCEEDED(picker->Show(FindWindowW(L"WsmNativeManagerWindow", nullptr)))) {
+            if (SUCCEEDED(picker->Show(wsm::runtime::find_manager_window()))) {
                 IShellItem* item = nullptr;
                 if (SUCCEEDED(picker->GetResult(&item))) {
                     PWSTR path = nullptr;
@@ -598,9 +601,6 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-    const std::string ui_dir = std::filesystem::exists(wsm_root + "\\src\\wsm-manager\\index.html")
-        ? (wsm_root + "\\src\\wsm-manager")
-        : (wsm_root + "\\ui");
 
     wsm::core::VmManager vm;
     wsm::core::VmConfig vm_cfg;
@@ -887,6 +887,9 @@ int main(int argc, char** argv) {
         wsm::runtime::register_windows_shell_associations(launcher, assoc_err);
         configure_startup(std::filesystem::exists(auto_start_file));
     }
+    // App library (docs/app-library.md): the "Mac Apps" Start menu folder, Explorer's "Add to WSM", updates of Mac apps.
+    wsm::runtime::AppLibraryService library(wsm_root, wsm::runtime::library_deps(wsm_root, runtime, streamer, apps, apps_mu, installer, notify_svc, share_off_file));
+    library.start();
 
     std::atomic<bool> app_scan_busy{false};
     std::atomic<uint64_t> foreground_requests{0};
@@ -1590,10 +1593,14 @@ int main(int argc, char** argv) {
             HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             PROCESSENTRY32W entry{}; entry.dwSize = sizeof(entry);
             wchar_t self[32768]{}; GetModuleFileNameW(nullptr, self, 32768);
+            // The Manager: WsmManager.exe (it closes its WinUI app when asked) and the app itself, started directly.
             const auto manager = std::filesystem::path(self).parent_path() / "WsmManager.exe";
+            const auto manager_app = std::filesystem::path(self).parent_path() / "winui" / "WsmManagerWinUI.exe";
             if (snapshot != INVALID_HANDLE_VALUE && Process32FirstW(snapshot, &entry)) do {
-                if (_wcsicmp(entry.szExeFile, L"WsmManager.exe") != 0 ||
-                    !wsm::runtime::process_runs_executable(entry.th32ProcessID, manager)) continue;
+                const bool is_launcher = _wcsicmp(entry.szExeFile, L"WsmManager.exe") == 0;
+                if (!is_launcher && _wcsicmp(entry.szExeFile, L"WsmManagerWinUI.exe") != 0) continue;
+                const auto& image = is_launcher ? manager : manager_app;
+                if (!wsm::runtime::process_runs_executable(entry.th32ProcessID, image)) continue;
                 HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, entry.th32ProcessID);
                 if (!process) continue;
                 EnumWindows([](HWND window, LPARAM pid) -> BOOL {
@@ -1602,7 +1609,7 @@ int main(int argc, char** argv) {
                     return TRUE;
                 }, entry.th32ProcessID);
                 if (WaitForSingleObject(process, 3000) == WAIT_TIMEOUT &&
-                    wsm::runtime::process_runs_executable(entry.th32ProcessID, manager)) TerminateProcess(process, 0);
+                    wsm::runtime::process_runs_executable(entry.th32ProcessID, image)) TerminateProcess(process, 0);
                 CloseHandle(process);
             } while (Process32NextW(snapshot, &entry));
             if (snapshot != INVALID_HANDLE_VALUE) CloseHandle(snapshot);
@@ -1629,6 +1636,9 @@ int main(int argc, char** argv) {
         std::istringstream iss(req);
         std::string method, path, query;
         iss >> method >> path;
+        // wsm.toml requests call this daemon's own endpoints: served on their own thread (docs/wsmfile.md).
+        if (wsm::runtime::wsmfile_service::take(client, req, method, path.substr(0, path.find('?')), wsm_root)) continue;
+        if (library.take(client, req, method, path)) continue;   // /api/library/*, /api/guest/config: their own threads too
         std::unique_lock<std::mutex> apps_lock(apps_mu);
         if (auto q = path.find('?'); q != std::string::npos) { query = path.substr(q + 1); path = path.substr(0, q); }
 
@@ -1641,14 +1651,6 @@ int main(int argc, char** argv) {
             resp = http_response(204, "No Content", "");
         } else if (na) {
             resp = http_response(na_code, na_code == 200 ? "OK" : "Error", na_json);
-        } else if (method == "GET" && (path == "/" || path == "/index.html")) {
-            std::string html = read_file_text(ui_dir + "\\index.html");
-            resp = html.empty() ? http_response(404, "Not Found", "UI not found", "text/plain")
-                                : http_response(200, "OK", html, "text/html; charset=utf-8");
-        } else if (method == "GET" && (path == "/setup" || path == "/setup.html")) {
-            std::string html = read_file_text(ui_dir + "\\setup.html");
-            resp = html.empty() ? http_response(404, "Not Found", "Setup not found", "text/plain")
-                                : http_response(200, "OK", html, "text/html; charset=utf-8");
         } else if ((method == "GET" && path == "/api/usb/devices") ||
                    (method == "POST" && (path == "/api/usb/attach" || path == "/api/usb/detach"))) {
             // These QMP devices last only for the current QEMU process.
@@ -1769,22 +1771,6 @@ int main(int argc, char** argv) {
             std::string rp_result = (safe && vm_name == "wsm-default") ? snaps.auto_point("repair", "Before repair") : "skipped_other_vm";
             if (safe && provisioner.repair_first_boot(vm_name, port, err)) resp = http_response(200, "OK", "{\"ok\":true,\"restore_point\":\"" + json_escape_str(rp_result) + "\"}");
             else resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(err) + "\"}");
-        } else if (method == "GET" && path.rfind("/ui/", 0) == 0 &&
-                   path.find("..") == std::string::npos && path.find('\\') == std::string::npos &&
-                   std::filesystem::is_regular_file(ui_dir + "\\" + path.substr(4))) {
-            // Any file of the UI folder (styles, scripts, images), typed by extension.
-            std::string name = path.substr(4);
-            std::ifstream f(ui_dir + "\\" + name, std::ios::binary);
-            std::string data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-            auto ext = std::filesystem::path(name).extension().string();
-            const char* ct = ext == ".css" ? "text/css; charset=utf-8"
-                           : ext == ".js" ? "application/javascript; charset=utf-8"
-                           : ext == ".png" ? "image/png"
-                           : ext == ".svg" ? "image/svg+xml"
-                           : ext == ".webp" ? "image/webp" : "application/octet-stream";
-            resp = http_response(200, "OK", data, ct);
-        } else if (method == "GET" && path == "/ui/setup.js") {
-            resp = http_response(200, "OK", read_file_text(ui_dir + "\\setup.js"), "application/javascript; charset=utf-8");
         } else if (method == "GET" && path == "/api/apps/icon") {
             std::string id = query.rfind("id=", 0) == 0 ? url_decode(query.substr(3, query.find('&') == std::string::npos ? std::string::npos : query.find('&') - 3)) : "";
             // &size=<css px * devicePixelRatio>: the Manager asks for what it will draw.
@@ -1804,10 +1790,6 @@ int main(int argc, char** argv) {
             bool ok = export_diagnostics(wsm_root, out);
             resp = http_response(200, "OK", std::string("{\"ok\":") + (ok ? "true" : "false") +
                                  ",\"path\":\"" + json_escape_str(out) + "\"}");
-        } else if (method == "GET" && path == "/ui/styles.css") {
-            resp = http_response(200, "OK", read_file_text(ui_dir + "\\styles.css"), "text/css; charset=utf-8");
-        } else if (method == "GET" && path == "/ui/app.js") {
-            resp = http_response(200, "OK", read_file_text(ui_dir + "\\app.js"), "application/javascript; charset=utf-8");
         } else if (method == "GET" && path == "/api/desktop") {
             std::string st = streamer.desktop_state_json();
             st.pop_back();

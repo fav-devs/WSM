@@ -1,4 +1,5 @@
 #include "wsm/host_probe.hpp"
+#include "wsm/manager_window.hpp"
 #include "wsm/vm_manager.hpp"
 #include "wsm/qmp_unix.hpp"
 #include "wsm/compositor.hpp"
@@ -22,6 +23,7 @@
 #include <string>
 #include <vector>
 #include "wsm_cli_extra.hpp"
+#include "wsm_config_cli.hpp"
 
 static void print_usage() {
     std::cout << "WSM — Windows Subsystem for macOS (CLI v0.1.0)\n"
@@ -35,6 +37,7 @@ static void print_usage() {
               << "  wsm launch <bundle_id>  Auto-start WSM runtime and launch a registered macOS app\n"
               << "  wsm notify <status|on|off|--test \"title\" \"body\"|mute|unmute <bundle>>   Mac notifications on Windows\n"
               << "  wsm open-url <url> [--mac]   Open a link on the Mac;  wsm links ...  Which links go to the Mac\n"
+              << "  wsm config validate|show|diff|apply [--dry-run]|export|init|rollback [file]   wsm.toml: all settings in one file\n"
               << "  wsm usb list|attach <n>|detach <n>   Hand a USB device (iPhone, Bluetooth, webcam) to the Mac (experimental)\n"
               << "  wsm register-shell      Register .dmg, .pkg, .app double-click handlers in Windows\n"
               << "  wsm desktop [options]   Show the whole macOS desktop in one Windows window (toggle with Ctrl+Alt+M)\n"
@@ -304,6 +307,7 @@ int main(int argc, char** argv) {
     if (cmd == "open-url") return wsm::cli_extra::open_url_command(argc, argv, daemon_call);
     if (cmd == "links") return wsm::cli_extra::links_command(argc, argv, daemon_call);
     if (cmd == "usb") return wsm::cli_extra::usb_command(argc, argv, daemon_call);
+    if (cmd == "config") return wsm::config_cli::config_command(argc, argv, daemon_call);   // wsm.toml (docs/wsmfile.md)
 
     if (cmd == "desktop") {
         // Talks to wsmd (http://127.0.0.1:17421/api/desktop, see docs/desktop-mode.md).
@@ -399,8 +403,9 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "snap-manager" && argc >= 3) {
-        // Dev aid: captures the WSM Manager window (including WebView2 content) to a BMP.
-        HWND h = FindWindowW(L"WsmNativeManagerWindow", nullptr);
+        // Dev aid: captures the WSM Manager window (the WinUI app) to a BMP. For a PNG of one page without the
+        // desktop around it: winui\WsmManagerWinUI.exe --page <name> --screenshot <file.png> (scripts/smoke-winui.ps1).
+        HWND h = wsm::runtime::find_manager_window();
         if (!h) { std::cerr << "WSM window not found\n"; return 1; }
         ShowWindow(h, SW_RESTORE); SetForegroundWindow(h); Sleep(500);
         RECT r{}; GetWindowRect(h, &r);

@@ -1,0 +1,4 @@
+# expect-error: 4:1 'apps.install' is already defined as a static array
+schema_version = 1
+apps.install = []
+[[apps.install]]

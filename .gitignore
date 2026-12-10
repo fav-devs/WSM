@@ -38,8 +38,6 @@ runtime/config/local*.json
 
 # Node / Electron / Web UI
 node_modules/
-src/wsm-manager/dist/
-src/wsm-manager/out/
 
 # Python
 __pycache__/

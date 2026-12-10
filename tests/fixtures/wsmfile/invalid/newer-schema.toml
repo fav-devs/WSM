@@ -1,0 +1,2 @@
+# expect-error: 2:18 schema_version: is 2, but this WSM reads version 1
+schema_version = 2

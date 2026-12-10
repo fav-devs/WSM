@@ -285,6 +285,14 @@ public sealed partial class DesktopPage : Page
         if (a == null || a.Error != null) Ui.Toast(a?.Error ?? "The full session couldn't start.", InfoBarSeverity.Error);
         await RefreshSession();
     }
+    // Command palette: "Start or show macOS full session". The page may have just opened: wait for the session state.
+    public async Task StartOrShowSessionAsync()
+    {
+        for (int i = 0; i < 20 && session == null && sessionAvailable != false; ++i) { await RefreshSession(); if (session == null) await Task.Delay(150); }
+        if (sessionAvailable == false) { Ui.Toast("This version of WSM has no full session.", InfoBarSeverity.Warning); return; }
+        if (session == null || session.B("busy")) return;
+        SessionPrimary_Click(this, new RoutedEventArgs());
+    }
     async void SessionPrimary_Click(object s, RoutedEventArgs e)
     {
         if (session == null) return;

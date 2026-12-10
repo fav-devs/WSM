@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stand-in for osascript -e 'tell application id "<id>" to quit': the app stops running.
+echo "osascript $*" >> "${MOCK_LOG:-/dev/null}"
+id=$(printf '%s' "$2" | sed -n 's/.*application id "\([^"]*\)".*/\1/p')
+[ -n "$id" ] && [ -f "$MOCK_RUNNING" ] && { grep -v "^$id|" "$MOCK_RUNNING" > "$MOCK_RUNNING.n"; mv "$MOCK_RUNNING.n" "$MOCK_RUNNING"; }
+exit 0

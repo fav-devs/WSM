@@ -58,7 +58,8 @@ only `send_guest_command` changes.
 
 Run for real on this PC: unit tests (`wsm_notify_tests`), the toast (`wsm notify --test` reached the Windows notification store
 as `WSM.Notifications`; the banner itself was hidden by Focus Assist here), the Manager UI against the mock
-(`tools/ui-mock/flows-notify.mjs`, screenshots in `docs/media/notify-links/`). Needs a Mac: everything that starts from a `N`/`U`
+(`tools/ui-mock/flows-notify.mjs`, screenshots in `docs/media/notify-links/`; that was the web Manager, since removed: the WinUI
+Notifications and Links pages replace it). Needs a Mac: everything that starts from a `N`/`U`
 line, `NOTIFY_ACK`/`OPENURL` delivery, click-to-focus of a real Mac app.
 
 Manual test with a Mac: turn Notifications on in Settings, then in the guest `osascript -e 'display notification "hi" with title "t"'`

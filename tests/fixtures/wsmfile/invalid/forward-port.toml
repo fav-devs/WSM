@@ -1,0 +1,5 @@
+# expect-error: 4:8 network.forward[0].host: must be between 1 and 65535 (got 70000)
+schema_version = 1
+[[network.forward]]
+host = 70000
+guest = 80

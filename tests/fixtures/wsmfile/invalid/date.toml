@@ -1,0 +1,4 @@
+# expect-error: 4:15 dates and times are not supported
+schema_version = 1
+[apps]
+update_time = 03:30

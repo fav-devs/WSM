@@ -117,10 +117,11 @@ public static class WsmRoot
             if (File.Exists(cfg)) { var line = File.ReadLines(cfg).FirstOrDefault()?.Trim(); if (!string.IsNullOrEmpty(line)) return line; }
         }
         catch { }
-        // Portable layout: this exe sits in <root>\bin\winui\ or deeper in a build folder.
+        // Portable layout: this exe sits in <root>\bin\winui\ or deeper in a build folder. The root holds
+        // src\wsm-guest (installed and in the source tree); "ui" is the web Manager folder of installs before 0.3.
         var d = new DirectoryInfo(AppContext.BaseDirectory);
         for (int up = 0; up < 8 && d != null; ++up, d = d.Parent)
-            if (Directory.Exists(System.IO.Path.Combine(d.FullName, "src", "wsm-manager")) || Directory.Exists(System.IO.Path.Combine(d.FullName, "ui"))) return d.FullName;
+            if (Directory.Exists(System.IO.Path.Combine(d.FullName, "src", "wsm-guest")) || Directory.Exists(System.IO.Path.Combine(d.FullName, "ui"))) return d.FullName;
         return System.IO.Path.Combine(local, "WSM");
     }
     public static bool RuntimeReady => File.Exists(System.IO.Path.Combine(Path, "runtime", "config", "runtime-ready.json"));
