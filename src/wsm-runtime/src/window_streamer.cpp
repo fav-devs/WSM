@@ -2,6 +2,7 @@
 #include "wsm/guest_drop.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/winshot_client.hpp"
+#include "wsm/window_owner.hpp"
 #include "wsm/text_input.hpp"
 #include "wsm/desktop_input.hpp"
 #include "wsm/desktop_window.hpp"
@@ -1193,6 +1194,10 @@ void WindowStreamer::apply_window_list(const std::string& list) {
         if (disconnected || ++g.missing >= 3) gone.push_back(wid);
     }
     for (uint32_t wid : gone) {
+        // Windows destroys owned windows with their owner: a window that outlives its owner is let
+        // go first (it takes a taskbar button of its own again).
+        for (auto& [ow, o] : wins_)
+            if (o.owner_wid == wid && std::find(gone.begin(), gone.end(), ow) == gone.end()) { o.owner_wid = 0; sync_host_window(o); }
         compositor_.destroy_window(kIdBase | wid);
         wins_.erase(wid);
     }
@@ -1225,6 +1230,19 @@ void WindowStreamer::apply_window_list(const std::string& list) {
                         break;
                     }
                 }
+            }
+            // A sheet, dialog or panel of another window of the app becomes an owned Windows window:
+            // in front of it, no taskbar button of its own, minimized and moved with it.
+            if (app_layer(wins_[wid].layer) && !wins_[wid].menubar_child && !wins_[wid].toolbar_popup) {
+                auto as_owner = [](const GuestWin& w) {
+                    owner::Win o;
+                    o.wid = w.wid; o.pid = w.pid; o.layer = w.layer; o.x = w.x; o.y = w.y; o.w = w.w; o.h = w.h; o.z = w.z;
+                    o.menu = w.toolbar_popup || w.menubar_child || !app_layer(w.layer); o.owner = w.owner_wid;
+                    return o;
+                };
+                std::vector<owner::Win> others;
+                for (const auto& [ow, o] : wins_) if (ow != wid && ow != kMenuBarWid) others.push_back(as_owner(o));
+                wins_[wid].owner_wid = owner::pick(as_owner(wins_[wid]), others);
             }
             sync_host_window(wins_[wid]);
             if (s.bundle == "com.apple.iphonesimulator" && app_layer(s.layer)) tune_simulators();
@@ -1280,6 +1298,7 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
     d.pid = g.pid;
     d.style_flags = (1u << 3) | (!app_layer(g.layer) ? (1u << 6) : 0u);
     d.bounds = {g.x + off->second.first, g.y + off->second.second, g.w, g.h};
+    if (g.owner_wid && wins_.count(g.owner_wid)) d.parent_window_id = kIdBase | g.owner_wid;
     d.visible = 1;
     compositor_.create_or_update_window(d, g.owner);
     if (!g.created) {
@@ -2597,7 +2616,15 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
         // so later geometry updates from the runtime keep the Windows position.
         if (app_layer(g.layer)) {
             std::lock_guard<std::mutex> lk(mu_);
+            const auto before = pid_offset_.count(g.pid) ? pid_offset_[g.pid] : std::make_pair(INT32_MIN, INT32_MIN);
             pid_offset_[g.pid] = {ev.arg1 - g.x, ev.arg2 - g.y};
+            // Its sheets, dialogs and panels move with it (as on the Mac), and theirs with them.
+            if (before != pid_offset_[g.pid]) {
+                std::vector<uint32_t> parents{g.wid};
+                for (size_t i = 0; i < parents.size() && i < 64; ++i)
+                    for (auto& [ow, o] : wins_)
+                        if (o.owner_wid == parents[i] && ow != g.wid) { parents.push_back(ow); sync_host_window(o); }
+            }
         }
         return true;
     }
