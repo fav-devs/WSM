@@ -13,6 +13,7 @@ this on a real Mac: `wsm-sip.sh` only edits WSM's own OpenCore disk and refuses 
 | `/Users/wsm/bin/wsm_winshot` | `kTCCServiceAccessibility`, `kTCCServicePostEvent` | `TYPE` (Unicode text input), future UI helpers |
 | `/Users/wsm/bin/wsm_notify` | `kTCCServiceSystemPolicyAllFiles` (Full Disk Access) | reads usernoted's database ([guest-notifications.md](guest-notifications.md)) |
 | `/usr/local/bin/wsm-guest-agent` | `kTCCServiceAccessibility`, `kTCCServicePostEvent` | CGEvent injection in its legacy port mode |
+| `/Users/wsm/bin/wsm_apps` | `kTCCServiceAccessibility`, `kTCCServicePostEvent`, `kTCCServiceScreenCapture` | menu bar mirroring, and `wsmg ui` for agents: the accessibility tree, clicks, typing, screenshots ([agents.md](agents.md)) |
 
 The list is `src/wsm-guest-agent/grants/grants.conf`. All four services are stored in the **system**
 database `/Library/Application Support/com.apple.TCC/TCC.db` (since macOS 11).

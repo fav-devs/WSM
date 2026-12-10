@@ -49,6 +49,44 @@ bool AXIsProcessTrusted(void);
 #define kAXEnabledAttribute CFSTR("AXEnabled")
 #define kAXChildrenAttribute CFSTR("AXChildren")
 #define kAXPressAction CFSTR("AXPress")
+#define kAXPositionAttribute CFSTR("AXPosition")
+#define kAXSizeAttribute CFSTR("AXSize")
+#define kAXValueAttribute CFSTR("AXValue")
+#define kAXSubroleAttribute CFSTR("AXSubrole")
+#define kAXDescriptionAttribute CFSTR("AXDescription")
+#define kAXIdentifierAttribute CFSTR("AXIdentifier")
+#define kAXFocusedAttribute CFSTR("AXFocused")
+#define kAXMenuBarRole CFSTR("AXMenuBar")
+typedef const struct __AXValue *AXValueRef;
+typedef uint32_t AXValueType; enum { kAXValueCGPointType = 1, kAXValueCGSizeType = 2 };
+bool AXValueGetValue(AXValueRef, AXValueType, void *);
+AXError AXUIElementGetAttributeValueCount(AXUIElementRef, CFStringRef, CFIndex *);
+CFTypeRef CFRetain(CFTypeRef);
+typedef uint16_t UniChar; typedef unsigned long UniCharCount;
+bool CFStringIsSurrogateHighCharacter(UniChar);
+// Events.
+typedef struct __CGEvent *CGEventRef; typedef struct __CGEventSource *CGEventSourceRef;
+typedef uint32_t CGEventType; typedef uint32_t CGMouseButton; typedef uint32_t CGEventTapLocation;
+typedef uint64_t CGEventFlags; typedef uint16_t CGKeyCode; typedef uint32_t CGEventField;
+enum { kCGEventLeftMouseDown = 1, kCGEventLeftMouseUp = 2, kCGEventRightMouseDown = 3, kCGEventRightMouseUp = 4, kCGEventMouseMoved = 5 };
+enum { kCGMouseButtonLeft = 0, kCGMouseButtonRight = 1 };
+enum { kCGHIDEventTap = 0 };
+enum { kCGMouseEventClickState = 1 };
+CGEventRef CGEventCreateMouseEvent(CGEventSourceRef, CGEventType, CGPoint, CGMouseButton);
+CGEventRef CGEventCreateKeyboardEvent(CGEventSourceRef, CGKeyCode, bool);
+void CGEventPost(CGEventTapLocation, CGEventRef);
+void CGEventSetIntegerValueField(CGEventRef, CGEventField, int64_t);
+void CGEventSetFlags(CGEventRef, CGEventFlags);
+void CGEventKeyboardSetUnicodeString(CGEventRef, UniCharCount, const UniChar *);
+CGPoint CGPointMake(double, double);
+// Displays and windows.
+typedef uint32_t CGDirectDisplayID;
+CGDirectDisplayID CGMainDisplayID(void);
+CGRect CGDisplayBounds(CGDirectDisplayID);
+bool CGPreflightScreenCaptureAccess(void);
+bool CGRectMakeWithDictionaryRepresentation(CFDictionaryRef, CGRect *);
+enum { kCGWindowListOptionOnScreenOnly = 1 };
+extern const CFStringRef kCGWindowNumber;
 #define CFSTR(s) ((CFStringRef)__builtin___CFStringMakeConstantString(s))
 typedef void *dispatch_queue_t;
 dispatch_queue_t dispatch_get_main_queue(void);

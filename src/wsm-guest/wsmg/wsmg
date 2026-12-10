@@ -590,6 +590,7 @@ helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | s
            pump | bridge | drain | cmd CMD [ARG] | route URL | emit-url URL
            open-on-windows PATH | launch-on-windows app|window|file|folder|url TARGET
            winshot ARGS | apps [--watch|--json] | menubar | session ARGS | dropper X Y FILE..
+           ui tree|click|type|key|screenshot ARGS   (agents: the screen, through the Aqua helper)
            companion [open|quit|status]
 EOF
 }
@@ -600,7 +601,8 @@ main() {
     pd=""
     case "$c" in
         help|-h|--help) usage ;;
-        commands) usage | sed -n 's/^[a-z]*: *//p' | tr '|' '\n' | awk '{print $1}' | grep -E '^[a-z-]+$' | sort -u ;;
+        commands)   # the dispatch entries of main() below
+            sed -nE '/^main\(\) \{/,/^\}/s/^        ([a-z][a-z|-]*)\)([ ;].*)?$/\1/p' "$0" | tr '|' '\n' | grep -E '^[a-z]' | grep -vx 'help' | sort -u ;;
         version) v=$(my_version)
                  if [ "${1:-}" = --json ]; then printf '{"version":"%s"}\n' "$v"; else say "$v"; fi ;;
         install) cmd_install "$@" ;;
@@ -648,6 +650,7 @@ main() {
             case "${1:-}" in --watch) a=watch; shift ;; --json) shift ;; esac
             h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" "$a" "$@" ;;
         menubar) h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" menubar "$@" ;;
+        ui) h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" ui "$@" ;;
         apps-raw) h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" "$@" ;;
         session) h=$(helper "$BIN/wsm_session" wsm_session) || exit 127; exec "$h" "$@" ;;
         dropper) h=$(helper "$CACHES/wsm_dropper" wsm_dropper) || exit 127; exec "$h" "$@" ;;

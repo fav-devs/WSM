@@ -20,7 +20,7 @@ case "$SRC" in *" "*) echo "build-companion.sh: the source path must not contain
 run() { if [ "$DRY" = 1 ]; then echo "would run: $*"; else "$@"; fi; }
 
 APP="$OUT/WSM Companion.app"
-C_SOURCES="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c $SRC/common/wsm_hostcmd.c $SRC/common/wsm_apps.c $SRC/common/wsm_clip.c"
+C_SOURCES="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c $SRC/common/wsm_hostcmd.c $SRC/common/wsm_apps.c $SRC/common/wsm_clip.c $SRC/common/wsm_ui.c"
 
 # Start from a clean bundle so no stale file is signed into it.
 if [ -d "$APP" ]; then run rm -rf "$APP"; fi
