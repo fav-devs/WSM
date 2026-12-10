@@ -4,7 +4,7 @@
 # What it changes: (1) qemu\current is renamed qemu\current.orig and replaced by a copy overlaid with the patched files (WSM insists on that path);
 # (2) vm.toml gets the wsm-fs-pci device in extra_args (backup vm.toml.pre-wsmfs); (3) the OpenCore image gets the kext (backup opencore.qcow2.pre-wsmfs);
 # (4) the Mac gets /usr/local/libexec/{mount_wsmfs,wsmfs-mount.sh} and a LaunchDaemon that mounts the folder at /Volumes/Windows at every boot.
-param([Parameter(Mandatory)][string]$Folder, [string]$Bundle = "C:\wsmq\bundle", [int]$AttrMs = 5000)
+param([string]$Folder = "@", [string]$Bundle = "C:\wsmq\bundle", [int]$AttrMs = 5000)   # "@" (default): the shared folders are managed in WSM Manager > Files (runtime\config\wsmfs.conf, applied live)
 $ErrorActionPreference = 'Stop'
 $W = "$env:LOCALAPPDATA\Programs\WSM\runtime\reims-ctl"; $Q = "$W\qemu"; $V = "$W\vms\wsm-default"
 if (-not $Folder.StartsWith("*") -and -not (Test-Path $Folder -PathType Container)) { throw "folder not found: $Folder" }   # "*" = all fixed drives, "*:C,D" = those drives
@@ -21,7 +21,13 @@ Copy-Item "$Bundle\wsmfuse.dll" "$Q\current\bin\wsmfuse.dll" -Force
 if (-not (Test-Path "$V\vm.toml.pre-wsmfs")) { Copy-Item "$V\vm.toml" "$V\vm.toml.pre-wsmfs" }
 $toml = Get-Content "$V\vm.toml" -Raw
 if ($toml -notmatch 'wsm-fs-pci') {
-    $dll = ("$Q\current\bin\wsmfuse.dll").Replace([string][char]92, '/'); $root = $Folder.Replace([string][char]92, '/')
+    $dll = ("$Q\current\bin\wsmfuse.dll").Replace([string][char]92, '/')
+    if ($Folder -eq "@") {
+        $cfg = "$W\..\config\wsmfs.conf"; New-Item -ItemType Directory -Force (Split-Path $cfg) | Out-Null
+        if (-not (Test-Path $cfg)) { Set-Content $cfg "all_drives=1`nprotect_system=1`nread_only=0`n" }
+        $Folder = "@" + (Resolve-Path $cfg).Path
+    }
+    $root = $Folder.Replace([string][char]92, '/')
     $add = "    `"-device`",`r`n    `"wsm-fs-pci,dll=$dll,root=$root,attr-ms=$AttrMs,addr=0x9`",`r`n"
     $toml = $toml -replace '(?s)(extra_args\s*=\s*\[.*?)(\r?\n\])', ('$1' + "`r`n" + $add.TrimEnd("`r","`n") + '$2')
     Set-Content "$V\vm.toml" $toml -NoNewline

@@ -2216,10 +2216,7 @@ int main(int argc, char** argv) {
             const std::string cfgp = wsm_root + "\\runtime\\config\\wsmfs.conf";
             std::string text = read_file_text(cfgp);
             const bool custom = !text.empty();
-            if (!custom) text = "all_drives=1
-protect_system=1
-read_only=0
-";
+            if (!custom) text = "all_drives=1\nprotect_system=1\nread_only=0\n";
             const std::string toml = read_file_text(wsm_root + "\\runtime\\reims-ctl\\vms\\wsm-default\\vm.toml");
             std::ostringstream o; o << "{\"ok\":true,\"installed\":" << (toml.find("wsm-fs-pci") != std::string::npos ? "true" : "false")
                                     << ",\"custom\":" << (custom ? "true" : "false") << ",\"config\":\"" << json_escape_str(text) << "\",\"drives\":[";

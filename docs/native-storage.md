@@ -325,3 +325,12 @@ Protection: on the system drive `Windows`, `Program Files`, `Program Files (x86)
 everything else follows what the Windows user may do. File-change events are watched per drive root (noisy system paths and temp/cache folders are filtered out; overflow is announced at most once a second).
 The real Mac runs in this mode now (`root=*` in vm.toml). To narrow it, edit `root=` in `vm.toml` (a folder path, `*:C`, or `*`) and restart the Mac, or re-run `install-real-mac.ps1 -Folder <...>`.
 Note that this lets software in the Mac read and write your Windows user data (documents, browser profiles, SSH keys): use `*:` plus read-only if that is not wanted.
+
+### Managing the shared folders in WSM Manager (WinUI) (2026-12-09)
+
+The Manager's **Files** page (WinUI app, `src/wsm-manager-winui`) has a section "Windows folders in macOS (full speed)": add a folder or drive (path, optional name, read/write or read-only),
+share all drives, remove entries, make one read-only, and two switches: protect the Windows system folders, and make everything read-only. The page talks to `wsmd` (`GET/POST /api/wsmfs`),
+which writes `runtime\config\wsmfs.conf` (one setting per line: `all_drives=1`, `protect_system=1`, `read_only=0`, `share=Name|C:\path|rw|ro`, `protect=C:\path`); the file server inside QEMU
+(`wsmfuse.dll`, started with `root=@<that file>`) re-reads it within about a second, restarts its change watchers and tells the Mac to drop its caches: no remount, no restart of macOS.
+Tested live: adding two shares changed `/Volumes/Windows` in the Mac within 3 seconds; invalid lines are rejected by the API. Only the WinUI Manager is touched; the WebView2 page is no longer used
+(`WsmManager.exe` starts only the WinUI app). Spotlight indexing is switched off on the share by the mount script (indexing a whole drive loaded the Mac).
