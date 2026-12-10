@@ -54,6 +54,34 @@
           </Button>
         </StackPanel>
       </tk:SettingsCard>
+      <!-- The macOS profile in Windows Terminal (POST /api/agent/terminal), like a WSL distribution's. -->
+      <tk:SettingsCard Header="macOS in Windows Terminal" Description="A macOS profile in the new-tab menu. Or type wsm in any terminal.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7F4;"/></tk:SettingsCard.HeaderIcon>
+        <Button x:Name="TermProfileButton" Click="TermProfile_Click" IsEnabled="False"><TextBlock x:Name="TermProfileText" Text="Add to Windows Terminal"/></Button>
+      </tk:SettingsCard>
+
+      <!-- AI agents (docs/agents.md): GET/POST /api/agent/settings, GET /api/agent/activity. -->
+      <TextBlock Text="AI agents" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsCard Header="Connect an agent" Description="Agents that speak MCP, like Claude Code, can use the Mac through wsm.exe. Run this once in a terminal.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE99A;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Border Style="{StaticResource Tag}" MaxWidth="420"><TextBlock x:Name="McpCommandText" Text="–" FontFamily="Cascadia Mono, Consolas" IsTextSelectionEnabled="True" TextTrimming="CharacterEllipsis"/></Border>
+          <Button x:Name="McpCopyButton" Click="McpCopy_Click" IsEnabled="False" ToolTipService.ToolTip="Copy command" AutomationProperties.Name="Copy command">
+            <FontIcon Glyph="&#xE8C8;" FontSize="14"/>
+          </Button>
+        </StackPanel>
+      </tk:SettingsCard>
+      <tk:SettingsExpander x:Name="AgentPermsCard" Header="What agents may do" Description="Each switch takes effect on the agent's next request." IsExpanded="True">
+        <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE72E;"/></tk:SettingsExpander.HeaderIcon>
+        <local:Badge x:Name="AgentBadge" Text="Checking"/>
+      </tk:SettingsExpander>
+      <tk:SettingsExpander x:Name="AgentLogCard" Header="What agents did">
+        <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE81C;"/></tk:SettingsExpander.HeaderIcon>
+        <tk:SettingsExpander.Description><TextBlock x:Name="AgentLogNote" Text="Checking" TextWrapping="Wrap"/></tk:SettingsExpander.Description>
+        <Button Click="AgentLogRefresh_Click" ToolTipService.ToolTip="Refresh" AutomationProperties.Name="Refresh the activity list">
+          <FontIcon Glyph="&#xE72C;" FontSize="14"/>
+        </Button>
+      </tk:SettingsExpander>
     </StackPanel>
   </local:PageShell>
 </Page>

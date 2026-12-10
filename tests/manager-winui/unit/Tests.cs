@@ -131,6 +131,33 @@ static class Tests
         Eq(MacApps.GuestJobError(new ApiResult { Status = 409, Json = J("""{"ok":false,"error":"busy"}""") }), "WSM is already working on it.");
         Eq(MacApps.GuestJobError(new ApiResult { Offline = true }), "That didn't start. Try again in a moment.");
 
+        // ---- AI agents (GET /api/agent/settings, /api/agent/activity)
+        var ag = Agents.Settings(J("""
+            {"ok":true,"mcp_command":"claude mcp add wsm -- \"C:\\WSM\\wsm.exe\" mcp","terminal":"stale","terminal_off":false,
+             "permissions":[{"key":"mcp","title":"Agents can use the Mac","detail":"x","on":true},{"key":"run","title":"Run commands","detail":"y","on":false},5,{"title":"no key"}]}
+            """))!;
+        Eq(ag.McpCommand, "claude mcp add wsm -- \"C:\\WSM\\wsm.exe\" mcp");
+        Check(ag.TerminalInstalled && ag.TerminalStale, "stale counts as installed");
+        Eq(ag.Permissions.Count, 2);
+        Check(ag.Permissions[0].On && ag.Permissions[0].Enabled && !ag.Permissions[1].On && ag.Permissions[1].Enabled, "switches");
+        var off = Agents.Settings(J("""{"ok":true,"permissions":[{"key":"mcp","on":false},{"key":"run","on":true}]}"""))!;
+        Check(off.Permissions[0].Enabled && !off.Permissions[1].Enabled && !off.TerminalInstalled, "master off greys the rest");
+        Check(Agents.Settings(J("""{"ok":false}""")) == null && Agents.Settings(null) == null, "no agent support");
+        Eq(Agents.Toggle("power", true).ToJsonString(), "{\"power\":true}");
+        var acts = Agents.Activity(J("""
+            {"ok":true,"items":[{"t":1000,"via":"mcp","tool":"mac_run","summary":"make test","ok":true,"ms":2500,"client":"claude-code"},
+                                {"t":61000,"via":"cli","tool":"exec","summary":"","ok":false,"ms":10,"client":""},"junk"]}
+            """), 121000);
+        Eq(acts.Count, 2);
+        Eq(acts[0].Title, "make test");
+        Eq(acts[0].Detail, "Agent (claude-code) · mac_run · 2 min ago · 2.5 s");
+        Check(acts[0].Ok && !acts[1].Ok, "ok flags");
+        Eq(acts[1].Title, "exec");
+        Eq(acts[1].Detail, "Command line · exec · 1 min ago");
+        Eq(Agents.TerminalDone("remove"), "Removed from Windows Terminal.");
+        Eq(Agents.ActivityNote(0), "Nothing yet. Agents' actions show up here.");
+        Eq(Agents.ActivityNote(1), "The last 1 action, newest first. Typed text is never recorded.");
+
         Console.WriteLine($"winui unit tests: {checks} checks, {failures} failures");
         return failures == 0 ? 0 : 1;
     }
