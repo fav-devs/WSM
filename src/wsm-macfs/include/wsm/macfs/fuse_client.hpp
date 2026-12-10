@@ -126,6 +126,10 @@ public:
     int symlink(const std::string& path, const std::string& target, Attr& a);
     int statfs(Statfs& out);
 
+    // The Mac's spelling of name inside dir, from a cached listing only (no request). For WinFsp's name
+    // normalization: Windows shows "Documents" even if the user typed "documents". false: not known (not cached).
+    bool real_name(const std::string& dir, const std::string& name, std::string& out);
+
     // Change feed and housekeeping
     void invalidate(const std::string& path, bool subtree);   // something changed at path (or below it)
     void invalidate_all();
@@ -148,6 +152,7 @@ private:
     struct Dir {
         std::vector<Entry> entries;
         uint64_t exp = 0;
+        std::unordered_map<std::string, uint32_t> index;   // folded name -> entry (built on first real_name())
     };
 
     uint64_t now() const { return clock_ ? clock_() : steady_ms(); }
@@ -159,6 +164,7 @@ private:
     int lookup_remote(const std::string& path, uint64_t& nodeid, Attr& attr);
     int getattr_remote(uint64_t nodeid, const Handle* h, Attr& attr, uint64_t& ttl);
     int fetch_listing(const std::string& path, std::vector<Entry>& out);
+    static const Entry* find_entry_locked(Dir& d, const std::string& name);   // via the folded-name index
     void note_attr(const std::string& path, const Attr& a, uint64_t ttl_ms);  // lock held
     void note_ref(const std::string& path, uint64_t nodeid, const Attr& a, uint64_t ttl_ms);   // lock held
     void note_negative(const std::string& path);                               // lock held

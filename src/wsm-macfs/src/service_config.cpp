@@ -117,7 +117,7 @@ ServiceConfig parse_service_config(std::string_view text, std::vector<std::strin
                 err("two folders are called " + f.name);
                 continue;
             }
-            if (c.folders.size() >= 14) { err("too many folders (at most 14)"); continue; }
+            if (c.folders.size() >= 30) { err("too many folders (at most 30)"); continue; }
             c.folders.push_back(std::move(f));
         } else {
             err("unknown setting '" + std::string(k) + "'");

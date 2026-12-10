@@ -43,6 +43,34 @@ if(WIN32)
     # Read-only diagnostics for the shared region (stage 2: check the QEMU device before the Mac daemon exists).
     add_executable(wsm-macfs-probe tools/macfs_probe.cpp)
     target_include_directories(wsm-macfs-probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${WSM_MACFS_ROOT}/src/wsm-fs-kext")
+
+    # The service wsm-macfs.exe needs WinFsp's SDK (installed with WinFsp's "Developer" feature). Found through
+    # WINFSP_DIR, else the registry; without it the service is skipped (the client library and probe still build).
+    if(NOT WINFSP_DIR)
+        get_filename_component(_winfsp "[HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\WinFsp;InstallDir]" ABSOLUTE)
+        if(EXISTS "${_winfsp}/inc/winfsp/winfsp.h")
+            set(WINFSP_DIR "${_winfsp}" CACHE PATH "WinFsp install folder (with inc/ and lib/)")
+        endif()
+    endif()
+    if(WINFSP_DIR AND EXISTS "${WINFSP_DIR}/inc/winfsp/winfsp.h")
+        add_executable(wsm-macfs
+            src/service_main.cpp
+            src/winfsp_fs.cpp
+            src/win_host.cpp
+            "${WSM_MACFS_ROOT}/src/wsm-virtiofs/src/fuse_server.cpp")   # loopback mode
+        target_include_directories(wsm-macfs PRIVATE "${WINFSP_DIR}/inc" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(wsm-macfs PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+        target_link_libraries(wsm-macfs PRIVATE wsm-macfs-client "${WINFSP_DIR}/lib/winfsp-x64.lib" advapi32)
+        if(MSVC)
+            # winfsp-x64.dll lives in WinFsp's folder, not on PATH: delay-load it and FspLoad() it at start.
+            target_link_libraries(wsm-macfs PRIVATE delayimp)
+            target_link_options(wsm-macfs PRIVATE "/DELAYLOAD:winfsp-x64.dll")
+            target_compile_options(wsm-macfs PRIVATE /W4 /utf-8)
+            set_target_properties(wsm-macfs PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+        endif()
+    else()
+        message(STATUS "wsm-macfs: WinFsp SDK not found (set WINFSP_DIR); wsm-macfs.exe is not built")
+    endif()
 endif()
 
 if(NOT WIN32)

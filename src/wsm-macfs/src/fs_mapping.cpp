@@ -8,35 +8,35 @@
 namespace wsm::macfs {
 
 uint32_t errno_to_ntstatus(int e, bool not_found_is_path) {
-    if (e >= 0) return nt::SUCCESS;
+    if (e >= 0) return nt::S_SUCCESS;
     switch (-e) {
-    case lx::PERM: case lx::ACCES: return nt::ACCESS_DENIED;
-    case lx::NOENT: return not_found_is_path ? nt::OBJECT_PATH_NOT_FOUND : nt::OBJECT_NAME_NOT_FOUND;
-    case lx::BADF: return nt::INVALID_HANDLE;
-    case lx::AGAIN: return nt::RETRY;
-    case lx::NOMEM: return nt::INSUFFICIENT_RESOURCES;
-    case lx::BUSY: return nt::SHARING_VIOLATION;
-    case lx::EXIST: return nt::OBJECT_NAME_COLLISION;
-    case lx::XDEV: return nt::NOT_SAME_DEVICE;
-    case lx::NOTDIR: return not_found_is_path ? nt::OBJECT_PATH_NOT_FOUND : nt::NOT_A_DIRECTORY;
-    case lx::ISDIR: return nt::FILE_IS_A_DIRECTORY;
-    case lx::INVAL: case lx::BIG: case lx::RANGE: return nt::INVALID_PARAMETER;
-    case lx::FBIG: return nt::FILE_TOO_LARGE;
-    case lx::NOSPC: return nt::DISK_FULL;
-    case lx::ROFS: return nt::MEDIA_WRITE_PROTECTED;
-    case lx::MLINK: return nt::TOO_MANY_LINKS;
-    case lx::NAMETOOLONG: return nt::OBJECT_NAME_INVALID;
-    case lx::NOSYS: return nt::NOT_IMPLEMENTED;
-    case lx::NOTSUP: return nt::NOT_SUPPORTED;
-    case lx::NOTEMPTY: return nt::DIRECTORY_NOT_EMPTY;
-    case lx::LOOP: return nt::REPARSE_POINT_NOT_RESOLVED;
-    case lx::NODATA: return nt::NO_EAS_ON_FILE;
-    case lx::NOTCONN: return nt::DEVICE_NOT_CONNECTED;
-    case lx::TIMEDOUT: return nt::IO_TIMEOUT;
-    case lx::STALE: return nt::FILE_INVALID;
-    case lx::DQUOT: return nt::QUOTA_EXCEEDED;
-    case lx::CANCELED: return nt::CANCELLED;
-    default: return nt::IO_DEVICE_ERROR;
+    case lx::PERM: case lx::ACCES: return nt::S_ACCESS_DENIED;
+    case lx::NOENT: return not_found_is_path ? nt::S_OBJECT_PATH_NOT_FOUND : nt::S_OBJECT_NAME_NOT_FOUND;
+    case lx::BADF: return nt::S_INVALID_HANDLE;
+    case lx::AGAIN: return nt::S_RETRY;
+    case lx::NOMEM: return nt::S_INSUFFICIENT_RESOURCES;
+    case lx::BUSY: return nt::S_SHARING_VIOLATION;
+    case lx::EXIST: return nt::S_OBJECT_NAME_COLLISION;
+    case lx::XDEV: return nt::S_NOT_SAME_DEVICE;
+    case lx::NOTDIR: return not_found_is_path ? nt::S_OBJECT_PATH_NOT_FOUND : nt::S_NOT_A_DIRECTORY;
+    case lx::ISDIR: return nt::S_FILE_IS_A_DIRECTORY;
+    case lx::INVAL: case lx::BIG: case lx::RANGE: return nt::S_INVALID_PARAMETER;
+    case lx::FBIG: return nt::S_FILE_TOO_LARGE;
+    case lx::NOSPC: return nt::S_DISK_FULL;
+    case lx::ROFS: return nt::S_MEDIA_WRITE_PROTECTED;
+    case lx::MLINK: return nt::S_TOO_MANY_LINKS;
+    case lx::NAMETOOLONG: return nt::S_OBJECT_NAME_INVALID;
+    case lx::NOSYS: return nt::S_NOT_IMPLEMENTED;
+    case lx::NOTSUP: return nt::S_NOT_SUPPORTED;
+    case lx::NOTEMPTY: return nt::S_DIRECTORY_NOT_EMPTY;
+    case lx::LOOP: return nt::S_REPARSE_POINT_NOT_RESOLVED;
+    case lx::NODATA: return nt::S_NO_EAS_ON_FILE;
+    case lx::NOTCONN: return nt::S_DEVICE_NOT_CONNECTED;
+    case lx::TIMEDOUT: return nt::S_IO_TIMEOUT;
+    case lx::STALE: return nt::S_FILE_INVALID;
+    case lx::DQUOT: return nt::S_QUOTA_EXCEEDED;
+    case lx::CANCELED: return nt::S_CANCELLED;
+    default: return nt::S_IO_DEVICE_ERROR;
     }
 }
 
@@ -62,17 +62,17 @@ int64_t filetime_to_unix_ns(uint64_t ft) {
 uint32_t windows_attributes(const Attr& a, std::string_view name, const AttrPolicy& p, bool link_is_dir) {
     uint32_t r = 0;
     if (a.is_link()) {
-        r |= fa::REPARSE_POINT;
-        if (link_is_dir) r |= fa::DIRECTORY;
+        r |= fa::A_REPARSE_POINT;
+        if (link_is_dir) r |= fa::A_DIRECTORY;
     } else if (a.is_dir()) {
-        r |= fa::DIRECTORY;
+        r |= fa::A_DIRECTORY;
     } else {
-        r |= fa::ARCHIVE;
+        r |= fa::A_ARCHIVE;
     }
     // Read-only on a directory means "customized folder" to Explorer, not "cannot write", so it is never set there.
-    if (!(r & fa::DIRECTORY) && (p.read_only || a.nowrite() || (a.mode & 0222u) == 0)) r |= fa::READONLY;
-    if (a.hidden_flag() || (p.hide_dotfiles && name.size() > 1 && name[0] == '.' && name != "..")) r |= fa::HIDDEN;
-    if (r == 0) r = fa::NORMAL;
+    if (!(r & fa::A_DIRECTORY) && (p.read_only || a.nowrite() || (a.mode & 0222u) == 0)) r |= fa::A_READONLY;
+    if (a.hidden_flag() || (p.hide_dotfiles && name.size() > 1 && name[0] == '.' && name != "..")) r |= fa::A_HIDDEN;
+    if (r == 0) r = fa::A_NORMAL;
     return r;
 }
 

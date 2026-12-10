@@ -458,11 +458,9 @@ int FuseClient::stat(const std::string& path, Attr& out) {
         if (!path.empty()) {
             auto d = dirs_.find(fold_key_utf8(parent_of(path)));
             if (d != dirs_.end() && d->second.exp > t) {
-                const std::string want = fold_key_utf8(leaf_of(path));
                 st_.list_hits++;
-                for (auto& e : d->second.entries) {
-                    if (fold_key_utf8(e.name) == want) { out = e.attr; return 0; }
-                }
+                const Entry* e = find_entry_locked(d->second, leaf_of(path));
+                if (e) { out = e->attr; return 0; }
                 return -lx::NOENT;   // the listing is complete and recent
             }
         }
@@ -539,6 +537,7 @@ int FuseClient::fetch_listing(const std::string& path, std::vector<Entry>& out) 
     std::lock_guard<std::mutex> g(mu_);
     auto& dir = dirs_[fold_key_utf8(path)];
     dir.entries = out;
+    dir.index.clear();
     dir.exp = now() + ttl;
     return 0;
 }
@@ -554,6 +553,25 @@ int FuseClient::list(const std::string& path, std::vector<Entry>& out) {
     r = fetch_listing(path, out);
     flush_forgets();
     return r;
+}
+
+bool FuseClient::real_name(const std::string& dir, const std::string& name, std::string& out) {
+    std::lock_guard<std::mutex> g(mu_);
+    auto d = dirs_.find(fold_key_utf8(dir));
+    if (d == dirs_.end() || d->second.exp <= now()) return false;
+    const Entry* e = find_entry_locked(d->second, name);
+    if (!e) return false;
+    out = e->name;
+    return true;
+}
+
+const Entry* FuseClient::find_entry_locked(Dir& D, const std::string& name) {
+    if (D.index.empty() && !D.entries.empty()) {
+        D.index.reserve(D.entries.size());
+        for (uint32_t i = 0; i < D.entries.size(); ++i) D.index.emplace(fold_key_utf8(D.entries[i].name), i);
+    }
+    auto it = D.index.find(fold_key_utf8(name));
+    return it == D.index.end() ? nullptr : &D.entries[it->second];
 }
 
 // ---- open / create -------------------------------------------------------------------------------------------------
@@ -634,7 +652,7 @@ int FuseClient::create(const std::string& path, uint32_t mode, uint32_t lx_flags
     std::lock_guard<std::mutex> g(mu_);
     note_ref(path, e.nodeid, a, ttl_from(e.attr_valid, e.attr_valid_nsec));
     auto d = dirs_.find(fold_key_utf8(parent));
-    if (d != dirs_.end()) d->second.entries.push_back(Entry{name, a});
+    if (d != dirs_.end()) { d->second.entries.push_back(Entry{name, a}); d->second.index.clear(); }
     return 0;
 }
 
@@ -659,8 +677,8 @@ int FuseClient::mkdir(const std::string& path, uint32_t mode, Attr& a) {
     std::lock_guard<std::mutex> g(mu_);
     note_ref(path, e.nodeid, a, ttl_from(e.attr_valid, e.attr_valid_nsec));
     auto d = dirs_.find(fold_key_utf8(parent));
-    if (d != dirs_.end()) d->second.entries.push_back(Entry{name, a});
-    dirs_[fold_key_utf8(path)] = Dir{{}, now() + o_.attr_ttl_ms};   // a new directory is empty
+    if (d != dirs_.end()) { d->second.entries.push_back(Entry{name, a}); d->second.index.clear(); }
+    dirs_[fold_key_utf8(path)] = Dir{{}, now() + o_.attr_ttl_ms, {}};   // a new directory is empty
     return 0;
 }
 
@@ -828,6 +846,7 @@ int FuseClient::unlink(const std::string& path) {
             const std::string k = fold_key_utf8(name);
             auto& v = d->second.entries;
             v.erase(std::remove_if(v.begin(), v.end(), [&](const Entry& e) { return fold_key_utf8(e.name) == k; }), v.end());
+            d->second.index.clear();
         } else {
             dirs_.erase(d);
         }

@@ -17,21 +17,21 @@ Attr file(uint32_t mode = 0100644) { Attr a; a.mode = mode; a.size = 10; return 
 }  // namespace
 
 TEST(errno_mapping) {
-    CHECK_EQ(errno_to_ntstatus(0), nt::SUCCESS);
-    CHECK_EQ(errno_to_ntstatus(-lx::NOENT), nt::OBJECT_NAME_NOT_FOUND);
-    CHECK_EQ(errno_to_ntstatus(-lx::NOENT, true), nt::OBJECT_PATH_NOT_FOUND);
-    CHECK_EQ(errno_to_ntstatus(-lx::NOTDIR, true), nt::OBJECT_PATH_NOT_FOUND);
-    CHECK_EQ(errno_to_ntstatus(-lx::ACCES), nt::ACCESS_DENIED);
-    CHECK_EQ(errno_to_ntstatus(-lx::PERM), nt::ACCESS_DENIED);
-    CHECK_EQ(errno_to_ntstatus(-lx::EXIST), nt::OBJECT_NAME_COLLISION);
-    CHECK_EQ(errno_to_ntstatus(-lx::NOTEMPTY), nt::DIRECTORY_NOT_EMPTY);
-    CHECK_EQ(errno_to_ntstatus(-lx::ROFS), nt::MEDIA_WRITE_PROTECTED);
-    CHECK_EQ(errno_to_ntstatus(-lx::NOSPC), nt::DISK_FULL);
-    CHECK_EQ(errno_to_ntstatus(-lx::NOTCONN), nt::DEVICE_NOT_CONNECTED);
-    CHECK_EQ(errno_to_ntstatus(-lx::TIMEDOUT), nt::IO_TIMEOUT);
-    CHECK_EQ(errno_to_ntstatus(-lx::ISDIR), nt::FILE_IS_A_DIRECTORY);
-    CHECK_EQ(errno_to_ntstatus(-lx::XDEV), nt::NOT_SAME_DEVICE);
-    CHECK_EQ(errno_to_ntstatus(-9999), nt::IO_DEVICE_ERROR);
+    CHECK_EQ(errno_to_ntstatus(0), nt::S_SUCCESS);
+    CHECK_EQ(errno_to_ntstatus(-lx::NOENT), nt::S_OBJECT_NAME_NOT_FOUND);
+    CHECK_EQ(errno_to_ntstatus(-lx::NOENT, true), nt::S_OBJECT_PATH_NOT_FOUND);
+    CHECK_EQ(errno_to_ntstatus(-lx::NOTDIR, true), nt::S_OBJECT_PATH_NOT_FOUND);
+    CHECK_EQ(errno_to_ntstatus(-lx::ACCES), nt::S_ACCESS_DENIED);
+    CHECK_EQ(errno_to_ntstatus(-lx::PERM), nt::S_ACCESS_DENIED);
+    CHECK_EQ(errno_to_ntstatus(-lx::EXIST), nt::S_OBJECT_NAME_COLLISION);
+    CHECK_EQ(errno_to_ntstatus(-lx::NOTEMPTY), nt::S_DIRECTORY_NOT_EMPTY);
+    CHECK_EQ(errno_to_ntstatus(-lx::ROFS), nt::S_MEDIA_WRITE_PROTECTED);
+    CHECK_EQ(errno_to_ntstatus(-lx::NOSPC), nt::S_DISK_FULL);
+    CHECK_EQ(errno_to_ntstatus(-lx::NOTCONN), nt::S_DEVICE_NOT_CONNECTED);
+    CHECK_EQ(errno_to_ntstatus(-lx::TIMEDOUT), nt::S_IO_TIMEOUT);
+    CHECK_EQ(errno_to_ntstatus(-lx::ISDIR), nt::S_FILE_IS_A_DIRECTORY);
+    CHECK_EQ(errno_to_ntstatus(-lx::XDEV), nt::S_NOT_SAME_DEVICE);
+    CHECK_EQ(errno_to_ntstatus(-9999), nt::S_IO_DEVICE_ERROR);
     // every mapped error is an error (high bits 11)
     for (int e = 1; e < 140; ++e) CHECK((errno_to_ntstatus(-e) & 0xC0000000u) == 0xC0000000u);
 }
@@ -49,24 +49,24 @@ TEST(time_mapping) {
 
 TEST(attributes) {
     AttrPolicy p;
-    CHECK_EQ(windows_attributes(file(), "a.txt", p), fa::ARCHIVE);
-    CHECK_EQ(windows_attributes(file(0100444), "a.txt", p), fa::ARCHIVE | fa::READONLY);
+    CHECK_EQ(windows_attributes(file(), "a.txt", p), fa::A_ARCHIVE);
+    CHECK_EQ(windows_attributes(file(0100444), "a.txt", p), fa::A_ARCHIVE | fa::A_READONLY);
     Attr d; d.mode = 0040755;
-    CHECK_EQ(windows_attributes(d, "Docs", p), fa::DIRECTORY);
+    CHECK_EQ(windows_attributes(d, "Docs", p), fa::A_DIRECTORY);
     d.mode = 0040555;
-    CHECK_EQ(windows_attributes(d, "Docs", p), fa::DIRECTORY);   // never read-only on folders
-    CHECK_EQ(windows_attributes(file(), ".bashrc", p), fa::ARCHIVE | fa::HIDDEN);
+    CHECK_EQ(windows_attributes(d, "Docs", p), fa::A_DIRECTORY);   // never read-only on folders
+    CHECK_EQ(windows_attributes(file(), ".bashrc", p), fa::A_ARCHIVE | fa::A_HIDDEN);
     AttrPolicy show; show.hide_dotfiles = false;
-    CHECK_EQ(windows_attributes(file(), ".bashrc", show), fa::ARCHIVE);
+    CHECK_EQ(windows_attributes(file(), ".bashrc", show), fa::A_ARCHIVE);
     Attr h = file(); h.bsd_flags = 0x8000;
-    CHECK_EQ(windows_attributes(h, "x", show), fa::ARCHIVE | fa::HIDDEN);
+    CHECK_EQ(windows_attributes(h, "x", show), fa::A_ARCHIVE | fa::A_HIDDEN);
     Attr nw = file(); nw.af = WSMFS_REV_AF_NOWRITE;
-    CHECK_EQ(windows_attributes(nw, "x", p), fa::ARCHIVE | fa::READONLY);
+    CHECK_EQ(windows_attributes(nw, "x", p), fa::A_ARCHIVE | fa::A_READONLY);
     AttrPolicy ro; ro.read_only = true;
-    CHECK_EQ(windows_attributes(file(), "x", ro), fa::ARCHIVE | fa::READONLY);
+    CHECK_EQ(windows_attributes(file(), "x", ro), fa::A_ARCHIVE | fa::A_READONLY);
     Attr l; l.mode = 0120777;
-    CHECK_EQ(windows_attributes(l, "ln", p), fa::REPARSE_POINT);
-    CHECK_EQ(windows_attributes(l, "ln", p, true), fa::REPARSE_POINT | fa::DIRECTORY);
+    CHECK_EQ(windows_attributes(l, "ln", p), fa::A_REPARSE_POINT);
+    CHECK_EQ(windows_attributes(l, "ln", p, true), fa::A_REPARSE_POINT | fa::A_DIRECTORY);
     CHECK_EQ(mode_for_readonly(0100644, true), 0100444u);
     CHECK_EQ(mode_for_readonly(0100444, false), 0100644u);
     CHECK_EQ(mode_for_readonly(0100464, false), 0100664u);
