@@ -7,14 +7,19 @@
  *  - user processes may only open AUDIO_OUT, AUDIO_IN, CAMERA, STATUS and TEST channels; HID channels are consumed
  *    by the kext itself (they become IOHIDDevices), so keystrokes never pass through a user process;
  *  - a channel flagged WSMBUS_CHF_GUEST_ROOT_ONLY needs an administrator client;
- *  - one opener per channel; everything a client holds is closed (and its mappings revoked) when it closes or dies.
+ *  - one opener per channel; everything a client holds is closed (and its mappings revoked) when it closes or dies;
+ *  - BALLOON and MEM_REPORT (adaptive memory, docs/adaptive-memory.md) need an administrator client; the first one that
+ *    calls BALLOON owns the balloon (others get kIOReturnBusy). When the owner closes or dies, or calls neither method for
+ *    WSMBUS_BALLOON_WATCHDOG_S seconds, the kext gives macOS all of its memory back.
  */
 #ifndef WSM_BUS_UC_H
 #define WSM_BUS_UC_H
 #include <stdint.h>
 
 #define WSMBUS_UC_TYPE      0x57425553u   /* 'WBUS' */
-#define WSMBUS_UC_VERSION   1u
+#define WSMBUS_UC_VERSION   2u   /* 2: BALLOON, MEM_REPORT */
+#define WSMBUS_BALLOON_WATCHDOG_S 30u
+#define WSMBUS_BALLOON_CHUNK  (2u * 1024u * 1024u)   /* the kext takes and gives memory in 2 MiB chunks */
 
 enum wsmbus_uc_selector {
     WSMBUS_UC_GET_INFO = 0,      /* out scalars: [version, session(0..2), host_epoch, guest_epoch, proto_errors, present_mask] */
@@ -29,6 +34,14 @@ enum wsmbus_uc_selector {
     WSMBUS_UC_WAIT = 7,          /* in scalars: chan mask, timeout ms; out scalar: mask of channels with news
                                     (data, or closed). Blocks. */
     WSMBUS_UC_CLOCK = 8,         /* out scalars: [offset ns (host - guest, signed), best rtt ns, samples] */
+    WSMBUS_UC_BALLOON = 9,       /* in scalars: target bytes, most bytes to move in this call (0 = only report).
+                                    out scalars: [balloon bytes, bytes the host released, BAL_CAPS, last error (WSMBUS_BAL_E_*
+                                    or 0x100 = out of memory while inflating), largest balloon allowed].
+                                    Moves toward the target in WSMBUS_BALLOON_CHUNK steps; inflating may block while macOS
+                                    frees memory. Admin only. */
+    WSMBUS_UC_MEM_REPORT = 10,   /* in struct: struct wsmbus_mem_guest (the kext fills magic, seq, balloon_mib, released_mib,
+                                    flags RELEASES and update_ns itself); out struct: struct wsmbus_mem_host (zeroed when the
+                                    host has not written one). Admin only. */
     WSMBUS_UC_COUNT
 };
 

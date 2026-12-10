@@ -36,5 +36,7 @@ private:
     static IOReturn sNotify(WsmBusUserClient *me, void *, IOExternalMethodArguments *a);
     static IOReturn sWait(WsmBusUserClient *me, void *, IOExternalMethodArguments *a);
     static IOReturn sClock(WsmBusUserClient *me, void *, IOExternalMethodArguments *a);
+    static IOReturn sBalloon(WsmBusUserClient *me, void *, IOExternalMethodArguments *a);
+    static IOReturn sMemReport(WsmBusUserClient *me, void *, IOExternalMethodArguments *a);
     static const IOExternalMethodDispatch sMethods[WSMBUS_UC_COUNT];
 };

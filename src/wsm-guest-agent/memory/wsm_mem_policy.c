@@ -12,6 +12,7 @@ static uint64_t round_up(uint64_t v, uint64_t g) { return g ? (v + g - 1) / g * 
 
 void wsm_mem_config_default(struct wsm_mem_config *c)
 {
+    c->enabled = 1;
     c->headroom = GIB;
     c->floor = 2 * GIB;
     c->ceiling = 0;
@@ -204,6 +205,7 @@ int wsm_mem_config_parse(struct wsm_mem_config *c, const char *text)
                 ve = end;
                 while (ve > v && is_space(ve[-1])) ve--;
                 if (!parse_u64(v, ve, &n) || n > ((uint64_t)1 << 30)) bad++;
+                else if (key_is(k, ke, "enabled") && n <= 1) c->enabled = (int)n;
                 else if (key_is(k, ke, "headroom_mib")) c->headroom = n * WSM_MEM_MIB;
                 else if (key_is(k, ke, "floor_mib")) c->floor = n * WSM_MEM_MIB;
                 else if (key_is(k, ke, "ceiling_mib")) c->ceiling = n * WSM_MEM_MIB;

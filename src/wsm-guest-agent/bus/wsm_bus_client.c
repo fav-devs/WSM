@@ -169,3 +169,27 @@ int wsmbus_client_clock(wsmbus_client *c, int64_t *offset_ns, uint64_t *rtt_ns)
     *rtt_ns = o[1];
     return ioret(kr);
 }
+
+int wsmbus_client_balloon(wsmbus_client *c, uint64_t target, uint64_t max_step, struct wsmbus_balloon_state *st)
+{
+    uint64_t in[2] = { target, max_step }, o[5] = {0};
+    uint32_t n = 5;
+    kern_return_t kr = IOConnectCallScalarMethod(c->conn, WSMBUS_UC_BALLOON, in, 2, o, &n);
+    memset(st, 0, sizeof(*st));
+    if (kr == kIOReturnUnsupported) return WSMBUS_E_IO;
+    if (kr != KERN_SUCCESS) return ioret(kr);
+    st->bytes = o[0];
+    st->released = o[1];
+    st->caps = o[2];
+    st->last_error = (uint32_t)o[3];
+    st->max = o[4];
+    return 0;
+}
+
+int wsmbus_client_mem_report(wsmbus_client *c, const struct wsmbus_mem_guest *g, struct wsmbus_mem_host *h)
+{
+    size_t sz = sizeof(*h);
+    kern_return_t kr = IOConnectCallStructMethod(c->conn, WSMBUS_UC_MEM_REPORT, g, sizeof(*g), h, &sz);
+    if (kr != KERN_SUCCESS) memset(h, 0, sizeof(*h));
+    return ioret(kr);
+}

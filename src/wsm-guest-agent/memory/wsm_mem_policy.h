@@ -51,6 +51,7 @@ struct wsm_mem_sample {
 };
 
 struct wsm_mem_config {
+    int enabled;                /* wsm-memd only: 0 = give macOS everything and stay out of the way. Default 1 */
     uint64_t headroom;          /* slack kept above `used`. Default 1 GiB */
     uint64_t floor;             /* smallest allowance. Default 2 GiB */
     uint64_t ceiling;           /* largest allowance, 0 = total. Clamped to total */
@@ -96,7 +97,7 @@ void wsm_mem_policy_init(struct wsm_mem_policy *p, const struct wsm_mem_config *
 void wsm_mem_policy_step(struct wsm_mem_policy *p, const struct wsm_mem_sample *s, struct wsm_mem_decision *d);
 /* used, as defined above (saturating) */
 uint64_t wsm_mem_used(const struct wsm_mem_sample *s);
-/* Parse "key = value" lines (headroom_mib, floor_mib, ceiling_mib, granule_mib, hysteresis_mib, shrink_step_mib,
+/* Parse "key = value" lines (enabled, headroom_mib, floor_mib, ceiling_mib, granule_mib, hysteresis_mib, shrink_step_mib,
    shrink_after_s, starve_rate). Unknown keys and bad lines are skipped and counted in the return value. */
 int  wsm_mem_config_parse(struct wsm_mem_config *cfg, const char *text);
 

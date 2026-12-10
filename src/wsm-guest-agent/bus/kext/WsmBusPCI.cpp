@@ -11,6 +11,7 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <libkern/libkern.h>
 #include <kern/clock.h>
+#include <sys/sysctl.h>
 
 #define super IOService
 OSDefineMetaClassAndStructors(WsmBusPCI, IOService)
@@ -60,9 +61,22 @@ bool WsmBusPCI::start(IOService *provider)
     }
     fRegs = (volatile uint8_t *)fBar0Map->getVirtualAddress();
     id = rd64(WSMBUS_REG_ID);
-    if ((uint32_t)id != WSMBUS_ID_MAGIC || (uint32_t)(id >> 32) != WSMBUS_ID_VERSION) {
+    // Version 1 = the bus only; 2 = + the balloon registers. A newer QEMU with more registers still speaks version 2.
+    if ((uint32_t)id != WSMBUS_ID_MAGIC || (uint32_t)(id >> 32) < 1) {
         IOLog("WsmBusPCI: bad ID register 0x%016llx\n", id);
         goto fail;
+    }
+    if ((uint32_t)(id >> 32) >= 2) {
+        uint64_t ram = 0;
+        size_t len = sizeof(ram);
+        if (sysctlbyname("hw.memsize", &ram, &len, nullptr, 0) == 0 && ram) fBalloon = WsmBusBalloon::create(fRegs, ram);
+        fBalloonCall = thread_call_allocate(&WsmBusPCI::balloonCallThunk, this);
+        if (fBalloon) {
+            setProperty("WsmBusBalloonCaps", fBalloon->caps(), 64);
+            setProperty("WsmBusBalloonMax", fBalloon->maxBytes(), 64);
+        } else {
+            IOLog("WsmBusPCI: balloon unavailable (adaptive memory off)\n");
+        }
     }
     wr64(WSMBUS_REG_CTRL, 0);
     wr64(WSMBUS_REG_IRQ_STATUS, 1);
@@ -194,6 +208,17 @@ void WsmBusPCI::timerThunk(OSObject *owner, IOTimerEventSource *src)
     for (uint32_t ch = 1; ch < WSMBUS_MAX_CHANNELS; ch++)
         if (me->fLinger[ch] && (int32_t)(me->fTicks - me->fLingerUntil[ch]) >= 0) me->endLinger(ch);   // process too slow
     if (me->fTicks % kPingEvery == 0 || me->fCore->clock_samples < 8) wsmbus_guest_ping(me->fCore);
+    // Balloon watchdog: a daemon that stopped talking (hung, killed without clientDied yet) must not leave macOS short.
+    // No owner but memory still held (a RECLAIM failed when the owner left): retry every 10 s.
+    if (me->fBalloon && me->fBalloonCall && !me->fBalloonCallBusy && me->fBalloon->bytes()) {
+        bool stale = me->fBalloonOwner && me->fTicks - me->fBalloonSeen > WSMBUS_BALLOON_WATCHDOG_S;
+        bool orphan = !me->fBalloonOwner && me->fTicks % 10 == 0;
+        if (stale || orphan) {
+            if (stale) IOLog("WsmBusPCI: the memory daemon went quiet: giving macOS all of its memory back\n");
+            me->fBalloonCallBusy = true;
+            thread_call_enter(me->fBalloonCall);
+        }
+    }
     me->setProperty("WsmBusSession", me->fCore->session, 32);
     me->setProperty("WsmBusProtoErrors", me->fCore->proto_errors, 64);
     src->setTimeoutMS(kTimerMs);
@@ -427,6 +452,95 @@ IOReturn WsmBusPCI::newUserClient(task_t owningTask, void *securityID, UInt32 ty
 
 #define GATED(fn) fGate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &WsmBusPCI::fn), &a)
 
+// ---- balloon (docs/adaptive-memory.md) ----
+void WsmBusPCI::balloonCallThunk(thread_call_param_t p0, thread_call_param_t)
+{
+    WsmBusPCI *me = (WsmBusPCI *)p0;
+    if (me->fBalloon && !me->fStopped) me->fBalloon->releaseAll();
+    me->fBalloonCallBusy = false;
+}
+
+IOReturn WsmBusPCI::gatedBalloonOwner(void *arg, void *, void *, void *)
+{
+    GateArgs *a = (GateArgs *)arg;
+    if (fStopped) return kIOReturnNotReady;
+    if (fBalloonOwner && fBalloonOwner != a->c) return kIOReturnBusy;
+    fBalloonOwner = a->c;
+    fBalloonSeen = fTicks;
+    return kIOReturnSuccess;
+}
+
+IOReturn WsmBusPCI::ucBalloon(WsmBusUserClient *c, uint64_t target, uint64_t maxStep, uint64_t out[5])
+{
+    GateArgs a = {};
+    if (!c->fAdmin) return kIOReturnNotPrivileged;
+    if (!fBalloon) return kIOReturnUnsupported;
+    a.c = c;
+    IOReturn r = GATED(gatedBalloonOwner);
+    if (r != kIOReturnSuccess) return r;
+    // Outside the gate: inflating may wait for macOS to free memory, and the bus (audio, input) must keep running.
+    r = fBalloon->adjust(target, maxStep, out);
+    setProperty("WsmBusBalloonBytes", out[0], 64);
+    setProperty("WsmBusBalloonReleased", out[1], 64);
+    return r;
+}
+
+IOReturn WsmBusPCI::ucMemReport(WsmBusUserClient *c, const struct wsmbus_mem_guest *in, struct wsmbus_mem_host *out)
+{
+    GateArgs a = {};
+    if (!c->fAdmin) return kIOReturnNotPrivileged;
+    a.c = c;
+    a.params = in;
+    a.out = out;
+    return GATED(gatedMemReport);
+}
+IOReturn WsmBusPCI::gatedMemReport(void *arg, void *, void *, void *)
+{
+    GateArgs *a = (GateArgs *)arg;
+    const struct wsmbus_mem_guest *in = (const struct wsmbus_mem_guest *)a->params;
+    struct wsmbus_mem_host *out = (struct wsmbus_mem_host *)a->out;
+    if (fStopped || !fShm) return kIOReturnNotReady;
+    if (a->c == fBalloonOwner) fBalloonSeen = fTicks;
+
+    // guest block: seqlock write (odd while writing). The kernel's own numbers replace the daemon's where it has them.
+    volatile struct wsmbus_mem_guest *g = (volatile struct wsmbus_mem_guest *)(fShm + WSMBUS_MEMINFO_OFF);
+    uint32_t seq = g->seq & ~1u;
+    g->seq = seq + 1;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    struct wsmbus_mem_guest tmp = *in;
+    tmp.magic = WSMBUS_MEM_GUEST_MAGIC;
+    tmp.seq = seq + 1;
+    tmp.flags &= WSMBUS_MEMF_ACTIVE;
+    if (fBalloon) {
+        tmp.balloon_mib = (uint32_t)(fBalloon->bytes() >> 20);
+        tmp.released_mib = (uint32_t)(fBalloon->releasedBytes() >> 20);
+        if (fBalloon->caps() & WSMBUS_BAL_CAP_RELEASE) tmp.flags |= WSMBUS_MEMF_RELEASES;
+    } else {
+        tmp.balloon_mib = tmp.released_mib = 0;
+    }
+    tmp.reason[sizeof(tmp.reason) - 1] = 0;
+    tmp.update_ns = coreNow(nullptr);
+    bcopy(&tmp, (void *)g, sizeof(tmp));
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    g->seq = seq + 2;
+
+    // host block: seqlock read
+    const volatile struct wsmbus_mem_host *h =
+        (const volatile struct wsmbus_mem_host *)(fShm + WSMBUS_MEMINFO_OFF + sizeof(struct wsmbus_mem_guest));
+    bzero(out, sizeof(*out));
+    for (int tries = 0; tries < 8; tries++) {
+        uint32_t s1 = h->seq;
+        if (s1 & 1) continue;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        bcopy((const void *)h, out, sizeof(*out));
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (h->seq == s1) break;
+        bzero(out, sizeof(*out));
+    }
+    if (out->magic != WSMBUS_MEM_HOST_MAGIC) bzero(out, sizeof(*out));
+    return kIOReturnSuccess;
+}
+
 IOReturn WsmBusPCI::ucGetInfo(uint64_t out[6])
 {
     GateArgs a = {};
@@ -650,6 +764,9 @@ void WsmBusPCI::ucGone(WsmBusUserClient *c)
     GateArgs a = {};
     a.c = c;
     GATED(gatedGone);
+    // The balloon owner left (wsm-memd stopped, crashed or was updated): macOS gets all of its memory back now, and the
+    // next daemon starts from there. Outside the gate (it may take a moment).
+    if (a.out && fBalloon) fBalloon->releaseAll();
 }
 IOReturn WsmBusPCI::gatedGone(void *arg, void *, void *, void *)
 {
@@ -660,6 +777,10 @@ IOReturn WsmBusPCI::gatedGone(void *arg, void *, void *, void *)
         a->c->revoke(ch);
         wsmbus_guest_close(fCore, ch, WSMBUS_CLOSE_CLIENT_DIED);
         fOwner[ch] = nullptr;
+    }
+    if (fBalloonOwner == a->c) {
+        fBalloonOwner = nullptr;
+        a->out = (void *)1;   // tell ucGone to deflate
     }
     fGate->commandWakeup(&fOwner[0]);
     return kIOReturnSuccess;
@@ -691,6 +812,18 @@ void WsmBusPCI::stop(IOService *provider)
     if (fTimer) fTimer->cancelTimeout();
     if (fIntSrc) fIntSrc->disable();
     if (fGate && fCore) fGate->runAction(OSMemberFunctionCast(IOCommandGate::Action, this, &WsmBusPCI::gatedStop));
+    if (fBalloonCall) {
+        thread_call_cancel(fBalloonCall);
+        while (fBalloonCallBusy) IOSleep(10);   // a running give-back finishes first (it checks fStopped)
+    }
+    if (fBalloon) {
+        fBalloon->releaseAll();                 // while BAR0 is still mapped
+        OSSafeReleaseNULL(fBalloon);
+    }
+    if (fBalloonCall) {
+        thread_call_free(fBalloonCall);
+        fBalloonCall = nullptr;
+    }
     if (fRegs) {
         wr64(WSMBUS_REG_CTRL, 0);
         wr64(WSMBUS_REG_IRQ_STATUS, 1);

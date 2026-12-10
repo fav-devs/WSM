@@ -15,6 +15,8 @@ const IOExternalMethodDispatch WsmBusUserClient::sMethods[WSMBUS_UC_COUNT] = {
     /* NOTIFY     */ { M(sNotify), 1, 0, 0, 0 },
     /* WAIT       */ { M(sWait), 2, 0, 1, 0 },
     /* CLOCK      */ { M(sClock), 0, 0, 3, 0 },
+    /* BALLOON    */ { M(sBalloon), 2, 0, 5, 0 },
+    /* MEM_REPORT */ { M(sMemReport), 0, sizeof(struct wsmbus_mem_guest), 0, sizeof(struct wsmbus_mem_host) },
 };
 
 bool WsmBusUserClient::initWithTask(task_t owningTask, void *securityID, UInt32 type)
@@ -134,4 +136,17 @@ IOReturn WsmBusUserClient::sWait(WsmBusUserClient *me, void *, IOExternalMethodA
 IOReturn WsmBusUserClient::sClock(WsmBusUserClient *me, void *, IOExternalMethodArguments *a)
 {
     return me->fBus->ucClock(a->scalarOutput);
+}
+
+IOReturn WsmBusUserClient::sBalloon(WsmBusUserClient *me, void *, IOExternalMethodArguments *a)
+{
+    return me->fBus->ucBalloon(me, a->scalarInput[0], a->scalarInput[1], a->scalarOutput);
+}
+
+IOReturn WsmBusUserClient::sMemReport(WsmBusUserClient *me, void *, IOExternalMethodArguments *a)
+{
+    if (!a->structureInput || a->structureInputDescriptor || !a->structureOutput || a->structureOutputDescriptor)
+        return kIOReturnBadArgument;
+    return me->fBus->ucMemReport(me, (const struct wsmbus_mem_guest *)a->structureInput,
+                                 (struct wsmbus_mem_host *)a->structureOutput);
 }

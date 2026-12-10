@@ -11,6 +11,8 @@
 #include <IOKit/IOFilterInterruptEventSource.h>
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/pci/IOPCIDevice.h>
+#include <kern/thread_call.h>
+#include "WsmBusBalloon.hpp"
 
 extern "C" {
 #include "wsm_bus_proto.h"
@@ -43,6 +45,8 @@ public:
     IOReturn ucNotify(WsmBusUserClient *c, uint32_t chan);
     IOReturn ucWait(WsmBusUserClient *c, uint64_t mask, uint32_t timeout_ms, uint64_t *got);
     IOReturn ucClock(uint64_t out[3]);
+    IOReturn ucBalloon(WsmBusUserClient *c, uint64_t target, uint64_t maxStep, uint64_t out[5]);
+    IOReturn ucMemReport(WsmBusUserClient *c, const struct wsmbus_mem_guest *in, struct wsmbus_mem_host *out);
     void ucGone(WsmBusUserClient *c);
 
     // ---- bus core callbacks (struct wsmbus_guest_ops; gate held) ----
@@ -83,6 +87,14 @@ private:
     WsmBusHIDDevice *fHid[WSMBUS_MAX_CHANNELS] = {};      // retained
     bool fKernelOwned[WSMBUS_MAX_CHANNELS] = {};
 
+    // ---- balloon (docs/adaptive-memory.md) ----
+    WsmBusBalloon *fBalloon = nullptr;           // null: device version 1 (no balloon registers) or no memory
+    WsmBusUserClient *fBalloonOwner = nullptr;   // gate; not retained (ucGone clears it)
+    uint32_t fBalloonSeen = 0;                   // fTicks of the owner's last BALLOON / MEM_REPORT
+    thread_call_t fBalloonCall = nullptr;        // gives everything back off the work loop (watchdog, dead owner)
+    volatile bool fBalloonCallBusy = false;
+    static void balloonCallThunk(thread_call_param_t p0, thread_call_param_t p1);
+
     uint64_t rd64(uint32_t off) const { return *(volatile uint64_t *)(fRegs + off); }
     void wr64(uint32_t off, uint64_t v) { *(volatile uint64_t *)(fRegs + off) = v; }
 
@@ -102,6 +114,8 @@ private:
     IOReturn gatedGone(void *a0, void *a1, void *a2, void *a3);
     IOReturn gatedHidOutput(void *a0, void *a1, void *a2, void *a3);
     IOReturn gatedInfo(void *a0, void *a1, void *a2, void *a3);
+    IOReturn gatedBalloonOwner(void *a0, void *a1, void *a2, void *a3);
+    IOReturn gatedMemReport(void *a0, void *a1, void *a2, void *a3);
     IOReturn gatedMap(void *a0, void *a1, void *a2, void *a3);
     IOReturn gatedNotify(void *a0, void *a1, void *a2, void *a3);
     IOReturn gatedOpen(void *a0, void *a1, void *a2, void *a3);
