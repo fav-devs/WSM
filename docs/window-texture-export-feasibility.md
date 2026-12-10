@@ -1,6 +1,7 @@
 # Exporting Mac window textures from the vGPU: feasibility
 
 Status: research only (code read plus read-only probes on the live Mac, 2026-12-10). Nothing was changed, built or deployed.
+Step B (canvas display) was probed live afterwards: see `docs/step-b-canvas-display.md`.
 Source trees: `C:\wsmq\reims-vgpu` (call it RV), `C:\wsmq\metal2vulkan-wsm` (M2V), this repo.
 
 ## Recommendation (short)
