@@ -128,6 +128,11 @@ bool FullSessionController::ensure_account(std::string& err) {
             : "Preparing the macOS account failed (code " + std::to_string(rc) + ").";
         return false;
     }
+    // The menu in the full session ("Log Out and Go Back to Windows Apps"). Optional: without it the session
+    // is stopped from Windows as before.
+    std::string mout;
+    const int mrc = h_.guest_script(session_menu_install_command(), &mout, 120000);
+    if (mrc != 0) h_.log("full session: no menu in the Mac session (wsmg session-menu, code " + std::to_string(mrc) + "); stop it from Windows");
     return true;
 }
 
@@ -209,6 +214,13 @@ void FullSessionController::monitor_loop() {
         if (c == Console::Unknown) { if (++misses > 6) { suspend_flag_ = false; h_.close_desktop(); h_.rootless_suspend(false); set_state(State::Off, "macOS is not answering"); break; } continue; }
         misses = 0;
         if (c == Console::FullSession && st != State::Active) set_state(State::Active);
+        if (c == Console::FullSession && stop_requested_on_mac()) {
+            h_.log("full session: the Mac session asked to go back to the Windows apps");
+            std::string err;
+            if (stop(err)) break;               // do_stop runs on the job thread and joins this one
+            h_.log("full session: " + err);
+            continue;
+        }
         else if (c == Console::LoginWindow && st == State::Active) set_state(State::LoginScreen, "login window");
         else if (c == Console::Rootless) {              // someone signed in as the rootless user: the full session is over
             suspend_flag_ = false; h_.close_desktop(); h_.rootless_suspend(false); set_state(State::Off, "back in the rootless session"); break;
@@ -265,8 +277,17 @@ bool FullSessionController::stop(std::string& err) {
     const State st = state();
     if (st == State::Off) return true;
     if (st != State::Active && st != State::LoginScreen && st != State::SigningIn && st != State::Failed) { err = "The full session is changing state."; return false; }
-    launch([this] { do_stop(); });
+    // One stop at a time. Without this a Stop from Windows and the Mac's request at the same moment would each
+    // launch(): the second joins the first's do_stop, which is joining the monitor that made the second call.
+    if (stop_pending_.exchange(true)) return true;
+    launch([this] { do_stop(); stop_pending_ = false; });
     return true;
+}
+
+bool FullSessionController::stop_requested_on_mac() {
+    std::string out;
+    if (h_.guest_script(session_request_command(), &out, 15000) != 0) return false;
+    return parse_session_request(out) == SessionRequest::Stop;
 }
 
 bool FullSessionController::show(std::string& err) {

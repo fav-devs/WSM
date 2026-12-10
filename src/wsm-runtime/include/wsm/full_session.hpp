@@ -289,4 +289,42 @@ inline bool typeable_at_login(const std::string& s) {
     return !s.empty();
 }
 
+// ---- the full-session account's menu (docs/wsm-menu.md) -------------------------------------------------
+// WSM Companion runs in the full-session account too (`wsmg session-menu install`: a system-wide copy and a
+// LaunchAgent for every Aqua login). "Log Out and Go Back to Windows Apps" there writes "stop" to this file;
+// the monitor reads and removes it and stops the session the same way the Manager's Stop does. The folder is
+// world-writable (sticky), so any local account can ask; all it can ask for is the end of the full session.
+inline constexpr const char* kSessionRequestPath = "/Users/Shared/WSM/session-request";
+inline constexpr size_t kSessionRequestMax = 64;
+
+enum class SessionRequest { None, Stop };
+
+// Prints the request's first line (at most kSessionRequestMax bytes) and removes the file. A link or
+// anything but a plain file is removed unread. Always exits 0: no request is not an error.
+inline std::string session_request_command(const std::string& path = kSessionRequestPath) {
+    return "f=" + sh_quote(path) + "\n"
+           "rmreq() { sudo -n /bin/rm -rf \"$f\" 2>/dev/null || /bin/rm -rf \"$f\" 2>/dev/null; }\n"
+           "if [ -L \"$f\" ] || { [ -e \"$f\" ] && [ ! -f \"$f\" ]; }; then rmreq; exit 0; fi\n"
+           "[ -f \"$f\" ] || exit 0\n"
+           "head -c " + std::to_string(kSessionRequestMax) + " \"$f\" 2>/dev/null | head -n 1\n"
+           "rmreq\nexit 0\n";
+}
+
+inline SessionRequest parse_session_request(const std::string& out) {
+    std::string t = out.substr(0, kSessionRequestMax);
+    while (!t.empty() && std::isspace(static_cast<unsigned char>(t.back()))) t.pop_back();
+    while (!t.empty() && std::isspace(static_cast<unsigned char>(t.front()))) t.erase(t.begin());
+    return t == "stop" ? SessionRequest::Stop : SessionRequest::None;
+}
+
+// Run as the rootless account while it is still signed in (start of a full session): clears a stale
+// request, then installs or refreshes the menu if this Mac's wsmg has it. Exit 3: no wsmg or too old.
+inline std::string session_menu_install_command(const std::string& request_path = kSessionRequestPath) {
+    return "f=" + sh_quote(request_path) + "\n"
+           "sudo -n /bin/rm -rf \"$f\" 2>/dev/null || /bin/rm -rf \"$f\" 2>/dev/null\n"
+           "W=\"$HOME/bin/wsmg\"\n"
+           "if [ -x \"$W\" ] && \"$W\" commands 2>/dev/null | grep -qx session-menu; then \"$W\" session-menu install; exit $?; fi\n"
+           "echo 'wsmg has no session-menu (update the guest payload)' >&2\nexit 3\n";
+}
+
 } // namespace wsm::runtime::fullsession
