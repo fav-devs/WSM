@@ -31,5 +31,14 @@ for t in "$HERE"/test_*.c; do
     [ -x "$TMP/$name" ] && run "$TMP/$name"
 done
 
+# tools/whp-memprobe (Windows only): it must at least build cleanly with MinGW, where the cross compiler is installed
+MINGW=${MINGW_CC:-x86_64-w64-mingw32-gcc}
+if command -v "$MINGW" >/dev/null 2>&1; then
+    echo "== whp_memprobe (MinGW build)"
+    run "$MINGW" -O2 -Wall -Wextra -Werror -o "$TMP/whp_memprobe.exe" "$ROOT/tools/whp-memprobe/whp_memprobe.c" -lpsapi -ladvapi32
+else
+    echo "SKIP whp_memprobe: no $MINGW"
+fi
+
 [ "$fail" = 0 ] && echo "ALL MEMORY TESTS PASSED" || echo "SOME MEMORY TESTS FAILED"
 exit "$fail"

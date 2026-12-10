@@ -48,6 +48,8 @@ public:
     void confirm_disk_profile(bool came_up);
     bool qmp(const std::string& json, std::string& resp, uint32_t timeout_ms = 3000) const;
     std::string vm_dir() const { return vm_dir_; }
+    // QEMU's process id from qemu.pid, 0 when it is not this WSM's QEMU running (cheap: no QMP; for once-a-second use).
+    uint32_t qemu_pid() const { return pid(); }
     // Settings > Resources: CPU cores and memory for the runtime, from vm.toml.
     void resources(int& cpus, uint64_t& memory_mib) const;
     // Saves new values; they apply at the runtime's next start.

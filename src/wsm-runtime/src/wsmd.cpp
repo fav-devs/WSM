@@ -1650,6 +1650,7 @@ int main(int argc, char** argv) {
         if (!problem.empty()) std::cerr << "[wsmd] memory.json ignored: " << problem << "\n";
     }
     device_host.set_memory_settings(memory_settings);
+    device_host.set_qemu_pid_provider([&runtime] { return runtime.qemu_pid(); });   // the release check reads QEMU's memory
     runtime.set_devices_args_provider([&] {
         std::vector<std::string> skipped;
         std::string args = device_host.qemu_args(&skipped);
@@ -1923,10 +1924,12 @@ int main(int argc, char** argv) {
             // {"adaptive": bool, "limit_mib": n} + the live state (docs/adaptive-memory.md). Takes effect in the Mac
             // within a second while the bus is open; it needs the bus ([devices] bus = true) and wsm-memd in the Mac.
             std::lock_guard<std::mutex> lk(memory_mu);
-            std::string problem;
+            std::string problem, note;
             if (method == "POST") {
                 wsm::bus::mem::Settings next = memory_settings;
                 problem = wsm::bus::mem::merge_settings(next, extract_http_body(req));
+                if (problem.empty() && next.release != memory_settings.release)
+                    note = ",\"note\":\"release applies at the next start of macOS (it is a QEMU device setting in vm.toml)\"";
                 if (problem.empty()) {
                     memory_settings = next;
                     std::ofstream(memory_file, std::ios::trunc) << wsm::bus::mem::settings_json(memory_settings) << "\n";
@@ -1938,7 +1941,7 @@ int main(int argc, char** argv) {
             } else {
                 std::string js = wsm::bus::mem::settings_json(memory_settings);
                 js.pop_back();
-                resp = http_response(200, "OK", "{\"ok\":true," + js.substr(1) + ",\"state\":" + device_host.memory_json() + "}");
+                resp = http_response(200, "OK", "{\"ok\":true," + js.substr(1) + note + ",\"state\":" + device_host.memory_json() + "}");
             }
         } else if (method == "GET" && path == "/api/devices/endpoints") {
             resp = http_response(200, "OK", wsm::devices::DeviceHost::endpoints_json());

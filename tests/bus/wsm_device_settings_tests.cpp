@@ -42,22 +42,31 @@ int main() {
 
     // QEMU args: the bus for audio/input; the UVC camera only with its mailbox; nothing QEMU does not know.
     std::vector<std::string> skipped;
-    CHECK(qemu_args(s, "wsm-default", kHelp, false, &skipped) == "-device wsm-bus-pci,name=wsm-default");
+    CHECK(qemu_args(s, "wsm-default", kHelp, false, &skipped) == "-device wsm-bus-pci,name=wsm-default,balloon=off");
     CHECK(merge_json(s, R"({"camera":{"mode":"uvc","transfer":"bulk"}})").empty());
     std::string a = qemu_args(s, "wsm-default", kHelp, true);
-    CHECK(a == "-device wsm-bus-pci,name=wsm-default -device wsm-uvc,bus=xhci.0,name=wsm-default,transfer=bulk");
+    CHECK(a == "-device wsm-bus-pci,name=wsm-default,balloon=off -device wsm-uvc,bus=xhci.0,name=wsm-default,transfer=bulk");
     skipped.clear();
-    CHECK(qemu_args(s, "wsm-default", kHelp, false, &skipped) == "-device wsm-bus-pci,name=wsm-default");
+    CHECK(qemu_args(s, "wsm-default", kHelp, false, &skipped) == "-device wsm-bus-pci,name=wsm-default,balloon=off");
     CHECK(skipped.size() == 1 && skipped[0].find("mailbox") != std::string::npos);
     skipped.clear();
     CHECK(qemu_args(s, "wsm-default", "name \"virtio-net-pci\", bus PCI\n", true, &skipped).empty());   // stock QEMU
     CHECK_EQ(skipped.size(), size_t{2});
     CHECK(!device_help_has(kHelp, "wsm-bus"));                         // whole names only
 
+    // Adaptive memory's host half: the mode reaches vm.toml, and turns the bus on by itself.
+    DeviceSettings none;
+    CHECK(qemu_args(none, "wsm-default", kHelp, false).empty());
+    CHECK(qemu_args(none, "wsm-default", kHelp, false, nullptr, "trim") == "-device wsm-bus-pci,name=wsm-default,balloon=trim");
+    CHECK(qemu_args(none, "wsm-default", kHelp, false, nullptr, "off").empty());
+    const std::string trim_toml = "extra = \"-vnc " + qemu_args(none, "wsm-default", kHelp, false, nullptr, "trim") + "\"";
+    CHECK(!args_match(trim_toml, "-device wsm-bus-pci,name=wsm-default,balloon=off"));   // a mode change rewrites vm.toml
+    CHECK(args_match(trim_toml, "-device wsm-bus-pci,name=wsm-default,balloon=trim"));
+
     // Detecting a stale vm.toml.
     const std::string toml = "extra = \"-vnc 127.0.0.1:15 " + a + "\"";
     CHECK(args_match(toml, a));
-    CHECK(!args_match(toml, "-device wsm-bus-pci,name=wsm-default"));
+    CHECK(!args_match(toml, "-device wsm-bus-pci,name=wsm-default,balloon=off"));
     CHECK(!args_match("extra = \"-vnc\"", a));
     CHECK(!args_match(toml, ""));
 

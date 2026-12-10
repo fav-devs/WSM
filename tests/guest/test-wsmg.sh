@@ -227,6 +227,13 @@ expect "memory status: may use" contains "$out" "macOS may use:   3.0 GB of 8.0 
 expect "memory status: given back" contains "$out" "given back:      5.0 GB (Windows freed 5.0 GB)"
 expect "memory status: decision" contains "$out" "last decision:   hold: steady (3 grows, 20 shrinks)"
 refuse "memory status: no problem line" contains "$out" "problem:"
+refuse "memory status: no release hint while Windows releases" contains "$out" "wsm memory release trim"
+sed 's/"balloon_mode":"discard"/"balloon_mode":"off"/' "$WSMG_SYSTEM_DIR/memory.json" > "$WSMG_SYSTEM_DIR/memory.json.off"
+mv "$WSMG_SYSTEM_DIR/memory.json.off" "$WSMG_SYSTEM_DIR/memory.json"
+out=$(sh "$W" memory status)
+expect "memory status: release off on Windows is pointed out" contains "$out" "on Windows run 'wsm memory release trim'"
+sed 's/"balloon_mode":"off"/"balloon_mode":"discard"/' "$WSMG_SYSTEM_DIR/memory.json" > "$WSMG_SYSTEM_DIR/memory.json.d"
+mv "$WSMG_SYSTEM_DIR/memory.json.d" "$WSMG_SYSTEM_DIR/memory.json"
 expect "memory status --json is the daemon's file" [ "$(sh "$W" memory status --json)" = "$(cat "$WSMG_SYSTEM_DIR/memory.json")" ]
 sh "$W" memory set headroom_mib 1536 > /dev/null
 sh "$W" memory set headroom_mib 2048 > /dev/null

@@ -13,8 +13,12 @@
  * Balloon (device version 2, docs/adaptive-memory.md): the guest kext lists pages of its own RAM that it took away from
  * macOS (BAL_LIST + BAL_CMD); QEMU drops the Windows memory behind them, so the VM's footprint on the PC follows what
  * macOS really uses. This part has to live in QEMU, not wsmd: only QEMU's own process can drop QEMU's memory.
+ * Off unless asked for (balloon=off is the default). WSM's guest RAM is a shared, pagefile-backed section
+ * (memory-backend-ram,share=on: reims-vgpu's library maps guest buffers from it), and on such RAM only the trim modes
+ * are used: DiscardVirtualMemory / MEM_RESET / MEM_DECOMMIT are for private memory, and discard on the section hung the
+ * guest (docs/adaptive-memory.md, "Section-backed RAM").
  *
- * Usage:  -device wsm-bus-pci,name=<vm id>[,size=64][,msi=on][,balloon=discard|reset|decommit|off]
+ * Usage:  -device wsm-bus-pci,name=<vm id>[,size=64][,msi=on][,balloon=off|trim|trim-reset|discard|reset|decommit]
  *   objects: Local\WSM.Bus.<name>.shm (section, size MiB), Local\WSM.Bus.<name>.doorbell, Local\WSM.Bus.<name>.irq (events)
  *   Local\ = the creating user's session namespace: only processes of the same logon session (wsmd) can open them; the
  *   default DACL (creator + SYSTEM + admins) applies.
@@ -35,10 +39,11 @@
 #include "hw/pci/pci.h"
 #include "hw/pci/pci_device.h"
 #include "hw/pci/msi.h"
-#include "hw/boards.h"
+#include "hw/core/boards.h"
 #include "qemu/bitmap.h"
 #include "qemu/timer.h"
 #include "system/memory.h"
+#include "system/ramblock.h"
 #include "migration/vmstate.h"
 #include "wsm_bus_proto.h"
 
@@ -68,8 +73,10 @@ struct WsmBusState {
     bool thread_started;
 
     /* balloon (BQL) */
-    char *balloon;              /* property: discard (default), reset, decommit, off */
+    char *balloon;              /* property: off (default), trim, trim-reset, discard, reset, decommit */
     int bal_mode;               /* enum wsmbus_bal_mode actually in use */
+    bool bal_shared;            /* guest RAM is a shared section (share=on) */
+    uint64_t bal_reset_refused; /* trim-reset: MEM_RESET calls Windows refused (the pages were trimmed anyway) */
     uint64_t bal_list;          /* guest-physical address of the run list */
     uint64_t bal_status;
     uint64_t bal_pages;         /* qatomic: pages released and not reclaimed */
@@ -145,9 +152,33 @@ static bool wsm_bus_bal_lookup(uint64_t gpa, uint64_t len, uint8_t **hva, uint64
     return ok;
 }
 
+/* Takes [hva, hva + len) out of QEMU's working set. VirtualUnlock on memory that is not locked does exactly that and then
+   fails with ERROR_NOT_LOCKED (documented); any other error is a real failure. On a section view the pages stay in the
+   section: Windows moves them to its modified list, compresses or writes them out, and reuses the RAM; a later touch
+   (the guest's, WHPX's or a second view's) faults them back in with their contents. */
+static bool wsm_bus_bal_trim(uint8_t *hva, size_t len)
+{
+    if (VirtualUnlock(hva, len)) {
+        return true;    /* it was locked (nothing in QEMU locks guest RAM); now it is not, and out of the working set */
+    }
+    return GetLastError() == ERROR_NOT_LOCKED;
+}
+
 static bool wsm_bus_bal_release(WsmBusState *s, uint8_t *hva, size_t len)
 {
     switch (s->bal_mode) {
+    case WSMBUS_BAL_MODE_TRIM:
+        return wsm_bus_bal_trim(hva, len);
+    case WSMBUS_BAL_MODE_TRIM_RESET:
+        /* MEM_RESET marks the pages clean, so the trim frees them without a write; refused (a Windows that does not
+           take it on a view) is not an error: the trim alone still returns the RAM. */
+        if (!VirtualAlloc(hva, len, MEM_RESET, PAGE_READWRITE)) {
+            if (!s->bal_reset_refused++) {
+                warn_report("wsm-bus-pci: MEM_RESET on the guest RAM's section view was refused (%lu); trimming only",
+                            (unsigned long)GetLastError());
+            }
+        }
+        return wsm_bus_bal_trim(hva, len);
     case WSMBUS_BAL_MODE_DISCARD:
         if (discard_virtual_memory && discard_virtual_memory(hva, len) == ERROR_SUCCESS) {
             return true;
@@ -171,7 +202,7 @@ static bool wsm_bus_bal_reclaim(WsmBusState *s, uint8_t *hva, size_t len)
     if (s->bal_mode == WSMBUS_BAL_MODE_DECOMMIT) {
         return VirtualAlloc(hva, len, MEM_COMMIT, PAGE_READWRITE) == hva;
     }
-    return true;   /* discarded / reset pages come back by themselves on the next touch (zero or old data) */
+    return true;   /* trimmed / discarded / reset pages come back by themselves on the next touch (zero or old data) */
 }
 
 static void wsm_bus_bal_cmd(WsmBusState *s, uint64_t val)
@@ -245,9 +276,13 @@ static void wsm_bus_bal_reset(WsmBusState *s)
 static bool wsm_bus_bal_init(WsmBusState *s, Error **errp)
 {
     MachineState *ms = MACHINE(qdev_get_machine());
-    const char *m = s->balloon ? s->balloon : "discard";
+    const char *m = s->balloon ? s->balloon : "off";
 
-    if (!strcmp(m, "discard")) {
+    if (!strcmp(m, "trim")) {
+        s->bal_mode = WSMBUS_BAL_MODE_TRIM;
+    } else if (!strcmp(m, "trim-reset")) {
+        s->bal_mode = WSMBUS_BAL_MODE_TRIM_RESET;
+    } else if (!strcmp(m, "discard")) {
         s->bal_mode = WSMBUS_BAL_MODE_DISCARD;
     } else if (!strcmp(m, "reset")) {
         s->bal_mode = WSMBUS_BAL_MODE_RESET;
@@ -256,8 +291,16 @@ static bool wsm_bus_bal_init(WsmBusState *s, Error **errp)
     } else if (!strcmp(m, "off")) {
         s->bal_mode = WSMBUS_BAL_MODE_OFF;
     } else {
-        error_setg(errp, "wsm-bus-pci: balloon= must be discard, reset, decommit or off");
+        error_setg(errp, "wsm-bus-pci: balloon= must be off, trim, trim-reset, discard, reset or decommit");
         return false;
+    }
+    s->bal_shared = ms->ram && ms->ram->ram_block && qemu_ram_is_shared(ms->ram->ram_block);
+    if (s->bal_shared && (s->bal_mode == WSMBUS_BAL_MODE_DISCARD || s->bal_mode == WSMBUS_BAL_MODE_RESET ||
+                          s->bal_mode == WSMBUS_BAL_MODE_DECOMMIT)) {
+        /* Those calls are for private memory. On the section a second view (reims-vgpu's library) and WHPX share,
+           decommit is refused, and discard hung the guest: use the one call that only touches QEMU's working set. */
+        warn_report("wsm-bus-pci: guest RAM is a shared section (share=on); balloon=%s is for private RAM, using trim", m);
+        s->bal_mode = WSMBUS_BAL_MODE_TRIM;
     }
     if (s->bal_mode != WSMBUS_BAL_MODE_OFF && ram_block_discard_is_disabled()) {
         /* something (VFIO, ...) needs all guest RAM to stay where it is */
@@ -283,6 +326,12 @@ static uint64_t wsm_bus_bal_caps(WsmBusState *s)
     }
     if (s->bal_mode == WSMBUS_BAL_MODE_DECOMMIT) {
         caps |= WSMBUS_BAL_CAP_UNCOMMIT;
+    }
+    if (s->bal_mode == WSMBUS_BAL_MODE_TRIM || s->bal_mode == WSMBUS_BAL_MODE_TRIM_RESET) {
+        caps |= WSMBUS_BAL_CAP_ZERO;
+    }
+    if (s->bal_shared) {
+        caps |= WSMBUS_BAL_CAP_SHARED_RAM;
     }
     return caps | ((uint64_t)s->bal_mode << 32);
 }

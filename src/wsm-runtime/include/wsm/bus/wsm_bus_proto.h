@@ -59,11 +59,21 @@
 
 #define WSMBUS_BAL_CAP_RELEASE   (1u << 0)  /* RELEASE frees the Windows memory behind the pages (else: counted only) */
 #define WSMBUS_BAL_CAP_UNCOMMIT  (1u << 1)  /* ... and the commit charge too (mode DECOMMIT) */
+#define WSMBUS_BAL_CAP_SHARED_RAM (1u << 2) /* guest RAM is a shared section (share=on, reims-vgpu): only the TRIM modes
+                                               may touch it (docs/adaptive-memory.md, "Section-backed RAM") */
+#define WSMBUS_BAL_CAP_ZERO      (1u << 3)  /* the host asks the guest to zero a chunk before RELEASE (TRIM modes: a zero
+                                               page costs Windows nothing to compress, and no macOS data reaches the pagefile) */
 enum wsmbus_bal_mode {
-    WSMBUS_BAL_MODE_OFF = 0,       /* bookkeeping only: nothing is freed on Windows */
-    WSMBUS_BAL_MODE_DISCARD = 1,   /* DiscardVirtualMemory: the pages leave the working set, their contents are dropped */
-    WSMBUS_BAL_MODE_RESET = 2,     /* VirtualAlloc(MEM_RESET) + VirtualUnlock: the same on Windows builds without Discard */
-    WSMBUS_BAL_MODE_DECOMMIT = 3,  /* VirtualFree(MEM_DECOMMIT) / VirtualAlloc(MEM_COMMIT): also returns the commit charge */
+    WSMBUS_BAL_MODE_OFF = 0,       /* bookkeeping only: nothing is freed on Windows (the device's default) */
+    WSMBUS_BAL_MODE_DISCARD = 1,   /* DiscardVirtualMemory: private RAM only (share=off) */
+    WSMBUS_BAL_MODE_RESET = 2,     /* VirtualAlloc(MEM_RESET) + VirtualUnlock: private RAM only */
+    WSMBUS_BAL_MODE_DECOMMIT = 3,  /* VirtualFree(MEM_DECOMMIT) / VirtualAlloc(MEM_COMMIT): private RAM only; also returns
+                                      the commit charge */
+    WSMBUS_BAL_MODE_TRIM = 4,      /* VirtualUnlock alone: the pages leave QEMU's working set; their contents stay in the
+                                      section (Windows writes them to its compression store or pagefile and reuses the
+                                      RAM). Works on shared RAM; the page is faulted back on the next touch. */
+    WSMBUS_BAL_MODE_TRIM_RESET = 5,/* MEM_RESET on the section view first (contents dropped, no pagefile write), then the
+                                      same as TRIM. Experimental: only once tools/whp-memprobe passes "trim-reset" on the PC */
 };
 #define WSMBUS_BAL_OP_RELEASE  1u   /* the pages now belong to the balloon: the host may drop them (contents undefined) */
 #define WSMBUS_BAL_OP_RECLAIM  2u   /* the guest wants them back: the host must make them usable again (zero or old data) */

@@ -165,6 +165,8 @@ static const char *mode_name(uint64_t caps)
     case WSMBUS_BAL_MODE_DISCARD: return "discard";
     case WSMBUS_BAL_MODE_RESET: return "reset";
     case WSMBUS_BAL_MODE_DECOMMIT: return "decommit";
+    case WSMBUS_BAL_MODE_TRIM: return "trim";
+    case WSMBUS_BAL_MODE_TRIM_RESET: return "trim-reset";
     default: return "off";
     }
 }

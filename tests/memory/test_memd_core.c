@@ -140,6 +140,16 @@ static void test_converges_and_reports(void)
     run(&f, &d, 1);
     CHECK_INT(f.total - f.bytes, 4608 * MIB);
     CHECK(log_has(&f, "grow: macOS 3072 -> 4608 MiB"));
+
+    /* the trim modes (section-backed RAM) are named as such */
+    f.caps = WSMBUS_BAL_CAP_RELEASE | WSMBUS_BAL_CAP_ZERO | WSMBUS_BAL_CAP_SHARED_RAM | ((uint64_t)WSMBUS_BAL_MODE_TRIM << 32);
+    run(&f, &d, 1);
+    CHECK(wsm_memd_status_json(&d, js, sizeof(js)) > 0);
+    CHECK(strstr(js, "\"balloon_mode\":\"trim\"") != NULL);
+    f.caps = WSMBUS_BAL_CAP_RELEASE | ((uint64_t)WSMBUS_BAL_MODE_TRIM_RESET << 32);
+    run(&f, &d, 1);
+    CHECK(wsm_memd_status_json(&d, js, sizeof(js)) > 0);
+    CHECK(strstr(js, "\"balloon_mode\":\"trim-reset\"") != NULL);
 }
 
 static void test_no_balloon_watches_only(void)

@@ -147,11 +147,14 @@ inline bool device_help_has(const std::string& help, const std::string& device) 
 
 // The QEMU arguments for the devices. `uvc_ready`: the camera mailbox exists (wsmd made it just before). Devices QEMU
 // does not know are left out, and `skipped` says which (for the log and the Manager).
+// `balloon`: adaptive memory's host half (memory.json "release", docs/adaptive-memory.md). Anything but "off" needs the
+// bus; the mode is always written out, because wsm-bus-pci builds before the trim modes defaulted to discard, which
+// hung the guest on WSM's shared-section RAM. This is the vm.toml flag: reims-ctl starts QEMU with these arguments.
 inline std::string qemu_args(const DeviceSettings& s, const std::string& vm_name, const std::string& device_help, bool uvc_ready,
-                             std::vector<std::string>* skipped = nullptr) {
+                             std::vector<std::string>* skipped = nullptr, const std::string& balloon = "off") {
     std::string o;
-    if (s.bus_needed()) {
-        if (device_help_has(device_help, "wsm-bus-pci")) o += "-device wsm-bus-pci,name=" + vm_name;
+    if (s.bus_needed() || balloon != "off") {
+        if (device_help_has(device_help, "wsm-bus-pci")) o += "-device wsm-bus-pci,name=" + vm_name + ",balloon=" + balloon;
         else if (skipped) skipped->push_back("wsm-bus-pci (this QEMU was built without it)");
     }
     if (s.camera.mode == "uvc") {

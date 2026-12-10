@@ -118,7 +118,12 @@ bool WsmBusBalloon::inflateOne()
     fChunk[fChunks++] = md;
     // Hold it even if the host could not drop it (BAL_CAPS without RELEASE, a failed call): the daemon asked for macOS
     // to have less, and the host's count (BAL_PAGES) shows what Windows actually got back.
-    if (fCaps & WSMBUS_BAL_CAP_RELEASE) tell(md, WSMBUS_BAL_OP_RELEASE);
+    if (fCaps & WSMBUS_BAL_CAP_RELEASE) {
+        // Trim modes: the pages stay in Windows' section and go to its compression store or pagefile. Zeroes compress
+        // to nothing and keep macOS data out of the pagefile. 2 MiB of memset, against the fault the host takes anyway.
+        if (fCaps & WSMBUS_BAL_CAP_ZERO) bzero(md->getBytesNoCopy(), WSMBUS_BALLOON_CHUNK);
+        tell(md, WSMBUS_BAL_OP_RELEASE);
+    }
     return true;
 }
 
