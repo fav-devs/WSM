@@ -553,6 +553,37 @@ cmd_agents() {
     esac
 }
 
+# ------------------------------------------------------------------ wsmfs (docs/native-storage.md)
+# The native Windows folder: the WsmFsClient kext (put into OpenCore by the host's install-real-mac.ps1) and
+# mount_wsmfs. wsmg only looks and (un)mounts; installing the kext stays on the host, it needs OpenCore.
+WSMFS_KEXT=com.wsm.kext.WsmFsClient
+cmd_fs() {
+    mp=${WSMFS_MOUNTPOINT:-/Volumes/Windows}
+    case "${1:-status}" in
+        status)
+            k=no d=no m=no dm=no
+            kmutil showloaded --list-only 2>/dev/null | grep -q "$WSMFS_KEXT" && k=yes
+            ioreg -c WsmFsPCI 2>/dev/null | grep -q WsmFsPCI && d=yes
+            mount 2>/dev/null | grep -q " on $mp (wsmfs" && m=yes
+            [ -f /Library/LaunchDaemons/com.wsm.wsmfs.mount.plist ] && dm=yes
+            if [ "${2:-}" = --json ]; then
+                printf '{"kext_loaded":%s,"device":%s,"mounted":%s,"mount_at_boot":%s,"mountpoint":"%s"}\n' \
+                    "$([ $k = yes ] && echo true || echo false)" "$([ $d = yes ] && echo true || echo false)" \
+                    "$([ $m = yes ] && echo true || echo false)" "$([ $dm = yes ] && echo true || echo false)" "$(jesc "$mp")"
+            else
+                say "kext loaded:   $k"; say "device:        $d"; say "mounted:       $m ($mp)"; say "mount at boot: $dm"
+            fi ;;
+        mount)
+            mount 2>/dev/null | grep -q " on $mp (wsmfs" && { say "already mounted at $mp"; return 0; }
+            [ -x /usr/local/libexec/mount_wsmfs ] || die "fs: mount_wsmfs is not installed (install-real-mac.ps1 on Windows)" 3
+            pd=$(payload_dir)
+            sudo -n /bin/bash "$pd/packaging/qemu/virtio-fs-wsm/real-mac/wsmfs-mount.sh" || die "fs: mount failed" 1 ;;
+        unmount) mount 2>/dev/null | grep -q " on $mp (wsmfs" || { say "not mounted"; return 0; }
+                 sudo -n /sbin/umount "$mp" || die "fs: unmount failed (files open?)" 1 ;;
+        *) die "usage: wsmg fs [status [--json]|mount|unmount]" 2 ;;
+    esac
+}
+
 # ------------------------------------------------------------------ dispatch
 # The helper binary: the published copy (the one TCC knows), else the current build, else the
 # payload's prebuilt one.
@@ -584,7 +615,9 @@ payload:   install [--from DIR] [--host-version V] [--expect-content-id ID] [--n
            build [--out DIR] | commands
 helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | system-icons OUT.tar
            app-check APP | install-app FILE ICONDIR | shrink [--leftovers-only] | sim-tune
-           fullsession-account | grants ARGS | sip ARGS | signing ARGS | sign-file FILE ID
+           fullsession-account | config check|apply (< ops) | lib-inspect|lib-meta|lib-pkg|lib-update ARGS
+           fs [status|mount|unmount]   (the native Windows folder, wsmfs)
+           grants ARGS | sip ARGS | signing ARGS | sign-file FILE ID
            firstboot | stage-firstboot ARGS | network-setup ARGS
            notify ARGS (install-notify.sh) | notify-tap ARGS (wsm_notify) | link ARGS (install-link-router.sh)
            pump | bridge | drain | cmd CMD [ARG] | route URL | emit-url URL
@@ -626,6 +659,10 @@ main() {
         shrink) script zsh src/wsm-guest/agent/wsm-shrink.sh "$@" ;;
         sim-tune) script zsh src/wsm-guest/agent/wsm-sim-tune.sh "$@" ;;
         fullsession-account) script /bin/sh src/wsm-guest/agent/wsm-fullsession-account.sh "$@" ;;
+        # --- wsm.toml [guest] and the app library (docs/wsmfile.md, docs/app-library.md)
+        config) script /bin/sh src/wsm-guest/agent/wsm-guest-config.sh "$@" ;;
+        lib-inspect|lib-meta|lib-pkg|lib-update) script /bin/sh "src/wsm-guest/agent/wsm-$c.sh" "$@" ;;
+        fs) cmd_fs "$@" ;;
         # --- sh scripts
         grants) script /bin/sh src/wsm-guest-agent/grants/wsm-grants.sh "$@" ;;
         sip) script /bin/sh src/wsm-guest-agent/grants/wsm-sip.sh "$@" ;;

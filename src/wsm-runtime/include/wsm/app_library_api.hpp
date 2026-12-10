@@ -59,10 +59,19 @@ inline std::string guest_arg(const std::string& a) {
     if (a.rfind("$HOME/", 0) == 0) return "\"$HOME\"/" + wsm::runtime::guest_shell_quote(a.substr(6));
     return wsm::runtime::guest_shell_quote(a);
 }
+// The guest payload's copy of a script (`wsmg lib-update ...`, docs/guest-bundle.md) when wsmg has that command, else the
+// copy push_helpers put in kLib. One { } group, so a caller can still pipe into it or after it.
+inline std::string prefer_wsmg(const std::string& sub, const std::string& script, const std::string& args) {
+    return "{ W=\"$HOME/bin/wsmg\"; if [ -x \"$W\" ] && \"$W\" commands 2>/dev/null | grep -qx " + sub + "; then \"$W\" " + sub + args +
+           "; else sh " + kLib + "/" + script + args + "; fi; }";
+}
 inline std::string helper(const std::string& script, const std::vector<std::string>& args) {
-    std::string c = std::string("sh ") + kLib + "/" + script;
-    for (auto& a : args) c += " " + guest_arg(a);
-    return c;
+    std::string a;
+    for (auto& x : args) a += " " + guest_arg(x);
+    // wsm-lib-update.sh -> lib-update; anything else runs from kLib as before.
+    if (script.rfind("wsm-lib-", 0) == 0 && script.size() > 11 && script.compare(script.size() - 3, 3, ".sh") == 0)
+        return prefer_wsmg(script.substr(4, script.size() - 7), script, a);
+    return std::string("sh ") + kLib + "/" + script + a;
 }
 
 // ---------------------------------------------------------------- jobs
@@ -407,7 +416,7 @@ private:
         std::string input;
         for (auto& o : ops) input += o + "\n";
         const std::string cmd = "printf %s " + wsm::runtime::guest_shell_quote(wsm::runtime::guest_command_base64(input)) +
-                                " | base64 -D | sh " + std::string(kLib) + "/wsm-guest-config.sh " + mode;
+                                " | " + prefer_wsmg("config", "wsm-guest-config.sh", " " + mode);
         std::vector<std::string> states(ops.size(), "fail"), messages(ops.size(), "no answer");
         host_.guest(cmd, [&](const std::string& l) {
             if (l.rfind("STAGE ", 0) == 0) { progress(j, 50, l.substr(6)); return; }

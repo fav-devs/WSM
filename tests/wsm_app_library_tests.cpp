@@ -486,7 +486,18 @@ static void api_tests() {
     CHECK(call(lib, "GET", "/api/library/job?id=99999").v.str("error") == "no such job");
 }
 
+// The payload's wsmg runs the scripts when it has them (docs/guest-bundle.md); the pushed copy otherwise.
+static void wsmg_tests() {
+    const std::string u = helper("wsm-lib-update.sh", {"check", "--app", "/Applications/A B.app"});
+    CHECK(u.find("grep -qx lib-update; then \"$W\" lib-update 'check' '--app' '/Applications/A B.app'; else sh ~/Library/Caches/WSM/lib/wsm-lib-update.sh 'check'") != std::string::npos);
+    CHECK(u.front() == '{' && u.back() == '}');
+    CHECK(helper("wsm-lib-inspect.sh", {}).find("\"$W\" lib-inspect;") != std::string::npos);
+    CHECK(helper("wsm-install.sh", {"x"}) == "sh ~/Library/Caches/WSM/lib/wsm-install.sh 'x'");
+    CHECK(prefer_wsmg("config", "wsm-guest-config.sh", " apply").find("\"$W\" config apply; else sh ~/Library/Caches/WSM/lib/wsm-guest-config.sh apply; fi; }") != std::string::npos);
+}
+
 int main() {
+    wsmg_tests();
     version_tests();
     schedule_tests();
     settings_tests();
