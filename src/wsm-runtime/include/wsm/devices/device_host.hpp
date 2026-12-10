@@ -43,6 +43,11 @@ public:
     };
     Status status() const;
 
+    // The Windows devices the settings can name, for the Manager's Devices page (GET /api/devices/endpoints):
+    // {"ok":true,"outputs":[{"name","default"}],"inputs":[...],"cameras":[{"name"}],"mic_denied":b,"camera_denied":b}.
+    // Talks to WASAPI and Media Foundation (a camera list can take a second); safe from any thread.
+    static std::string endpoints_json();
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

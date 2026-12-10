@@ -490,4 +490,26 @@ DeviceHost::Status DeviceHost::status() const {
     return st;
 }
 
+std::string DeviceHost::endpoints_json() {
+    using runtime::mj::quote;
+    auto list = [](bool capture) {
+        std::string o = "[";
+        bool first = true;
+        for (const auto& e : audio::list_endpoints(capture)) {
+            o += std::string(first ? "" : ",") + "{\"name\":" + quote(e.name) + ",\"default\":" + (e.is_default ? "true" : "false") + "}";
+            first = false;
+        }
+        return o + "]";
+    };
+    std::string cams = "[";
+    bool first = true;
+    for (const auto& c : camera::list_cameras()) {
+        cams += std::string(first ? "" : ",") + "{\"name\":" + quote(c.name) + "}";
+        first = false;
+    }
+    return "{\"ok\":true,\"outputs\":" + list(false) + ",\"inputs\":" + list(true) + ",\"cameras\":" + cams +
+           "],\"mic_denied\":" + (audio::microphone_consent_denied() ? "true" : "false") +
+           ",\"camera_denied\":" + (camera::camera_consent_denied() ? "true" : "false") + "}";
+}
+
 } // namespace wsm::devices

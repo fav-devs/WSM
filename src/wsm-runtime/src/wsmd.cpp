@@ -1747,6 +1747,8 @@ int main(int argc, char** argv) {
                 for (size_t i = 0; i < st.devices.size(); ++i) js += (i ? "," : "") + wsm::runtime::mj::quote(st.devices[i]);
                 resp = http_response(200, "OK", js + "]}}");
             }
+        } else if (method == "GET" && path == "/api/devices/endpoints") {
+            resp = http_response(200, "OK", wsm::devices::DeviceHost::endpoints_json());
         } else if (path == "/api/devices/usb" || path.rfind("/api/devices/usb/", 0) == 0) {
             auto [code, body] = usb_dedicated.handle(method, path, extract_http_body(req));
             resp = http_response(code, code == 200 ? "OK" : code == 400 ? "Bad Request" : code == 404 ? "Not Found" :
