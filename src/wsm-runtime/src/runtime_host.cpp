@@ -408,14 +408,12 @@ void RuntimeHost::apply_profile() {
         std::vector<std::string> unsafe;
         const std::string merged = xargs::merge(wsm_args, existing, &unsafe);
         for (const auto& u : unsafe)
-            std::ofstream(root_ + "\logs\runtime.log", std::ios::app) << "vm.toml: could not keep the argument (it has a quote or line break): " << u << "
-";
+            std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "vm.toml: could not keep the argument (it has a quote or line break): " << u << "\n";
         if (xargs::merged_tokens(wsm_args, existing) != existing) {
-            const std::string bak = vm_dir_ + "\vm.toml.pre-extra-args";
+            const std::string bak = vm_dir_ + "\\vm.toml.pre-extra-args";
             std::error_code bec;
-            if (!std::filesystem::exists(bak)) std::filesystem::copy_file(vm_dir_ + "\vm.toml", bak, bec);
-            std::ofstream(root_ + "\logs\runtime.log", std::ios::app) << "vm.toml extra args updated (WSM's part only; " << xargs::preserved_args(existing).size() << " other argument(s) kept)
-";
+            if (!std::filesystem::exists(bak)) std::filesystem::copy_file(vm_dir_ + "\\vm.toml", bak, bec);
+            std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "vm.toml extra args updated (WSM's part only; " << xargs::preserved_args(existing).size() << " other argument(s) kept)\n";
             reims("set " + vm_ + " --extra-args \"" + merged + "\"");
         }
     }
