@@ -1,4 +1,6 @@
 #include "wsm/child_processes.hpp"
+#include "wsm/api_auth.hpp"
+#include "wsm/api_events.hpp"
 #include "wsm/tray_icon.hpp"
 #include "wsm/icon_builder.hpp"
 #include <algorithm>
@@ -212,9 +214,8 @@ std::string http_response(int code, const std::string& status, const std::string
     std::ostringstream oss;
     oss << "HTTP/1.1 " << code << " " << status << "\r\n"
         << "Content-Type: " << content_type << "\r\n"
-        << "Access-Control-Allow-Origin: *\r\n"
-        << "Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n"
-        << "Access-Control-Allow-Headers: Content-Type\r\n"
+        // No Access-Control-Allow-Origin: no web page may read wsmd's answers or send it the token header
+        // (docs/architecture.md, "Talking to wsmd"). Its clients are native: the Manager, wsm.exe, scripts.
         << "Content-Length: " << body.size() << "\r\n"
         << "Connection: close\r\n\r\n"
         << body;
@@ -1216,9 +1217,24 @@ int main(int argc, char** argv) {
     addr.sin_port = htons(17421);
     inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
 
-    if (bind(listen_sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-        listen(listen_sock, SOMAXCONN) != 0) {
+    if (bind(listen_sock, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
         std::cerr << "[wsmd] Failed to bind 127.0.0.1:17421\n";
+        closesocket(listen_sock);
+        return 1;
+    }
+
+    // The API token (wsm/api_auth.hpp): new on every start, readable only by this user. Written once this wsmd owns
+    // the port (a second wsmd that fails to bind must not replace it) and before it listens (a client that connects
+    // finds the new token on disk, never the last run's). Without one every private request gets 401 with the
+    // reason, rather than wsmd answering anyone.
+    std::string api_token = wsm::api_auth::make_token();
+    std::string api_token_error;
+    if (api_token.empty()) api_token_error = "Windows gave no random bytes for the API token.";
+    else if (!wsm::api_auth::write_token(api_token, api_token_error)) api_token.clear();
+    if (!api_token_error.empty()) std::cerr << "[wsmd] API token: " << api_token_error << "\n";
+
+    if (listen(listen_sock, SOMAXCONN) != 0) {
+        std::cerr << "[wsmd] Failed to listen on 127.0.0.1:17421\n";
         closesocket(listen_sock);
         return 1;
     }
@@ -1411,7 +1427,8 @@ int main(int argc, char** argv) {
                 sockaddr_in ad{}; ad.sin_family = AF_INET; ad.sin_port = htons(17421); inet_pton(AF_INET, "127.0.0.1", &ad.sin_addr);
                 if (sk == INVALID_SOCKET) return;
                 if (connect(sk, reinterpret_cast<sockaddr*>(&ad), sizeof(ad)) == 0) {
-                    const std::string rq = "POST /api/apps/launch HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: " +
+                    const std::string rq = "POST /api/apps/launch HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nConnection: close\r\n" +
+                                           wsm::api_auth::header_line(wsm::api_auth::read_token()) + "Content-Length: " +
                                            std::to_string(id.size()) + "\r\n\r\n" + id;
                     send(sk, rq.c_str(), static_cast<int>(rq.size()), 0);
                     char buf[512]; while (recv(sk, buf, sizeof(buf), 0) > 0) {}
@@ -1764,7 +1781,10 @@ int main(int argc, char** argv) {
     //     to 1.5 s under load), with "status_age_ms";
     //   - the fast lane (no api_mutex): /api/vm/status, /api/windows, /api/provision/status, POST /api/apps/launch
     //     (answers at once, opens on a worker), POST /api/apps/check and POST /api/dialog/pick-app;
-    //   - every other handler still runs one at a time under api_mutex, as before.
+    //   - every other handler still runs one at a time under api_mutex, as before;
+    //   - GET /api/events pushes the state (status, setup, windows) as it changes, with pings: the Manager's
+    //     status comes from there instead of polling (wsm/api_events.hpp);
+    //   - every request but GET /api/health, app icons and OPTIONS needs the API token (wsm/api_auth.hpp).
     constexpr int kMaxInFlight = 48;
     std::atomic<int> in_flight{0};
 
@@ -1823,27 +1843,52 @@ int main(int argc, char** argv) {
         std::lock_guard<std::mutex> g(vm_snap.mu);
         return "{" + vm_snap.live + "," + vm_snap.fixed + ",\"status_age_ms\":0}";
     };
-    std::thread([&] { for (;;) { refresh_vm_snapshot(); Sleep(1000); } }).detach();
+    // GET /api/windows and the event stream's "windows".
+    auto windows_json = [&] {
+        auto wins = compositor.list_windows();
+        std::ostringstream body;
+        body << "[";
+        for (size_t i = 0; i < wins.size(); ++i) {
+            body << "{\"id\":" << wins[i].window_id
+                 << ",\"pid\":" << wins[i].pid
+                 << ",\"title\":\"" << json_escape_str(wins[i].title) << "\""
+                 << ",\"width\":" << wins[i].width
+                 << ",\"height\":" << wins[i].height
+                 << ",\"frames\":" << wins[i].frames_presented << "}"
+                 << (i + 1 < wins.size() ? "," : "");
+        }
+        body << "]";
+        return body.str();
+    };
+    // GET /api/events (wsm/api_events.hpp): the worker publishes {vm, setup, windows} after every refresh; each stream
+    // waits on the hub and sends it when it changes, or a ping with the snapshot's age. Streams never take api_mutex.
+    wsm::api_events::Hub events;
+    constexpr int kMaxStreams = 8;
+    struct Kick { std::mutex mu; std::condition_variable cv; bool due = false; } kick;
+    // After a change request (start, stop, a setting): look again now rather than within the second.
+    auto kick_worker = [&] { { std::lock_guard<std::mutex> g(kick.mu); kick.due = true; } kick.cv.notify_one(); };
+    auto publish_state = [&] {
+        std::string vm_json;
+        {
+            std::lock_guard<std::mutex> g(vm_snap.mu);
+            vm_json = "{" + vm_snap.live + (vm_snap.fixed.empty() ? "" : "," + vm_snap.fixed) + "}";
+        }
+        events.publish(wsm::api_events::state_json(vm_json, provision.to_json(), windows_json()));
+    };
+    std::thread([&] {
+        for (;;) {
+            refresh_vm_snapshot();
+            publish_state();
+            std::unique_lock<std::mutex> l(kick.mu);
+            kick.cv.wait_for(l, std::chrono::milliseconds(1000), [&] { return kick.due; });
+            kick.due = false;
+        }
+    }).detach();
 
     auto fast_lane = [&](const std::string& method, const std::string& path, const std::string& req) -> std::optional<std::string> {
         if (method == "GET" && path == "/api/vm/status") return http_response(200, "OK", vm_status_json());
         if (method == "GET" && path == "/api/provision/status") return http_response(200, "OK", provision.to_json());
-        if (method == "GET" && path == "/api/windows") {
-            auto wins = compositor.list_windows();
-            std::ostringstream body;
-            body << "[";
-            for (size_t i = 0; i < wins.size(); ++i) {
-                body << "{\"id\":" << wins[i].window_id
-                     << ",\"pid\":" << wins[i].pid
-                     << ",\"title\":\"" << wins[i].title << "\""
-                     << ",\"width\":" << wins[i].width
-                     << ",\"height\":" << wins[i].height
-                     << ",\"frames\":" << wins[i].frames_presented << "}"
-                     << (i + 1 < wins.size() ? "," : "");
-            }
-            body << "]";
-            return http_response(200, "OK", body.str());
-        }
+        if (method == "GET" && path == "/api/windows") return http_response(200, "OK", windows_json());
         if (method == "POST" && path == "/api/dialog/pick-app") {
             // The Open dialog stays up as long as the user wants: never under the API lock.
             std::string picked = pick_macos_file_dialog();
@@ -1902,7 +1947,8 @@ int main(int argc, char** argv) {
         return std::nullopt;
     };
 
-    auto handle_client = [&](SOCKET client) {
+    // change: set for anything but GET/OPTIONS, so the worker refreshes the state at once afterwards.
+    auto handle_client = [&](SOCKET client, bool& change) {
             std::string req = read_full_http_request(client);
             if (req.empty()) {
                 closesocket(client);
@@ -1911,6 +1957,46 @@ int main(int argc, char** argv) {
             std::istringstream iss(req);
             std::string method, path, query;
             iss >> method >> path;
+            change = method != "GET" && method != "OPTIONS";
+            // The token (wsm/api_auth.hpp) before anything else, the wsm.toml and library routes included.
+            if (!wsm::api_auth::allowed(method, path.substr(0, path.find('?')), req, api_token)) {
+                change = false;
+                const std::string body = api_token_error.empty() ? wsm::api_auth::unauthorized_body()
+                    : "{\"ok\":false,\"code\":\"auth\",\"error\":\"" + json_escape_str("WSM couldn't make its access token: " + api_token_error) + "\"}";
+                const std::string denied = http_response(401, "Unauthorized", body);
+                send(client, denied.c_str(), static_cast<int>(denied.size()), 0);
+                closesocket(client);
+                return;
+            }
+            if (method == "GET" && path == "/api/events") {
+                if (!events.join(kMaxStreams)) {
+                    const std::string busy = http_response(503, "Service Unavailable", "{\"ok\":false,\"error\":\"Too many event streams.\"}");
+                    send(client, busy.c_str(), static_cast<int>(busy.size()), 0);
+                    closesocket(client);
+                    return;
+                }
+                // A client that stops reading must not hold this thread forever: sends give up after 15 s.
+                DWORD send_timeout = 15000;
+                setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&send_timeout), sizeof(send_timeout));
+                auto send_all = [&](const std::string& d) {
+                    for (size_t off = 0; off < d.size();) {
+                        const int n = send(client, d.data() + off, static_cast<int>(d.size() - off), 0);
+                        if (n <= 0) return false;
+                        off += static_cast<size_t>(n);
+                    }
+                    return true;
+                };
+                bool open = send_all(wsm::api_events::head());
+                uint64_t seen = 0;
+                while (open) {
+                    const auto next = events.wait(seen, std::chrono::seconds(2));
+                    if (next.changed) { seen = next.version; open = send_all(wsm::api_events::message("state", next.state, next.version)); }
+                    else open = send_all(wsm::api_events::ping(events.age_ms()));
+                }
+                events.leave();
+                closesocket(client);
+                return;
+            }
             // wsm.toml requests call this daemon's own endpoints: served on their own thread (docs/wsmfile.md).
             if (wsm::runtime::wsmfile_service::take(client, req, method, path.substr(0, path.find('?')), wsm_root)) return;
             if (library.take(client, req, method, path)) return;   // /api/library/*, /api/guest/config, /api/guest/settings: their own threads too
@@ -3136,8 +3222,10 @@ int main(int argc, char** argv) {
         }
         ++in_flight;
         std::thread([&, client] {
-            handle_client(client);
+            bool change = false;
+            handle_client(client, change);
             --in_flight;
+            if (change) kick_worker();
         }).detach();
     }
 

@@ -269,8 +269,11 @@ public static class LifeView
 
     // At most one banner, and only when there is something to know or do. A Mac that is off or starting has none:
     // the chip and the app tiles say so.
-    public static Banner? BannerFor(ServiceSupervisor s, MacMachine m) => s.Phase switch
+    // authProblem: wsmd refused the Manager's access token (Lifecycle.AuthProblem); nothing works until that's fixed.
+    public static Banner? BannerFor(ServiceSupervisor s, MacMachine m, string? authProblem = null) => s.Phase switch
     {
+        ServicePhase.Up or ServicePhase.Busy when authProblem != null =>
+            new(true, "WSM didn't accept the Manager's access token", authProblem + " Restarting the service makes a new one.", false, "Restart service", "Open logs"),
         ServicePhase.Starting when s.EverUp || s.Attempts > 0 => new(false, "Starting WSM…", null, true, null, null),
         ServicePhase.Failed => new(true, "WSM's background service didn't start", s.Error, false, "Restart service", "Open logs"),
         ServicePhase.Busy when s.LongBusy => new(false, "WSM is taking a long time to answer",

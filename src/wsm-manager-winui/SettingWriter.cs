@@ -92,7 +92,7 @@ public sealed class SettingWriter
             // A newer value for the same endpoint replaced this one: it carries the user's latest choice.
             if (!Current(path, c)) return new ApiResult { Status = 200, Superseded = true };
             r = await send(path, c.Body, SendTimeoutMs);
-            if (!r.Offline)
+            if (r.Reach == Reach.Up)                         // answered (a 503 "too busy" is retried like a stall)
             {
                 if (r.Ok && c.Check != null)
                 {

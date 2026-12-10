@@ -9,7 +9,7 @@ namespace WsmManager
     public static class Wsm { public const string Waiting = "Starting WSM…"; }
 }
 
-static class Tests
+static partial class Tests
 {
     static int failures, checks;
     static void Check(bool ok, string what, [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
@@ -389,6 +389,7 @@ static class Tests
         mac.Observe(Vm("starting"), false, At(82)); Eq(mac.Phase, MacPhase.Starting);
 
         SettingWriterTests();
+        StreamTests();
     }
 
     // ---- setting changes against a fake wsmd: stalls (timeouts), refusals, errors, read-back

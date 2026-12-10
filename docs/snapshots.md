@@ -65,7 +65,7 @@ temp-file + rename. `OVMF_CODE.fd` is read-only firmware and is not copied.
   restore can be undone. No room for it: the restore is refused unless `--no-safety` / skip is chosen.
 - **Free up space vs. restore points.** Compacting rewrites the image with `qemu-img convert`, which drops
   internal snapshots. It is refused (API 409, no silent shutdown) while any restore point exists.
-- **Browser safety.** The mutating endpoints reject requests with a foreign `Origin` header.
+- **Browser safety.** Every endpoint needs the API token ([architecture.md](architecture.md#talking-to-wsmd)), and the mutating ones also reject requests with a foreign `Origin` header.
 
 ## Automatic restore points
 

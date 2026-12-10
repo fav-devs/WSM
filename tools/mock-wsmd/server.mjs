@@ -548,6 +548,22 @@ function api(req, res, url, body) {
 }
 
 
+// GET /api/events like wsmd (src/wsm-runtime/include/wsm/api_events.hpp): "state" {vm, setup, windows} when it
+// changes (looked at every second), "ping" every 2 s otherwise. The mock takes any token, or none.
+function events(req, res) {
+  res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache", Connection: "close" });
+  res.write("retry: 2000\n\n");
+  let last = "", id = 0, quiet = 0;
+  const tick = () => {
+    const now = JSON.stringify({ vm: vmStatus(), setup: { ...setupProgress(), vm_exists: !["fresh", "installing"].includes(state()) }, windows: openWindows() });
+    if (now !== last) { last = now; quiet = 0; res.write(`id: ${++id}\nevent: state\ndata: ${now}\n\n`); }
+    else if (++quiet >= 2) { quiet = 0; res.write(`event: ping\ndata: {"status_age_ms":0}\n\n`); }
+  };
+  tick();
+  const timer = setInterval(tick, 1000);
+  req.on("close", () => clearInterval(timer));
+}
+
 http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   let chunks = []; req.on("data", (c) => chunks.push(c)); req.on("end", () => {
@@ -560,6 +576,7 @@ http.createServer((req, res) => {
       NET.adapter = NET.mode === "bridged" && q.get("adapter") !== "none" ? "{8A3F-WIFI}" : ""; NET.applied = q.get("applied") || (NET.mode === "bridged" && NET.npcap ? "bridged" : "nat");
     }
     if (q.get("scenario")) { SESS.t0 = 0; SESS.stopT0 = 0; SESS.desktopOpen = false; SESS.passwordSaved = false; SESS.fail = q.get("fail") === "1"; Object.assign(SESS.settings, { account: "wsmfull", sign_in: q.get("signin") || "login_window", admin: false }); }
+    if (url.pathname === "/api/events" && req.method === "GET") return events(req, res);
     if (url.pathname.startsWith("/api/")) return api(req, res, url, body);
     if (url.pathname === "/mock") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
