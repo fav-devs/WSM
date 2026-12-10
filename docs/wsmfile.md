@@ -95,6 +95,7 @@ deep; a file that includes itself is an error. Errors point into the file they a
 | `shell.iconic_thumbnails` | bool | `POST /api/settings/iconic-thumbnails` | same, GET |
 | `shell.sharper_scaling` | bool | `POST /api/settings/native-resample` | same, GET |
 | `shell.full_session_shortcut` | bool | `POST /api/session/shortcut` | `GET /api/session` (`shortcut`) |
+| `windows.canvas`, `windows.canvas_source` | `off` `auto` `on` (default `off`); `auto` `vnc` `screendump` | `POST /api/settings/canvas-display` `{mode, source}` (changed fields; at once, the VNC source after the next macOS start) | same, GET (`settings`) |
 | `snapshots.keep_auto_points`, `reserve_gb`, `before_wsm_update`, `before_repair`, `safety_before_restore` | -1..50, GB, bools | `POST /api/snapshots` `{action:"settings", max_auto, reserve_gb, auto_update, auto_repair, safety_before_restore}` | `GET /api/snapshots` (`settings`) |
 | `devices.bus`, `wifi_status`, `audio.enabled`, `audio.output`, `audio.input`, `camera.mode`, `camera.device`, `camera.transfer` | bools; device names or `"default"` (`audio.input` also `"off"`); `off` `uvc` `extension`; `iso` `bulk` | `POST /api/settings/devices` (changed fields; next macOS start) | `GET /api/settings/devices` |
 | `devices.input.enabled`, `devices.input.rules[]` (`match`, `forward`) | bool; `keyboard` `mouse` `gamepad` `*` `vvvv:pppp` `xinput:N` `path:...`; `off` `focused` `always` | `POST /api/settings/devices` `{input:{...}}` (at once) | same, GET (`input`) |

@@ -1,0 +1,4 @@
+# expect-error: 4:10 windows.canvas: must be one of "off", "auto", "on"
+schema_version = 1
+[windows]
+canvas = "always"

@@ -20,6 +20,27 @@
         </StackPanel>
       </tk:SettingsCard>
 
+      <!-- Window mode's canvas display (docs/canvas-display.md), off by default. Hidden on a wsmd without /api/settings/canvas-display. -->
+      <tk:SettingsCard x:Name="CanvasCard" Visibility="Collapsed"
+                       Description="Window mode arranges Mac windows side by side on a hidden second Mac display and shows each from there. Off keeps today's behaviour.">
+        <tk:SettingsCard.Header>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="Canvas display for window mode"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
+          </StackPanel>
+        </tk:SettingsCard.Header>
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE737;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="CanvasBadge" Text="Restart macOS for full speed" Tone="busy" Glyph="&#xE72C;" Visibility="Collapsed"/>
+          <TextBlock x:Name="CanvasState" VerticalAlignment="Center" Opacity="0.7"/>
+          <ComboBox x:Name="CanvasMode" SelectionChanged="Canvas_Changed" MinWidth="140" AutomationProperties.Name="Canvas display for window mode">
+            <ComboBoxItem Tag="off" Content="Off"/>
+            <ComboBoxItem Tag="auto" Content="Auto"/>
+            <ComboBoxItem Tag="on" Content="On"/>
+          </ComboBox>
+        </StackPanel>
+      </tk:SettingsCard>
+
       <!-- The Mac's screen size for window mode (docs/window-mode-resize.md). Hidden on a wsmd without /api/vm/guest-display. -->
       <tk:SettingsCard x:Name="MacDisplayCard" Header="Mac display resolution" Visibility="Collapsed"
                        Description="Auto matches your largest monitor, so Mac windows are pixel-sharp. Applies the next time macOS starts.">

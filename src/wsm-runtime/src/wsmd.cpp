@@ -23,6 +23,8 @@
 #include "wsm/runtime_host.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/notify_api.hpp"
+#include "wsm/canvas_api.hpp"
+#include "wsm/canvas_display.hpp"
 #include "wsm/guest_display_api.hpp"
 #include "wsmfile_service.hpp"
 #include "app_library_wiring.hpp"
@@ -2102,6 +2104,14 @@ int main(int argc, char** argv) {
                 { std::ifstream f(runtime.vm_dir() + "\vm.toml", std::ios::binary); std::stringstream ss; ss << f.rdbuf(); toml = ss.str(); }
                 int c = 0; std::string j;
                 wsm::runtime::gd::handle_api(method, path, extract_http_body(req), wsm_root, toml, wsm::runtime::gd::windows_monitors(), c, j);
+                resp = http_response(c, status_text(c), j);
+            } else if (path == "/api/settings/canvas-display") {
+                // Window mode's canvas display (docs/canvas-display.md), off by default. The streamer picks the file up
+                // within 2 s; the head-1 VNC server needs the VM started again (restart_needed).
+                int c = 0; std::string j;
+                wsm::runtime::canvas::handle_api(method, path, extract_http_body(req), wsm_root,
+                    [] { return wsm::runtime::canvas_vnc_listening(wsm::runtime::canvas::kVncPortHead1); },
+                    [&streamer] { return streamer.canvas_state_json(); }, c, j);
                 resp = http_response(c, status_text(c), j);
             } else if (method == "GET" && path == "/api/window-stats") {
                 // Window mode pipeline statistics (docs/window-mode-resize.md): collection runs for `?keep=` seconds (default 30).

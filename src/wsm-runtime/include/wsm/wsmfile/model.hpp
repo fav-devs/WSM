@@ -115,6 +115,9 @@ struct Guest {
 
 struct Shell { Opt<bool> iconic_thumbnails, sharper_scaling, full_session_shortcut; };
 
+// [windows]: window mode (docs/canvas-display.md). canvas: off | auto | on (default off); canvas_source: auto | vnc | screendump.
+struct WindowMode { Opt<std::string> canvas, canvas_source; };
+
 struct Snapshots { Opt<int> keep_auto_points, reserve_gb; Opt<bool> before_wsm_update, before_repair, safety_before_restore; };
 
 // [devices]: virtual devices for the Mac (docs/virtual-devices.md), wsmd's GET/POST /api/settings/devices.
@@ -148,6 +151,7 @@ struct Config {
     Integration integration;
     Guest guest;
     Shell shell;
+    WindowMode windows;
     Snapshots snapshots;
     Devices devices;
     Memory memory;
@@ -722,6 +726,13 @@ inline void read_shell(const toml::Value& t, Config& c, std::vector<Diag>& d) {
     r.finish();
 }
 
+inline void read_windows(const toml::Value& t, Config& c, std::vector<Diag>& d) {
+    Reader r(t, "windows", d);
+    r.choice("canvas", c.windows.canvas, {"off", "auto", "on"});
+    r.choice("canvas_source", c.windows.canvas_source, {"auto", "vnc", "screendump"});
+    r.finish();
+}
+
 inline void read_snapshots(const toml::Value& t, Config& c, std::vector<Diag>& d) {
     Reader r(t, "snapshots", d);
     r.integer("keep_auto_points", c.snapshots.keep_auto_points, -1, 50);
@@ -861,7 +872,7 @@ inline Config from_toml(const toml::Value& root, std::vector<Diag>& d) {
         {"vm", detail::read_vm}, {"resources", detail::read_resources}, {"apps", detail::read_apps}, {"links", detail::read_links},
         {"notifications", detail::read_notifications}, {"hotkeys", detail::read_hotkeys}, {"files", detail::read_files},
         {"network", detail::read_network}, {"integration", detail::read_integration}, {"guest", detail::read_guest},
-        {"shell", detail::read_shell}, {"snapshots", detail::read_snapshots}, {"devices", detail::read_devices},
+        {"shell", detail::read_shell}, {"windows", detail::read_windows}, {"snapshots", detail::read_snapshots}, {"devices", detail::read_devices},
         {"memory", detail::read_memory},
     };
     for (auto& s : sections) if (const toml::Value* t = r.table(s.name)) s.fn(*t, c, d);
@@ -908,6 +919,7 @@ inline std::vector<std::string> known_keys() {
         "guest.launch_agents[].label", "guest.launch_agents[].program", "guest.launch_agents[].run_at_load", "guest.launch_agents[].keep_alive",
         "guest.scripts[].name", "guest.scripts[].run", "guest.scripts[].shell",
         "shell.iconic_thumbnails", "shell.sharper_scaling", "shell.full_session_shortcut",
+        "windows.canvas", "windows.canvas_source",
         "snapshots.keep_auto_points", "snapshots.reserve_gb", "snapshots.before_wsm_update", "snapshots.before_repair", "snapshots.safety_before_restore",
         "devices.bus", "devices.wifi_status", "devices.audio.enabled", "devices.audio.output", "devices.audio.input",
         "devices.camera.mode", "devices.camera.device", "devices.camera.transfer", "devices.input.enabled",

@@ -423,6 +423,9 @@ schema_version = 1
 # iconic_thumbnails = false
 # sharper_scaling = false
 
+[windows]
+# canvas = "off"            # experimental canvas display: off | auto | on (docs/canvas-display.md)
+
 [snapshots]
 # keep_auto_points = 3
 

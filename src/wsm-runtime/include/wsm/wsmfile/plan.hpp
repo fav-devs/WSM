@@ -103,7 +103,7 @@ inline std::vector<std::string> live_reads() {
             "GET /api/settings/host-usage", "GET /api/settings/resource-profiles", "GET /api/library", "GET /api/settings/links",
             "GET /api/settings/notifications", "GET /api/settings/hotkeys", "GET /api/share", "GET /api/files/status", "GET /api/net/status",
             "GET /api/settings/integration", "GET /api/settings/iconic-thumbnails", "GET /api/settings/native-resample", "GET /api/session",
-            "GET /api/snapshots", "GET /api/settings/devices", "GET /api/settings/memory"};
+            "GET /api/snapshots", "GET /api/settings/devices", "GET /api/settings/memory", "GET /api/settings/canvas-display"};
 }
 
 inline Live read_live(const Reads& r) {
@@ -125,6 +125,10 @@ inline Live read_live(const Reads& r) {
             d.enabled = s->boolean("enabled", false); d.monitor = detail::num(*s, "monitor", -1);
             d.width = detail::num(*s, "width", 0); d.height = detail::num(*s, "height", 0);
         }
+    }
+    if (ok_json(r, "GET /api/settings/canvas-display", v)) {
+        const mj::Value* s = v.get("settings");
+        if (s && s->is_obj()) { L.c.windows.canvas = s->str("mode", "off"); L.c.windows.canvas_source = s->str("source", "auto"); }
     }
     if (ok_json(r, "GET /api/settings/host-usage", v)) L.c.resources.host_usage = v.str("mode", "balanced");
     if (ok_json(r, "GET /api/settings/resource-profiles", v)) {
@@ -585,6 +589,21 @@ inline Plan diff(const Config& want, const Live& live) {
         }
     }
 
+    // [windows]: the canvas display switches live (screendumps); its fast VNC source needs macOS started again.
+    {
+        const auto& w = want.windows; const auto& h = have.windows;
+        Patch pt;
+        if (differs(w.canvas, h.canvas)) pt.add("mode", mj::quote(*w.canvas), mj::quote(h.canvas.value_or("off")), "canvas " + show(h.canvas) + " -> " + show(w.canvas));
+        if (differs(w.canvas_source, h.canvas_source))
+            pt.add("source", mj::quote(*w.canvas_source), mj::quote(h.canvas_source.value_or("auto")), "canvas_source " + show(h.canvas_source) + " -> " + show(w.canvas_source));
+        if (pt.any()) {
+            Step s; s.key = "windows.canvas";
+            for (auto& c : pt.changed) s.summary += (s.summary.empty() ? "windows: " : ", ") + c;
+            s.call = {"POST", "/api/settings/canvas-display", "{" + pt.fwd + "}"};
+            if (live.readable("GET /api/settings/canvas-display")) s.undo = {"POST", "/api/settings/canvas-display", "{" + pt.back + "}"};
+            p.steps.push_back(std::move(s));
+        }
+    }
     // [shell]
     onoff_step(p, "shell.iconic_thumbnails", want.shell.iconic_thumbnails, have.shell.iconic_thumbnails, "/api/settings/iconic-thumbnails");
     onoff_step(p, "shell.sharper_scaling", want.shell.sharper_scaling, have.shell.sharper_scaling, "/api/settings/native-resample");
@@ -879,6 +898,11 @@ inline std::string to_toml(const Live& L) {
     if (c.shell.iconic_thumbnails || c.shell.sharper_scaling || c.shell.full_session_shortcut) {
         o += "\n[shell]\n";
         b("iconic_thumbnails", c.shell.iconic_thumbnails); b("sharper_scaling", c.shell.sharper_scaling); b("full_session_shortcut", c.shell.full_session_shortcut);
+    }
+
+    if (c.windows.canvas || c.windows.canvas_source) {
+        o += "\n[windows]\n";
+        s("canvas", c.windows.canvas); s("canvas_source", c.windows.canvas_source);
     }
 
     if (c.snapshots.keep_auto_points) {

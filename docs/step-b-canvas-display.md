@@ -4,6 +4,11 @@ Status: measured on the owner's PC and the running Mac (macOS 26.7.3, QEMU 11.1,
 2026-12-10. Follows `docs/window-texture-export-feasibility.md` (section 8 "Measured"). Display 1 was hot-plugged for the probes and
 unplugged at the end; `vm.toml`, RAM, balloon and the install dir were not touched; nothing was deployed.
 
+> Implementation (code only, off by default, not verified live): [canvas-display.md](canvas-display.md). It follows section 7 with these
+> differences: its own settings file `canvas-display.json` and `[windows] canvas` in wsm.toml instead of reusing `second-display.json`; the
+> frame source is an interface with a VNC-head-N and a screendump-head-N implementation chosen by setting or automatically; windows wholly on
+> display 1 that WSM did not place (menus, sheets) are cropped from the canvas too.
+
 ## Verdict
 
 **GO for a prototype of Step B, with one measurement that must come first** (VNC on head 1, see "Blocking unknowns").

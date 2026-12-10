@@ -38,6 +38,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [Native shared folder](native-storage.md) | One folder for Windows and the Mac through WSM's own kext |
 | [Virtual devices](virtual-devices.md) | Speakers, microphone, camera, controllers, dedicated USB |
 | [Second display](second-display.md) | Plan and settings for a second Mac display |
+| [Canvas display](canvas-display.md) | Window mode's hidden second display (Step B): settings, how it works, checks (experimental, off by default) |
 | [Camera and microphone study](camera-mic.md) | Earlier feasibility study |
 | [Performance](PERFORMANCE.md) | 0.2.6 measurements |
 

@@ -142,6 +142,10 @@ iconic_thumbnails = true
 sharper_scaling = false
 full_session_shortcut = true
 
+[windows]
+canvas = "auto"
+canvas_source = "screendump"
+
 [snapshots]
 keep_auto_points = 5
 reserve_gb = 30

@@ -2,6 +2,7 @@
 // placement clamps, crops, the tablet mapping per display, classification (canvas vs fallback), the state machine, the
 // planner against a simulated guest, settings and QMP texts, the WARP/DISPLAYS/WINSTATE/FULLSCREEN parsers (fed with
 // what the guest's own C formatter writes) and the input queue's warp marker.
+#include "wsm/canvas_api.hpp"
 #include "wsm/canvas_layout.hpp"
 #include "wsm/canvas_state.hpp"
 #include "wsm/input_batches.hpp"
@@ -13,6 +14,7 @@ extern "C" {
 }
 
 #include <cstdio>
+#include <filesystem>
 #include <iostream>
 #include <random>
 
@@ -562,6 +564,42 @@ static void test_input_batches() {
     CHECK(b2.size() == 2 && b2[0] == "{\"a\":1},{\"b\":1}" && b2[1] == "{\"a\":2}");
 }
 
+static void test_api() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("wsm_canvas_api_" + std::to_string(std::random_device{}()));
+    const std::string root = dir.string();
+    int code = 0;
+    std::string json;
+    bool listening = false;
+    auto vnc = [&] { return listening; };
+    auto state = [] { return std::string("{\"state\":\"off\"}"); };
+    CHECK(!handle_api("GET", "/api/settings/other", "", root, vnc, state, code, json));
+    // No file: the defaults (off), nothing to restart for.
+    CHECK(handle_api("GET", "/api/settings/canvas-display", "", root, vnc, state, code, json) && code == 200);
+    CHECK(json.find("\"mode\":\"off\"") != std::string::npos && json.find("\"restart_needed\":false") != std::string::npos);
+    CHECK(json.find("\"state\":{\"state\":\"off\"}") != std::string::npos);
+    // Auto without the head-1 VNC server: saved, restart needed (screendumps meanwhile).
+    CHECK(handle_api("POST", "/api/settings/canvas-display", "{\"mode\":\"auto\"}", root, vnc, state, code, json) && code == 200);
+    CHECK(load_settings(root).mode == Mode::Auto && json.find("\"restart_needed\":true") != std::string::npos);
+    listening = true;
+    CHECK(handle_api("GET", "/api/settings/canvas-display", "", root, vnc, state, code, json));
+    CHECK(json.find("\"restart_needed\":false") != std::string::npos && json.find("\"vnc_head1\":true") != std::string::npos);
+    // Partial update keeps the rest; screendump never needs a restart.
+    listening = false;
+    CHECK(handle_api("POST", "/api/settings/canvas-display", "{\"source\":\"screendump\",\"gap\":64}", root, vnc, state, code, json));
+    const Settings s = load_settings(root);
+    CHECK(s.mode == Mode::Auto && s.source == SourceKind::Screendump && s.gap == 64 && json.find("\"restart_needed\":false") != std::string::npos);
+    // Bad values: 400, file unchanged.
+    CHECK(handle_api("POST", "/api/settings/canvas-display", "{\"mode\":\"sometimes\"}", root, vnc, state, code, json) && code == 400);
+    CHECK(load_settings(root) == s);
+    CHECK(handle_api("DELETE", "/api/settings/canvas-display", "", root, vnc, state, code, json) && code == 405);
+    // A broken file reads as the defaults.
+    std::ofstream(settings_path(root), std::ios::trunc) << "{not json";
+    CHECK(load_settings(root) == Settings{});
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 int main() {
     test_rects_and_displays();
     test_clamp();
@@ -579,6 +617,7 @@ int main() {
     test_pointer_tracker();
     test_protocol();
     test_input_batches();
+    test_api();
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }
     std::cout << "canvas display: layout, clamps, crops, pointer mapping, classification, state machine, planner, protocol verified.\n";
 }

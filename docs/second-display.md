@@ -3,6 +3,12 @@
 Status: **pure logic, settings, QEMU argument plumbing and the plan are in; the second reader and window are not written, and nothing
 was booted.** The VM must not be restarted to test, so this is a ready test plan, not a result.
 
+> Head 1 is now also used by window mode's canvas display ([canvas-display.md](canvas-display.md), off by default), which has a reader for it
+> (`make_vnc_source(5916)` / `make_screendump_source(head 1)` in `canvas_display.cpp`). The `-global reims-graphics-pci.displays=2` below was
+> dropped from `sd::extra_args`: reims-ctl creates the device with `displays=4,connected=1` and that device line shadowed the `-global`
+> ([step-b-canvas-display.md](step-b-canvas-display.md) section 1). Only `-vnc 127.0.0.1:16,display=gfx,head=1` is added, once, when either
+> setting wants it.
+
 ## What the device offers (read from the installed QEMU)
 
 `qemu-system-x86_64 -device reims-graphics-pci,help` lists `displays=<uint32>` (default 1) and `resolution=<str>` (one value).

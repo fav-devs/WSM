@@ -5,13 +5,13 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
 namespace WsmManager.Pages;
 
-// GET/POST /api/settings/second-display; GET /api/usb/devices, POST /api/usb/attach and /api/usb/detach ("bus address product vendor").
+// GET/POST /api/settings/second-display, /api/settings/canvas-display; GET /api/usb/devices, POST /api/usb/attach and /api/usb/detach ("bus address product vendor").
 public sealed partial class DevicesPage : Page
 {
     bool rendering;
 
     public DevicesPage() => InitializeComponent();
-    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Task.WhenAll(RefreshSecond(), RefreshMic(), RefreshVirtual(), RefreshMacDisplay());   // RefreshVirtual: DevicesPage.Virtual.cs
+    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Task.WhenAll(RefreshSecond(), RefreshCanvas(), RefreshMic(), RefreshVirtual(), RefreshMacDisplay());   // RefreshVirtual: DevicesPage.Virtual.cs
 
     // ---------- Mac display resolution: GET/POST /api/vm/guest-display {setting:{mode}, resolved, current, restart_required} ----------
     async Task RefreshMacDisplay()
@@ -78,6 +78,33 @@ public sealed partial class DevicesPage : Page
         else SecondBadge.Visibility = Visibility.Visible;
         SecondSwitch.IsEnabled = true;
         await RefreshSecond();
+    }
+
+    // ---------- canvas display (window mode): GET/POST /api/settings/canvas-display {settings:{mode,source,gap}, restart_needed, state} ----------
+    async Task RefreshCanvas()
+    {
+        var r = await Api.Get("/api/settings/canvas-display");
+        if (r.Json.N("settings") is not JsonObject st) { CanvasCard.Visibility = Visibility.Collapsed; return; }
+        CanvasCard.Visibility = Visibility.Visible;
+        var mode = st.S("mode") ?? "off";
+        rendering = true;
+        foreach (var o in CanvasMode.Items)
+            if (o is ComboBoxItem c && (string)c.Tag == mode) CanvasMode.SelectedItem = c;
+        rendering = false;
+        // "ready", "degraded", ... while window mode runs; nothing while it is off.
+        var state = r.Json.N("state") is JsonObject s ? s.S("state") : null;
+        CanvasState.Text = mode != "off" && !string.IsNullOrEmpty(state) && state != "off" ? state : "";
+        CanvasBadge.Visibility = r.Json.B("restart_needed") ? Visibility.Visible : Visibility.Collapsed;
+    }
+    async void Canvas_Changed(object s, SelectionChangedEventArgs e)
+    {
+        if (rendering || CanvasMode.SelectedItem is not ComboBoxItem c) return;
+        CanvasMode.IsEnabled = false;
+        var r = await Api.Post("/api/settings/canvas-display", new JsonObject { ["mode"] = (string)c.Tag });
+        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.Waiting : "Couldn't change the setting.", InfoBarSeverity.Error);
+        else Ui.Toast((string)c.Tag == "off" ? "Canvas display off." : "Saved. Window mode picks it up within a few seconds.", InfoBarSeverity.Success);
+        CanvasMode.IsEnabled = true;
+        await RefreshCanvas();
     }
 
     // ---------- USB devices: listing can take a while, so only on request ----------

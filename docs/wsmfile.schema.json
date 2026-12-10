@@ -691,6 +691,23 @@
         }
       }
     },
+    "windows": {
+      "type": "object",
+      "description": "Window mode. POST /api/settings/canvas-display (docs/canvas-display.md).",
+      "additionalProperties": false,
+      "properties": {
+        "canvas": {
+          "type": "string",
+          "enum": ["off", "auto", "on"],
+          "description": "Canvas display (experimental): arrange the streamed Mac windows on a hidden second Mac display and crop them from it. Default off."
+        },
+        "canvas_source": {
+          "type": "string",
+          "enum": ["auto", "vnc", "screendump"],
+          "description": "Where the canvas display's pixels come from. auto: VNC head 1 when the VM was started with it, else QMP screendumps."
+        }
+      }
+    },
     "snapshots": {
       "type": "object",
       "description": "Restore points. POST /api/snapshots {\"action\":\"settings\"}.",
