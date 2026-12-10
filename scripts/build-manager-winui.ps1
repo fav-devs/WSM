@@ -1,12 +1,13 @@
-# Builds the WinUI 3 Manager (src\wsm-manager-winui) and publishes it to <BinDir>\winui, next to WsmManager.exe.
+# Builds the WSM Manager (WinUI 3, src\wsm-manager-winui) and publishes it to <BinDir>\winui, next to WsmManager.exe.
 #
 #   pwsh scripts\build-manager-winui.ps1                  # build + publish to build\native\bin\winui
 #   pwsh scripts\build-manager-winui.ps1 -BuildOnly       # dotnet build -c Release -p:Platform=x64 only
 #
-# Needs the .NET 9 SDK (x64). The publish is self-contained (the .NET runtime and the Windows App SDK runtime are in
-# the folder), so the target PC needs nothing installed. WsmManager.exe starts it instead of the WebView2 window with
-# --winui, WSM_MANAGER_UI=winui, or "winui" in <WSM root>\runtime\config\manager-ui. The password calls need
-# wsm_manager_bridge.dll from the C++ build (cmake --build build\native --target wsm_manager_bridge) in <BinDir>.
+# Needs the .NET 9 SDK (x64). The publish is self-contained and untrimmed (the .NET runtime and the Windows App SDK
+# runtime are in the folder), so the target PC needs nothing installed. "cmake --build build\native" does the same
+# (WSM_BUILD_WINUI_MANAGER, on by default) and packaging\build-release.ps1 calls this script when bin\winui is empty.
+# WsmManager.exe starts the app; the password calls need wsm_manager_bridge.dll from the C++ build
+# (cmake --build build\native --target wsm_manager_bridge) in <BinDir>.
 param([string]$BinDir = "", [string]$Configuration = "Release", [switch]$BuildOnly)
 
 $ErrorActionPreference = 'Stop'
@@ -31,4 +32,4 @@ if (-not (Test-Path (Join-Path $BinDir 'wsm_manager_bridge.dll'))) {
     Write-Warning "wsm_manager_bridge.dll isn't in $BinDir yet: the runtime and full-session passwords stay hidden until it is built."
 }
 Write-Host "WinUI Manager published to $out"
-Write-Host 'Start it with: WsmManager.exe --winui'
+Write-Host "Start it with: $(Join-Path $BinDir 'WsmManager.exe')"

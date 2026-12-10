@@ -36,6 +36,12 @@ WizardStyle=modern
 CloseApplications=no
 RestartApplications=no
 
+[InstallDelete]
+; Leftovers of the web (WebView2) Manager, replaced by the WinUI Manager in bin\winui: its HTML folder and its
+; browser profile. Nothing of the user's is in either.
+Type: filesandordirs; Name: "{app}\ui"
+Type: filesandordirs; Name: "{app}\cache\webview2"
+
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
