@@ -174,7 +174,16 @@ inline bool args_match(const std::string& vm_toml, const std::string& args) {
     const bool has_bus = vm_toml.find("wsm-bus-pci") != std::string::npos, has_uvc = vm_toml.find("wsm-uvc") != std::string::npos;
     const bool want_bus = args.find("wsm-bus-pci") != std::string::npos, want_uvc = args.find("wsm-uvc") != std::string::npos;
     if (has_bus != want_bus || has_uvc != want_uvc) return false;
-    return args.empty() || vm_toml.find(args) != std::string::npos;
+    if (args.empty() || vm_toml.find(args) != std::string::npos) return true;
+    // reims-ctl stores each argument as its own quoted string, so the joined text is never in vm.toml: check every argument.
+    for (std::size_t i = 0; i < args.size();) {
+        const std::size_t j = args.find(' ', i);
+        const std::string tok = args.substr(i, j == std::string::npos ? std::string::npos : j - i);
+        if (!tok.empty() && vm_toml.find(tok) == std::string::npos) return false;
+        if (j == std::string::npos) break;
+        i = j + 1;
+    }
+    return true;
 }
 
 // USB "remember" choices as the settings API shows them (the manager keeps them in usb-choices.json).

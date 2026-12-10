@@ -69,6 +69,9 @@ int main() {
     CHECK(!args_match(toml, "-device wsm-bus-pci,name=wsm-default,balloon=off"));
     CHECK(!args_match("extra = \"-vnc\"", a));
     CHECK(!args_match(toml, ""));
+    // reims-ctl stores each argument as its own quoted string; the joined text is never in vm.toml.
+    CHECK(args_match("extra = [\"-vnc\", \"127.0.0.1:15\", \"-device\", \"wsm-bus-pci,name=wsm-default,balloon=trim\"]", "-device wsm-bus-pci,name=wsm-default,balloon=trim"));
+    CHECK(!args_match("extra = [\"-vnc\", \"-device\", \"wsm-bus-pci,name=wsm-default,balloon=off\"]", "-device wsm-bus-pci,name=wsm-default,balloon=trim"));
 
     CHECK(pick_by_name("default", {"Speakers"}).empty());
     CHECK(pick_by_name("speakers (realtek)", {"Headphones", "Speakers (Realtek)"}) == "Speakers (Realtek)");
