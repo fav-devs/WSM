@@ -3,6 +3,8 @@
 # Needs the *.pre-gpuswap backups deploy.ps1 made. The Mac is stopped and started again.
 param([switch]$DryRun)
 $ErrorActionPreference = 'Stop'
+# wsmd wants its access token on every request; it writes a new one each time it starts (docs/architecture.md).
+function Wsm-Auth { $t = "$env:LOCALAPPDATA\WSM\api-token"; if (Test-Path $t) { @{ Authorization = 'Bearer ' + (Get-Content -Raw $t).Trim() } } else { @{} } }
 $W = "$env:LOCALAPPDATA\Programs\WSM"
 $R = "$W\runtime\reims-ctl"; $Q = "$R\qemu"; $V = "$R\vms\wsm-default"
 $CtlBin = "$W\cache\cargo\bin"; $Cfg = "$W\runtime\config\reims-ctl"
@@ -14,7 +16,7 @@ if (-not (Test-Path "$V\opencore.qcow2.pre-gpuswap") -and -not $DryRun) { throw 
 
 Write-Host '[1] stop the Mac' -ForegroundColor Cyan
 Do-It 'POST /api/vm/stop, wait for QEMU to exit (forced stop if needed)' {
-    try { Invoke-RestMethod -Method Post "$Api/api/vm/stop" -TimeoutSec 300 | Out-Null } catch { Write-Host "  stop: $($_.Exception.Message)" }
+    try { Invoke-RestMethod -Headers (Wsm-Auth) -Method Post "$Api/api/vm/stop" -TimeoutSec 300 | Out-Null } catch { Write-Host "  stop: $($_.Exception.Message)" }
     for ($i = 0; $i -lt 60 -and (Get-Process qemu-system-x86_64 -ErrorAction SilentlyContinue); $i++) { Start-Sleep 3 }
     Get-Process qemu-system-x86_64 -ErrorAction SilentlyContinue | Stop-Process -Force
 }
@@ -37,7 +39,7 @@ Do-It 'reims-ctl.exe, reims-util.exe and config\reims-ctl back' {
 
 Write-Host '[3] start the Mac and check' -ForegroundColor Cyan
 Do-It 'POST /api/vm/start, wait for ssh' {
-    Invoke-RestMethod -Method Post "$Api/api/vm/start" -TimeoutSec 300 | Out-Null
+    Invoke-RestMethod -Headers (Wsm-Auth) -Method Post "$Api/api/vm/start" -TimeoutSec 300 | Out-Null
     $ok = $false
     for ($i = 0; $i -lt 180; $i++) { ssh -o ConnectTimeout=5 -o BatchMode=yes wsm 'echo up' 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { $ok = $true; break }; Start-Sleep 5 }
     if (-not $ok) { throw 'the Mac did not answer ssh in 15 minutes after the rollback' }

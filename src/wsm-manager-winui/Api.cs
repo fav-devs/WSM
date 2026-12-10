@@ -12,7 +12,12 @@ public sealed class ApiResult
     // Why Offline: Refused, nothing listens on 17421 (wsmd isn't running); otherwise it connected but no answer
     // came in time (wsmd is busy with a long request). Lifecycle.cs starts wsmd only on Refused.
     public bool Refused;
-    public Reach Reach => !Offline ? Reach.Up : Refused ? Reach.Refused : Reach.Busy;
+    // 503: wsmd is up but has too many requests in flight (src/wsm-runtime/src/wsmd.cpp): busy, like a stall.
+    public Reach Reach => Offline ? (Refused ? Reach.Refused : Reach.Busy) : Status == 503 ? Reach.Busy : Reach.Up;
+    // A real answer with a body: what the state models may read (not an error page, not a 401 or a 503).
+    public bool Fresh => !Offline && Status is >= 200 and < 300 && Json != null;
+    // 401: wsmd didn't take the Manager's access token even after reading it again (ApiToken).
+    public bool Unauthorized => !Offline && Status == 401;
     // SettingWriter: unanswered, kept and applied when wsmd answers again; or replaced by a newer value.
     public bool Queued, Superseded;
     public string Raw = "";
@@ -22,13 +27,15 @@ public sealed class ApiResult
     public JsonNode? this[string key] => Json?[key];
 }
 
-// Talks to wsmd on 127.0.0.1:17421, the same endpoints the web Manager uses. wsmd answers one request at a time,
-// and some requests (start, stop, the file dialogs) only return when the work is done, so every call has its own timeout.
+// Talks to wsmd on 127.0.0.1:17421 with its access token (ApiToken). Some requests (start, stop, the file dialogs) only
+// return when the work is done, so every call has its own timeout. wsmd's state itself is pushed (EventStream,
+// Events.cs); the status GETs are the fallback while that stream isn't live.
 public static class Api
 {
     public const string Base = "http://127.0.0.1:17421";
     public const int Quick = 8000, Slow = 190_000, Dialog = 30 * 60_000;
-    static readonly HttpClient Http = new(new SocketsHttpHandler { UseProxy = false, ConnectTimeout = TimeSpan.FromSeconds(3) })
+    // Settable for the unit tests only (a local test server).
+    internal static HttpClient Http { get; set; } = new(new SocketsHttpHandler { UseProxy = false, ConnectTimeout = TimeSpan.FromSeconds(3) })
     { BaseAddress = new Uri(Base), Timeout = Timeout.InfiniteTimeSpan };
 
     public static Task<ApiResult> Get(string path, int timeoutMs = Quick) => Send(HttpMethod.Get, path, null, timeoutMs);
@@ -52,12 +59,20 @@ public static class Api
         try
         {
             using var cts = new CancellationTokenSource(timeoutMs);
-            using var req = new HttpRequestMessage(method, path);
-            if (body != null) req.Content = new StringContent(body, Encoding.UTF8, "text/plain");
-            using var r = await Http.SendAsync(req, cts.Token).ConfigureAwait(false);
-            res.Status = (int)r.StatusCode;
-            res.Raw = await r.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
-            try { res.Json = JsonNode.Parse(res.Raw); } catch { res.Json = null; }
+            for (var attempt = 0; ; attempt++)
+            {
+                var token = ApiToken.Current;
+                using var req = new HttpRequestMessage(method, path);
+                if (body != null) req.Content = new StringContent(body, Encoding.UTF8, "text/plain");
+                if (token != null) req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                using var r = await Http.SendAsync(req, cts.Token).ConfigureAwait(false);
+                // 401 with a token that has changed since (wsmd restarted and wrote a new one): send it once more.
+                if (r.StatusCode == System.Net.HttpStatusCode.Unauthorized && attempt == 0 && ApiToken.Reload() != token) continue;
+                res.Status = (int)r.StatusCode;
+                res.Raw = await r.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+                try { res.Json = JsonNode.Parse(res.Raw); } catch { res.Json = null; }
+                break;
+            }
         }
         // Refused: nothing accepted the connection (or it was reset). Anything else (a timeout): busy. Neither means
         // wsmd is gone; the lifecycle model asks whether its process exists.
@@ -74,6 +89,58 @@ public static class Api
 
     public static string IconUrl(string id, int px, string extra = "") =>
         $"{Base}/api/apps/icon?id={Uri.EscapeDataString(id)}&size={Math.Clamp(px, 16, 256)}{extra}";
+}
+
+// wsmd's API token (src/wsm-runtime/include/wsm/api_auth.hpp): 64 hex digits in %LOCALAPPDATA%\WSM\api-token, which
+// only this Windows user can read. wsmd writes a new one each time it starts: read again when the file changes, and
+// when wsmd answers 401.
+public static class ApiToken
+{
+    public static string FilePath { get; set; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WSM", "api-token");
+    static readonly object gate = new();
+    static string? token;
+    static DateTime stamp = DateTime.MinValue;
+
+    public static bool WellFormed(string? t) => t is { Length: 64 } && t.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    // The token to send (null: none yet; wsmd then answers 401 to everything but its health check and icons).
+    public static string? Current
+    {
+        get
+        {
+            lock (gate)
+            {
+                DateTime now;
+                try { now = File.Exists(FilePath) ? File.GetLastWriteTimeUtc(FilePath) : DateTime.MinValue; } catch { now = DateTime.MinValue; }
+                if (now != stamp) { stamp = now; token = Read(); }
+                return token;
+            }
+        }
+    }
+
+    public static string? Reload()
+    {
+        lock (gate)
+        {
+            try { stamp = File.Exists(FilePath) ? File.GetLastWriteTimeUtc(FilePath) : DateTime.MinValue; } catch { stamp = DateTime.MinValue; }
+            token = Read();
+            return token;
+        }
+    }
+
+    // Shares write and delete, so wsmd can replace the file while it is open here.
+    static string? Read()
+    {
+        try
+        {
+            using var f = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var r = new StreamReader(f);
+            var t = r.ReadToEnd().Trim();
+            return WellFormed(t) ? t : null;
+        }
+        catch { return null; }
+    }
 }
 
 // Safe readers: wsmd's JSON is hand-written, so never trust a field's type.

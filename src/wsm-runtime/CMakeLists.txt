@@ -69,6 +69,8 @@ target_link_libraries(wsm PRIVATE
     wsm-appman
     shell32
     ole32
+    bcrypt      # wsm/api_auth.hpp (also #pragma comment for MSVC)
+    advapi32
 )
 
 add_executable(wsmd src/wsmd.cpp src/runtime_password.cpp src/wsmfile_service.cpp src/app_library_service.cpp)
@@ -78,6 +80,8 @@ target_link_libraries(wsmd PRIVATE
     wsm-services
     wsm-appman
     ws2_32
+    bcrypt      # wsm/api_auth.hpp: the API token
+    advapi32
 )
 
 # WsmManager.exe: the Manager's entry point. It starts the WinUI app in bin/winui and watches wsmd while it is open
@@ -119,7 +123,7 @@ endif()
 
 # Target of every Mac app's Start menu / Desktop shortcut (GUI subsystem: no console flash).
 add_executable(wsmlaunch WIN32 src/wsm_app_launcher.cpp)
-target_link_libraries(wsmlaunch PRIVATE ws2_32 shell32)
+target_link_libraries(wsmlaunch PRIVATE ws2_32 shell32 bcrypt advapi32)
 target_include_directories(wsmlaunch PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 # App icon: compiled with rc.exe directly (the Ninja RC rule passes "-I dir", which this rc rejects).

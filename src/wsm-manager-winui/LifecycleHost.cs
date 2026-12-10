@@ -14,16 +14,24 @@ public static class Lifecycle
     // Setting changes: retried while wsmd is busy, queued while it is down, read back (SettingWriter.cs).
     public static readonly SettingWriter Settings = new((p, b, t) => Api.Post(p, b, t), t => WhenServiceUpAsync(t));
 
+    // wsmd's pushed state (GET /api/events, Events.cs). MainWindow starts it and moves its events to the UI thread.
+    public static readonly EventStream Events = new();
+    // Live: the status comes from the stream, so the poll timer only refreshes the rest (desktop mode, profiles).
+    public static bool Streaming => Events.Live;
+    // wsmd answered 401 even with the token read afresh: what it said (the banner shows it).
+    public static string? AuthProblem { get; private set; }
+
     public static Chip Chip => LifeView.ChipFor(Service, Mac);
-    public static Banner? Banner => LifeView.BannerFor(Service, Mac);
+    public static Banner? Banner => LifeView.BannerFor(Service, Mac, AuthProblem);
     // Connected, perhaps slowly (Up or Busy): pages keep what they show and send their requests.
     public static bool ServiceUp => Service.IsAlive;
     // Every second while WSM or macOS is starting or stopping; 2.5 s normally; while wsmd is busy, backing off to
     // 5 and 10 s so the polls don't pile up behind its slow requests.
+    // With the event stream live, status needs no polling: 5 s for the rest when nothing moves.
     public static TimeSpan PollEvery =>
         Service.Phase == ServicePhase.Busy ? TimeSpan.FromSeconds(busyPolls < 3 ? 5 : 10)
         : Service.Phase is ServicePhase.Starting or ServicePhase.Checking || Mac.Phase is MacPhase.Starting or MacPhase.ShuttingDown || Mac.Pending != MacRequest.None
-            ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(2.5);
+            ? TimeSpan.FromSeconds(1) : Streaming ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(2.5);
     static int busyPolls;
 
     public static Action? Poll;                   // MainWindow: poll wsmd now (any thread)
@@ -51,15 +59,39 @@ public static class Lifecycle
         Poll?.Invoke();
     }
 
-    // Wsm.RefreshRuntimeAsync's answers: GET /api/vm/status and /api/provision/status.
+    // wsmd's status: polled (Wsm.RefreshRuntimeAsync: GET /api/vm/status and /api/provision/status) or pushed (a
+    // "state" event, Wsm.ApplyState).
     public static void Observe(ApiResult vm, JsonNode? setup)
     {
         var now = DateTime.UtcNow;
         if (pinned != null) { ApplyPin(now); Settle(); Changed?.Invoke(); return; }
         var was = Service.Phase;
         Service.Observe(vm.Reach, now);
+        if (vm.Unauthorized) AuthProblem = vm.Error ?? $"WSM answered HTTP 401 to the Manager's access token ({ApiToken.FilePath}).";
+        else if (vm.Fresh) AuthProblem = null;
         // Only fresh answers move the Mac: while wsmd is busy or restarting, the last known state stays (QEMU runs on).
-        if (Service.IsUp && vm.Json != null) Mac.Observe(vm.Json, setup.B("running"), now);
+        if (Service.IsUp && vm.Fresh) { lastVm = vm.Json; lastSetupRunning = setup.B("running"); Mac.Observe(vm.Json, lastSetupRunning, now); }
+        After(was);
+    }
+
+    // A ping on the event stream: wsmd is alive and its state is still the one it last sent, unless its worker hasn't
+    // been able to read it for a while (status_age_ms), which is wsmd being busy.
+    public static void ObservePing(long statusAgeMs)
+    {
+        var now = DateTime.UtcNow;
+        if (pinned != null) return;
+        var was = Service.Phase;
+        var fresh = statusAgeMs < EventFeedState.StaleStatusMs;
+        Service.Observe(fresh ? Reach.Up : Reach.Busy, now);
+        // Unchanged counts as a fresh answer: the Mac's start and stop timers run on.
+        if (fresh && Service.IsUp && lastVm != null) Mac.Observe(lastVm, lastSetupRunning, now);
+        After(was);
+    }
+    static JsonNode? lastVm;
+    static bool lastSetupRunning;
+
+    static void After(ServicePhase was)
+    {
         busyPolls = Service.Phase == ServicePhase.Busy ? busyPolls + 1 : 0;
         var recovered = Service.IsUp && downSeen;
         if (Service.Phase is ServicePhase.Starting or ServicePhase.Failed) downSeen = true;

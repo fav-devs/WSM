@@ -24,6 +24,12 @@ The Manager owns WSM. Pages never report connectivity themselves:
   macOS. App tiles and "Open Mac desktop" start macOS when it is off ("Starting macOS…" on the tile or button). The Apps
   page shows the cached library (`%LOCALAPPDATA%\WSM\apps-cache.json`) before wsmd answers. A failed request while WSM
   is starting shows nothing (`Ui.Fail`): the chip and banner already do.
+- `Events.cs` (unit-tested against a local HTTP server): wsmd pushes its state on `GET /api/events` (a `state` event when
+  it changes, a `ping` every 2 s). While that stream is live the Manager doesn't poll for status; it polls again when
+  the stream ends, goes quiet for 8 s or isn't there (an older wsmd). A ping whose status is over 10 s old means busy.
+- The API token: every request carries `Authorization: Bearer <%LOCALAPPDATA%\WSM\api-token>`, which wsmd rewrites
+  each time it starts (`ApiToken` in `Api.cs` reads it again when the file changes or wsmd answers 401). If wsmd still
+  refuses it, the banner says so and offers Restart service. See docs/architecture.md, "Talking to wsmd".
 - `SettingWriter.cs` (unit-tested): setting changes go out with a 30 s timeout, are sent again after 2 and 5 s while
   wsmd is busy, wait for it while it restarts, are kept and re-applied when it answers (newest value per endpoint), and
   are read back where the GET has the same fields. The title bar shows "Applying…" or "1 change waits for WSM"; a

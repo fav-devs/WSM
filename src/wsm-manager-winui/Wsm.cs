@@ -43,26 +43,46 @@ public static class Wsm
     }
     public static string StateLabel => Lifecycle.Chip.Text;
 
+    // Polled: the fallback while wsmd's event stream isn't live (MainWindow.PollRuntime).
     public static async Task RefreshRuntimeAsync()
     {
         var vmT = Api.Get("/api/vm/status"); var setupT = Api.Get("/api/provision/status"); var winsT = Api.Get("/api/windows");
-        var vm = await vmT; var setup = await setupT; var wins = await winsT;
-        if (vm.Json != null)
+        Absorb(await vmT, await setupT, await winsT);
+    }
+
+    // Pushed: a "state" event from GET /api/events, {vm, setup, windows} (Events.cs). On the UI thread.
+    public static void ApplyState(JsonNode payload)
+    {
+        static ApiResult Part(JsonNode? n) => n == null ? new ApiResult { Status = 204 } : new ApiResult { Status = 200, Json = n.DeepClone() };
+        if (payload.N("vm") is not JsonObject) return;
+        Absorb(Part(payload.N("vm")), Part(payload.N("setup")), Part(payload.N("windows")));
+    }
+
+    static void Absorb(ApiResult vm, ApiResult setup, ApiResult wins)
+    {
+        if (vm.Fresh)
         {
             Runtime = setup.Json.Bn("vm_exists") == false ? "not_installed" : vm.Json.S("state") ?? "unknown";
-            Vm = vm.Json;
-            if (setup.Json != null) Setup = setup.Json;
-            if (!wins.Offline) Running = wins.Json.Items().Select(w => w.S("title") ?? "").Where(t => t.Length > 0).ToHashSet();
+            Vm = vm.Json!;
+            if (setup.Fresh) Setup = setup.Json!;
+            if (wins.Fresh) Running = wins.Json.Items().Select(w => w.S("title") ?? "").Where(t => t.Length > 0).ToHashSet();
         }
-        var vmNode = vm.Json;
+        var vmNode = vm.Fresh ? vm.Json : null;
         if (Runtime == "not_installed" && vmNode is JsonObject o) { vmNode = o.DeepClone(); vmNode["state"] = "not_installed"; }
-        Lifecycle.Observe(new ApiResult { Status = vm.Status, Json = vmNode, Offline = vm.Offline, Refused = vm.Refused }, setup.Json);
+        Lifecycle.Observe(new ApiResult { Status = vm.Status, Json = vmNode ?? (vm.Unauthorized ? vm.Json : null), Offline = vm.Offline, Refused = vm.Refused }, setup.Fresh ? setup.Json : null);
         // Not answering: busy keeps the last known state; only a wsmd that is starting or didn't start shows none.
-        if (vm.Json == null && !Lifecycle.ServiceUp) Runtime = "unreachable";
+        if (!vm.Fresh && !Lifecycle.ServiceUp) Runtime = "unreachable";
         var used = Vm.D("working_set_mb");
-        if (used > 0 && vm.Json != null) { MemHistory.Add(used); if (MemHistory.Count > MaxSamples) MemHistory.RemoveAt(0); }
+        // One sample per 2.5 s, however often the state comes (pushed up to once a second): the chart spans ~4 minutes.
+        var now = DateTime.UtcNow;
+        if (used > 0 && vm.Fresh && now - lastSample >= TimeSpan.FromSeconds(2.4))
+        {
+            lastSample = now;
+            MemHistory.Add(used); if (MemHistory.Count > MaxSamples) MemHistory.RemoveAt(0);
+        }
         Changed?.Invoke();
     }
+    static DateTime lastSample;
 
     // The app library survives WSM being down and restarts of the Manager: the last list wsmd gave is kept on disk, so
     // the Apps page shows every app (launchable: opening one starts WSM and macOS) before wsmd first answers.

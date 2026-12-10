@@ -71,6 +71,12 @@ public sealed partial class MainWindow : Window
         Lifecycle.Poll = () => DispatcherQueue.TryEnqueue(() => _ = PollRuntime());
         Lifecycle.Changed += RenderRuntime;
         Lifecycle.Recovered += OnRecovered;
+        // wsmd pushes its state (GET /api/events): applied on the UI thread like a poll's answer. When the stream opens
+        // or goes quiet, poll now and set the timer's pace (it polls status only while the stream isn't live).
+        Lifecycle.Events.State += n => DispatcherQueue.TryEnqueue(() => Wsm.ApplyState(n));
+        Lifecycle.Events.Ping += age => DispatcherQueue.TryEnqueue(() => Lifecycle.ObservePing(age));
+        Lifecycle.Events.LiveChanged += () => DispatcherQueue.TryEnqueue(() => { if (!Lifecycle.Streaming) Lifecycle.Nudge(); SetPollPace(); });
+        Lifecycle.Events.Start();
 
         runtimeTimer.Tick += async (_, _) => await PollRuntime();
         hostTimer.Tick += async (_, _) => await Wsm.RefreshHostAsync();
@@ -80,7 +86,7 @@ public sealed partial class MainWindow : Window
         Wsm.AppsChanged += RenderRuntime;
         Profiles.Changed += RenderRuntime;
         Desk.Changed += RenderRuntime;
-        Closed += (_, _) => { runtimeTimer.Stop(); hostTimer.Stop(); appsTimer.Stop(); };
+        Closed += (_, _) => { runtimeTimer.Stop(); hostTimer.Stop(); appsTimer.Stop(); Lifecycle.Events.Stop(); };
 
         var tag = StartOptions.PageTag(startPage) ?? "Library";
         if (openSetup || !WsmRoot.RuntimeReady) _ = StartAsync(tag, checkSetup: !openSetup);
@@ -159,7 +165,8 @@ public sealed partial class MainWindow : Window
         polling = true;
         try
         {
-            await Wsm.RefreshRuntimeAsync();
+            // The status itself: pushed while the event stream is live, polled otherwise.
+            if (!Lifecycle.Streaming) await Wsm.RefreshRuntimeAsync();
             if (Lifecycle.ServiceUp)
             {
                 if (Desk.Available != false) await Desk.RefreshAsync();
@@ -167,8 +174,13 @@ public sealed partial class MainWindow : Window
             }
         }
         finally { polling = false; }
-        // Every second while WSM or macOS is starting or stopping, so the chip follows each stage; slower while wsmd
-        // is busy (Lifecycle.PollEvery).
+        SetPollPace();
+    }
+
+    // Every second while WSM or macOS is starting or stopping, so the chip follows each stage; slower while wsmd is
+    // busy, and while its event stream brings the status (Lifecycle.PollEvery).
+    void SetPollPace()
+    {
         var every = Lifecycle.PollEvery;
         if (runtimeTimer.Interval != every) runtimeTimer.Interval = every;
     }
