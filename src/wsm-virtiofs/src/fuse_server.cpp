@@ -97,7 +97,11 @@ struct FuseServer::Impl {
         std::unique_lock<std::mutex> l(cmu);
         for (;;) {
             ccv.wait_for(l, std::chrono::seconds(5), [&] { return closer_stop || !closeq.empty(); });
-            if (modes_dirty && !closer_stop) { std::lock_guard<std::mutex> g(mu); modes_save(); modes_dirty = false; }
+            if (modes_dirty && !closer_stop) {
+                l.unlock();                                    // lock order is mu -> cmu (requests call defer_close): never take mu while holding cmu
+                { std::lock_guard<std::mutex> g(mu); modes_save(); modes_dirty = false; }
+                l.lock();
+            }
             std::vector<HANDLE> batch; batch.swap(closeq);
             l.unlock(); for (HANDLE h : batch) CloseHandle(h); l.lock();
             if (closer_stop && closeq.empty()) break;
