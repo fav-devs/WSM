@@ -685,7 +685,7 @@ static int snap_bulk(int dirfd, struct dsnap *d)
             char *ent = p, *f;
             uint32_t len, err = 0;
             attribute_set_t ret;
-            attrreference_t nref;
+            attrreference_t nref = { 0, 0 };
             const char *name = NULL;
             uint32_t type = 0, mask = 0, flags = 0, nlink = 1;
             uid_t uid = 0; gid_t gid = 0; dev_t dev = 0;

@@ -49,14 +49,14 @@ if(NOT WIN32)
     # The Mac daemon's portable core, built here for the tests (the daemon itself is built on the Mac: see
     # src/wsm-macfs-daemon/build.sh).
     set(DAEMON "${WSM_MACFS_ROOT}/src/wsm-macfs-daemon")
-    add_library(wsm-macfs-server STATIC "${DAEMON}/macfs_server.c" "${DAEMON}/macfs_guest.c")
+    add_library(wsm-macfs-server STATIC "${DAEMON}/macfs_server.c" "${DAEMON}/macfs_guest.c" "${DAEMON}/macfsd_core.c")
     target_include_directories(wsm-macfs-server PUBLIC "${DAEMON}" "${CMAKE_CURRENT_SOURCE_DIR}/include"
         "${WSM_MACFS_ROOT}/src/wsm-fs-kext" "${WSM_MACFS_ROOT}/src/wsm-fs-client")
     target_compile_definitions(wsm-macfs-server PRIVATE _DEFAULT_SOURCE)
     target_compile_options(wsm-macfs-server PRIVATE -Wall -Wextra)
     target_link_libraries(wsm-macfs-server PUBLIC Threads::Threads)
 
-    set(TESTS test_ring test_name_codec test_mapping test_server test_loopback)
+    set(TESTS test_ring test_name_codec test_mapping test_server test_loopback test_macfsd_core)
     foreach(t ${TESTS})
         add_executable(macfs_${t} tests/${t}.cpp)
         target_link_libraries(macfs_${t} PRIVATE wsm-macfs-client wsm-macfs-server)
@@ -65,7 +65,8 @@ if(NOT WIN32)
         set_tests_properties(macfs_${t} PROPERTIES TIMEOUT 300)
     endforeach()
     if(WSM_MACFS_SANITIZE)
-        foreach(tgt wsm-macfs-client wsm-macfs-server macfs_test_ring macfs_test_name_codec macfs_test_mapping macfs_test_server macfs_test_loopback)
+        foreach(tgt wsm-macfs-client wsm-macfs-server macfs_test_ring macfs_test_name_codec macfs_test_mapping macfs_test_server macfs_test_loopback
+                macfs_test_macfsd_core)
             target_compile_options(${tgt} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
             target_link_options(${tgt} PRIVATE -fsanitize=address,undefined)
         endforeach()
