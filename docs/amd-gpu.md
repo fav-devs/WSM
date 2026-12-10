@@ -62,7 +62,7 @@ Report to the reims-vgpu / metal2vulkan authors (https://github.com/Nwflower/Rei
 [amd-gpu-upstream-issue.md](amd-gpu-upstream-issue.md). Not posted.
 
 ## GPU selection setting (experimental)
-Settings > Graphics: **Auto** (default, loader order = RTX 3060 here) or a specific adapter. WSM writes
+Manager > General > **Graphics card for macOS**: **Auto** (default, loader order = RTX 3060 here) or a specific adapter. WSM writes
 `MESA_VK_DEVICE_SELECT=<vendor:device>` to the VM's `[extra_env]` through `reims-ctl set --env` (empty value removes it),
 effective at the next start. UI label: "experimental: AMD may render incorrectly".
 * Pure logic: `src/wsm-runtime/include/wsm/gpu_select.hpp` (vendor:device parsing, canonical lowercase form), tested by `tests/wsm_gpu_select_tests.cpp`.

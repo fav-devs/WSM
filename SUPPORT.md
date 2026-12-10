@@ -1,6 +1,7 @@
 # Getting help
 
-Search [existing issues](https://github.com/mxhm11cr/WSM/issues) first. Add details
+Start with [docs/troubleshooting.md](docs/troubleshooting.md). Then search
+[existing issues](https://github.com/fav-devs/WSM/issues). Add details
 to a matching report instead of opening duplicates. Use the setup, runtime/app
 or feature-request form that fits the problem.
 
@@ -25,8 +26,8 @@ before restarting or retrying where possible.
 
 ## WSM or Mac app problems
 
-Use WSM Settings → **Save diagnostic report** (or the diagnostic export offered
-by setup). Attach the generated `WSM-diagnostics-*.txt` report and relevant
+In the Manager, use **General > Diagnostics > Save logs** (in the setup wizard:
+**Save diagnostic report**). Attach the generated `WSM-diagnostics-*.txt` report and relevant
 accompanying image files. The report is usually saved to the Windows Desktop;
 follow the actual saved path shown by WSM. Include the app/version, exact
 reproduction steps, expected/actual behavior and relevant scaling/device details.

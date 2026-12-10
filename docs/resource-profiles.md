@@ -70,7 +70,7 @@ allows the restart.
 
 ## Manager UI
 
-Settings -> **Resource profiles** (hidden when the daemon has no such endpoint): the toggle, two small steppers
+Performance page -> **Resource profiles** (hidden when the daemon has no such endpoint): the toggle, two small steppers
 per profile (CPU cores in steps of 1, memory in steps of 1 GB) with the PC's limits shown, plain explanation
 text. Changes save after a short pause ("Saved. The new sizes apply the next time macOS starts."). The runtime
 card shows **Resource profile** (`Lean · 6 GB, 3 CPUs`, or "changes at next start"). Opening the Mac desktop
@@ -103,7 +103,7 @@ ready wait), the Yes/No box, the CLI against a daemon, idle-shutdown interplay.
 
 1. Close macOS cleanly first (Manager "Shut down"), then replace `wsmd.exe`, `wsm.exe` (and the Manager files if
    you want the UI) with the build from this branch and start WSM. Back up `runtime\reims-ctl\vms\wsm-default\vm.toml`.
-2. Settings -> Resource profiles: turn on. `resource-profiles.json` now has `enabled:true` and `original`.
+2. Manager > Performance > Resource profiles: turn on. `resource-profiles.json` now has `enabled:true` and `original`.
    vm.toml is unchanged until the next start. `GET /api/vm/profile` shows `restart_pending` if the running size
    differs from lean.
 3. Shut macOS down, open a Mac app: vm.toml now says `cpus = 3`, `memory_mib = 6144`; the runtime card shows

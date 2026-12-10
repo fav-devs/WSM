@@ -15,7 +15,7 @@ onto a probe window, screen read back; no Mac needed):
 
 So on this PC (Windows 11 build 26200) **DWM already thumbnails these windows live, visible and minimized**, and forcing
 `DWMWA_FORCE_ICONIC_REPRESENTATION` would make them static. The iconic path is therefore implemented but **off by default**
-(`runtime\config\iconic-thumbnails` marker, `GET/POST /api/settings/iconic-thumbnails`, Manager Settings > Windows integration) as the
+(`runtime\config\iconic-thumbnails` marker, `GET/POST /api/settings/iconic-thumbnails`, Manager > General > "WSM draws taskbar previews") as the
 fallback for Windows builds or GPUs that show blank thumbnails.
 
 Implementation: `present_bgra_frame` keeps a CPU copy of the frame (dirty rows only, only while enabled); `WM_DWMSENDICONICTHUMBNAIL` and
