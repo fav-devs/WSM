@@ -62,7 +62,7 @@ Report to the reims-vgpu / metal2vulkan authors (https://github.com/Nwflower/Rei
 [amd-gpu-upstream-issue.md](amd-gpu-upstream-issue.md). Not posted.
 
 ## GPU selection setting (experimental)
-Settings > Graphics: **Auto** (default, loader order = RTX 3060 here) or a specific adapter. WSM writes
+Manager > General > **Graphics card for macOS**: **Auto** (default, loader order = RTX 3060 here) or a specific adapter. WSM writes
 `MESA_VK_DEVICE_SELECT=<vendor:device>` to the VM's `[extra_env]` through `reims-ctl set --env` (empty value removes it),
 effective at the next start. UI label: "experimental: AMD may render incorrectly".
 * Pure logic: `src/wsm-runtime/include/wsm/gpu_select.hpp` (vendor:device parsing, canonical lowercase form), tested by `tests/wsm_gpu_select_tests.cpp`.
@@ -83,3 +83,21 @@ one failed probe (`vulkan_supported=false`), not the daemon. The adapter list fo
 Watchdog: while the Manager window is open it restarts a wsmd that was up and vanished (checked every 5 s, at most 3 times a
 minute). Without the Manager open nothing restarts wsmd; QEMU keeps running meanwhile.
 Any new in-process Vulkan use in wsmd must go through the child.
+
+## Update: this is a known upstream bug, fixed after our runtime was built
+The same fault (`READ_INVALID 0x203788000`, device lost at the first blit+render pass, deterministic) is steelbrain/reims-vgpu
+issue #173 (RX 6600 XT, open) and is the family of #207/#216. The upstream fix is in metal2vulkan commit `7a066a4b8`
+(2026-12-04, "a load made where the program did not run it is checked in the address form") with `79f6ae14e` and `74fa016ca`:
+a hoisted/speculated load of a constant reference at a fixed offset is read by every thread, and with the reference unbound
+or short it read past the nil buffer's 64 KiB: "a GPU fault where a mapping ends". The previous bound form is contained by
+robust buffer access; the device-address form was unchecked, which AMD's compiler makes fatal.
+Our runtime pins metal2vulkan `0b0ac58eb` (2026-11-27), 1815 commits before that fix. The upstream nightly
+`2026-12-09.e32ef4a` (reims-vgpu e32ef4a, metal2vulkan ff9c913fa) contains all three.
+Note the newer reims-ctl has `reims-ctl set <vm> --gpu auto|N|name` itself, and needs matching guest kexts: run
+`reims-ctl update-opencore` (the OpenCore image holds the guest driver).
+**Verified on this PC (2026-12-09):** the nightly QEMU (reims-vgpu e32ef4a, metal2vulkan ff9c913fa) booted the real macOS disk on the
+RX 5700 with a rebuilt OpenCore image (`reims-ctl update-opencore`, new guest kexts + ROM) and `--gpu` set to the AMD card:
+zero `device lost` / `faulted` lines in the log (docs/amd-nightly-test-qemu.log), macOS reports "AMD Radeon RX 5700, Metal 3", ssh up,
+and the desktop renders (docs/media/amd-nightly-desktop.png, a QMP screendump). So the fix is a newer runtime, not a WSM change.
+To ship it: rebuild WSM's QEMU from newer reims-vgpu/qemu sources with WSM's patches (QEMU-SOURCES.txt) and update the guest
+OpenCore image; the NVIDIA path must be re-tested with the same build.

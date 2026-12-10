@@ -42,7 +42,7 @@ line or the driver in macOS honours a second head is **not known**: that is the 
 ## Test plan (needs a VM restart; do it only when the owner agrees)
 
 Preconditions: macOS shut down cleanly; a second monitor attached; note the current `vm.toml` (copy it).
-1. Settings > Second Mac display on (or `curl -X POST 127.0.0.1:17421/api/settings/second-display -d '{"enabled":true}'`).
+1. Manager > Devices > Second Mac display on (or `curl -X POST 127.0.0.1:17421/api/settings/second-display -d '{"enabled":true}'`).
    Check `runtime\reims-ctl\vms\wsm-default\vm.toml` now has `-global reims-graphics-pci.displays=2` and `...:16,display=gfx,head=1`
    after the next start (the args are written at start, not on save).
 2. Start macOS. In `runtime\reims-ctl\vms\wsm-default` find QEMU's command line (`Get-CimInstance Win32_Process` for
