@@ -160,8 +160,8 @@ void MacAppsTaskbar::run() {
     const std::wstring ico = widen(bin_ + "\\wsm.ico");
     if (auto big = static_cast<HICON>(LoadImageW(nullptr, ico.c_str(), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_LOADFROMFILE)))
         SendMessageW(h, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
-    if (auto small = static_cast<HICON>(LoadImageW(nullptr, ico.c_str(), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE)))
-        SendMessageW(h, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(small));
+    if (auto sm = static_cast<HICON>(LoadImageW(nullptr, ico.c_str(), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE)))
+        SendMessageW(h, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(sm));
     hwnd_ = h;
     if (stopping_) PostMessageW(h, kMsgStop, 0, 0);
     SetTimer(h, kTimer, 1000, nullptr);

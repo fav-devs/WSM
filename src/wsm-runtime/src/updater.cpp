@@ -18,8 +18,8 @@ namespace wsm::runtime {
 namespace {
 
 constexpr const wchar_t* kHost = L"api.github.com";
-constexpr const wchar_t* kLatestPath = L"/repos/mxhm11cr/WSM/releases/latest";
-constexpr const char* kWingetId = "mxhm11cr.WSM";
+constexpr const wchar_t* kLatestPath = L"/repos/fav-devs/WSM/releases/latest";
+constexpr const char* kWingetId = "fav-devs.WSM";
 
 int64_t unix_now() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
