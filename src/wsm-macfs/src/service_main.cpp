@@ -4,7 +4,14 @@
 //   wsm-macfs loopback <windows folder> --mount <X: or new folder>
 //   wsm-macfs check [--name Local\WSM-MacFS]
 // Runs un-elevated, as the signed-in user (a drive mounted by an elevated process is invisible to Explorer).
+#define WIN32_NO_STATUS
 #include <windows.h>
+#undef WIN32_NO_STATUS
+#include <winternl.h>
+#ifndef PNTSTATUS_DEFINED_WSM
+#define PNTSTATUS_DEFINED_WSM
+typedef NTSTATUS *PNTSTATUS;   /* winfsp.h 2.x uses it; the SDK headers do not always declare it */
+#endif
 #include <winfsp/winfsp.h>
 
 #include <atomic>

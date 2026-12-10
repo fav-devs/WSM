@@ -20,6 +20,14 @@
 //    modified (FspFileSystemNotify), which also drops the kernel's cached attributes.
 #include "winfsp_fs.hpp"
 
+#define WIN32_NO_STATUS
+#include <windows.h>
+#undef WIN32_NO_STATUS
+#include <winternl.h>
+#ifndef PNTSTATUS_DEFINED_WSM
+#define PNTSTATUS_DEFINED_WSM
+typedef NTSTATUS *PNTSTATUS;   /* winfsp.h 2.x uses it; the SDK headers do not always declare it */
+#endif
 #include <winfsp/winfsp.h>
 #include <sddl.h>
 
