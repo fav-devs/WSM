@@ -85,6 +85,7 @@ struct DeviceHost::Impl : input::HidSink {
     mutable std::mutex mu;                // settings, status, queue, maps below
     DeviceSettings settings;
     std::string last_error;
+    std::vector<std::string> chan_lines;  // open bus channels, refreshed each second by the bus thread (status())
     std::unique_ptr<camera::UvcFeeder> uvc;
     // Shared: copied under `mu` and called outside it (InputHost calls back into the sink, which takes `mu`).
     std::shared_ptr<input::InputHost> input_host;
@@ -330,6 +331,28 @@ struct DeviceHost::Impl : input::HidSink {
         }
     }
 
+    // "speakers: 0 underruns, drift +12 ppm, buffer 1030 frames" for each open audio channel; "camera (bus): open".
+    void publish_lines() {
+        std::vector<std::string> lines;
+        for (auto& [c, ch] : chans) {
+            if (!ch.open) continue;
+            if (ch.audio) {
+                const audio::BridgeStats st = ch.audio->stats();
+                char b[160];
+                std::snprintf(b, sizeof(b), "%s: %llu underruns, %llu overruns, drift %+.0f ppm, buffer %.0f frames",
+                              ch.kind == Kind::Speakers ? "speakers" : "microphone", static_cast<unsigned long long>(st.underruns),
+                              static_cast<unsigned long long>(st.overruns), st.ppm, st.fill);
+                lines.emplace_back(b);
+            } else if (ch.kind == Kind::Camera) {
+                lines.emplace_back("camera (bus): open");
+            } else if (ch.kind == Kind::Status) {
+                lines.emplace_back("status: open");
+            }
+        }
+        std::lock_guard<std::mutex> lk(mu);
+        chan_lines = std::move(lines);
+    }
+
     void bus_thread() {
         const std::wstring name = widen(vm);
         while (!quit) {
@@ -379,7 +402,7 @@ struct DeviceHost::Impl : input::HidSink {
                     }
                 }
             }
-            ULONGLONG last_status = 0;
+            ULONGLONG last_status = 0, last_lines = 0;
             while (!quit) {
                 if (hb.run_once(50) < 0) break;   // corrupt control ring: start over with a new epoch
                 drain_ops(hb);
@@ -387,8 +410,13 @@ struct DeviceHost::Impl : input::HidSink {
                     last_status = GetTickCount64();
                     send_status(hb);
                 }
+                if (GetTickCount64() - last_lines > 1000) {
+                    last_lines = GetTickCount64();
+                    publish_lines();
+                }
             }
             for (auto& [c, ch] : chans) on_close(c);
+            publish_lines();
             hb.detach();
             {
                 std::lock_guard<std::mutex> lk(mu);
@@ -483,6 +511,7 @@ DeviceHost::Status DeviceHost::status() const {
     auto ih = m.input();
     std::lock_guard<std::mutex> lk(m.mu);
     st.last_error = m.last_error;
+    st.devices = m.chan_lines;
     if (m.uvc) st.devices.push_back("camera (uvc): " + std::to_string(m.uvc->images()) + " images, QEMU " + (m.uvc->qemu_alive() ? "reading" : "not reading"));
     if (ih)
         for (auto& d : ih->devices())
