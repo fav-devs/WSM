@@ -3451,13 +3451,47 @@ static struct sysctl_oid *const g_vfs_oids[] = {
 	&sysctl__vfs_wsmfs_noxattr_set_errno,
 };
 
+/*
+ * vfs_fsadd() panics ("vfs_fsadd: bad operation") when a vnode operation descriptor in our table has vdesc_offset == 0, i.e. the kernel has not
+ * numbered the descriptors yet (vfs_op_init() has not run). IOKit can load this kext from PCI matching about 2 s after a COLD boot, racing
+ * the VFS layer's initialisation (7 of 7 cold starts panicked on the real Mac; warm reboots did not). So: wait until every descriptor is numbered,
+ * and never register (fail with EAGAIN, no panic) if that does not happen within 60 s; the boot-time mount daemon retries the load.
+ */
+static int g_vfs_ready_chan;
+
+static int
+wsmfs_vfs_ops_ready(void)
+{
+	const struct vnodeopv_entry_desc *e;
+
+	for (e = wsmfs_vnodeop_entries; e->opve_op != NULL; e++) {
+		/* struct vnodeop_desc is opaque in the public headers; its first member is `int vdesc_offset` (bsd/sys/vnode_if.h, unchanged for decades) */
+		if (e->opve_op != &vnop_default_desc && *(const volatile int *)e->opve_op == 0) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
 int
 wsmfs_vfs_register(void)
 {
 	struct vfs_fsentry vfe;
 	size_t i;
-	int err;
+	int err, tries;
 
+	for (tries = 0; !wsmfs_vfs_ops_ready(); tries++) {
+		struct timespec ts = { 0, 100 * 1000 * 1000 };
+
+		if (tries >= 600) {
+			WSMFS_LOG("VFS operation table not initialised after 60 s: not registering");
+			return EAGAIN;
+		}
+		(void)msleep(&g_vfs_ready_chan, NULL, PWAIT, "wsmfs_vfsrdy", &ts);
+	}
+	if (tries > 0) {
+		WSMFS_LOG("waited %d ms for the kernel to number the VFS operations", tries * 100);
+	}
 	bzero(&vfe, sizeof(vfe));
 	vfe.vfe_vfsops = &wsmfs_vfsops;
 	vfe.vfe_vopcnt = 1;

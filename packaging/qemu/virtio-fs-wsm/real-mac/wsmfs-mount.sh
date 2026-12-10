@@ -8,7 +8,13 @@ for i in $(seq 1 120); do
 done
 mount | grep -q " on $MP (wsmfs" && exit 0
 mkdir -p "$MP"
-/usr/local/libexec/mount_wsmfs -o uid="${WSMFS_UID:-501}",gid="${WSMFS_GID:-20}" wsmfs "$MP" || exit 1
+ok=0
+for i in $(seq 1 30); do
+  /usr/local/libexec/mount_wsmfs -o uid="${WSMFS_UID:-501}",gid="${WSMFS_GID:-20}" wsmfs "$MP" && { ok=1; break; }
+  kmutil load -b com.wsm.kext.WsmFsClient >/dev/null 2>&1   # the kext may have refused to register early in boot (it waits for the VFS layer)
+  sleep 2
+done
+[ "$ok" = 1 ] || exit 1
 # Never let Spotlight index the Windows drives (it would read every file of a whole disk)
 mdutil -i off "$MP" >/dev/null 2>&1
 exit 0
