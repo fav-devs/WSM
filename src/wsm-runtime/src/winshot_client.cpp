@@ -2,6 +2,7 @@
 #include "wsm/winshot_protocol.hpp"
 #include "wsm/text_input.hpp"
 #include "wsm/child_processes.hpp"
+#include "wsm/devices/window/window_link.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -136,16 +137,7 @@ void WinshotClient::set_windows(const std::vector<uint32_t>& wids_in) {
 
 bool WinshotClient::send_line(const std::string& line) {
     std::lock_guard<std::mutex> lk(send_mu_);
-    const uintptr_t s = sock_.load();
-    if (s == kNoSocket) return false;
-    const char* p = line.data();
-    size_t n = line.size();
-    while (n) {
-        int r = send(static_cast<SOCKET>(s), p, static_cast<int>(n), 0);
-        if (r <= 0) return false;
-        p += r; n -= static_cast<size_t>(r);
-    }
-    return true;
+    return out_ && out_(line.data(), line.size());   // the socket, or the bus session (docs/window-bus.md)
 }
 
 void WinshotClient::resend_subscription() {
@@ -238,12 +230,169 @@ std::string WinshotClient::status() const {
     return std::string("usable=") + (usable_.load() ? "1" : "0") + " windows=" + std::to_string(slots_.size()) +
            " serving=" + std::to_string(ok) + " full=" + std::to_string(frames_full_.load()) +
            " partial=" + std::to_string(frames_partial_.load()) + " used=" + std::to_string(taken_.load()) +
-           " MB=" + std::to_string(bytes_.load() >> 20) + " hello=\"" + hello_ + "\"";
+           " MB=" + std::to_string(bytes_.load() >> 20) + " via=" + (via_bus_.load() ? "bus" : "ssh") + " hello=\"" + hello_ + "\"";
+}
+
+// One connection to the helper, over whatever carries it (`in` reads its bytes: >0, or <=0 when the connection is over;
+// send_line writes through out_). Returns whether the helper said HELLO.
+bool WinshotClient::session(const std::function<int(uint8_t*, size_t)>& in) {
+    // PROTO 3: partial frames, LZ4-compressed when that is smaller (formats 3/4). A helper that only knows
+    // PROTO 2 takes it as 2 (it clamps), so this works with old and new guests. Before SUB: TCP keeps the order.
+    static const bool lz4_env_off = [] { char v[4]{}; return GetEnvironmentVariableA("WSM_WINSHOT_LZ4", v, sizeof(v)) > 0 && v[0] == '0'; }();
+    send_line(no_lz4_.load() || lz4_env_off ? "PROTO 2\n" : "PROTO 3\n");
+
+    winshot::FrameDecoder dec;
+    bool got_hello = false;
+    int64_t last_log = mono_ms();
+    std::vector<uint8_t> chunk(256 * 1024);
+    double frame_start = -1;                         // first byte of the frame being received (steady ms)
+    auto ms_now = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    auto sink = [&](const winshot::Event& e) {
+        using K = winshot::Event;
+        const double done = ms_now();
+        const double transfer = frame_start >= 0 ? done - frame_start : 0;
+        frame_start = -1;
+        if (e.kind == K::Control && e.text.rfind("STAT ", 0) == 0) {
+            // STAT <wid> <seq> <capture_us> <encode_us>: the helper's times for a frame it sent.
+            unsigned wid = 0, seq = 0; long cap = -1, enc = -1;
+            if (std::sscanf(e.text.c_str() + 5, "%u %u %ld %ld", &wid, &seq, &cap, &enc) >= 3) {
+                std::lock_guard<std::mutex> lk(mu_);
+                if (auto it = slots_.find(wid); it != slots_.end()) {
+                    it->second.frame.capture_ms = cap >= 0 ? cap / 1000.0 : -1;
+                    it->second.frame.encode_ms = enc >= 0 ? enc / 1000.0 : -1;
+                }
+            }
+            return;
+        }
+        if (e.kind == K::Control) {
+            if (e.text.rfind("HELLO", 0) == 0) {
+                const bool granted = e.text.find("perm=granted") != std::string::npos;
+                const bool was_usable = usable_.load();
+                { std::lock_guard<std::mutex> lk(mu_); hello_ = e.text; }
+                if (!got_hello || granted != was_usable) log_("winshot: " + e.text);
+                got_hello = true;
+                backoff_ = 1000;
+                usable_.store(granted);
+                ax_.store(winshot::hello_ax(e.text));
+                lz4_.store(e.text.find(" lz4") != std::string::npos);
+                if (granted && !was_usable) resend_subscription();
+                else if (!granted) { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }
+            } else if (const auto pr = winshot::parse_place_reply(e.text); pr.kind != winshot::PlaceReply::None) {
+                {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    if (pr.wid == place_wid_ && place_kind_ == 0) {
+                        place_kind_ = pr.kind == winshot::PlaceReply::Placed ? 1 : 2;
+                        place_frame_ = {pr.x, pr.y, pr.w, pr.h};
+                        place_why_ = pr.why;
+                    }
+                }
+                place_cv_.notify_all();
+            } else if (e.text.rfind("PONG", 0) != 0) {
+                log_("winshot: helper says: " + e.text);          // e.g. "ERR accessibility" after TYPE
+            }
+            return;
+        }
+        bool need_full = false;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            auto it = slots_.find(e.wid);
+            if (it == slots_.end()) return;          // not (or no longer) subscribed
+            Slot& sl = it->second;
+            Frame& fr = sl.frame;
+            if (e.kind != K::Gone) {
+                if (!sl.fresh) { fr.wire_bytes = fr.raw_bytes = 0; fr.merged = 0; }   // taken since: start counting again
+                fr.transfer_ms = transfer; fr.arrived_ms = done;
+                fr.wire_bytes += e.wire_len; fr.raw_bytes += e.px_len; ++fr.merged;
+            }
+            if (e.kind == K::Gone) { sl.ok = false; sl.fresh = false; }
+            else if (e.kind == K::Full) {
+                fr.w = static_cast<int>(e.width); fr.h = static_cast<int>(e.height); fr.seq = e.seq;
+                fr.bgra.assign(e.px, e.px + e.px_len);   // reuses the slot's capacity
+                sl.ok = true; sl.fresh = true;
+                frames_full_.fetch_add(1);
+            } else {                                 // Partial: needs the picture it applies to
+                if (!sl.ok || fr.w != static_cast<int>(e.width) || fr.h != static_cast<int>(e.height) ||
+                    fr.bgra.size() != static_cast<size_t>(e.width) * e.height * 4) {
+                    sl.ok = false; sl.fresh = false; need_full = true;
+                } else {
+                    const size_t rb = static_cast<size_t>(e.w) * 4;
+                    for (uint32_t r = 0; r < e.h; ++r)
+                        std::memcpy(&fr.bgra[(static_cast<size_t>(e.y + r) * e.width + e.x) * 4], e.px + r * rb, rb);
+                    fr.seq = e.seq; sl.fresh = true;
+                    frames_partial_.fetch_add(1);
+                }
+            }
+        }
+        if (need_full) { send_line("FULL\n"); }      // lost the base: ask for whole frames again
+    };
+    for (;;) {
+        const int r = in(chunk.data(), chunk.size());
+        if (r <= 0) break;
+        if (frame_start < 0) frame_start = ms_now();   // approximately the first byte of the next frame
+        bytes_.fetch_add(static_cast<uint64_t>(r));
+        if (!dec.feed(chunk.data(), static_cast<size_t>(r), sink)) {
+            log_("winshot: protocol error: " + dec.error());
+            // The helper's LZ4 does not decode here: uncompressed frames from the next connection on.
+            if (dec.error().find("LZ4") != std::string::npos && !no_lz4_.exchange(true)) log_("winshot: LZ4 frames off (PROTO 2)");
+            break;
+        }
+        if (on_activity_) on_activity_();
+        if (mono_ms() - last_log > 10000) { last_log = mono_ms(); log_("winshot: " + status()); }
+    }
+    usable_.store(false);
+    ax_.store(false);
+    { std::lock_guard<std::mutex> lk(mu_); }
+    place_cv_.notify_all();                          // a PLACE waiting for its answer gives up now
+    { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }
+    if (on_activity_) on_activity_();                // fall back to the crop path now
+    return got_hello;
+}
+
+// Window pictures over the WSM bus (docs/window-bus.md): when the guest's wsm-winbus holds the window channel open,
+// one session runs through shared memory, with no ssh process and no TCP on the host. Returns false when no session
+// could start (channel not open), true after a session (whether or not it worked: bus_fails_ counts the bad ones).
+bool WinshotClient::run_bus_session() {
+    static const bool off = [] { char v[4]{}; return GetEnvironmentVariableA("WSM_WINSHOT_BUS", v, sizeof(v)) > 0 && v[0] == '0'; }();
+    auto& link = devices::window::link();
+    if (off || bus_fails_ >= 3 || !link.wait_attached(bus_tried_ ? 0 : 1500)) return false;
+    bus_tried_ = true;
+    const uint32_t sid = link.begin();
+    if (!sid) return false;
+    {
+        std::lock_guard<std::mutex> lk(send_mu_);
+        out_ = [&link, sid](const char* p, size_t n) { return link.write(sid, p, n); };
+    }
+    via_bus_.store(true);
+    log_("winshot: connecting through the WSM bus (no ssh tunnel)");
+    const bool hello = session([this, &link, sid](uint8_t* b, size_t cap) {
+        for (;;) {                                   // short waits: stop() is seen within 200 ms
+            const int r = link.read(sid, b, cap, 200);
+            if (r != 0) return r;
+            if (!running_.load()) return -1;
+        }
+    });
+    {
+        std::lock_guard<std::mutex> lk(send_mu_);
+        out_ = nullptr;
+    }
+    via_bus_.store(false);
+    bus_fails_ = hello ? 0 : bus_fails_ + 1;
+    if (!hello) log_("winshot: bus session ended without HELLO (is wsm_winshot running, and can wsm-winbus reach it?)");
+    return true;
 }
 
 void WinshotClient::run() {
-    int backoff = 1000;
+    backoff_ = 1000;
     while (running_.load()) {
+        if (run_bus_session()) {
+            if (!running_.load()) break;
+            if (bus_fails_ == 0) log_("winshot: bus session over, retrying");
+            if (!wait_ms(bus_fails_ ? backoff_ : 250)) break;
+            if (bus_fails_) backoff_ = std::min(backoff_ * 2, 15000);
+            continue;
+        }
+        if (bus_fails_ >= 3) bus_fails_ = 0;         // the bus failed 3 times: one round over ssh, then the bus again
+        int& backoff = backoff_;
         uint16_t port = 0;
         if (!open_tunnel(port)) {
             log_("winshot: cannot start ssh tunnel");
@@ -278,118 +427,21 @@ void WinshotClient::run() {
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
         sock_.store(static_cast<uintptr_t>(s));
         if (!running_.load()) { shutdown(s, SD_BOTH); }
-        // PROTO 3: partial frames, LZ4-compressed when that is smaller (formats 3/4). A helper that only knows
-        // PROTO 2 takes it as 2 (it clamps), so this works with old and new guests. Before SUB: TCP keeps the order.
-        static const bool lz4_env_off = [] { char v[4]{}; return GetEnvironmentVariableA("WSM_WINSHOT_LZ4", v, sizeof(v)) > 0 && v[0] == '0'; }();
-        send_line(no_lz4_.load() || lz4_env_off ? "PROTO 2\n" : "PROTO 3\n");
-
-        winshot::FrameDecoder dec;
-        bool got_hello = false;
-        int64_t last_log = mono_ms();
-        std::vector<uint8_t> chunk(256 * 1024);
-        double frame_start = -1;                         // first byte of the frame being received (steady ms)
-        auto ms_now = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
-        auto sink = [&](const winshot::Event& e) {
-            using K = winshot::Event;
-            const double done = ms_now();
-            const double transfer = frame_start >= 0 ? done - frame_start : 0;
-            frame_start = -1;
-            if (e.kind == K::Control && e.text.rfind("STAT ", 0) == 0) {
-                // STAT <wid> <seq> <capture_us> <encode_us>: the helper's times for a frame it sent.
-                unsigned wid = 0, seq = 0; long cap = -1, enc = -1;
-                if (std::sscanf(e.text.c_str() + 5, "%u %u %ld %ld", &wid, &seq, &cap, &enc) >= 3) {
-                    std::lock_guard<std::mutex> lk(mu_);
-                    if (auto it = slots_.find(wid); it != slots_.end()) {
-                        it->second.frame.capture_ms = cap >= 0 ? cap / 1000.0 : -1;
-                        it->second.frame.encode_ms = enc >= 0 ? enc / 1000.0 : -1;
-                    }
+        {
+            std::lock_guard<std::mutex> lk(send_mu_);
+            out_ = [s](const char* p, size_t n) {
+                while (n) {
+                    const int r = send(s, p, static_cast<int>(n), 0);
+                    if (r <= 0) return false;
+                    p += r; n -= static_cast<size_t>(r);
                 }
-                return;
-            }
-            if (e.kind == K::Control) {
-                if (e.text.rfind("HELLO", 0) == 0) {
-                    const bool granted = e.text.find("perm=granted") != std::string::npos;
-                    const bool was_usable = usable_.load();
-                    { std::lock_guard<std::mutex> lk(mu_); hello_ = e.text; }
-                    if (!got_hello || granted != was_usable) log_("winshot: " + e.text);
-                    got_hello = true;
-                    backoff = 1000;
-                    usable_.store(granted);
-                    ax_.store(winshot::hello_ax(e.text));
-                    lz4_.store(e.text.find(" lz4") != std::string::npos);
-                    if (granted && !was_usable) resend_subscription();
-                    else if (!granted) { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }
-                } else if (const auto pr = winshot::parse_place_reply(e.text); pr.kind != winshot::PlaceReply::None) {
-                    {
-                        std::lock_guard<std::mutex> lk(mu_);
-                        if (pr.wid == place_wid_ && place_kind_ == 0) {
-                            place_kind_ = pr.kind == winshot::PlaceReply::Placed ? 1 : 2;
-                            place_frame_ = {pr.x, pr.y, pr.w, pr.h};
-                            place_why_ = pr.why;
-                        }
-                    }
-                    place_cv_.notify_all();
-                } else if (e.text.rfind("PONG", 0) != 0) {
-                    log_("winshot: helper says: " + e.text);          // e.g. "ERR accessibility" after TYPE
-                }
-                return;
-            }
-            bool need_full = false;
-            {
-                std::lock_guard<std::mutex> lk(mu_);
-                auto it = slots_.find(e.wid);
-                if (it == slots_.end()) return;          // not (or no longer) subscribed
-                Slot& sl = it->second;
-                Frame& fr = sl.frame;
-                if (e.kind != K::Gone) {
-                    if (!sl.fresh) { fr.wire_bytes = fr.raw_bytes = 0; fr.merged = 0; }   // taken since: start counting again
-                    fr.transfer_ms = transfer; fr.arrived_ms = done;
-                    fr.wire_bytes += e.wire_len; fr.raw_bytes += e.px_len; ++fr.merged;
-                }
-                if (e.kind == K::Gone) { sl.ok = false; sl.fresh = false; }
-                else if (e.kind == K::Full) {
-                    fr.w = static_cast<int>(e.width); fr.h = static_cast<int>(e.height); fr.seq = e.seq;
-                    fr.bgra.assign(e.px, e.px + e.px_len);   // reuses the slot's capacity
-                    sl.ok = true; sl.fresh = true;
-                    frames_full_.fetch_add(1);
-                } else {                                 // Partial: needs the picture it applies to
-                    if (!sl.ok || fr.w != static_cast<int>(e.width) || fr.h != static_cast<int>(e.height) ||
-                        fr.bgra.size() != static_cast<size_t>(e.width) * e.height * 4) {
-                        sl.ok = false; sl.fresh = false; need_full = true;
-                    } else {
-                        const size_t rb = static_cast<size_t>(e.w) * 4;
-                        for (uint32_t r = 0; r < e.h; ++r)
-                            std::memcpy(&fr.bgra[(static_cast<size_t>(e.y + r) * e.width + e.x) * 4], e.px + r * rb, rb);
-                        fr.seq = e.seq; sl.fresh = true;
-                        frames_partial_.fetch_add(1);
-                    }
-                }
-            }
-            if (need_full) { send_line("FULL\n"); }      // lost the base: ask for whole frames again
-        };
-        for (;;) {
-            int r = recv(s, reinterpret_cast<char*>(chunk.data()), static_cast<int>(chunk.size()), 0);
-            if (r <= 0) break;
-            if (frame_start < 0) frame_start = ms_now();   // approximately the first byte of the next frame
-            bytes_.fetch_add(static_cast<uint64_t>(r));
-            if (!dec.feed(chunk.data(), static_cast<size_t>(r), sink)) {
-                log_("winshot: protocol error: " + dec.error());
-                // The helper's LZ4 does not decode here: uncompressed frames from the next connection on.
-                if (dec.error().find("LZ4") != std::string::npos && !no_lz4_.exchange(true)) log_("winshot: LZ4 frames off (PROTO 2)");
-                break;
-            }
-            if (on_activity_) on_activity_();
-            if (mono_ms() - last_log > 10000) { last_log = mono_ms(); log_("winshot: " + status()); }
+                return true;
+            };
         }
-        usable_.store(false);
-        ax_.store(false);
-        { std::lock_guard<std::mutex> lk(mu_); }
-        place_cv_.notify_all();                          // a PLACE waiting for its answer gives up now
+        session([s](uint8_t* b, size_t cap) { return recv(s, reinterpret_cast<char*>(b), static_cast<int>(cap), 0); });
         sock_.store(kNoSocket);
-        { std::lock_guard<std::mutex> lk(send_mu_); closesocket(s); }
+        { std::lock_guard<std::mutex> lk(send_mu_); out_ = nullptr; closesocket(s); }
         close_tunnel();
-        { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }
-        if (on_activity_) on_activity_();                // fall back to the crop path now
         if (running_.load()) {
             log_("winshot: connection lost, retrying");
             if (!wait_ms(backoff)) break;

@@ -4,6 +4,8 @@
 //
 // An ssh -L tunnel (127.0.0.1:<free port> -> guest 127.0.0.1:4445) carries a TCP connection that
 // speaks the wsm_winshot serve protocol: text commands in, frames out (winshot_protocol.hpp).
+// When the guest runs wsm-winbus, the same protocol runs over the WSM bus instead (docs/window-bus.md):
+// preferred whenever the bus's window channel is open; ssh stays the fallback. WSM_WINSHOT_BUS=0 turns it off.
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -76,6 +78,8 @@ public:
 private:
     struct Slot { Frame frame; uint32_t taken_seq = 0; bool fresh = false; bool ok = false; };
     void run();
+    bool session(const std::function<int(uint8_t*, size_t)>& in);
+    bool run_bus_session();
     bool open_tunnel(uint16_t& port);
     void close_tunnel();
     bool send_line(const std::string& line);
@@ -96,6 +100,11 @@ private:
     std::vector<uint32_t> wanted_;
     std::string last_sub_;
     std::mutex send_mu_;
+    std::function<bool(const char*, size_t)> out_;   // writes to the helper (socket or bus session), send_mu_
+    std::atomic<bool> via_bus_{false};
+    int bus_fails_ = 0;                // bus sessions in a row without HELLO (receive thread only)
+    bool bus_tried_ = false;           // the first look for the bus waits for it a little (receive thread only)
+    int backoff_ = 1000;               // receive thread only
     std::string hello_;
     std::atomic<bool> ax_{false};
     std::atomic<bool> lz4_{false};

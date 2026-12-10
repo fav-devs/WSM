@@ -20,6 +20,7 @@ the webcam, over a virtual USB device in QEMU.
 | Keyboards, mice, controllers | native HID devices | Raw Input / XInput → bus HID → `WsmBusHIDDevice` | WsmBus.kext (OpenCore-injected, like WsmFs) | off |
 | A spare USB device (Bluetooth dongle...) | the real device | dedicated flow: `usb-host` via UsbDk, with guard rails | none | per device |
 | Wi-Fi | nothing (cosmetic status only) | bus STATUS JSON | no consumer yet | off |
+| Window pictures (window mode) | nothing new: the same windows, without the ssh tunnel | bus WINDOW ← `wsm-winbus` ← `wsm_winshot` ([window-bus.md](window-bus.md)) | `wsm-winbus` LaunchAgent (`wsmg agents enable winbus`) | announced when the bus is up; used when the agent runs |
 
 Settings: the Manager's **Devices** page, `wsm.toml` [`[devices]`](wsmfile.md#devices), or
 `GET/POST /api/settings/devices` (stored in `runtime\config\devices.json`). Audio, camera and Wi-Fi status apply at

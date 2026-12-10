@@ -1,5 +1,7 @@
 # Window mode: resizing, resize speed, sharpness, size feedback loop
 
+> Transport: pictures can now skip the ssh tunnel and use the WSM bus. See [window-bus.md](window-bus.md).
+
 Window mode shows each Mac window as its own Windows window. This page covers four problems with it:
 
 1. The resize edges could not be found.

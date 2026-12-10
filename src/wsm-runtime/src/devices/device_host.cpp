@@ -22,6 +22,7 @@
 #include "wsm/devices/device_host.hpp"
 #include "wsm/devices/input/raw_input.hpp"
 #include "wsm/devices/status/host_status.hpp"
+#include "wsm/devices/window/window_link.hpp"
 
 namespace wsm::devices {
 namespace {
@@ -110,7 +111,7 @@ struct DeviceHost::Impl : input::HidSink {
     bus::WinBusTransport transport;
 
     // Channels the bus thread announced, and what runs on them.
-    enum class Kind { Speakers, Microphone, Camera, Hid, Status };
+    enum class Kind { Speakers, Microphone, Camera, Hid, Status, Window };
     struct Chan {
         Chan(Kind k = Kind::Status, std::wstring e = {}) : kind(k), endpoint(std::move(e)) {}
         Kind kind;
@@ -228,6 +229,27 @@ struct DeviceHost::Impl : input::HidSink {
             int ch = hb.announce(std::move(spec));
             if (ch > 0) chans[static_cast<uint32_t>(ch)] = Chan{Kind::Status, L""};
         }
+        // Window pictures (docs/window-bus.md): offered whenever the bus is up, so the guest's wsm-winbus can replace
+        // the ssh tunnel of window mode. It costs nothing until opened. WSM_WINDOW_BUS=0 turns the offer off.
+        if (window_bus_enabled()) {
+            const wsmbus_window_desc d = window::Link::descriptor();
+            bus::DeviceSpec spec;
+            spec.dev_class = WSMBUS_CLASS_WINDOW;
+            spec.name = "WSM Windows";
+            spec.descriptor.assign(reinterpret_cast<const uint8_t*>(&d), reinterpret_cast<const uint8_t*>(&d) + sizeof(d));
+            spec.h2g_bytes = 64 * 1024;       // commands
+            // Frames: a stream, so a picture bigger than the ring just goes through in pieces. 16 MiB holds a 1440p BGRA
+            // picture whole (LZ4 and partial frames are much smaller). Announced last: when BAR1 (64 MiB) is short after
+            // audio and camera, the offer fails and window mode keeps using ssh.
+            spec.g2h_bytes = 16u << 20;
+            int ch = hb.announce(std::move(spec));
+            if (ch > 0) chans[static_cast<uint32_t>(ch)] = Chan{Kind::Window, L""};
+        }
+    }
+
+    static bool window_bus_enabled() {
+        char v[8]{};
+        return !(GetEnvironmentVariableA("WSM_WINDOW_BUS", v, sizeof(v)) > 0 && v[0] == '0');
     }
 
     int32_t on_open(bus::HostBus& hb, uint32_t c, std::span<const uint8_t> params) {
@@ -265,6 +287,16 @@ struct DeviceHost::Impl : input::HidSink {
             ch.open = true;
             ch.last_status.clear();
             return 0;
+        case Kind::Window: {
+            wsmbus_window_open p{};
+            if (params.size() < sizeof(p)) return WSMBUS_E_INVAL;
+            std::memcpy(&p, params.data(), sizeof(p));
+            if (p.version < 1) return WSMBUS_E_VERSION;
+            // The rings are formatted by the host at announce; the client (WinshotClient) starts a session with begin().
+            window::link().attach(hb.tx(c), hb.rx(c), notify);
+            ch.open = true;
+            return 0;
+        }
         }
         return WSMBUS_E_INVAL;
     }
@@ -274,6 +306,7 @@ struct DeviceHost::Impl : input::HidSink {
         if (it == chans.end()) return;
         if (it->second.audio) it->second.audio->stop();
         if (it->second.cam) it->second.cam->stop();
+        if (it->second.kind == Kind::Window && it->second.open) window::link().detach();
         it->second.audio.reset();
         it->second.cam.reset();
         it->second.open = false;
@@ -359,6 +392,12 @@ struct DeviceHost::Impl : input::HidSink {
                 lines.emplace_back("camera (bus): open");
             } else if (ch.kind == Kind::Status) {
                 lines.emplace_back("status: open");
+            } else if (ch.kind == Kind::Window) {
+                const window::Link::Stats st = window::link().stats();
+                char b[160];
+                std::snprintf(b, sizeof(b), "windows (bus): open, %llu sessions, %llu MB from the Mac",
+                              static_cast<unsigned long long>(st.sessions), static_cast<unsigned long long>(st.bytes_in >> 20));
+                lines.emplace_back(b);
             }
         }
         std::lock_guard<std::mutex> lk(mu);
@@ -430,7 +469,11 @@ struct DeviceHost::Impl : input::HidSink {
             cb.on_open = [&](uint32_t c, std::span<const uint8_t> p) { return on_open(*hbp, c, p); };
             cb.on_close = [&](uint32_t c, int32_t) { on_close(c); };
             cb.on_session = [&](bool up) { session = up; };
-            cb.on_data = [&](uint32_t c) { read_hid_output(*hbp, c); };
+            cb.on_data = [&](uint32_t c) {
+                auto it = chans.find(c);
+                if (it != chans.end() && it->second.kind == Kind::Window) window::link().on_data();
+                else read_hid_output(*hbp, c);
+            };
             bus::HostBus hb(transport, qpc_ns, cb);
             hbp = &hb;
             chans.clear();

@@ -41,7 +41,7 @@ SUPPORT=${WSM_SUPPORT_DIR:-$HOME/Library/Application Support/WSM}
 UID_NUM=$(id -u)
 LOG="$ROOT/install.log"
 VERSION_RE='^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*(-[0-9A-Za-z.]+)?$'
-ALL_AGENTS="notify winshot apps companion"
+ALL_AGENTS="notify winshot winbus apps companion"
 DEFAULT_AGENTS="apps companion"
 
 say() { printf '%s\n' "$*"; }
@@ -167,6 +167,7 @@ published_list() {
 wsm-guest-agent|wsm-guest-agent|$BIN/wsm-guest-agent
 wsm_notify|wsm_notify|$BIN/wsm_notify
 wsm_winshot|wsm_winshot|$BIN/wsm_winshot
+wsm-winbus|wsm-winbus|$BIN/wsm-winbus
 wsm_apps|wsm_apps|$BIN/wsm_apps
 wsm_dropper|wsm_dropper|$CACHES/wsm_dropper
 companion|WSM Companion.app|$APPS_DIR/WSM Companion.app
@@ -248,17 +249,19 @@ agent_template() {   # <name> <payload dir>
     case "$1" in
         notify) echo "$2/src/wsm-guest-agent/notify/com.wsm.notify.plist" ;;
         winshot) echo "$2/src/wsm-guest-agent/com.wsm.winshot.plist" ;;
+        winbus) echo "$2/src/wsm-guest-agent/window/com.wsm.winbus.plist" ;;
         apps) echo "$2/src/wsm-guest-agent/com.wsm.apps.plist" ;;
         companion) echo "$2/src/wsm-guest-agent/companion/com.wsm.companion.plist" ;;
     esac
 }
 agent_published() {
-    case "$1" in notify) echo wsm_notify ;; winshot) echo wsm_winshot ;; apps) echo wsm_apps ;; companion) echo companion ;; esac
+    case "$1" in notify) echo wsm_notify ;; winshot) echo wsm_winshot ;; winbus) echo wsm-winbus ;; apps) echo wsm_apps ;; companion) echo companion ;; esac
 }
 agent_binary() {
     case "$1" in
         notify) echo "$BIN/wsm_notify" ;;
         winshot) echo "$BIN/wsm_winshot" ;;
+        winbus) echo "$BIN/wsm-winbus" ;;
         apps) echo "$BIN/wsm_apps" ;;
         companion) echo "$APPS_DIR/WSM Companion.app/Contents/MacOS/WSMCompanion" ;;
     esac
@@ -384,7 +387,7 @@ cmd_install() {
         en=$(enabled_agents)
         for a in $(printf '%s' "$enable" | tr ',' ' '); do en=$(printf '%s\n%s' "$en" "$a"); done
         for a in $(printf '%s' "$disable" | tr ',' ' '); do en=$(printf '%s\n' "$en" | grep -vx "$a" || true); done
-        printf '%s\n' "$en" | grep -E '^(notify|winshot|apps|companion)$' | sort -u > "$ROOT/agents" || true
+        printf '%s\n' "$en" | grep -E '^(notify|winshot|winbus|apps|companion)$' | sort -u > "$ROOT/agents" || true
     fi
     publish "$vd"
     apply_agents "$vd"
@@ -456,7 +459,7 @@ cmd_doctor() {
         else check fail payload "$why"; fi
         if [ -x "$vd/build/wsm-guest-agent" ]; then check ok build "wsm-guest-agent built"
         else check fail build "wsm-guest-agent missing in $vd/build"; fi
-        for b in wsm_notify wsm_winshot wsm_apps wsm_dropper "WSM Companion.app"; do
+        for b in wsm_notify wsm_winshot wsm-winbus wsm_apps wsm_dropper "WSM Companion.app"; do
             [ -e "$vd/build/$b" ] || check warn build "$b not built"
         done
         published_list | while IFS='|' read -r name out dst; do
@@ -1290,7 +1293,7 @@ usage: wsmg <command> [args]
 payload:   install [--from DIR] [--host-version V] [--expect-content-id ID] [--no-build|--rebuild] [--force]
                    [--enable a,b] [--disable a,b]
            rollback | doctor [--quick] [--json] | status [--json] | uninstall [--purge] | version [--json]
-           agents [list|enable NAME|disable NAME]     (notify winshot apps companion)
+           agents [list|enable NAME|disable NAME]     (notify winshot winbus apps companion)
            build [--out DIR] | commands
 helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | system-icons OUT.tar
            app-check APP | install-app FILE ICONDIR | shrink [--leftovers-only] | sim-tune
