@@ -212,6 +212,8 @@ struct WindowEntry {
     bool applying = false;       // SetWindowPos from the runtime's own geometry (not a Windows resize)
     bool suppress_escape_release = false;
     bool menu = false;
+    bool app_window = false;     // created with WS_EX_APPWINDOW (its own taskbar button) when not owned
+    uint64_t owner_id = 0;       // the window that owns it (a Mac sheet, dialog or panel of that window), 0 = none
     // Keeping the Mac and the Windows window the same size (window_sync.hpp).
     sync::SizeSync size_sync;
     sync::SizeLimits limits;       // what the Mac app accepts (learned from refusals)
@@ -1440,6 +1442,39 @@ struct RootlessCompositor::Impl {
 
     // Returns a size the Mac window should be given (Windows' size is the authority), to be sent
     // by the caller once the lock is released: the runtime answers by moving windows.
+    // Caller holds the mutex. The HWND that should own a window (desc.parent_window_id), or nullptr.
+    HWND owner_hwnd_for(uint64_t parent_id, uint64_t self_id) const {
+        if (!parent_id || parent_id == self_id) return nullptr;
+        auto it = windows.find(parent_id);
+        if (it == windows.end() || !it->second->hwnd || it->second->menu) return nullptr;
+        // Never a cycle (Windows would hang on it): the parent must not be owned by this window.
+        for (uint64_t up = it->second->owner_id, n = 0; up && n < 64; ++n) {
+            if (up == self_id) return nullptr;
+            auto u = windows.find(up);
+            up = u == windows.end() ? 0 : u->second->owner_id;
+        }
+        return it->second->hwnd;
+    }
+
+    // Caller holds the mutex. An owned window stays in front of its owner, is minimized and restored
+    // with it and has no taskbar button of its own; let go (owner closed) it gets its button back.
+    void set_owner(WindowEntry& e, uint64_t parent_id) {
+        if (e.menu || !e.hwnd) return;
+        HWND owner = owner_hwnd_for(parent_id, e.window_id);
+        const uint64_t id = owner ? parent_id : 0;
+        if (id == e.owner_id) return;
+        e.owner_id = id;
+        SetWindowLongPtrW(e.hwnd, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
+        const LONG_PTR ex = GetWindowLongPtrW(e.hwnd, GWL_EXSTYLE);
+        const LONG_PTR want = owner || !e.app_window ? (ex & ~static_cast<LONG_PTR>(WS_EX_APPWINDOW)) : (ex | WS_EX_APPWINDOW);
+        if (want == ex) return;
+        // The taskbar reads WS_EX_APPWINDOW when a window is shown: hide it and show it again.
+        const bool shown = IsWindowVisible(e.hwnd) != FALSE;
+        if (shown) ShowWindow(e.hwnd, SW_HIDE);
+        SetWindowLongPtrW(e.hwnd, GWL_EXSTYLE, want);
+        if (shown) ShowWindow(e.hwnd, SW_SHOWNA);
+    }
+
     std::optional<std::pair<int, int>> handle_create_or_update(const proto::WindowDescriptor& desc, const std::string& title) {
         std::optional<std::pair<int, int>> ask_mac;
         std::lock_guard<std::recursive_mutex> lock(mutex);
@@ -1459,8 +1494,12 @@ struct RootlessCompositor::Impl {
             entry->menu = menu;
             DWORD style = popup ? (WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX) : WS_OVERLAPPEDWINDOW;
             DWORD ex_style = WS_EX_NOREDIRECTIONBITMAP;
+            // A sheet, dialog or panel of another streamed window: owned by it (no taskbar button).
+            HWND owner = menu ? nullptr : owner_hwnd_for(desc.parent_window_id, desc.window_id);
+            entry->app_window = popup && !menu;
+            entry->owner_id = owner ? desc.parent_window_id : 0;
             if (menu) ex_style |= WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
-            else if (popup) ex_style |= WS_EX_APPWINDOW;
+            else if (popup && !owner) ex_style |= WS_EX_APPWINDOW;
 
             const auto display = display_rect(*entry);
             int w = display.right > display.left ? display.right - display.left : 800;
@@ -1470,7 +1509,7 @@ struct RootlessCompositor::Impl {
             HWND hwnd = CreateWindowExW(
                 ex_style, L"WsmRootlessWindowClass", wtitle.c_str(), style,
                 display.left, display.top, w, h,
-                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr
+                owner, nullptr, GetModuleHandleW(nullptr), nullptr
             );
             if (!hwnd) return ask_mac;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
@@ -1507,6 +1546,7 @@ struct RootlessCompositor::Impl {
                 SetWindowTextW(entry.hwnd, utf8_to_wide(title).c_str());
             }
             entry.visible = desc.visible != 0;
+            set_owner(entry, desc.parent_window_id);
             RECT cur{};
             GetWindowRect(entry.hwnd, &cur);
             entry.bounds = desc.bounds;
@@ -1569,6 +1609,10 @@ struct RootlessCompositor::Impl {
         auto it = windows.find(wid);
         if (it == windows.end()) return;
         HWND hwnd = it->second->hwnd;
+        // Windows destroys owned windows with their owner: windows it owns that the runtime still
+        // shows are let go first.
+        for (auto& [oid, other] : windows)
+            if (oid != wid && other->owner_id == wid) set_owner(*other, 0);
         hwnd_to_id.erase(hwnd);
         if (hwnd && it->second->drop_registered) RevokeDragDrop(hwnd);
         if (hwnd) DestroyWindow(hwnd);
