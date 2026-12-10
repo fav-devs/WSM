@@ -126,3 +126,9 @@ foreach(t wsm wsmd WsmManager wsmlaunch)
     add_dependencies(${t} wsm_icon_res)
     target_link_options(${t} PRIVATE "${WSM_RES}")
 endforeach()
+
+# Virtual devices for the Mac over the WSM bus (docs/virtual-devices.md): WASAPI endpoints behind the pure bridges.
+add_library(wsm-devices STATIC src/devices/wasapi_audio.cpp)
+target_include_directories(wsm-devices PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(wsm-devices PUBLIC ole32)
+target_compile_definitions(wsm-devices PRIVATE UNICODE _UNICODE)
