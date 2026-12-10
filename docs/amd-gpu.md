@@ -128,3 +128,21 @@ Likely cause (not proven): the guest RAM is `memory-backend-ram,share=on`, which
 section view is not the private-page release the design assumes (docs/adaptive-memory.md line 127 lists exactly this as unknown). So: do not enable adaptive memory on this stack yet.
 Not run: memd kill/recovery and reboot-under-balloon (no memory was ever released), frame-time traces.
 Deployment scripts: packaging/qemu/real-mac-amd/ (deploy.ps1, rollback.ps1, both with -DryRun; not run for real).
+
+## Liquid Glass and GPU acceleration, both GPUs (2026-12-10)
+
+Clone VM (macOS 26.7.3, Metal 3), `balloon=off`, same QEMU build, Reduce Transparency switched off by hand in System Settings (WSM turns it on at setup, `wsm-trim.sh`, so the live blurs are off by default; the setting is protected from ssh).
+
+| | RTX 3060 (10de:2503) | RX 5700 (1002:731f) |
+|---|---|---|
+| Guest sees | "AMD - GeForce RTX 3060", Metal 3, 12 GB | AMD Radeon RX 5700, Metal 3, 8 GB |
+| Liquid Glass (tinted banner, translucent window rim, menu bar picking up the wallpaper) | renders | renders, identical look |
+| Host GPU 3D engine, idle | 0% | 0.2% |
+| Host GPU 3D engine, Mission Control animation | 2.6% avg, 6.4% peak | 1.0% avg, 2.9% peak |
+| Device lost / faults in the QEMU log | none | none (only metal2vulkan precision notes) |
+
+So both are hardware accelerated and Liquid Glass works on both when Reduce Transparency is off. Screenshots are not committed (they show the account name).
+
+## Idle load fix (window watcher)
+
+The window reporter that `window_streamer.cpp` runs in the guest (`osascript -l JavaScript`) polled `CGWindowListCopyWindowInfo` 20 times a second forever, and JXA cannot use an autorelease pool, so the process grew (737 MB after 2.6 h). It now slows to 5 polls a second once the window set has been still for 2 s and returns to 20/s when a window changes; the clipboard check is time based (300 ms). Measured in the guest: 4-5 lines/s, 0.6% CPU, 17 MB at start. Needs a wsmd rebuild and a guest restart of the watcher (next Mac start) to take effect; I did not replace the installed binaries.

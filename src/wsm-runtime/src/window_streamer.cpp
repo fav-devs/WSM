@@ -116,15 +116,16 @@ function bid(pid) {
   if (a && a.executableURL && !a.executableURL.isNil() && ObjC.unwrap(a.executableURL.lastPathComponent) === "talagentd") b = "__WSM_RESTORE_PLACEHOLDER__";
   if (b) bundles[pid] = b; return b;
 }
-var last = "", n = 0, lastSetup = null;
+var last = "", last0 = "", n = 0, lastSetup = null;
 // The pasteboard's changeCount never changes in this process (no run loop takes its
 // notifications: issue #163, Mac copies never reached Windows), so the text itself is compared,
 // by its length and hash, a few times a second.
-var pb = $.NSPasteboard.generalPasteboard, pbKey = null, pbTick = 0;
+var pb = $.NSPasteboard.generalPasteboard, pbKey = null, pbLast = Date.now(), calm = 0;
 function pbText() { var t = pb.stringForType("public.utf8-plain-text"); return (t && !t.isNil()) ? t : null; }
 (function () { var t = pbText(); pbKey = t ? t.length + ":" + t.hash : ""; })();
 while (true) {
-  if (++pbTick % 6 == 0) {
+  if (Date.now() - pbLast >= 300) {
+    pbLast = Date.now();
     var t = pbText(), key = t ? t.length + ":" + t.hash : "";
     if (key != pbKey) {                           // the app copied something: send it to Windows
       pbKey = key;
@@ -153,7 +154,10 @@ while (true) {
   if (setup !== lastSetup) { out("A " + (setup ? "1" : "0")); lastSetup = setup; }
   var s = r.join(";");
   if (s != last || ++n % 80 == 0) { out("W " + s); last = s; } else out("K");
-  delay(0.05);
+  // Full rate (20/s) while windows move, 5/s once the set has been still for two seconds. An
+  // idle Mac otherwise burns CPU here and this process's memory grows with every poll.
+  if (s != last0) { calm = 0; last0 = s; } else if (calm < 100) calm++;
+  delay(calm < 40 ? 0.05 : 0.2);
 }
 )JXA";
 
