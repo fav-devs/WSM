@@ -120,7 +120,7 @@ add_test(NAME wsm_virtiofs_tests COMMAND wsm_virtiofs_tests)
 add_executable(wsm_virtiofs_bench wsm_virtiofs_bench.cpp)
 target_link_libraries(wsm_virtiofs_bench PRIVATE wsm-virtiofs)
 
-foreach(t tray_menu hotkeys host_resources thumbnail shell_frame guest_drop audio_input dev_tools)
+foreach(t tray_menu hotkeys host_resources thumbnail shell_frame guest_drop audio_input dev_tools macfs_api)
     add_executable(wsm_${t}_tests wsm_${t}_tests.cpp)
     target_include_directories(wsm_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include" "${PROJECT_SOURCE_DIR}/src/wsm-compositor/include")
     add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)

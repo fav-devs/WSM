@@ -18,14 +18,14 @@ public static class MacTools
         else Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't open a terminal.", InfoBarSeverity.Error);
     }
 
-    // action: open, start or stop.
+    // Mac files in Explorer (macfs): POST /api/macfs/open, /start or /stop. Start answers 409 with a one-line reason when it can't.
     public static async Task Files(string action)
     {
-        var r = await Api.Post("/api/files/" + action, "", Api.Slow);
+        var r = await Api.Post("/api/macfs/" + action, "", Api.Slow);
         if (r.Ok)
         {
-            if (action == "start" && !r.Json.B("running")) Ui.Toast("The file provider didn't start.", InfoBarSeverity.Error);
-            else Ui.Toast(action switch { "open" => "Opening the WSM Mac folder.", "start" => "File provider started.", _ => "File provider stopped." }, InfoBarSeverity.Success);
+            if (action == "start") Ui.Toast(r.Json.B("running") ? "Mac files are in Explorer." : "Mac files are starting.", InfoBarSeverity.Success);
+            else Ui.Toast(action == "open" ? "Opening the Mac in Explorer." : "Mac files stopped.", InfoBarSeverity.Success);
         }
         else Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "That didn't work.", InfoBarSeverity.Error);
     }
