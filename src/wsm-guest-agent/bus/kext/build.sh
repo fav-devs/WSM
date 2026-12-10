@@ -15,7 +15,7 @@ OUT="$(cygpath -u "$OUT" 2>/dev/null || echo "$OUT")"
 B=/tmp/wsmbus-build
 
 mkdir -p "$OUT"
-tar -C "$BUS" -cf - kext/*.cpp kext/*.hpp kext/*.c kext/Info.plist ./*.c ./*.h | \
+tar -C "$BUS" -cf - kext/*.cpp kext/*.hpp kext/*.c kext/Info.plist kext/stubs ./*.c ./*.h | \
     ssh -o BatchMode=yes "$HOST" "rm -rf $B && mkdir -p $B/src && tar -C $B/src -xf -"
 scp -q "$ROOT/src/wsm-runtime/include/wsm/bus/wsm_bus_proto.h" "$ROOT/src/wsm-runtime/include/wsm/bus/wsm_bus_devices.h" "$HOST:$B/src/"
 
@@ -26,7 +26,7 @@ cd "$B"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 KH="$SDK/System/Library/Frameworks/Kernel.framework/Headers"
 COMMON=(-arch x86_64 -isysroot "$SDK" -mmacosx-version-min=10.15
-        -mkernel -nostdinc -nostdlibinc -I "$KH" -I src -I src/kext
+        -mkernel -nostdinc -nostdlibinc -I "$KH" -I src -I src/kext -I src/kext/stubs
         -DKERNEL -DKERNEL_PRIVATE -DDRIVER_PRIVATE -DAPPLE -DNeXT
         -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter
         -fno-builtin -fno-common -fno-stack-protector -mno-red-zone -msoft-float)
