@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "../mini_json.hpp"
 #include "wsm_bus_proto.h"
@@ -29,6 +30,21 @@ struct Settings {
 };
 
 inline bool valid_release(const std::string& r) { return r == "off" || r == "trim" || r == "trim-reset"; }
+
+// wsm-bus-pci's balloon= value as enum wsmbus_bal_mode, -1 if unknown (and back).
+inline int release_mode(const std::string& r) {
+    if (r == "off") return WSMBUS_BAL_MODE_OFF;
+    if (r == "discard") return WSMBUS_BAL_MODE_DISCARD;
+    if (r == "reset") return WSMBUS_BAL_MODE_RESET;
+    if (r == "decommit") return WSMBUS_BAL_MODE_DECOMMIT;
+    if (r == "trim") return WSMBUS_BAL_MODE_TRIM;
+    if (r == "trim-reset") return WSMBUS_BAL_MODE_TRIM_RESET;
+    return -1;
+}
+inline std::string release_name(int mode) {
+    static const char* const names[] = {"off", "discard", "reset", "decommit", "trim", "trim-reset"};
+    return mode >= 0 && mode < 6 ? names[mode] : "";
+}
 
 inline std::string settings_json(const Settings& s) {
     return std::string("{\"adaptive\":") + (s.adaptive ? "true" : "false") + ",\"limit_mib\":" + std::to_string(s.limit_mib) +
@@ -103,6 +119,13 @@ inline void write_host(uint8_t* shm, const wsmbus_mem_host& in) {
     detail::st(h->seq, seq + 2);
 }
 
+// Whose QEMU the release check reads: this VM's; when it is not running, the one other VM under vms\ that runs (a
+// clone started for a test); none when several do (which one macOS reports from is not known then).
+inline uint32_t choose_qemu_pid(uint32_t own, const std::vector<uint32_t>& others_running) {
+    if (own) return own;
+    return others_running.size() == 1 ? others_running[0] : 0;
+}
+
 // The PC is short of memory: less than 1.5 GB, or less than a tenth of its RAM, available.
 inline bool host_low(uint64_t total_mib, uint64_t avail_mib) {
     uint64_t need = total_mib / 10;
@@ -110,8 +133,12 @@ inline bool host_low(uint64_t total_mib, uint64_t avail_mib) {
     return avail_mib < need;
 }
 
-inline wsmbus_mem_host make_host(const Settings& s, uint64_t total_mib, uint64_t avail_mib, uint64_t qemu_ws_mib, uint64_t now_ns) {
+// `started`: the balloon= this VM's QEMU was started with ("" = not known): what macOS sees until its next start.
+inline wsmbus_mem_host make_host(const Settings& s, uint64_t total_mib, uint64_t avail_mib, uint64_t qemu_ws_mib, uint64_t now_ns,
+                                 const std::string& started = "") {
     wsmbus_mem_host h{};
+    const int mode = release_mode(started);
+    h.bal_mode = mode >= 0 ? static_cast<uint32_t>(mode) + 1 : 0;
     h.flags = (s.adaptive ? 0u : WSMBUS_MEMF_HOST_OFF) | (host_low(total_mib, avail_mib) ? WSMBUS_MEMF_HOST_LOW : 0u);
     h.limit_mib = s.limit_mib;
     h.host_total_mib = static_cast<uint32_t>(total_mib);
@@ -242,6 +269,7 @@ inline std::string state_json(bool have_guest, const wsmbus_mem_guest& g, uint64
     o += std::string(",\"pc_low\":") + ((h.flags & WSMBUS_MEMF_HOST_LOW) ? "true" : "false");
     if (h.qemu_ws_mib) o += ",\"qemu_ws_mib\":" + std::to_string(h.qemu_ws_mib);
     if (!release.empty()) o += ",\"release\":" + runtime::mj::quote(release);
+    if (h.bal_mode) o += ",\"started_release\":" + runtime::mj::quote(release_name(static_cast<int>(h.bal_mode) - 1));
     if (!verify_json.empty()) o += ",\"verify\":" + verify_json;
     return o + "}";
 }

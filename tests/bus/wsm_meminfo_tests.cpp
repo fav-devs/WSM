@@ -78,6 +78,24 @@ static void test_blocks() {
     CHECK(WSMBUS_MEMINFO_OFF >= 88 && WSMBUS_MEMINFO_OFF + sizeof(wsmbus_mem_guest) + sizeof(wsmbus_mem_host) <= 4096);
     s.adaptive = false;
     CHECK_EQ(mem::make_host(s, 16384, 8000, 0, 0).flags, static_cast<uint32_t>(WSMBUS_MEMF_HOST_OFF));
+
+    // the balloon= QEMU was started with, as enum + 1 (0 = not told): wsm-memd's second source for the mode
+    CHECK_EQ(hb->bal_mode, 0u);
+    CHECK_EQ(mem::make_host(s, 16384, 8000, 0, 0, "trim-reset").bal_mode, static_cast<uint32_t>(WSMBUS_BAL_MODE_TRIM_RESET) + 1);
+    CHECK_EQ(mem::make_host(s, 16384, 8000, 0, 0, "off").bal_mode, 1u);
+    CHECK_EQ(mem::make_host(s, 16384, 8000, 0, 0, "bogus").bal_mode, 0u);
+    for (const char* r : {"off", "discard", "reset", "decommit", "trim", "trim-reset"})
+        CHECK_EQ(mem::release_name(mem::release_mode(r)), std::string(r));
+    CHECK_EQ(mem::release_name(-1), std::string());
+    CHECK_EQ(mem::release_name(9), std::string());
+}
+
+// `wsm memory verify` on a clone: this VM's QEMU first, else the one other VM's that runs, else none.
+static void test_choose_qemu_pid() {
+    CHECK_EQ(mem::choose_qemu_pid(42, {7}), 42u);
+    CHECK_EQ(mem::choose_qemu_pid(0, {7}), 7u);
+    CHECK_EQ(mem::choose_qemu_pid(0, {}), 0u);
+    CHECK_EQ(mem::choose_qemu_pid(0, {7, 8}), 0u);   // two clones running: which one reports is not known
 }
 
 static void test_host_low() {
@@ -219,6 +237,7 @@ int main() {
     test_settings();
     test_blocks();
     test_host_low();
+    test_choose_qemu_pid();
     test_no_torn_reads();
     test_freshness_and_json();
     test_release_setting();

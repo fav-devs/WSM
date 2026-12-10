@@ -12,6 +12,7 @@
 #include "wsm/vm_health.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/restore_manager.hpp"
+#include "wsm/bus/meminfo.hpp"
 
 #include <windows.h>
 #include <psapi.h>
@@ -83,6 +84,22 @@ uint32_t RuntimeHost::pid() const {
     uint32_t p = 0;
     if (!(f >> p) || !p) return 0;
     return process_runs_executable(p, root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe") ? p : 0;
+}
+
+uint32_t RuntimeHost::memory_qemu_pid() const {
+    const uint32_t own = pid();
+    std::vector<uint32_t> others;
+    if (!own) {
+        const std::string exe = root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe";
+        std::error_code ec;
+        for (const auto& e : fs::directory_iterator(root_ + "\\runtime\\reims-ctl\\vms", ec)) {
+            if (e.path().filename().string() == vm_) continue;
+            std::ifstream f(e.path() / "qemu.pid");
+            uint32_t p = 0;
+            if ((f >> p) && p && process_runs_executable(p, exe)) others.push_back(p);
+        }
+    }
+    return bus::mem::choose_qemu_pid(own, others);
 }
 
 bool RuntimeHost::qmp(const std::string& json, std::string& resp, uint32_t timeout_ms) const {
