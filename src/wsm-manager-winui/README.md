@@ -43,7 +43,7 @@ wsmd while the app is open if it crashes. If the app is missing or dies while st
 repair WSM. `--winui`, `--webview`, `WSM_MANAGER_UI` and `runtime\config\manager-ui` are ignored now.
 
 - `--page <name>`: a page tag or title (`Library`/`Apps`, `Settings`/`General`, `Desktop`, `Files`, `Network`,
-  `Snapshots`, `Performance`, `Notifications`, `Links`, `Devices`, `Developer`, `Configuration`) or `Setup`.
+  `Snapshots`, `Performance`, `MacSettings`, `Notifications`, `Links`, `Devices`, `Developer`, `Configuration`) or `Setup`.
   Without setup done, every page but Setup falls back to the wizard.
 - `--screenshot <file.png>`: waits ~6 s for the page's data, saves the window content (RenderTargetBitmap, no title
   bar caption buttons) and exits: 0 saved, 2 unknown page, 3 crash (reason in `<file>.error.txt`), 4 no picture.
@@ -69,12 +69,13 @@ repair WSM. `--winui`, `--webview`, `WSM_MANAGER_UI` and `runtime\config\manager
   `KeyCaps` (a shortcut drawn as keys) and the shortcut capture dialog. Key names follow wsmd's chord parser.
 - `MainWindow.xaml`: title bar with the search box and a command palette button (Ctrl+K) centered on the window
   (passthrough regions, so they take clicks inside the drag area), and the navigation pane: Apps and General; a Mac
-  group (Running, Desktop, Files, Network, Snapshots, Performance); an Integration group (Notifications, Links, Devices);
+  group (Running, Desktop, Files, Network, Snapshots, Performance, Settings); an Integration group (Notifications, Links, Devices);
   Developer. The pane ends with a compact runtime panel (status, sleep/wake and shut down buttons, memory meter).
   Repair and bug report details live on General only.
 - `Pages/`: Setup wizard, Apps, General (`SettingsPage`, with the "WSM tools in macOS" row), Running (every app open
   in macOS: Show, Hide, Quit, Dock badges, and the WSM Companion log; polled every 3 s while shown), Desktop (with the full session), Files, Network, Snapshots,
-  Performance, Developer, Notifications, Links, Devices.
+  Performance, Mac settings (`MacSettingsPage`: the Mac's own WSM switches and checks from `wsmg settings`, built from the
+  list the Mac sends, docs/wsm-menu.md), Developer, Notifications, Links, Devices.
 
 Developer shows read-only Xcode, Command Line Tools, simulators and signing identities from inside macOS; WSM never starts macOS for it. Every POST body is written as plain UTF-8 JSON (`Api.Text`):
 wsmd's JSON readers don't decode `\uXXXX`, which .NET's default encoder uses for `'`, `&`, `+` and non-ASCII text.

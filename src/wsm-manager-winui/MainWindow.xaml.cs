@@ -14,6 +14,7 @@ public sealed partial class MainWindow : Window
         ("Library", "Apps", typeof(LibraryPage)), ("Settings", "General", typeof(SettingsPage)),
         ("Running", "Running on the Mac", typeof(RunningPage)), ("Desktop", "Desktop", typeof(DesktopPage)), ("Files", "Files", typeof(FilesPage)), ("Network", "Network", typeof(NetworkPage)),
         ("Snapshots", "Snapshots", typeof(SnapshotsPage)), ("Performance", "Performance", typeof(PerformancePage)),
+        ("MacSettings", "Mac settings", typeof(MacSettingsPage)),
         ("Notifications", "Notifications", typeof(NotificationsPage)), ("Links", "Links", typeof(LinksPage)), ("Devices", "Devices", typeof(DevicesPage)),
         ("Developer", "Developer", typeof(DeveloperPage)), ("Configuration", "Configuration", typeof(ConfigurationPage)),
     };
@@ -37,7 +38,9 @@ public sealed partial class MainWindow : Window
         ("Notification preview", "Notifications"), ("Test notification", "Notifications"), ("Per-app notification rules", "Notifications"),
         ("Open links in Windows", "Links"), ("Default browser", "Links"), ("Link rules", "Links"),
         ("Second Mac display", "Devices"), ("USB devices", "Devices"), ("Camera", "Devices"), ("Clipboard", "Files"), ("Drag and drop", "Files"), ("Full session", "Desktop"), ("Check for updates", "Settings"), ("Install updates automatically", "Settings"),
-        ("Mac apps", "Running"), ("Quit a Mac app", "Running"), ("Hide a Mac app", "Running"), ("Menu-bar apps", "Running"),
+        ("Mac apps", "Running"), ("Mac settings", "MacSettings"), ("WSM Companion", "MacSettings"),
+        ("Send Mac notifications to Windows", "MacSettings"), ("Notification content", "MacSettings"), ("Mac apps on the taskbar", "MacSettings"),
+        ("Check WSM on the Mac", "MacSettings"), ("Restart WSM helpers", "MacSettings"), ("Log out and go back to Windows apps", "MacSettings"), ("Quit a Mac app", "Running"), ("Hide a Mac app", "Running"), ("Menu-bar apps", "Running"),
         ("WSM Companion", "Running"), ("Recent requests from the Mac", "Running"), ("WSM tools in macOS", "Settings"),
         ("Runtime password", "Settings"), ("Save logs", "Settings"), ("Bug report details", "Settings"), ("Repair the runtime", "Settings"),
     };
