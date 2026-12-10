@@ -66,6 +66,8 @@ https://github.com/user-attachments/assets/dc418428-faef-4d71-acfd-998a7267f0c0
 - **GPU acceleration on supported hosts** — a virtual GPU exposes Metal support; graphics-driver and hardware compatibility still apply.
 - **One installer for x64 and ARM64 PCs** — hardware virtualization on supported Intel/AMD systems, and a slower software-emulated runtime on Windows on ARM64.
 - **Desktop integration** — shortcuts, clipboard sharing, AltGr input, file drag and drop, and Windows folders in Finder.
+- **The Mac's command line in Windows** — type `wsm` in any terminal for a macOS shell in the current folder, `wsm -- make test` to run one command, or open the macOS profile in Windows Terminal, much like WSL ([docs/mac-shell.md](docs/mac-shell.md)). Not yet tested on real hardware.
+- **AI agents** — `wsm mcp` lets MCP agents such as Claude Code run commands, edit files and use apps on the Mac, behind switches in the Manager and with an activity log ([docs/agents.md](docs/agents.md)). Not yet tested on real hardware.
 - **Runtime settings and updates** — choose CPU and memory allocations, reclaim memory when idle, change the runtime password and check for WSM updates.
 
 ## Getting started
