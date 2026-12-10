@@ -1,0 +1,57 @@
+#!/bin/sh
+# wsm-clone-amdtest: the QEMU command reims-ctl 2026-12-09.e32ef4a runs for this VM.
+# Its window opens under -display none; QMP is at the -qmp socket.
+mkdir -p "D:\\WSM\\vms\\wsm-clone-amdtest\\logs"
+mkdir -p -m 700 "C:\\Users\\itztr\\AppData\\Local\\Temp\\reims-ctl"
+export REIMS_VGPU_LOG='warn,reims_vgpu=info'
+export MESA_VK_DEVICE_SELECT=1002:731f
+export VK_LOADER_DEVICE_SELECT=0x1002:0x731f
+export REIMS_VGPU_WINDOW=0
+exec "C:\\wsmq\\data\\reims-ctl\\qemu\\20261209-211602-e32ef4a27\\bin\\qemu-system-x86_64.exe" \
+  -name wsm-clone-amdtest \
+  -machine 'q35,sata=off,memory-backend=ram,max-ram-below-4g=1G' \
+  -object 'memory-backend-ram,id=ram,size=5120M,share=on' \
+  -accel whpx \
+  -m 5120M \
+  -cpu 'Skylake-Client-noTSX-IBRS,kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,model-id=Intel(R) Core(TM) i5-9400F CPU @ 2.90GHz,+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,check' \
+  -smp '3,sockets=1,cores=3,threads=1' \
+  -global 'ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off' \
+  -global 'ICH9-LPC.disable_s3=1' \
+  -device 'pcie-root-port,bus=pcie.0,addr=0x1,slot=1,speed=16,width=32' \
+  -device 'isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc' \
+  -drive "if=pflash,format=raw,readonly=on,file=D:\\WSM\\vms\\wsm-clone-amdtest\\OVMF_CODE.fd" \
+  -drive "if=pflash,format=raw,file=D:\\WSM\\vms\\wsm-clone-amdtest\\OVMF_VARS.fd" \
+  -smbios 'type=2' \
+  -smbios 'type=17,speed=2666' \
+  -device 'ich9-ahci,id=sata,addr=0x2' \
+  -drive "id=opencore,if=none,format=qcow2,file=D:\\WSM\\vms\\wsm-clone-amdtest\\opencore.qcow2" \
+  -device 'ide-hd,bus=sata.2,drive=opencore,bootindex=1' \
+  -device 'wsm-fs-pci,dll=C:/Users/itztr/AppData/Local/Programs/WSM/runtime/reims-ctl/qemu/current/bin/wsmfuse.dll,root=@C:/Users/itztr/AppData/Local/Programs/WSM/runtime/config/wsmfs.conf,attr-ms=5000,addr=0x9' \
+  -device 'wsm-bus-pci,name=amdtest,balloon=discard,addr=0xa' \
+  -object 'iothread,id=io0' \
+  -drive "id=disk,if=none,format=qcow2,file=D:\\WSM\\vms\\wsm-clone-amdtest\\disk.qcow2,l2-cache-size=32M,discard=unmap" \
+  -device 'virtio-blk-pci,drive=disk,iothread=io0,addr=0x6' \
+  -netdev 'user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:2223-:22' \
+  -device 'virtio-net-pci,netdev=net0,id=net0,mac=52:54:00:52:d3:c6,addr=0x3' \
+  -vga none \
+  -device "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile=C:\\wsmq\\keep\\xdg\\reims-ctl\\prebuilt\\ReimsGraphics-42085090adff2283.rom,displays=4,connected=1" \
+  -device 'qemu-xhci,id=xhci,addr=0x5,conditional-intr-mapping=on,p2=7,p3=7' \
+  -device 'usb-kbd,id=kbd,bus=xhci.0' \
+  -device 'usb-tablet,id=tablet,bus=xhci.0' \
+  -audiodev 'dsound,id=snd0' \
+  -device 'virtio-sound-pci,id=audio,audiodev=snd0,addr=0x7,streams=1' \
+  -device 'virtio-sound-pci,id=audioin,audiodev=snd0,addr=0x8,streams=1,input-streams=1' \
+  -device 'ich9-intel-hda,id=hda,addr=0x1b' \
+  -device 'hda-output,bus=hda.0,audiodev=snd0' \
+  -display none \
+  -serial "file:D:\\WSM\\vms\\wsm-clone-amdtest\\logs\\serial.log" \
+  -msg 'timestamp=on' \
+  -monitor none \
+  -qmp "unix:C:\\Users\\itztr\\AppData\\Local\\Temp\\reims-ctl\\8e2baed0d603397d.qmp,server=on,wait=off" \
+  -trace qemu_system_shutdown_request \
+  -pidfile "D:\\WSM\\vms\\wsm-clone-amdtest\\qemu.pid" \
+  -vnc '127.0.0.1:16,display=gfx' \
+  -set 'drive.disk.detect-zeroes=on' \
+  -set 'drive.disk.l2-cache-size=32M' \
+  -qmp 'unix:C:/wsmq/keep/clone-in.sock,server=on,wait=off' \
+  -qmp 'unix:C:/wsmq/keep/clone-cap.sock,server=on,wait=off'

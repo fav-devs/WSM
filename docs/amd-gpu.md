@@ -101,3 +101,30 @@ zero `device lost` / `faulted` lines in the log (docs/amd-nightly-test-qemu.log)
 and the desktop renders (docs/media/amd-nightly-desktop.png, a QMP screendump). So the fix is a newer runtime, not a WSM change.
 To ship it: rebuild WSM's QEMU from newer reims-vgpu/qemu sources with WSM's patches (QEMU-SOURCES.txt) and update the guest
 OpenCore image; the NVIDIA path must be re-tested with the same build.
+
+## Rebuilt WSM QEMU on the newer stack: clone tests (2026-12-10)
+Build: reims-vgpu e32ef4a + vendor/qemu e887a6a + WSM patches (packaging/patches/e887a6a/) + wsm-fs-pci + wsm-bus-pci (balloon=);
+metal2vulkan ff9c913fa + vk-incomplete patch. QEMU 11 moved `hw/boards.h` to `hw/core/boards.h` (wsm-bus-pci.c needed that edit).
+On a flattened clone of the Mac (never the real disk), opencore rebuilt with reims-ctl e32ef4a `update-opencore`, WsmFsClient.kext
+re-injected from the old image (config.plist Kernel>Add entry; ReimsGraphics/RgfxGate/Graft are the new ones):
+* RX 5700: boots to desktop, "AMD Radeon RX 5700, 8 GB, Metal 3", zero device-lost; wsm-fs mounts at /Volumes/Windows and reads files (13 MB in 0.45 s cold).
+* RTX 3060, same build: boots and renders, zero faults.
+* Host cost of the clone's qemu (one core = 100%): ScreenSaverEngine 45 s / idle 30 s: AMD 157% / 58%, RTX 3060 166% / 43%.
+  GPU-engine counters are not comparable across vendors (NVIDIA per-pid ~0%, AMD ~110% even idle).
+* Not tested: wsm-bus balloon (WsmBus.kext could not be built in the clone: Xcode 26.5 there fails its plug-in scan, "Scanning for plug-ins
+  failed" in xcodebuild, and the Command Line Tools SDK lacks IOKit/hid/IOHIDPrivateKeys.h); frame times; the real Mac.
+Gotcha: kext/build.sh expands its globs relative to the CWD: run it from src/wsm-guest-agent/bus.
+
+## Adaptive memory (wsm-bus-pci balloon) on the new stack: clone tests (2026-12-10)
+WsmBus.kext (parent's build) injected into the clone's OpenCore, wsmg 0.3.0 installed (build with DEVELOPER_DIR=/Library/Developer/CommandLineTools:
+Xcode's xcodebuild fails its plug-in scan in the clone, but not on the real Mac), `wsmg memory dry-run` works (balloon_mode off, would give back 1.4 GB of 5).
+`wsmg memory enable` (wsm-memd as a LaunchDaemon, survives reboots):
+* balloon=off: stable, memd tracks use, nothing is given back.
+* balloon=discard (RX 5700 and RTX 3060 alike): the guest hangs about 80-90 s after boot, when memd's first shrink starts (ssh "banner exchange" timeouts,
+  CPUs spinning in the kernel, black screen, no GPU fault in the log, QEMU working set unchanged). Reproduced three times; power-cycling the clone recovers it.
+* balloon=decommit: no hang over 4 minutes, memd moves its balloon up to 1 GB ("given back 1.0 GB") but "Windows freed 0.0 GB" and the QEMU working set
+  does not drop (5.77 GB before and after), i.e. nothing is released.
+Likely cause (not proven): the guest RAM is `memory-backend-ram,share=on`, which reims-vgpu needs (a shared section the GPU maps); DiscardVirtualMemory/VirtualFree on a
+section view is not the private-page release the design assumes (docs/adaptive-memory.md line 127 lists exactly this as unknown). So: do not enable adaptive memory on this stack yet.
+Not run: memd kill/recovery and reboot-under-balloon (no memory was ever released), frame-time traces.
+Deployment scripts: packaging/qemu/real-mac-amd/ (deploy.ps1, rollback.ps1, both with -DryRun; not run for real).
