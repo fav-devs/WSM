@@ -156,8 +156,9 @@ public:
     }
 
     // Rings of an open channel: tx = host->guest, rx = guest->host. nullptr if not open.
-    Ring* tx(uint32_t chan) { return valid(chan) && ch_[chan].state == ChanState::Open ? &ch_[chan].h2g : nullptr; }
-    Ring* rx(uint32_t chan) { return valid(chan) && ch_[chan].state == ChanState::Open ? &ch_[chan].g2h : nullptr; }
+    // Also valid inside on_open for the channel being opened.
+    Ring* tx(uint32_t chan) { return valid(chan) && (ch_[chan].state == ChanState::Open || chan == opening_) ? &ch_[chan].h2g : nullptr; }
+    Ring* rx(uint32_t chan) { return valid(chan) && (ch_[chan].state == ChanState::Open || chan == opening_) ? &ch_[chan].g2h : nullptr; }
 
     // After writing to a ring: mark the channel pending and interrupt the guest if it is asleep. Lock free.
     void notify(uint32_t chan) {
@@ -306,7 +307,11 @@ private:
                 auto& ch = ch_[m.chan];
                 layout_.reset_rings(m.chan);
                 if (layout_.rings(m.chan, ch.h2g, ch.g2h) != 0) status = WSMBUS_E_IO;
-                else if (cb_.on_open) status = cb_.on_open(m.chan, {f.payload + sizeof(m), m.params_len});
+                else if (cb_.on_open) {
+                    opening_ = m.chan;   // tx()/rx() work inside on_open: the runner it starts needs the rings
+                    status = cb_.on_open(m.chan, {f.payload + sizeof(m), m.params_len});
+                    opening_ = 0;
+                }
                 if (status == 0) {
                     ch.state = ChanState::Open;
                     detail::store_rel(chan_desc(t_.shm(), m.chan)->state, static_cast<uint32_t>(WSMBUS_CH_OPEN));
@@ -372,7 +377,7 @@ private:
     Layout layout_;
     Ring ctl_tx_, ctl_rx_;
     std::array<Chan, WSMBUS_MAX_CHANNELS> ch_{};
-    uint32_t epoch_ = 0, guest_epoch_ = 0, ping_id_ = 0;
+    uint32_t epoch_ = 0, guest_epoch_ = 0, ping_id_ = 0, opening_ = 0;
     uint64_t features_ = 0, errors_ = 0;
     bool session_ = false;
     std::string guest_agent_;

@@ -1,0 +1,52 @@
+#pragma once
+// device_host.hpp - wsmd's owner of the virtual devices (docs/virtual-devices.md). Windows only; implementation in
+// src/devices/device_host.cpp.
+//
+//   before macOS starts   qemu_args(): which QEMU devices to add (only those this QEMU has); creates the UVC camera's
+//                         mailbox first when the camera route is "uvc".
+//   while macOS runs      vm_running(true): one bus thread opens QEMU's WSM bus section, announces the devices from
+//                         the settings (speakers, microphone, camera, keyboards/mice/pads, Wi-Fi status) and runs a
+//                         runner per channel the Mac opens (WASAPI, Media Foundation, HID reports).
+//   macOS stops           vm_running(false): everything is closed; nothing of it stays open on Windows.
+//
+// Every runner touches Windows hardware only while the Mac uses it (an open channel), and Windows' privacy switches
+// are checked first (microphone, camera). Nothing here is needed for macOS to run: any failure leaves the devices off.
+#ifdef _WIN32
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "device_settings.hpp"
+
+namespace wsm::devices {
+
+class DeviceHost {
+public:
+    // root: the WSM folder (to find QEMU); vm_name: the name= of the QEMU devices (sections Local\WSM.Bus.<vm>.*).
+    DeviceHost(std::string root, std::string vm_name);
+    ~DeviceHost();
+    DeviceHost(const DeviceHost&) = delete;
+    DeviceHost& operator=(const DeviceHost&) = delete;
+
+    // New settings. Input rules apply at once; the rest at the next vm_running(true) / qemu_args().
+    void set_settings(const DeviceSettings& s);
+    // QEMU arguments for the next start of macOS (may create the camera mailbox). `skipped` lists what was left out.
+    std::string qemu_args(std::vector<std::string>* skipped = nullptr);
+    void vm_running(bool running);
+    // From the display code: a WSM window (the Mac's) has keyboard focus.
+    void set_vm_focused(bool focused);
+
+    struct Status {
+        bool bus_open = false, session = false;
+        std::vector<std::string> devices;   // "speakers: open", "camera (uvc): 1204 images", ...
+        std::string last_error;
+    };
+    Status status() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace wsm::devices
+#endif

@@ -247,12 +247,18 @@ struct CppGuest {
 
 static void test_host_bus_cpp_guest() {
     LoopbackTransport t(4u << 20);
-    int opened = 0, closed = 0, sessions = 0;
+    int opened = 0, closed = 0, sessions = 0, rings_in_open = 0;
     HostBus::Callbacks cb;
-    cb.on_open = [&](uint32_t, std::span<const uint8_t> p) { opened++; return p.size() == 3 ? 0 : WSMBUS_E_INVAL; };
+    HostBus* busp = nullptr;
+    cb.on_open = [&](uint32_t c, std::span<const uint8_t> p) {
+        opened++;
+        rings_in_open += busp->tx(c) && busp->rx(c);   // a runner started here needs the rings
+        return p.size() == 3 ? 0 : WSMBUS_E_INVAL;
+    };
     cb.on_close = [&](uint32_t, int32_t) { closed++; };
     cb.on_session = [&](bool up) { sessions += up ? 1 : 0; };
     HostBus bus(t, clock_now, cb);
+    busp = &bus;
     CHECK_EQ(bus.attach(1), 0);
     DeviceSpec s;
     s.name = "test device";
@@ -290,6 +296,7 @@ static void test_host_bus_cpp_guest() {
     CHECK(bus.state(1) == ChanState::Open);
     CHECK(bus.tx(1) != nullptr);
     CHECK_EQ(opened, 1);
+    CHECK_EQ(rings_in_open, opened);
     // a guest restart (new epoch in the header) closes the channel on the host
     shm_hdr(t.shm())->guest_epoch = 78;
     bus.service();

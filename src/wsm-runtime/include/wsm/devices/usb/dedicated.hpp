@@ -328,6 +328,17 @@ public:
         for (auto& k : to_give) give(k, false, true);
     }
 
+    std::map<std::string, Choice> choices() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return choices_;
+    }
+    // Replace every remembered choice (the Wsmfile's devices.usb.remember / the settings API).
+    void set_choices(const std::map<std::string, Choice>& want) {
+        for (const auto& [k, c] : choices())
+            if (!want.count(k)) set_choice(k, Choice::Ask);
+        for (const auto& [k, c] : want) set_choice(k, c);
+    }
+
     std::vector<DeviceView> devices() const {
         std::lock_guard<std::mutex> lk(mu_);
         std::vector<DeviceView> out;

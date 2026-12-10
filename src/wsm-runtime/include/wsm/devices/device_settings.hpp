@@ -63,7 +63,9 @@ inline std::string merge_json(DeviceSettings& s, const std::string& json) {
     DeviceSettings n = s;
     auto name_ok = [](const std::string& x) { return !x.empty() && x.size() <= 200; };
     for (const auto& [k, val] : v.o) {
-        if (k == "bus" || k == "wifi_status") {
+        if (k == "usb_remember") {
+            continue;   // handled by the caller: the USB manager keeps remembered choices (usb-choices.json)
+        } else if (k == "bus" || k == "wifi_status") {
             if (val.t != runtime::mj::Value::T::Bool) return k + " must be true or false";
             (k == "bus" ? n.bus : n.wifi_status) = val.b;
         } else if (k == "audio") {

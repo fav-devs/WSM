@@ -35,6 +35,7 @@ int main() {
     CHECK(!merge_json(s, R"({"input":{"rules":[{"match":"joystick","forward":"always"}]}})").empty());
     CHECK(!merge_json(s, R"({"input":{"rules":[{"match":"mouse","forward":"sometimes"}]}})").empty());
     CHECK(merge_json(s, R"({"speakers":true})") == "unknown key speakers");
+    CHECK(merge_json(s, R"({"usb_remember":[{"device":"x","choice":"mac"}]})").empty());   // the USB manager's part
     CHECK(merge_json(s, "[1]") == "expected a JSON object");
     CHECK(merge_json(s, R"({"audio":{"enabled":false},"camera":{"mode":"nope"}})") != "");   // all or nothing
     CHECK(to_json(s) == before);
