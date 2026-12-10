@@ -10,6 +10,7 @@ R=$1
 T=$2/wsmg-test
 rm -rf "$T"; mkdir -p "$T/bin"
 cp "$R/tests/guest/mock-wsmg/clang" "$R/tests/guest/mock-wsmg/launchctl" "$R/tests/guest/mock-wsmg/zsh" "$R/tests/guest/mock-wsmg/sudo" \
+   "$R/tests/guest/mock-wsmg/ioreg" "$R/tests/guest/mock-wsmg/kmutil" \
    "$R/tests/guest/mock/codesign" "$R/tests/guest/mock/plutil" "$T/bin/"
 chmod +x "$T/bin/"*
 H="$T/my home"
@@ -268,6 +269,72 @@ expect "memory disable: unloaded" [ ! -e "$MOCK_LAUNCHD/com.wsm.memd" ]
 expect "memory disable: daemon removed" sh -c '[ ! -e "$1" ] && [ ! -e "$2/wsm-memd" ] && [ ! -e "$2/memory.json" ]' _ "$MP" "$WSMG_SYSTEM_DIR"
 expect "memory disable: settings kept" grep -qx "headroom_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
 expect "memory: usage on a bad subcommand" rc_is 2 sh "$W" memory frob
+
+# memory setup: every piece checked, enabled only when all are there, never left half on.
+expect "memory disable remembers the user's choice" [ -f "$G/memory-off-by-user" ]
+export WSMG_MEM_DRY_RUN_S=2 WSMG_MEM_WAIT_S=0
+set +e; out=$(sh "$W" memory setup 2>&1); rc=$?; set -e
+expect "setup: no kext, exit 1" [ "$rc" = 1 ]
+expect "setup: kext step fails" contains "$out" "FAIL kext      WsmBus.kext is not loaded"
+expect "setup: with a fix" contains "$out" "fix: WSM's OpenCore image brings it"
+expect "setup: device step fails" contains "$out" "FAIL device    no wsm-bus-pci device in this Mac"
+expect "setup: balloon not checked without them" contains "$out" "SKIP balloon"
+expect "setup: says it did not enable" contains "$out" "adaptive memory not enabled"
+expect "setup: nothing installed on failure" sh -c '[ ! -e "$1" ] && [ ! -e "$2/com.wsm.memd" ]' _ "$MP" "$MOCK_LAUNCHD"
+out=$(sh "$W" memory setup --json 2>&1 || true)
+expect "setup --json" sh -c 'printf "%s" "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); s={x[\"step\"]:x for x in d[\"steps\"]}; assert d[\"ok\"] is False and d[\"enabled\"] is False and s[\"kext\"][\"result\"]==\"FAIL\" and s[\"kext\"][\"fix\"] and s[\"daemon\"][\"result\"]==\"OK\""' _ "$out"
+export MOCK_KEXT=1 MOCK_WSMBUS_DEVICE=1 MOCK_BAL_CAPS=$(( (5 << 32) | 3 ))
+out=$(MOCK_LAUNCHCTL_FAIL=bootstrap sh "$W" memory setup 2>&1 || true)
+expect "setup: a failed enable is reported" contains "$out" "FAIL enable    memory: launchctl bootstrap failed"
+expect "setup: a failed enable is taken back" sh -c '[ ! -e "$1" ] && [ ! -e "$2/wsm-memd" ]' _ "$MP" "$WSMG_SYSTEM_DIR"
+out=$(sh "$W" memory setup 2>&1)
+expect "setup: kext OK" contains "$out" "OK   kext      WsmBus.kext loaded"
+expect "setup: device OK" contains "$out" "OK   device    wsm-bus-pci present"
+expect "setup: balloon mode from BAL_CAPS" contains "$out" "OK   balloon   balloon=trim-reset (WsmBusBalloonCaps 21474836483)"
+expect "setup: dry run read macOS" contains "$out" "OK   dry-run   reads macOS: uses 2.0 GB of 8.0 GB, would allow 3.0 GB"
+expect "setup: enabled" contains "$out" "OK   enable    wsm-memd runs as com.wsm.memd"
+expect "setup: loaded" [ -f "$MOCK_LAUNCHD/com.wsm.memd" ]
+expect "setup: the user's off is forgotten" [ ! -e "$G/memory-off-by-user" ]
+expect "setup: the dry run is stopped" sh -c '! pgrep -f "^sleep 30\$" >/dev/null'
+: > "$MOCK_LAUNCHD/kicks"
+out=$(sh "$W" memory setup 2>&1)
+expect "setup again: idempotent" contains "$out" "(was already on)"
+expect "setup again: no restart" [ ! -s "$MOCK_LAUNCHD/kicks" ]
+printf '%s\n' '{"enabled":true,"active":false,"safe_mode":true,"safe_why":"memory pressure critical for 20 s","windows_mode":"trim-reset","total_mib":8192,"allowance_mib":8192,"error":"memory pressure critical for 20 s"}' > "$WSMG_SYSTEM_DIR/memory.json"
+expect "status: safety named" contains "$(sh "$W" memory status)" "adaptive memory: given back for safety (memory pressure critical for 20 s)"
+out=$(sh "$W" memory doctor 2>&1 || true)
+expect "memory doctor: safety is a warning" contains "$out" "WARN running   gave everything back for safety: memory pressure critical for 20 s"
+expect "memory doctor: Windows answered" contains "$out" "OK   windows   Windows started the device with balloon=trim-reset"
+expect "memory doctor: passes with warnings" sh "$W" memory doctor
+sh "$W" memory setup > /dev/null 2>&1
+expect "setup after a safety trip restarts wsm-memd" grep -q "kickstart com.wsm.memd" "$MOCK_LAUNCHD/kicks"
+out=$(MOCK_BAL_CAPS=3 sh "$W" memory doctor 2>&1 || true)
+expect "memory doctor: balloon=off on Windows is a warning with the fix" contains "$out" "WARN balloon   balloon=off"
+out=$(sh "$H/bin/wsmg" doctor 2>&1 || true)
+expect "doctor: memory lines" contains "$out" "memory kext"
+out=$(MOCK_KEXT=0 sh "$H/bin/wsmg" doctor --json)
+expect "doctor: a memory problem is a warning, not a failure" sh -c 'printf "%s" "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); m=[c for c in d[\"checks\"] if c[\"name\"]==\"memory kext\"]; assert d[\"ok\"] is True and m and m[0][\"level\"]==\"warn\""' _ "$out"
+# first boot's wishes: adaptive=no is respected (unless --force), limit_mib becomes the ceiling
+sh "$W" memory disable > /dev/null
+printf 'adaptive = no\nlimit_mib = 6144\n' > "$WSMG_SYSTEM_DIR/memory-setup.conf"
+out=$(sh "$W" memory setup 2>&1)
+expect "setup: opted out at install" contains "$out" "SKIP setup     adaptive memory was turned off at install"
+expect "setup: opt-out enables nothing" [ ! -e "$MP" ]
+grep -v ceiling_mib "$WSMG_SYSTEM_DIR/memory.conf" > "$T/mc" || true; cp "$T/mc" "$WSMG_SYSTEM_DIR/memory.conf"
+sh "$W" memory setup --force > /dev/null
+expect "setup --force overrides the opt-out" [ -f "$MP" ]
+expect "setup: first boot's limit is the ceiling" grep -qx "ceiling_mib = 6144" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "setup: marks the wish done" grep -qx "done = 1" "$WSMG_SYSTEM_DIR/memory-setup.conf"
+rm -f "$WSMG_SYSTEM_DIR/memory-setup.conf"
+# an install sets it up by itself, unless the user turned it off
+sh "$W" memory disable > /dev/null
+sh "$T/s3/wsmg" install --force > "$T/i-mem.out" 2>&1
+expect "install: respects the user's off" [ ! -e "$MP" ]
+rm -f "$G/memory-off-by-user"
+sh "$T/s3/wsmg" install --force > "$T/i-mem.out" 2>&1
+expect "install: sets adaptive memory up by itself" [ -f "$MP" ]
+expect "install: says so" grep -q "adaptive memory on" "$T/i-mem.out"
+unset MOCK_KEXT MOCK_WSMBUS_DEVICE MOCK_BAL_CAPS
 sh "$W" memory enable > /dev/null
 
 # A payload with helpers prebuilt on a Mac: used as they are, app names with spaces restored.
