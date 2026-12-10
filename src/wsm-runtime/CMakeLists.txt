@@ -128,7 +128,7 @@ foreach(t wsm wsmd WsmManager wsmlaunch)
 endforeach()
 
 # Virtual devices for the Mac over the WSM bus (docs/virtual-devices.md): WASAPI endpoints behind the pure bridges.
-add_library(wsm-devices STATIC src/devices/wasapi_audio.cpp src/devices/mf_camera.cpp src/devices/raw_input.cpp)
+add_library(wsm-devices STATIC src/devices/wasapi_audio.cpp src/devices/mf_camera.cpp src/devices/raw_input.cpp src/devices/wifi_status.cpp)
 target_include_directories(wsm-devices PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(wsm-devices PUBLIC ole32 mfplat mf mfreadwrite mfuuid)
+target_link_libraries(wsm-devices PUBLIC ole32 mfplat mf mfreadwrite mfuuid wlanapi)
 target_compile_definitions(wsm-devices PRIVATE UNICODE _UNICODE)

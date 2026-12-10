@@ -169,7 +169,7 @@ target_link_libraries(wsm_virtiofs_bench PRIVATE wsm-virtiofs)
 
 # WSM bus and virtual devices (docs/wsm-bus.md, docs/virtual-devices.md): pure host parts. tests/bus/run.sh also runs these
 # on Linux, together with the guest C core.
-foreach(t bus audio_dsp camera input usb_dedicated)
+foreach(t bus audio_dsp camera input usb_dedicated status)
     add_executable(wsm_${t}_tests bus/wsm_${t}_tests.cpp)
     target_include_directories(wsm_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
     add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)
