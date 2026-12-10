@@ -61,6 +61,7 @@ warns that grants will not survive updates.
 | `menu` | The same as a numbered menu in a terminal |
 | `session-menu install\|remove\|status` | WSM Companion for the full-session account (system-wide copy + LaunchAgent); needs passwordless sudo |
 | `fs status [--json]\|mount\|unmount` | The Windows drive over wsmfs (kext, PCI device, mount, LaunchDaemon) |
+| `memory status [--json]\|enable\|disable\|set KEY VALUE\|config\|sample\|dry-run` | Adaptive memory: the `com.wsm.memd` LaunchDaemon (wsm-memd) that sizes WsmBus.kext's balloon; `enable`/`disable` need passwordless sudo; docs/adaptive-memory.md |
 | `config`, `lib-inspect`, `lib-meta`, `lib-pkg`, `lib-update` | wsm.toml `[guest]` and the app library scripts, called by the host |
 | `version [--json]`, `commands` | |
 
@@ -257,6 +258,7 @@ Every file WSM runs inside a set-up Mac comes from the payload, so a new Mac get
 | apps: WSM Companion, WSM Link Router | yes | `wsmg companion`, `wsmg link` |
 | TCC grants, SIP, signing | yes | `wsmg grants/sip/signing/sign-file` |
 | wsmfs boot mount (script + LaunchDaemon) | yes | `wsmg fs` |
+| wsm-memd (adaptive memory) and the bus client it uses | yes (sources; built at install) | `wsmg memory` (root LaunchDaemon `com.wsm.memd`) |
 
 Outside it on purpose:
 
