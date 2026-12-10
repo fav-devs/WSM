@@ -6,6 +6,14 @@ macOS 15.5 SDK. The QEMU part has not been compiled against QEMU. There was no M
 on. **The first thing to run is [`tools/whp-memprobe`](../tools/whp-memprobe/README.md) on the PC** (see
 [First runs](#first-runs)).
 
+**Update (Windows release on section RAM):** the policy and `wsmg memory dry-run` worked on a real Mac, and the probe's
+version 1 showed every release call working on VirtualAlloc'd memory. On the real VM the release failed and
+`balloon=discard` hung the guest, because WSM's guest RAM is not VirtualAlloc'd memory but a **shared section**
+(see [Section-backed RAM](#section-backed-ram-wsms-real-layout)). The device now defaults to `balloon=off`; the mode for
+section RAM is **`trim`**, turned on from Windows with `wsm memory release trim` (written into vm.toml) plus
+`wsmg memory enable` in the Mac, and checked with `wsm memory verify`. Probe version 2 tests the section layout. None of
+this has run on a PC yet.
+
 ## The problem
 
 With `memory_mib = 10240`, QEMU holds 10 GB the whole time, even when macOS uses 2 GB. There are two reasons:
@@ -112,23 +120,79 @@ This has to live in QEMU, not in wsmd: only QEMU's own process can drop QEMU's m
     BAR. A hostile guest can only drop its own RAM.
   - releases it according to `balloon=`:
 
-| `balloon=` | RELEASE | RECLAIM | Frees |
-|---|---|---|---|
-| `discard` (default) | `DiscardVirtualMemory`; falls back to `reset` | nothing (the next touch gets a page back) | working set |
-| `reset` | `VirtualAlloc(MEM_RESET)` + `VirtualUnlock` | nothing | working set |
-| `decommit` | `VirtualFree(MEM_DECOMMIT)` | `VirtualAlloc(MEM_COMMIT)`, may fail | working set and commit charge |
-| `off` | counted only | | nothing (for comparison) |
+| `balloon=` | RELEASE | RECLAIM | Frees | RAM |
+|---|---|---|---|---|
+| `off` (default) | counted only | | nothing | any |
+| `trim` | `VirtualUnlock` alone: the pages leave QEMU's working set | nothing (the next touch faults them back, contents kept) | physical RAM, after Windows compresses or writes them out | **section (WSM)** or private |
+| `trim-reset` | `VirtualAlloc(MEM_RESET)` on the view, then as `trim`; a refused reset still trims | nothing | physical RAM, without a pagefile write | section, experimental |
+| `discard` | `DiscardVirtualMemory`; falls back to `reset` | nothing | working set | private only |
+| `reset` | `VirtualAlloc(MEM_RESET)` + `VirtualUnlock` | nothing | working set | private only |
+| `decommit` | `VirtualFree(MEM_DECOMMIT)` | `VirtualAlloc(MEM_COMMIT)`, may fail | working set and commit charge | private only |
+
+On shared RAM (`share=on`) the device turns `discard`, `reset` and `decommit` into `trim`, with a warning in QEMU's log.
+`BAL_CAPS` says which mode runs, whether the RAM is shared (`SHARED_RAM`) and, in the trim modes, asks the kext to zero a
+chunk before RELEASE (`ZERO`): zero pages cost Windows' compression store almost nothing, and no macOS data reaches the
+pagefile.
 
 - A bitmap of released pages makes the commands idempotent and gives `BAL_PAGES`. A VM reset gives everything back
   (in `decommit` mode it re-commits the whole RAM, and aborts if Windows cannot, rather than run a guest with holes).
 - If something in the VM disables RAM discard (VFIO), the mode falls back to `off`.
 - `BAL_NS` totals the time spent in these calls.
 
-**What is not known yet:** whether WHPX tolerates guest RAM being discarded or decommitted while it is mapped into the
-partition. The WHP documentation says the memory is ordinary, unpinned process memory
-(`WHvMapGpaRange`: "sets a region in the caller's process as the backing memory"; pinning is an explicit
-`WHvAdviseGpaRange` call that QEMU does not make). That suggests it works, but it does not say so.
-`tools/whp-memprobe` tests exactly this, before anything else.
+### Section-backed RAM (WSM's real layout)
+
+**Why the RAM is a section.** WSM starts QEMU with `-machine q35,memory-backend=ram` and
+`-object memory-backend-ram,id=ram,size=…,share=on` (reims-ctl's `qemu.rs`, `section_ram()` on Windows; WSM's own
+`vm_manager.cpp` does the same). In reims-vgpu's QEMU a shared RAM block on Windows is `qemu_win32_ram_alloc`:
+`CreateFileMapping(INVALID_HANDLE_VALUE, PAGE_READWRITE)` (a pagefile-backed `SEC_COMMIT` section, committed whole) and
+one `MapViewOfFile` of it, whose handle the RAMBlock keeps (`qemu_ram_get_section`). `reims-graphics-pci` hands that
+handle to reims-vgpu's library, **in QEMU's own process**, which maps views of guest buffers from it
+(`VirtualAlloc2` placeholders + `MapViewOfFile3`, `reims-vgpu-vulkan/src/os/windows/vm.rs`) so the GPU reads guest pages
+in place. Private memory cannot be mapped twice on Windows, so `share=off` would break the GPU.
+
+**Can the ballooned ranges be private?** Not without changing QEMU's RAM and the library: any guest page can become a
+GPU buffer after a deflate, and the library needs a section and an offset for it. A split (one section per 2 MiB chunk,
+closed while ballooned) would also return the commit charge, but every buffer spanning chunks would need several
+handles in the library, and QEMU would have to unmap and remap the GPA range in WHPX. Unmapping a view alone frees
+nothing: the section keeps its pages until it is closed (the probe's `unmap` method measures this).
+
+**Why `balloon=discard` hung the guest (analysis, to be confirmed by the probe).** `DiscardVirtualMemory`,
+`OfferVirtualMemory`, `MEM_RESET` and `MEM_DECOMMIT` are documented for private memory. On a view of a shared section:
+- `decommit` is refused (a view cannot be decommitted): the "release fails" seen;
+- `discard` was the only call that did not simply fail. Discarding a page of a section that WHPX maps into the
+  partition and the library may map again leaves either a hypervisor mapping or a second view on a page the section no
+  longer uses, or a page that faults as inaccessible (as offered memory does). Either way the guest or the GPU reads
+  something other than what was written: the guest's GPU command buffers in reclaimed pages are not what the library
+  sees, and WindowServer waits on a GPU that never completes, which looks like a hang. A vCPU blocked on a host fault
+  that never resolves would hang too.
+
+The probe's section run checks exactly these: each call on QEMU's view, then the guest re-reads under a watchdog, and
+the guest, QEMU's view and the library's view must see each other's writes. Whatever the cause, the fix is the same: on
+shared RAM QEMU no longer calls any of them.
+
+**What works on a section: trimming the working set.** `VirtualUnlock` on memory that is not locked takes the pages out
+of the process's working set (documented; it then fails with `ERROR_NOT_LOCKED`, which the device treats as success).
+For a section page that is all it does: the page goes to Windows' modified list with its contents, is compressed or
+written to the pagefile, and its RAM is reused. Nothing in WHPX or the second view points anywhere new; the next touch
+faults the same contents back, as after `EmptyWorkingSet`. reims-vgpu measured that last case on this exact layout
+(its docs/qemu.md, "first touch and the working set"): pages taken out with `EmptyWorkingSet` on QEMU came back on the
+guest's touch at 19 to 32 us a page, 1.0 to 1.7 host faults a page, with the guest running correctly. `trim` is that,
+limited to the balloon's pages, which macOS does not touch until a deflate.
+- Physical RAM comes back; **the commit charge does not** (the section stays committed).
+- A page the library still has mapped and touched stays resident (the probe's `trim-held`): the trim frees less, it
+  does not break anything.
+- After a deflate, macOS's first touch of each page is a soft fault from the compression store or a read from the
+  pagefile, not a zero page. The kext zeroes each chunk before RELEASE so that these pages compress to nothing.
+- `trim-reset` adds `MEM_RESET` first, so Windows may drop the pages without writing them. Whether Windows accepts
+  `MEM_RESET` on a view, and whether the guest stays coherent after it, is what the probe's `trim-reset` row decides;
+  until it passes on a PC, use `trim`.
+
+**virtio-balloon free page reporting / hinting.** QEMU's `virtio-balloon` with `free-page-reporting=on` lets a guest
+report free pages without inflating, so a guest never waits on a balloon. It needs a virtio-balloon driver in the
+guest (macOS has none for this VM; see [Alternatives considered](#alternatives-considered)), and on Windows QEMU's
+discard path (`ram_block_discard_range`) is `-ENOSYS`, so the host side would need the same trim patch. WsmBus.kext
+reporting free pages instead of wiring them is possible later, but macOS fills free RAM with file cache, so little is
+ever free: the balloon is what makes macOS give RAM up.
 
 ### wsm-memd: the policy in the Mac ([`wsm_memd_mac.c`](../src/wsm-guest-agent/memory/wsm_memd_mac.c))
 
@@ -185,20 +249,41 @@ Two seqlocked blocks in the bus header's reserved bytes (offset 2048), which the
 
 wsmd's DeviceHost does this in the bus thread. The live state is served by:
 
-- `GET /api/settings/memory`: `{"ok":true,"adaptive":true,"limit_mib":0,"state":{...}}`;
-- `POST /api/settings/memory`: `{"adaptive":false}` / `{"limit_mib":6144}`, persisted in
-  `runtime\config\memory.json` and in effect within a second;
+- `GET /api/settings/memory`: `{"ok":true,"adaptive":true,"limit_mib":0,"release":"off","state":{...}}`;
+- `POST /api/settings/memory`: `{"adaptive":false}` / `{"limit_mib":6144}` / `{"release":"trim"}`, persisted in
+  `runtime\config\memory.json`; `adaptive` and `limit_mib` are in effect within a second, `release` at the next start of
+  macOS (the answer says so in `note`);
 - `/api/vm/status`, as `adaptive_memory`.
 
 A report whose stamp stops moving for 5 s is marked `stale`.
+
+**The host half is off by default.** `release` (`off`, `trim`, `trim-reset`; the private-RAM modes are not offered) is
+the vm.toml flag: wsmd writes it as `balloon=` on the `wsm-bus-pci` device in vm.toml's extra arguments, always
+explicitly, since device builds before this change defaulted to `discard`. A `release` other than `off` adds the bus
+device by itself. Windows gets RAM back only when both halves are on: `wsm memory release trim` (then restart macOS)
+and `wsmg memory enable` in the Mac.
+
+**The host-side check** (`ReleaseCheck`, `state.verify`): once a second wsmd reads QEMU's working set and private bytes
+(`qemu.pid`), the PC's available RAM and commit charge, and compares them with a baseline taken when the amount macOS
+gave back last fell (a deflate, a VM restart). Verdicts: `idle` (under 128 MiB given back), `measuring` (it moved in the
+last 5 s), `returned` (QEMU's working set fell by at least half of what was given back), `partly` (10 to 50%), `kept`
+(less: release off, or the library holds the pages). The working set moves with everything the guest does, so this is
+evidence, not an account; the PC's available RAM and commit are shown beside it (commit stays put with `trim`).
+
+`wsm memory` on Windows: `status` (settings, the Mac's numbers, QEMU's working set, the verdict), `release
+off|trim|trim-reset`, `on`, `off`, `limit <MiB>|0`, `verify [--json]` (exit 0 returned, 1 partly or kept, 3 nothing to
+judge yet).
 
 ## Requirements and limits
 
 - The WSM bus device (`[devices] bus = true`, or any bus device). It is added at a cold boot, with WsmBus.kext
   injected. Without it, wsm-memd runs in "watching only" mode (numbers, no balloon).
-- **Commit charge.** In `discard`/`reset` mode the full `memory_mib` stays charged against Windows' commit limit
-  (RAM + page file); only physical memory comes back. Task Manager's "In use" drops, "Committed" does not. `decommit`
-  returns the commit charge too, if the probe shows WHPX accepts it.
+- **Commit charge.** In the trim modes (and `discard`/`reset` on private RAM) the full `memory_mib` stays charged
+  against Windows' commit limit (RAM + page file); only physical memory comes back. Task Manager's "In use" drops,
+  "Committed" does not. Returning the commit charge on section RAM needs the split described in
+  [Section-backed RAM](#section-backed-ram-wsms-real-layout).
+- **Pagefile.** Trimmed balloon pages are zero (the kext zeroes them), so Windows' memory compression keeps them for
+  almost nothing; where it writes them out instead, a deflate reads them back on first touch.
 - **Activity Monitor** in the Mac shows the balloon as "Wired Memory". `wsmg memory status` subtracts it.
 - **The ceiling is the boot size.** To allow more than `memory_mib` later, boot with a larger `memory_mib`: the balloon
   starts at zero and comes down to used + headroom within a couple of minutes. The resource profiles
@@ -214,20 +299,26 @@ A report whose stamp stops moving for 5 s is marked `stale`.
 | virtio-balloon (QEMU's own) + an Apple driver | No macOS driver for this kind of VM is known. `AppleVirtIO` on Intel macOS may have one; check on the dev VM with `ioreg -l \| grep -i balloon` and `kextfind -b com.apple.driver.AppleVirtIO`. It would still need the Windows discard patch, and the host would steer it with no say from the Mac (the opposite of the rule above). |
 | ACPI memory hot-unplug | macOS does not support it. |
 | Smaller fixed sizes / resource profiles | Exist ([resource-profiles.md](resource-profiles.md)); need a restart, and pick numbers instead of following use. |
-| Windows working-set trim from outside (`EmptyWorkingSet` on QEMU) | Trims hot pages too (the guest faults them straight back) and pages the rest to the page file: slower, and nothing is really freed. |
+| Windows working-set trim from outside (`EmptyWorkingSet` on QEMU) | Trims hot pages too (the guest faults them straight back). The `trim` mode is the same call limited to the balloon's pages, which macOS does not touch, so nothing comes straight back. |
+| `share=off` (private RAM, where `discard`/`decommit` work) | Breaks reims-vgpu: its library maps guest buffers from the section. |
+| One section per chunk, closed while ballooned (returns commit too) | Needs QEMU's RAM as many sections and the library to take several handles; later, if commit matters. |
 | Policy in the kext | Harder to change and test; user space can be updated with the payload, and the kext stays small and safe. |
 
 ## First runs
 
 The owner's Mac is never used. Dev VM and PC only.
 
-1. **PC, before anything else:** `tools/whp-memprobe` (no QEMU, no Mac, nothing installed). Its `RESULT` line decides
-   the `balloon=` mode, or whether this can only report.
+1. **PC, before anything else:** `tools/whp-memprobe` version 2 (no QEMU, no Mac, nothing installed;
+   `tools\whp-memprobe\build-and-run.ps1 -MiB 2048`). Its section run decides the `balloon=` mode (`trim`,
+   `trim-reset` or `off`) and shows whether `discard` on a section hangs or breaks coherence.
 2. **Dev VM, no new kext:** `wsmg build` and `wsmg memory dry-run`. This checks the statistics and what the policy would
    do on a real macOS: idle, then a big build, then closing it.
-3. **Dev VM (disposable), new QEMU + kext:**
-   - `ioreg -c WsmBusPCI` shows `WsmBusBalloonCaps`;
-   - `wsmg memory enable`, then watch `wsmg memory status` and the QEMU process in Task Manager;
+3. **Dev VM (disposable, e.g. the clone `wsm-clone-amdtest`; never the owner's Mac), new QEMU + kext:**
+   - `wsm memory release trim` on Windows, then start the clone; QEMU's log must not show a balloon warning, and
+     `ioreg -c WsmBusPCI` shows `WsmBusBalloonCaps` with mode 4 (`trim`) and `SHARED_RAM` (bit 2);
+   - `wsmg memory enable`, then watch `wsmg memory status`, `wsm memory status` and `wsm memory verify` (expect
+     `returned`, commit unchanged);
+   - use the GPU while ballooned (a 3D page, window resizes, video) and after a deflate: nothing may hang;
    - stress it: `stress-ng --vm` or a large build;
    - kill wsm-memd with `-9` and check that the kext gives everything back after 30 s;
    - reboot the guest and check that macOS sees all of its RAM.
