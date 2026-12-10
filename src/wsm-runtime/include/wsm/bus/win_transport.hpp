@@ -25,9 +25,10 @@ public:
     ~WinBusTransport() override { close(); }
 
     // name: the device's name= property (WSM uses the VM id). Returns 0 or the Win32 error.
-    unsigned long open(const std::wstring& name) {
+    unsigned long open(const std::wstring& name) { return open_base(L"Local\\WSM.Bus." + name + L"."); }
+    // base: the objects' common prefix, e.g. Local\WSM.Bus.<name>. or Session\<n>\WSM.Bus.<name>. (bus_connect.hpp).
+    unsigned long open_base(const std::wstring& base) {
         close();
-        const std::wstring base = L"Local\\WSM.Bus." + name + L".";
         section_ = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, (base + L"shm").c_str());
         if (!section_) return fail();
         view_ = static_cast<uint8_t*>(MapViewOfFile(section_, FILE_MAP_ALL_ACCESS, 0, 0, 0));

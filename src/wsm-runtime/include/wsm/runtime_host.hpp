@@ -53,6 +53,8 @@ public:
     // QEMU of this VM, else of the single other VM under vms\ that runs (a clone); 0 if none or several
     // (bus::mem::choose_qemu_pid). For `wsm memory verify` on a clone.
     uint32_t memory_qemu_pid() const;
+    // name= of the wsm-bus-pci device in the vm.toml of the VM whose QEMU runs (as memory_qemu_pid picks it), "" if none.
+    std::string bus_device_name() const;
     // Settings > Resources: CPU cores and memory for the runtime, from vm.toml.
     void resources(int& cpus, uint64_t& memory_mib) const;
     // Saves new values; they apply at the runtime's next start.

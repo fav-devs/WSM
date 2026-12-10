@@ -1651,6 +1651,7 @@ int main(int argc, char** argv) {
     }
     device_host.set_memory_settings(memory_settings);
     device_host.set_qemu_pid_provider([&runtime] { return runtime.memory_qemu_pid(); });   // the release check reads QEMU's memory
+    device_host.set_bus_name_provider([&runtime] { return runtime.bus_device_name(); });  // the name= QEMU's bus really has
     runtime.set_devices_args_provider([&] {
         std::vector<std::string> skipped;
         std::string args = device_host.qemu_args(&skipped);

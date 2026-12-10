@@ -3,6 +3,7 @@
 #include <sstream>
 
 #include "test_util.hpp"
+#include "wsm/bus/bus_connect.hpp"
 #include "wsm/bus/memory_cli.hpp"
 #include "wsm/bus/meminfo.hpp"
 
@@ -77,6 +78,27 @@ static void test_started_with_other_release() {
     d.state = "{\"bus_open\":true," + mem::state_json(true, g, 100, same, d.s.release).substr(1);
     CHECK_EQ(run(d, {"status"}, &out), 0);
     CHECK(out.find("started with release") == std::string::npos);
+}
+
+// Not connected: status says why (what DeviceHost::memory_json() puts under "bus").
+static void test_not_connected_says_why() {
+    FakeDaemon d;
+    connect::State st;
+    st.phase = connect::Phase::Opening;
+    st.name = "wsm-default";
+    st.object = "Local\\WSM.Bus.wsm-default.shm";
+    st.error = 2;
+    st.qemu_pid = 4242;
+    st.own_session = 0;
+    st.qemu_session = 1;
+    d.state = "{\"bus_open\":false,\"reported\":false,\"bus\":" + connect::state_json(st) + "}";
+    std::string out;
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("not connected") != std::string::npos);
+    CHECK(out.find("why: Local\\WSM.Bus.wsm-default.shm not found: QEMU runs in Windows session 1, wsmd in session 0") != std::string::npos);
+    d.state = "{\"bus_open\":false,\"reported\":false}";   // an older wsmd: no reason, no line
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("why:") == std::string::npos);
 }
 
 static void test_settings_commands() {
@@ -174,5 +196,6 @@ int main() {
     test_settings_commands();
     test_status_and_verify();
     test_started_with_other_release();
+    test_not_connected_says_why();
     return finish("wsm_memory_cli_tests");
 }

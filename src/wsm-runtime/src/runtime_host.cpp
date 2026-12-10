@@ -12,6 +12,7 @@
 #include "wsm/vm_health.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/restore_manager.hpp"
+#include "wsm/bus/bus_connect.hpp"
 #include "wsm/bus/meminfo.hpp"
 
 #include <windows.h>
@@ -86,20 +87,37 @@ uint32_t RuntimeHost::pid() const {
     return process_runs_executable(p, root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe") ? p : 0;
 }
 
+// The other VMs under vms\ whose QEMU runs (clones started for a test): their directories and QEMU pids.
+static std::vector<std::pair<fs::path, uint32_t>> other_running_vms(const std::string& root, const std::string& vm) {
+    std::vector<std::pair<fs::path, uint32_t>> out;
+    const std::string exe = root + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe";
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(root + "\\runtime\\reims-ctl\\vms", ec)) {
+        if (e.path().filename().string() == vm) continue;
+        std::ifstream f(e.path() / "qemu.pid");
+        uint32_t p = 0;
+        if ((f >> p) && p && process_runs_executable(p, exe)) out.emplace_back(e.path(), p);
+    }
+    return out;
+}
+
 uint32_t RuntimeHost::memory_qemu_pid() const {
     const uint32_t own = pid();
     std::vector<uint32_t> others;
-    if (!own) {
-        const std::string exe = root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe";
-        std::error_code ec;
-        for (const auto& e : fs::directory_iterator(root_ + "\\runtime\\reims-ctl\\vms", ec)) {
-            if (e.path().filename().string() == vm_) continue;
-            std::ifstream f(e.path() / "qemu.pid");
-            uint32_t p = 0;
-            if ((f >> p) && p && process_runs_executable(p, exe)) others.push_back(p);
-        }
-    }
+    if (!own)
+        for (const auto& [dir, p] : other_running_vms(root_, vm_)) others.push_back(p);
     return bus::mem::choose_qemu_pid(own, others);
+}
+
+std::string RuntimeHost::bus_device_name() const {
+    fs::path dir = vm_dir_;
+    if (!pid()) {
+        const auto others = other_running_vms(root_, vm_);
+        if (others.size() == 1) dir = others[0].first;
+    }
+    std::ifstream f(dir / "vm.toml", std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return bus::connect::device_name(text);
 }
 
 bool RuntimeHost::qmp(const std::string& json, std::string& resp, uint32_t timeout_ms) const {

@@ -140,6 +140,8 @@ inline int memory_command(const std::vector<std::string>& args, const DaemonCall
         out << "  this macOS was started with release " << started << "; the change applies at its next start\n";
     if (!detail::flag(state, "bus_open")) {
         out << "macOS: not connected (the WSM bus is not open)\n";
+        if (const Value* b = state.get("bus"); b && b->is_obj() && !b->str("problem").empty())
+            out << "  why: " << b->str("problem") << "\n";
         return 0;
     }
     if (detail::flag(state, "reported")) {
