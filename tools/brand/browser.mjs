@@ -1,4 +1,4 @@
-// Shared headless-browser launcher for the mock harness. The Chromium profile (~600 MB) lives in one
+// Headless-browser launcher for tools/brand (renders the SVG artwork). The Chromium profile (~600 MB) lives in one
 // per-run directory that is always removed: on normal end, on an exception, on Ctrl+C and on process exit.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
