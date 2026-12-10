@@ -1,0 +1,196 @@
+/* wsm_memd_core.c - see wsm_memd_core.h and docs/adaptive-memory.md. */
+#include "wsm_memd_core.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define MIB WSM_MEM_MIB
+
+static uint32_t mib(uint64_t b) { return (uint32_t)(b / MIB > 0xFFFFFFFFu ? 0xFFFFFFFFu : b / MIB); }
+
+static void logf_(struct wsm_memd *d, const char *line)
+{
+    if (d->ops.log) d->ops.log(d->ops.ctx, line);
+}
+
+static void set_error(struct wsm_memd *d, const char *msg)
+{
+    if (strcmp(d->error, msg) != 0) {
+        snprintf(d->error, sizeof(d->error), "%s", msg);
+        if (*msg) logf_(d, msg);
+    }
+}
+
+static const char *balloon_error_text(int rc)
+{
+    switch (rc) {
+    case WSMBUS_E_BUSY: return "another process owns the balloon";
+    case WSMBUS_E_PERM: return "the balloon needs root";
+    case WSMBUS_E_NOENT: return "no WsmBus.kext / wsm-bus-pci in this Mac";
+    case WSMBUS_E_IO: return "this VM has no balloon (wsm-bus-pci too old, or the kext could not set it up)";
+    default: return "the balloon call failed";
+    }
+}
+
+void wsm_memd_init(struct wsm_memd *d, const struct wsm_memd_ops *ops, const struct wsm_mem_config *cfg)
+{
+    memset(d, 0, sizeof(*d));
+    d->ops = *ops;
+    wsm_mem_policy_init(&d->policy, cfg);
+}
+
+void wsm_memd_reconfigure(struct wsm_memd *d, const struct wsm_mem_config *cfg)
+{
+    d->policy.cfg = *cfg;
+    wsm_mem_config_sanitize(&d->policy.cfg);
+}
+
+static int call_balloon(struct wsm_memd *d, uint64_t target, uint64_t step)
+{
+    struct wsm_memd_balloon b;
+    int rc = d->ops.balloon(d->ops.ctx, target, step, &b);
+    d->balloon_err = rc;
+    if (rc != 0) {
+        d->have_balloon = 0;
+        set_error(d, balloon_error_text(rc));
+        return rc;
+    }
+    d->have_balloon = 1;
+    d->bal = b;
+    if (b.last_error == 0x100) {
+        set_error(d, "macOS had no memory to give right now");
+    } else if (b.last_error) {
+        set_error(d, "Windows refused a balloon request (see the QEMU log)");
+    } else if (*d->error) {
+        set_error(d, "");
+    }
+    return 0;
+}
+
+static void publish(struct wsm_memd *d)
+{
+    struct wsmbus_mem_guest g;
+    const struct wsm_mem_sample *s = &d->last;
+    memset(&g, 0, sizeof(g));
+    g.flags = (d->have_balloon && !d->disabled) ? WSMBUS_MEMF_ACTIVE : 0;
+    g.action = (uint32_t)d->dec.action;
+    g.total_mib = mib(s->total);
+    g.used_mib = mib(d->dec.used);
+    g.allowance_mib = mib(s->total - (d->bal.bytes < s->total ? d->bal.bytes : s->total));
+    g.target_mib = mib(d->dec.target);
+    g.balloon_mib = mib(d->bal.bytes);        /* the kext overwrites these two with its own count */
+    g.released_mib = mib(d->bal.released);
+    g.cache_mib = mib(s->external);
+    g.compressed_mib = mib(s->compressor);
+    g.free_mib = mib(s->free_b);
+    g.headroom_mib = mib(d->policy.cfg.headroom);
+    g.pressure = (uint32_t)s->pressure;
+    g.grows = d->policy.grows;
+    g.shrinks = d->policy.shrinks;
+    snprintf(g.reason, sizeof(g.reason), "%s", d->dec.reason ? d->dec.reason : "");
+    if (d->ops.report(d->ops.ctx, &g, &d->host) != 0 || d->host.magic != WSMBUS_MEM_HOST_MAGIC)
+        memset(&d->host, 0, sizeof(d->host));
+}
+
+int wsm_memd_tick(struct wsm_memd *d)
+{
+    struct wsm_mem_sample s;
+    char line[200];
+    int rc;
+
+    d->ticks++;
+    /* where the balloon is (and whether we may steer it): a report-only call */
+    if (call_balloon(d, d->bal.bytes, 0) != 0) memset(&d->bal, 0, sizeof(d->bal));
+
+    memset(&s, 0, sizeof(s));
+    rc = d->ops.sample(d->ops.ctx, &s);
+    d->sample_err = rc;
+    if (rc != 0 || !s.total) {
+        set_error(d, "cannot read macOS memory statistics");
+        return WSM_MEM_HOLD;
+    }
+    s.balloon = d->bal.bytes;
+    if (d->host.magic == WSMBUS_MEM_HOST_MAGIC) {
+        s.host_limit = (uint64_t)d->host.limit_mib * MIB;
+        s.host_low = (d->host.flags & WSMBUS_MEMF_HOST_LOW) != 0;
+    }
+    d->disabled = !d->policy.cfg.enabled || (d->host.magic == WSMBUS_MEM_HOST_MAGIC && (d->host.flags & WSMBUS_MEMF_HOST_OFF));
+
+    if (d->disabled) {
+        /* off: everything back to macOS, then just report */
+        memset(&d->dec, 0, sizeof(d->dec));
+        d->dec.used = wsm_mem_used(&s);
+        d->dec.allowance = d->dec.new_allowance = d->dec.target = s.total - (s.balloon < s.total ? s.balloon : s.total);
+        d->dec.reason = d->policy.cfg.enabled ? "turned off on Windows" : "turned off";
+        if (d->have_balloon && d->bal.bytes) {
+            snprintf(line, sizeof(line), "off: giving macOS its %u MiB back", mib(d->bal.bytes));
+            logf_(d, line);
+            call_balloon(d, 0, d->bal.bytes);
+        }
+        d->last = s;
+        publish(d);
+        return WSM_MEM_HOLD;
+    }
+
+    wsm_mem_policy_step(&d->policy, &s, &d->dec);
+    if (d->have_balloon && d->dec.new_balloon != d->bal.bytes) {
+        uint64_t from = d->bal.bytes;
+        uint64_t step = d->dec.new_balloon > from ? d->dec.new_balloon - from : from - d->dec.new_balloon;
+        call_balloon(d, d->dec.new_balloon, step);
+        snprintf(line, sizeof(line), "%s: macOS %u -> %u MiB (in use %u MiB, target %u MiB): %s",
+                 d->dec.action == WSM_MEM_GROW ? "grow" : d->dec.action == WSM_MEM_SHRINK ? "shrink" : "adjust",
+                 mib(s.total - from), mib(s.total - d->bal.bytes), mib(d->dec.used), mib(d->dec.target), d->dec.reason);
+        logf_(d, line);
+    } else if (!d->have_balloon) {
+        d->dec.reason = "watching only (no balloon)";
+    }
+    d->last = s;
+    publish(d);
+    return d->have_balloon ? d->dec.action : WSM_MEM_HOLD;
+}
+
+void wsm_memd_release(struct wsm_memd *d)
+{
+    if (d->have_balloon && d->bal.bytes) call_balloon(d, 0, d->bal.bytes);
+}
+
+static const char *action_name(int a)
+{
+    return a == WSM_MEM_GROW ? "grow" : a == WSM_MEM_SHRINK ? "shrink" : "hold";
+}
+
+static const char *mode_name(uint64_t caps)
+{
+    switch ((uint32_t)(caps >> 32)) {
+    case WSMBUS_BAL_MODE_DISCARD: return "discard";
+    case WSMBUS_BAL_MODE_RESET: return "reset";
+    case WSMBUS_BAL_MODE_DECOMMIT: return "decommit";
+    default: return "off";
+    }
+}
+
+int wsm_memd_status_json(const struct wsm_memd *d, char *buf, size_t len)
+{
+    const struct wsm_mem_sample *s = &d->last;
+    uint64_t allowance = s->total - (d->bal.bytes < s->total ? d->bal.bytes : s->total);
+    char err[sizeof(d->error) * 2];
+    size_t j = 0;
+    for (const char *p = d->error; *p && j + 2 < sizeof(err); p++) {   /* the messages are ours; escape anyway */
+        if (*p == '"' || *p == '\\') err[j++] = '\\';
+        err[j++] = (*p >= 0x20) ? *p : ' ';
+    }
+    err[j] = 0;
+    int n = snprintf(buf, len,
+                     "{\"enabled\":%s,\"active\":%s,\"balloon_mode\":\"%s\",\"total_mib\":%u,\"used_mib\":%u,"
+                     "\"allowance_mib\":%u,\"target_mib\":%u,\"balloon_mib\":%u,\"released_mib\":%u,\"cache_mib\":%u,"
+                     "\"compressed_mib\":%u,\"free_mib\":%u,\"headroom_mib\":%u,\"floor_mib\":%u,\"pressure\":%d,"
+                     "\"action\":\"%s\",\"reason\":\"%s\",\"grows\":%llu,\"shrinks\":%llu,\"host_limit_mib\":%u,"
+                     "\"host_low\":%s,\"error\":\"%s\"}",
+                     d->disabled ? "false" : "true", (d->have_balloon && !d->disabled) ? "true" : "false",
+                     mode_name(d->bal.caps), mib(s->total), mib(d->dec.used), mib(allowance), mib(d->dec.target),
+                     mib(d->bal.bytes), mib(d->bal.released), mib(s->external), mib(s->compressor), mib(s->free_b),
+                     mib(d->policy.cfg.headroom), mib(d->policy.cfg.floor), s->pressure, action_name(d->dec.action),
+                     d->dec.reason ? d->dec.reason : "", (unsigned long long)d->policy.grows,
+                     (unsigned long long)d->policy.shrinks, mib(s->host_limit), s->host_low ? "true" : "false", err);
+    return (n < 0 || (size_t)n >= len) ? -1 : n;
+}

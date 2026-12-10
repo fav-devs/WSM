@@ -1,0 +1,251 @@
+/* Tests for wsm-memd's loop (src/wsm-guest-agent/memory/wsm_memd_core.c) with a fake kext and a fake macOS. */
+#include "../guest/wsm_test.h"
+#include "wsm_memd_core.h"
+
+static void unused_helpers(void) { (void)read_file; }
+
+#define MIB WSM_MEM_MIB
+#define GIB (1024 * MIB)
+#define CHUNK (2 * MIB)
+
+struct fake {
+    /* macOS */
+    uint64_t total, kernel_wired, app, t_ms, compressed_total;
+    int pressure;
+    /* kext */
+    int balloon_rc;               /* forced result of the balloon call */
+    uint64_t bytes, max, caps;
+    uint64_t inflate_limit;       /* the kext can only take this much in total (macOS had nothing more to give) */
+    int balloon_calls, moving_calls;
+    /* report */
+    struct wsmbus_mem_guest last_g;
+    struct wsmbus_mem_host host;
+    int reports;
+    char log[64][200];
+    int nlog;
+};
+
+static int f_sample(void *ctx, struct wsm_mem_sample *s)
+{
+    struct fake *f = ctx;
+    uint64_t avail = f->total - f->bytes - f->kernel_wired;
+    s->t_ms = f->t_ms;
+    s->total = f->total;
+    s->internal = f->app < avail ? f->app : avail;
+    s->compressor = f->app - s->internal;               /* what does not fit is compressed (1:1 here, for simple numbers) */
+    f->compressed_total += s->compressor / 4096;
+    s->compressions = f->compressed_total;
+    s->wired = f->kernel_wired + f->bytes;
+    s->external = avail > s->internal ? (avail - s->internal) / 2 : 0;
+    s->free_b = avail - s->internal - s->external;
+    s->pressure = f->pressure;
+    return 0;
+}
+
+static int f_balloon(void *ctx, uint64_t target, uint64_t step, struct wsm_memd_balloon *out)
+{
+    struct fake *f = ctx;
+    f->balloon_calls++;
+    if (f->balloon_rc) return f->balloon_rc;
+    uint32_t err = 0;
+    uint64_t want = target / CHUNK * CHUNK;
+    if (want > f->max) want = f->max;
+    if (step) {
+        f->moving_calls++;
+        uint64_t s = step / CHUNK * CHUNK;
+        if (!s) s = CHUNK;
+        if (want > f->bytes) {
+            uint64_t n = want - f->bytes < s ? want - f->bytes : s;
+            if (f->inflate_limit && f->bytes + n > f->inflate_limit) {
+                n = f->inflate_limit - f->bytes;
+                err = 0x100;
+            }
+            f->bytes += n;
+        } else {
+            f->bytes -= f->bytes - want < s ? f->bytes - want : s;
+        }
+    }
+    out->bytes = f->bytes;
+    out->released = f->bytes;
+    out->caps = f->caps;
+    out->max = f->max;
+    out->last_error = err;
+    return 0;
+}
+
+static int f_report(void *ctx, const struct wsmbus_mem_guest *g, struct wsmbus_mem_host *h)
+{
+    struct fake *f = ctx;
+    f->last_g = *g;
+    f->reports++;
+    *h = f->host;
+    return 0;
+}
+
+static void f_log(void *ctx, const char *line)
+{
+    struct fake *f = ctx;
+    if (f->nlog < 64) snprintf(f->log[f->nlog++], sizeof(f->log[0]), "%s", line);
+}
+
+static void fake_init(struct fake *f, struct wsm_memd *d, const struct wsm_mem_config *cfg)
+{
+    memset(f, 0, sizeof(*f));
+    f->total = 8 * GIB;
+    f->kernel_wired = GIB;
+    f->app = GIB;
+    f->max = 7 * GIB;
+    f->caps = WSMBUS_BAL_CAP_RELEASE | ((uint64_t)WSMBUS_BAL_MODE_DISCARD << 32);
+    struct wsm_memd_ops ops = { f, f_sample, f_balloon, f_report, f_log };
+    wsm_memd_init(d, &ops, cfg);
+}
+
+static void run(struct fake *f, struct wsm_memd *d, int n)
+{
+    for (int i = 0; i < n; i++) {
+        wsm_memd_tick(d);
+        f->t_ms += 1000;
+    }
+}
+
+static int log_has(const struct fake *f, const char *needle)
+{
+    for (int i = 0; i < f->nlog; i++)
+        if (strstr(f->log[i], needle)) return 1;
+    return 0;
+}
+
+static void test_converges_and_reports(void)
+{
+    struct fake f;
+    struct wsm_memd d;
+    char js[1024];
+    fake_init(&f, &d, NULL);
+    run(&f, &d, 200);                                   /* 2 GB used -> 3 GB allowed */
+    CHECK_INT(f.total - f.bytes, 3 * GIB);
+    CHECK_INT(f.last_g.allowance_mib, 3072);
+    CHECK_INT(f.last_g.used_mib, 2048);
+    CHECK_INT(f.last_g.balloon_mib, 5120);
+    CHECK(f.last_g.flags & WSMBUS_MEMF_ACTIVE);
+    CHECK_STR(f.last_g.reason, "steady");
+    CHECK(f.reports == 200);
+    CHECK(log_has(&f, "shrink: macOS 8192 -> 7936 MiB"));
+    CHECK(wsm_memd_status_json(&d, js, sizeof(js)) > 0);
+    CHECK(strstr(js, "\"active\":true") != NULL);
+    CHECK(strstr(js, "\"allowance_mib\":3072") != NULL);
+    CHECK(strstr(js, "\"balloon_mode\":\"discard\"") != NULL);
+    CHECK_INT(wsm_memd_status_json(&d, js, 16), -1);
+
+    f.app += 1536 * MIB;                                /* a build: grows in one go, not in shrink-sized steps */
+    run(&f, &d, 1);
+    CHECK_INT(f.total - f.bytes, 4608 * MIB);
+    CHECK(log_has(&f, "grow: macOS 3072 -> 4608 MiB"));
+}
+
+static void test_no_balloon_watches_only(void)
+{
+    struct fake f;
+    struct wsm_memd d;
+    char js[1024];
+    fake_init(&f, &d, NULL);
+    f.balloon_rc = WSMBUS_E_IO;
+    run(&f, &d, 100);
+    CHECK_INT(f.moving_calls, 0);
+    CHECK(!(f.last_g.flags & WSMBUS_MEMF_ACTIVE));
+    CHECK_STR(f.last_g.reason, "watching only (no balloon)");
+    CHECK_INT(f.last_g.used_mib, 2048);                 /* the numbers still reach Windows */
+    wsm_memd_status_json(&d, js, sizeof(js));
+    CHECK(strstr(js, "\"active\":false") != NULL);
+    CHECK(strstr(js, "this VM has no balloon") != NULL);
+    int n = f.nlog;
+    run(&f, &d, 10);
+    CHECK_INT(f.nlog, n);                               /* the same problem is logged once */
+
+    fake_init(&f, &d, NULL);
+    f.balloon_rc = WSMBUS_E_BUSY;
+    run(&f, &d, 3);
+    wsm_memd_status_json(&d, js, sizeof(js));
+    CHECK(strstr(js, "another process owns the balloon") != NULL);
+}
+
+static void test_host_off_limit_low(void)
+{
+    struct fake f;
+    struct wsm_memd d;
+    fake_init(&f, &d, NULL);
+    run(&f, &d, 200);
+    CHECK_INT(f.total - f.bytes, 3 * GIB);
+
+    f.host.magic = WSMBUS_MEM_HOST_MAGIC;
+    f.host.flags = WSMBUS_MEMF_HOST_OFF;
+    run(&f, &d, 2);                                     /* the host block is read after the first tick */
+    CHECK_INT(f.bytes, 0);
+    CHECK_STR(f.last_g.reason, "turned off on Windows");
+    CHECK(!(f.last_g.flags & WSMBUS_MEMF_ACTIVE));
+    CHECK(log_has(&f, "off: giving macOS its 5120 MiB back"));
+
+    /* on again, with a 2.5 GB limit and "the PC is low": no minute of waiting */
+    f.host.flags = WSMBUS_MEMF_HOST_LOW;
+    f.host.limit_mib = 2560;
+    run(&f, &d, 10);
+    CHECK_INT(f.total - f.bytes, 2560 * MIB);
+}
+
+static void test_config_disabled_and_reload(void)
+{
+    struct fake f;
+    struct wsm_memd d;
+    struct wsm_mem_config c;
+    wsm_mem_config_default(&c);
+    c.enabled = 0;
+    fake_init(&f, &d, &c);
+    run(&f, &d, 200);
+    CHECK_INT(f.bytes, 0);
+    CHECK_STR(f.last_g.reason, "turned off");
+    c.enabled = 1;
+    c.headroom = 2 * GIB;
+    wsm_memd_reconfigure(&d, &c);
+    run(&f, &d, 200);
+    CHECK_INT(f.total - f.bytes, 4 * GIB);              /* 2 GB used + 2 GB headroom */
+}
+
+static void test_inflate_short(void)
+{
+    struct fake f;
+    struct wsm_memd d;
+    char js[1024];
+    fake_init(&f, &d, NULL);
+    f.inflate_limit = 3 * GIB;                          /* macOS gives at most 3 GB */
+    run(&f, &d, 200);
+    CHECK_INT(f.bytes, 3 * GIB);
+    wsm_memd_status_json(&d, js, sizeof(js));
+    CHECK(strstr(js, "macOS had no memory to give right now") != NULL);
+    f.inflate_limit = 0;
+    run(&f, &d, 20);
+    CHECK_INT(f.total - f.bytes, 3 * GIB);              /* and carries on once it can */
+    wsm_memd_status_json(&d, js, sizeof(js));
+    CHECK(strstr(js, "\"error\":\"\"") != NULL);
+}
+
+static void test_release(void)
+{
+    struct fake f;
+    struct wsm_memd d;
+    fake_init(&f, &d, NULL);
+    run(&f, &d, 200);
+    CHECK(f.bytes > 0);
+    wsm_memd_release(&d);
+    CHECK_INT(f.bytes, 0);
+}
+
+int main(void)
+{
+    unused_helpers();
+    test_converges_and_reports();
+    test_no_balloon_watches_only();
+    test_host_off_limit_low();
+    test_config_disabled_and_reload();
+    test_inflate_short();
+    test_release();
+    return test_summary("test_memd_core");
+}
