@@ -216,7 +216,7 @@ struct FuseServer::Impl {
     }
     std::unordered_map<std::wstring, Clock::time_point> self_ev;   // lowercase rel -> until: our own changes, whose watcher echo is ignored
     void note_self(const std::wstring& rel) {
-        const auto until = Clock::now() + std::chrono::milliseconds(700);
+        const auto until = Clock::now() + std::chrono::milliseconds(3000);
         self_ev[lower(rel)] = until; self_ev[lower(parent_of(rel))] = until;      // the parent directory's own mtime event is ours too
         if (self_ev.size() > 4096) self_ev.clear();
     }
