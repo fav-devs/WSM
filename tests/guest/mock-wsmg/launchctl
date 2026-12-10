@@ -5,7 +5,8 @@ echo "launchctl $*" >> "${MOCK_LOG:-/dev/null}"
 d=${MOCK_LAUNCHD:?}
 mkdir -p "$d"
 case "$1" in
-    bootstrap) l=$(sed -n '/<key>Label<\/key>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "$3"); : > "$d/$l" ;;
+    bootstrap) l=$(tr -d '\n' < "$3" | sed -n 's/.*<key>Label<\/key>[[:space:]]*<string>\([^<]*\)<\/string>.*/\1/p')
+               : > "$d/$l" ;;
     bootout) rm -f "$d/${2##*/}" ;;
     print) [ -f "$d/${2##*/}" ] ;;
     kickstart) [ -f "$d/${3##*/}" ] && echo "kickstart ${3##*/}" >> "$d/kicks" ;;

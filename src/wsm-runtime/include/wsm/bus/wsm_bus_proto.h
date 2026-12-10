@@ -27,7 +27,8 @@
 #define WSMBUS_PCI_PRIMARY_MATCH 0x57481234u   /* IOPCIPrimaryMatch: (device << 16) | vendor */
 
 #define WSMBUS_PROTO_MAJOR 1u   /* incompatible changes bump this; peers with different majors refuse each other */
-#define WSMBUS_PROTO_MINOR 0u   /* additive changes (new message types, new feature bits) bump this */
+#define WSMBUS_PROTO_MINOR 1u   /* additive changes (new message types, new feature bits) bump this.
+                                   1: the balloon registers and the memory report (docs/adaptive-memory.md) */
 
 /* ---- BAR0 registers --------------------------------------------------------------------------------------------- */
 #define WSMBUS_REG_ID         0x00  /* R : 'WBUS' (0x53554257) | (device version << 32); version 1 */
@@ -38,12 +39,44 @@
 #define WSMBUS_REG_HOST_LINK  0x28  /* R : 1 while shm_hdr.host_state == READY (convenience for debugging with ioreg) */
 #define WSMBUS_REG_STAT_DOORB 0x30  /* R : doorbells rung since reset */
 #define WSMBUS_REG_STAT_IRQS  0x38  /* R : interrupts raised since reset */
+/* Balloon (device version 2; docs/adaptive-memory.md). The guest hands pages of ITS OWN RAM to the host: WsmBus.kext
+   allocates and wires them (so macOS cannot use them), then lists them here; QEMU drops the Windows memory behind them.
+   Before the kext frees such pages it RECLAIMs them, and only uses them once that succeeded. These registers are the only
+   balloon path: it does not go through wsmd, because only QEMU's own process can drop QEMU's memory. */
+#define WSMBUS_REG_BAL_CAPS   0x40  /* R : WSMBUS_BAL_CAP_* | (enum wsmbus_bal_mode << 32) */
+#define WSMBUS_REG_BAL_LIST   0x48  /* W : guest-physical address of a 4 KiB page holding struct wsmbus_bal_run[] */
+#define WSMBUS_REG_BAL_CMD    0x50  /* W : count (bits 0-15, <= WSMBUS_BAL_RUNS_MAX) | op << 16 (WSMBUS_BAL_OP_*).
+                                       Synchronous: when the write returns, the host is done; read BAL_STATUS. */
+#define WSMBUS_REG_BAL_STATUS 0x58  /* R : result of the last command: 0 or WSMBUS_BAL_E_* (low 32) | runs done << 32 */
+#define WSMBUS_REG_BAL_PAGES  0x60  /* R : 4 KiB pages released and not reclaimed (the host's count; reset with the VM) */
+#define WSMBUS_REG_BAL_NS     0x68  /* R : nanoseconds the host has spent dropping/restoring memory (cost) */
 
 #define WSMBUS_ID_MAGIC       0x53554257u
-#define WSMBUS_ID_VERSION     1u
+#define WSMBUS_ID_VERSION     2u   /* 1: bus only; 2: + balloon registers (the kext treats 1 as "no balloon") */
 #define WSMBUS_CTRL_ENABLE    (1u << 0)
 #define WSMBUS_CTRL_IRQ_ENABLE (1u << 1)
 #define WSMBUS_DOORBELL_ALL   0xFFFFFFFFu
+
+#define WSMBUS_BAL_CAP_RELEASE   (1u << 0)  /* RELEASE frees the Windows memory behind the pages (else: counted only) */
+#define WSMBUS_BAL_CAP_UNCOMMIT  (1u << 1)  /* ... and the commit charge too (mode DECOMMIT) */
+enum wsmbus_bal_mode {
+    WSMBUS_BAL_MODE_OFF = 0,       /* bookkeeping only: nothing is freed on Windows */
+    WSMBUS_BAL_MODE_DISCARD = 1,   /* DiscardVirtualMemory: the pages leave the working set, their contents are dropped */
+    WSMBUS_BAL_MODE_RESET = 2,     /* VirtualAlloc(MEM_RESET) + VirtualUnlock: the same on Windows builds without Discard */
+    WSMBUS_BAL_MODE_DECOMMIT = 3,  /* VirtualFree(MEM_DECOMMIT) / VirtualAlloc(MEM_COMMIT): also returns the commit charge */
+};
+#define WSMBUS_BAL_OP_RELEASE  1u   /* the pages now belong to the balloon: the host may drop them (contents undefined) */
+#define WSMBUS_BAL_OP_RECLAIM  2u   /* the guest wants them back: the host must make them usable again (zero or old data) */
+#define WSMBUS_BAL_RUNS_MAX    256u /* 4096 / sizeof(struct wsmbus_bal_run) */
+#define WSMBUS_BAL_E_LIST      1u   /* bad list address or count */
+#define WSMBUS_BAL_E_RANGE     2u   /* a run is not page aligned, or not guest RAM (the BARs, ROM and MMIO are refused) */
+#define WSMBUS_BAL_E_HOST      3u   /* the Windows call failed (RECLAIM in DECOMMIT mode: out of commit). Runs before the
+                                       failing one were done (BAL_STATUS high half); the guest keeps the rest */
+struct wsmbus_bal_run {
+    uint64_t gpa;                  /* guest-physical address, 4 KiB aligned */
+    uint32_t pages;                /* 4 KiB pages */
+    uint32_t flags;                /* 0 */
+};
 
 /* ---- BAR1 layout ------------------------------------------------------------------------------------------------
  *   [0, 4096)                 struct wsmbus_shm_hdr
@@ -89,7 +122,57 @@ struct wsmbus_shm_hdr {
     volatile uint32_t guest_want_irq;
     volatile uint32_t host_want_doorbell;
     uint64_t host_clock_ns_at_format;  /* informational */
-    uint8_t  reserved[4096 - 88];
+    uint8_t  reserved[4096 - 88];      /* [WSMBUS_MEMINFO_OFF, +256): the memory report below (minor 1) */
+};
+
+/* ---- memory report (minor 1; docs/adaptive-memory.md) -----------------------------------------------------------
+ * Two blocks inside the header's reserved bytes, which the host's format() does not clear:
+ *   guest block: written by WsmBus.kext from what wsm-memd (the adaptive-memory daemon in the Mac) reports each second;
+ *                read by wsmd for the Manager and /api/vm/status.
+ *   host block:  written by wsmd: the PC's own memory and the limit the user set; read by wsm-memd through the kext.
+ * Each is a seqlock: the writer makes `seq` odd, writes, makes it even (release); a reader retries while seq is odd or
+ * changed. Sizes are MiB. A block whose magic is wrong is absent. */
+#define WSMBUS_MEMINFO_OFF    2048u
+#define WSMBUS_MEM_GUEST_MAGIC 0x4D454D47u  /* 'GMEM' */
+#define WSMBUS_MEM_HOST_MAGIC  0x4D454D48u  /* 'HMEM' */
+#define WSMBUS_MEMF_ACTIVE     (1u << 0)    /* guest: wsm-memd is running and steering the balloon */
+#define WSMBUS_MEMF_RELEASES   (1u << 1)    /* guest: the host frees what the balloon holds (BAL_CAPS RELEASE) */
+#define WSMBUS_MEMF_HOST_LOW   (1u << 0)    /* host: the PC is short of memory, give back the surplus without waiting */
+#define WSMBUS_MEMF_HOST_OFF   (1u << 1)    /* host: the user turned adaptive memory off: give everything back */
+
+struct wsmbus_mem_guest {      /* 128 bytes at WSMBUS_MEMINFO_OFF */
+    uint32_t magic;            /* WSMBUS_MEM_GUEST_MAGIC */
+    volatile uint32_t seq;
+    uint32_t flags;            /* WSMBUS_MEMF_ACTIVE / _RELEASES */
+    uint32_t action;           /* last decision: 0 hold, 1 grow, 2 shrink (wsm_mem_policy.h) */
+    uint32_t total_mib;        /* RAM macOS booted with */
+    uint32_t used_mib;         /* app + wired (without the balloon) + compressed */
+    uint32_t allowance_mib;    /* total - balloon: what macOS may use now */
+    uint32_t target_mib;       /* used + headroom (rounded, clamped) */
+    uint32_t balloon_mib;      /* held by the balloon */
+    uint32_t released_mib;     /* of which the host has actually freed (BAL_PAGES) */
+    uint32_t cache_mib;        /* file cache (not counted in used) */
+    uint32_t compressed_mib;   /* physical memory in the compressor */
+    uint32_t free_mib;
+    uint32_t headroom_mib;
+    uint32_t pressure;         /* 0 normal, 1 warn, 2 critical */
+    uint32_t reserved0;
+    uint64_t grows, shrinks;   /* decisions since wsm-memd started */
+    uint64_t update_ns;        /* guest uptime ns at the last report: the host sees a stale report by this not moving */
+    char     reason[40];       /* "in use grew", "unused for a while", ... */
+};
+
+struct wsmbus_mem_host {       /* 64 bytes at WSMBUS_MEMINFO_OFF + 128 */
+    uint32_t magic;            /* WSMBUS_MEM_HOST_MAGIC */
+    volatile uint32_t seq;
+    uint32_t flags;            /* WSMBUS_MEMF_HOST_* */
+    uint32_t limit_mib;        /* cap on the allowance the user set in the Manager, 0 = none */
+    uint32_t host_total_mib;   /* the PC's RAM */
+    uint32_t host_avail_mib;   /* the PC's available RAM */
+    uint32_t qemu_ws_mib;      /* QEMU's working set as Windows sees it */
+    uint32_t reserved0;
+    uint64_t update_ns;        /* host clock at the last write */
+    uint8_t  reserved[24];
 };
 
 enum wsmbus_chan_state {
@@ -261,7 +344,13 @@ static_assert(sizeof(struct wsmbus_shm_hdr) == 4096, "shm hdr");
 static_assert(sizeof(struct wsmbus_chan_desc) == 128, "chan desc");
 static_assert(sizeof(struct wsmbus_ring) == WSMBUS_RING_HDR, "ring hdr");
 static_assert(sizeof(struct wsmbus_frame) == 24, "frame hdr");
+static_assert(sizeof(struct wsmbus_bal_run) == 16, "balloon run");
+static_assert(sizeof(struct wsmbus_mem_guest) == 128, "mem guest");
+static_assert(sizeof(struct wsmbus_mem_host) == 64, "mem host");
 #else
+typedef char wsmbus_check_balrun[(sizeof(struct wsmbus_bal_run) == 16) ? 1 : -1];
+typedef char wsmbus_check_memg[(sizeof(struct wsmbus_mem_guest) == 128) ? 1 : -1];
+typedef char wsmbus_check_memh[(sizeof(struct wsmbus_mem_host) == 64) ? 1 : -1];
 typedef char wsmbus_check_hdr[(sizeof(struct wsmbus_shm_hdr) == 4096) ? 1 : -1];
 typedef char wsmbus_check_desc[(sizeof(struct wsmbus_chan_desc) == 128) ? 1 : -1];
 typedef char wsmbus_check_ring[(sizeof(struct wsmbus_ring) == WSMBUS_RING_HDR) ? 1 : -1];

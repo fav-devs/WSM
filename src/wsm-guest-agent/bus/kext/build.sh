@@ -37,7 +37,7 @@ echo "== compile kext"
 xcrun clang "${CFLAGS[@]}" -c src/kext/kmod_info.c -o kmod_info.o
 xcrun clang "${CFLAGS[@]}" -c src/wsm_bus_ring.c -o wsm_bus_ring.o
 xcrun clang "${CFLAGS[@]}" -c src/wsm_bus_core.c -o wsm_bus_core.o
-for f in WsmBusPCI WsmBusUserClient WsmBusHIDDevice; do
+for f in WsmBusPCI WsmBusUserClient WsmBusHIDDevice WsmBusBalloon; do
   xcrun clang++ "${CXXFLAGS[@]}" -c src/kext/$f.cpp -o $f.o
 done
 echo "== link"
@@ -45,7 +45,7 @@ rm -rf WsmBus.kext
 mkdir -p WsmBus.kext/Contents/MacOS
 xcrun clang++ -arch x86_64 -isysroot "$SDK" -mmacosx-version-min=10.15 -nostdlib \
     -Xlinker -kext -Xlinker -no_data_const \
-    kmod_info.o wsm_bus_ring.o wsm_bus_core.o WsmBusPCI.o WsmBusUserClient.o WsmBusHIDDevice.o -lkmodc++ -lkmod -lcc_kext \
+    kmod_info.o wsm_bus_ring.o wsm_bus_core.o WsmBusPCI.o WsmBusUserClient.o WsmBusHIDDevice.o WsmBusBalloon.o -lkmodc++ -lkmod -lcc_kext \
     -o WsmBus.kext/Contents/MacOS/WsmBus 2>&1 | grep -v "was built for newer" || true
 test -f WsmBus.kext/Contents/MacOS/WsmBus
 cp src/kext/Info.plist WsmBus.kext/Contents/Info.plist

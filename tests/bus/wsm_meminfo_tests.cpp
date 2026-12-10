@@ -1,0 +1,156 @@
+// Tests for the Windows side of adaptive memory (src/wsm-runtime/include/wsm/bus/meminfo.hpp, docs/adaptive-memory.md):
+// settings, the seqlocked report blocks in the bus header (including a writer racing the reader), "PC is low", JSON.
+#include <thread>
+#include <vector>
+
+#include "test_util.hpp"
+#include "wsm/bus/meminfo.hpp"
+
+using namespace wsm::bus;
+
+// what WsmBus.kext does (gatedMemReport), in C++: seqlock write of the guest block
+static void kext_write(uint8_t* shm, wsmbus_mem_guest g) {
+    volatile wsmbus_mem_guest* b = mem::guest_block(shm);
+    uint32_t seq = mem::detail::ld(b->seq) & ~1u;
+    mem::detail::st(b->seq, seq + 1);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    g.magic = WSMBUS_MEM_GUEST_MAGIC;
+    g.seq = seq + 1;
+    std::memcpy(const_cast<wsmbus_mem_guest*>(b), &g, sizeof(g));
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    mem::detail::st(b->seq, seq + 2);
+}
+
+static void test_settings() {
+    mem::Settings s;
+    CHECK_EQ(mem::settings_json(s), std::string("{\"adaptive\":true,\"limit_mib\":0}"));
+    CHECK_EQ(mem::merge_settings(s, "{\"limit_mib\":6144}"), std::string());
+    CHECK_EQ(s.limit_mib, 6144u);
+    CHECK(s.adaptive);
+    CHECK_EQ(mem::merge_settings(s, "{\"adaptive\":false}"), std::string());
+    CHECK(!s.adaptive);
+    CHECK_EQ(s.limit_mib, 6144u);
+    CHECK(!mem::merge_settings(s, "{\"limit_mib\":1024}").empty());   // below 2 GB
+    CHECK(!mem::merge_settings(s, "{\"limit_mib\":-1}").empty());
+    CHECK(!mem::merge_settings(s, "{\"limit_mib\":2.5}").empty());
+    CHECK(!mem::merge_settings(s, "{\"adaptive\":1}").empty());
+    CHECK(!mem::merge_settings(s, "{\"bogus\":1}").empty());
+    CHECK(!mem::merge_settings(s, "[]").empty());
+    CHECK_EQ(s.limit_mib, 6144u);   // a refused change changes nothing
+    CHECK(!s.adaptive);
+    CHECK_EQ(mem::merge_settings(s, "{\"limit_mib\":0,\"adaptive\":true}"), std::string());
+    CHECK_EQ(s.limit_mib, 0u);
+}
+
+static void test_blocks() {
+    std::vector<uint8_t> shm(64 * 1024, 0);
+    wsmbus_mem_guest g{};
+    CHECK(!mem::read_guest(shm.data(), g));   // nothing written yet
+
+    wsmbus_mem_guest w{};
+    w.flags = WSMBUS_MEMF_ACTIVE | WSMBUS_MEMF_RELEASES;
+    w.total_mib = 10240;
+    w.used_mib = 2048;
+    w.allowance_mib = 3072;
+    w.balloon_mib = 7168;
+    w.released_mib = 7168;
+    w.action = 2;
+    w.update_ns = 42;
+    std::memset(w.reason, 'x', sizeof(w.reason));   // not terminated: the reader must cope
+    kext_write(shm.data(), w);
+    CHECK(mem::read_guest(shm.data(), g));
+    CHECK_EQ(g.allowance_mib, 3072u);
+    CHECK_EQ(std::strlen(g.reason), sizeof(g.reason) - 1);
+
+    mem::Settings s;
+    s.limit_mib = 4096;
+    auto h = mem::make_host(s, 16384, 1000, 9000, 7);
+    CHECK_EQ(h.flags, static_cast<uint32_t>(WSMBUS_MEMF_HOST_LOW));
+    mem::write_host(shm.data(), h);
+    const auto* hb = const_cast<const wsmbus_mem_host*>(mem::host_block(shm.data()));
+    CHECK_EQ(hb->magic, WSMBUS_MEM_HOST_MAGIC);
+    CHECK_EQ(hb->seq % 2, 0u);
+    CHECK_EQ(hb->limit_mib, 4096u);
+    CHECK_EQ(hb->qemu_ws_mib, 9000u);
+    // the two blocks do not overlap, and both sit in the header's reserved bytes
+    CHECK(mem::read_guest(shm.data(), g));
+    CHECK_EQ(g.allowance_mib, 3072u);
+    CHECK(WSMBUS_MEMINFO_OFF >= 88 && WSMBUS_MEMINFO_OFF + sizeof(wsmbus_mem_guest) + sizeof(wsmbus_mem_host) <= 4096);
+    s.adaptive = false;
+    CHECK_EQ(mem::make_host(s, 16384, 8000, 0, 0).flags, static_cast<uint32_t>(WSMBUS_MEMF_HOST_OFF));
+}
+
+static void test_host_low() {
+    CHECK(mem::host_low(16384, 1500));     // < 1.5 GB
+    CHECK(!mem::host_low(16384, 2000));
+    CHECK(mem::host_low(65536, 6000));     // < a tenth of 64 GB
+    CHECK(!mem::host_low(65536, 7000));
+}
+
+// A writer changing the block as fast as it can: every successful read is one consistent snapshot.
+static void test_no_torn_reads() {
+    std::vector<uint8_t> shm(64 * 1024, 0);
+    std::atomic<bool> stop{false};
+    std::thread wr([&] {
+        for (uint32_t i = 1; !stop; i++) {
+            wsmbus_mem_guest w{};
+            w.total_mib = w.used_mib = w.allowance_mib = w.target_mib = w.balloon_mib = i;
+            w.update_ns = i;
+            kext_write(shm.data(), w);
+        }
+    });
+    int good = 0, torn = 0;
+    for (int i = 0; i < 200000; i++) {
+        wsmbus_mem_guest g{};
+        if (!mem::read_guest(shm.data(), g)) continue;
+        good++;
+        if (g.total_mib != g.used_mib || g.used_mib != g.allowance_mib || g.allowance_mib != g.balloon_mib || g.update_ns != g.total_mib) torn++;
+    }
+    stop = true;
+    wr.join();
+    CHECK(good > 0);
+    CHECK_EQ(torn, 0);
+}
+
+static void test_freshness_and_json() {
+    mem::Freshness f;
+    wsmbus_mem_guest g{};
+    g.update_ns = 1;
+    CHECK_EQ(f.age_ms(g, 1000), 0u);
+    CHECK_EQ(f.age_ms(g, 4000), 3000u);
+    g.update_ns = 2;
+    CHECK_EQ(f.age_ms(g, 4500), 0u);
+    CHECK_EQ(f.age_ms(g, 11000), 6500u);
+
+    g.flags = WSMBUS_MEMF_ACTIVE;
+    g.total_mib = 10240;
+    g.used_mib = 2048;
+    g.allowance_mib = 3072;
+    g.action = 1;
+    std::strcpy(g.reason, "in use \"grew\"");
+    mem::Settings s;
+    auto h = mem::make_host(s, 32768, 20000, 3500, 0);
+    std::string js = mem::state_json(true, g, 6500, h);
+    CHECK(js.find("\"reported\":true") != std::string::npos);
+    CHECK(js.find("\"stale\":true") != std::string::npos);
+    CHECK(js.find("\"active\":true") != std::string::npos);
+    CHECK(js.find("\"releases\":false") != std::string::npos);
+    CHECK(js.find("\"allowance_mib\":3072") != std::string::npos);
+    CHECK(js.find("\"action\":\"grow\"") != std::string::npos);
+    CHECK(js.find("\"reason\":\"in use \\\"grew\\\"\"") != std::string::npos);
+    CHECK(js.find("\"pc_avail_mib\":20000") != std::string::npos);
+    CHECK(js.find("\"pc_low\":false") != std::string::npos);
+    wsm::runtime::mj::Value v;
+    CHECK(wsm::runtime::mj::parse(js, v) && v.is_obj());
+    js = mem::state_json(false, g, 0, h);
+    CHECK_EQ(js, std::string("{\"reported\":false,\"pc_total_mib\":32768,\"pc_avail_mib\":20000,\"pc_low\":false}"));
+}
+
+int main() {
+    test_settings();
+    test_blocks();
+    test_host_low();
+    test_no_torn_reads();
+    test_freshness_and_json();
+    return finish("wsm_meminfo_tests");
+}

@@ -1640,6 +1640,16 @@ int main(int argc, char** argv) {
     }
     wsm::devices::DeviceHost device_host(wsm_root, "wsm-default");
     device_host.set_settings(device_settings);
+    // ---- Adaptive memory (docs/adaptive-memory.md): what the PC tells wsm-memd in the Mac (on/off, a limit) and what
+    // the Mac reports back, through the WSM bus header. runtime\config\memory.json.
+    const std::string memory_file = wsm_root + "\\runtime\\config\\memory.json";
+    std::mutex memory_mu;
+    wsm::bus::mem::Settings memory_settings;
+    if (std::filesystem::exists(memory_file)) {
+        const std::string problem = wsm::bus::mem::merge_settings(memory_settings, read_file_text(memory_file));
+        if (!problem.empty()) std::cerr << "[wsmd] memory.json ignored: " << problem << "\n";
+    }
+    device_host.set_memory_settings(memory_settings);
     runtime.set_devices_args_provider([&] {
         std::vector<std::string> skipped;
         std::string args = device_host.qemu_args(&skipped);
@@ -1908,6 +1918,27 @@ int main(int argc, char** argv) {
                      ",\"last_error\":" + wsm::runtime::mj::quote(st.last_error) + ",\"devices\":[";
                 for (size_t i = 0; i < st.devices.size(); ++i) js += (i ? "," : "") + wsm::runtime::mj::quote(st.devices[i]);
                 resp = http_response(200, "OK", js + "]}}");
+            }
+        } else if (path == "/api/settings/memory" && (method == "GET" || method == "POST")) {
+            // {"adaptive": bool, "limit_mib": n} + the live state (docs/adaptive-memory.md). Takes effect in the Mac
+            // within a second while the bus is open; it needs the bus ([devices] bus = true) and wsm-memd in the Mac.
+            std::lock_guard<std::mutex> lk(memory_mu);
+            std::string problem;
+            if (method == "POST") {
+                wsm::bus::mem::Settings next = memory_settings;
+                problem = wsm::bus::mem::merge_settings(next, extract_http_body(req));
+                if (problem.empty()) {
+                    memory_settings = next;
+                    std::ofstream(memory_file, std::ios::trunc) << wsm::bus::mem::settings_json(memory_settings) << "\n";
+                    device_host.set_memory_settings(memory_settings);
+                }
+            }
+            if (!problem.empty()) {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":" + wsm::runtime::mj::quote(problem) + "}");
+            } else {
+                std::string js = wsm::bus::mem::settings_json(memory_settings);
+                js.pop_back();
+                resp = http_response(200, "OK", "{\"ok\":true," + js.substr(1) + ",\"state\":" + device_host.memory_json() + "}");
             }
         } else if (method == "GET" && path == "/api/devices/endpoints") {
             resp = http_response(200, "OK", wsm::devices::DeviceHost::endpoints_json());
@@ -2590,6 +2621,7 @@ int main(int argc, char** argv) {
                  << ",\"qemu_log_tail\":\"" << json_escape_str(vm.read_qemu_log_tail(25)) << "\""
                  << ",\"vcpus\":" << runtime_size().first
                  << ",\"ram_mb\":" << runtime_size().second
+                 << ",\"adaptive_memory\":" << device_host.memory_json()
                  << ",\"headless\":" << (vm_cfg.headless ? "true" : "false")
                  << ",\"reims_vgpu\":" << (vm_cfg.enable_reims_vgpu ? "true" : "false")
                  << ",\"compositor_gpu\":\"" << json_escape_str(compositor.gpu_adapter_name())
