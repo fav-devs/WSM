@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include "wsm/process_identity.hpp"
+#include "wsm/manager_window.hpp"
 #include "wsm/host_probe.hpp"
 #include "wsm/gpu_select.hpp"
 #include "wsm/vm_manager.hpp"
@@ -131,7 +132,7 @@ std::string pick_macos_file_dialog() {
     std::thread sta_dlg([&]() {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         wchar_t file_buf[MAX_PATH * 4] = {};
-        HWND owner = FindWindowW(L"WsmNativeManagerWindow", nullptr);
+        HWND owner = wsm::runtime::find_manager_window();
         if (owner) SetForegroundWindow(owner);
         OPENFILENAMEW ofn{};
         ofn.lStructSize = sizeof(ofn);
@@ -168,7 +169,7 @@ std::string pick_storage_folder() {
         if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&picker)))) {
             picker->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
             picker->SetTitle(L"Choose a drive or folder for the macOS runtime");
-            if (SUCCEEDED(picker->Show(FindWindowW(L"WsmNativeManagerWindow", nullptr)))) {
+            if (SUCCEEDED(picker->Show(wsm::runtime::find_manager_window()))) {
                 IShellItem* item = nullptr;
                 if (SUCCEEDED(picker->GetResult(&item))) {
                     PWSTR path = nullptr;
@@ -1595,10 +1596,14 @@ int main(int argc, char** argv) {
             HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             PROCESSENTRY32W entry{}; entry.dwSize = sizeof(entry);
             wchar_t self[32768]{}; GetModuleFileNameW(nullptr, self, 32768);
+            // The Manager: WsmManager.exe (it closes its WinUI app when asked) and the app itself, started directly.
             const auto manager = std::filesystem::path(self).parent_path() / "WsmManager.exe";
+            const auto manager_app = std::filesystem::path(self).parent_path() / "winui" / "WsmManagerWinUI.exe";
             if (snapshot != INVALID_HANDLE_VALUE && Process32FirstW(snapshot, &entry)) do {
-                if (_wcsicmp(entry.szExeFile, L"WsmManager.exe") != 0 ||
-                    !wsm::runtime::process_runs_executable(entry.th32ProcessID, manager)) continue;
+                const bool is_launcher = _wcsicmp(entry.szExeFile, L"WsmManager.exe") == 0;
+                if (!is_launcher && _wcsicmp(entry.szExeFile, L"WsmManagerWinUI.exe") != 0) continue;
+                const auto& image = is_launcher ? manager : manager_app;
+                if (!wsm::runtime::process_runs_executable(entry.th32ProcessID, image)) continue;
                 HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, entry.th32ProcessID);
                 if (!process) continue;
                 EnumWindows([](HWND window, LPARAM pid) -> BOOL {
@@ -1607,7 +1612,7 @@ int main(int argc, char** argv) {
                     return TRUE;
                 }, entry.th32ProcessID);
                 if (WaitForSingleObject(process, 3000) == WAIT_TIMEOUT &&
-                    wsm::runtime::process_runs_executable(entry.th32ProcessID, manager)) TerminateProcess(process, 0);
+                    wsm::runtime::process_runs_executable(entry.th32ProcessID, image)) TerminateProcess(process, 0);
                 CloseHandle(process);
             } while (Process32NextW(snapshot, &entry));
             if (snapshot != INVALID_HANDLE_VALUE) CloseHandle(snapshot);

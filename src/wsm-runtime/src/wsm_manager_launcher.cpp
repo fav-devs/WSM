@@ -1,41 +1,34 @@
-// WsmManager.exe — True Native Win32 + Windows 11 DWM Dark/Mica + Embedded WebView2 Desktop Application
-// No external Edge browser window, no --app= flag, no browser chrome.
-// Automatically starts wsmd.exe in the background and hosts the WSM Manager interface inside a native HWND.
+// WsmManager.exe: the entry point of the WSM Manager (Start menu, desktop shortcut, tray, toasts, updater).
+//
+// The Manager itself is the native WinUI 3 app in <bin>\winui\WsmManagerWinUI.exe (src/wsm-manager-winui). This
+// small Win32 program has no window of its own. It
+//   - starts wsmd when it isn't running, and restarts it while the Manager is open if it vanishes (watchdog);
+//   - keeps one Manager per WSM root: a second start brings the open Manager to the front;
+//   - passes the WSM root (WSM_ROOT) and the startup switches to the app: --settings, --setup, --snapshots
+//     (= --page Snapshots), --page <name>, --screenshot <file.png>;
+//   - closes the app when it is asked to close (wsmd's tray "Quit" posts WM_CLOSE to WsmManager.exe's windows).
+// The runtime and full-session passwords are handled by the app through wsm_manager_bridge.dll, never here.
+// The app follows the Windows light/dark theme itself. The old switches --winui / --webview, the WSM_MANAGER_UI
+// variable and <root>\runtime\config\manager-ui are ignored: there is only one Manager now.
+// When the app is missing or can't start, a native error says how to repair WSM. There is no other UI to fall back to.
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
-#include <dwmapi.h>
-#include <shlobj.h>
-#include <wrl.h>
-#include <WebView2.h>
+#include <shellapi.h>
 
+#include "wsm/manager_window.hpp"
 #include "wsm/paths.hpp"
-#include "wsm/runtime_password.hpp"
-#include "wsm/shell_frame.hpp"
-#include "wsm/session_secret.hpp"
 
-#include <atomic>
+#include <cwchar>
 #include <filesystem>
-#include <fstream>
 #include <string>
-#include <thread>
 
 #pragma comment(lib, "ws2_32.lib")
-#pragma comment(lib, "dwmapi.lib")
-#pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "user32.lib")
-
-using Microsoft::WRL::Callback;
-using Microsoft::WRL::ComPtr;
+#pragma comment(lib, "shell32.lib")
 
 namespace {
-
-ComPtr<ICoreWebView2Controller> g_controller;
-ComPtr<ICoreWebView2> g_webview;
-std::atomic<bool> g_password_busy{false};
-constexpr UINT kPasswordResult = WM_APP + 42;
-struct PasswordResult { bool ok; std::string error; bool get = false; };
 
 std::wstring utf8_to_wide(const std::string& s) {
     if (s.empty()) return {};
@@ -44,34 +37,6 @@ std::wstring utf8_to_wide(const std::string& s) {
     std::wstring out(static_cast<size_t>(len), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), len);
     return out;
-}
-
-std::wstring json_string(const std::wstring& value) {
-    std::wstring out = L"\"";
-    for (wchar_t c : value) {
-        if (c == L'\\' || c == L'\"') { out += L'\\'; out += c; }
-        else if (c == L'\n') out += L"\\n";
-        else if (c == L'\r') out += L"\\r";
-        else if (c == L'\t') out += L"\\t";
-        else if (c >= 32) out += c;
-    }
-    return out + L"\"";
-}
-
-void send_password_result(const wchar_t* action, bool ok, const std::string& value) {
-    if (!g_webview) return;
-    std::wstring json = L"{\"type\":\"runtimePassword\",\"action\":" + json_string(action) +
-        L",\"ok\":" + (ok ? L"true" : L"false") + (ok && wcscmp(action, L"get") == 0 ? L",\"password\":" : L",\"message\":") +
-        json_string(utf8_to_wide(value)) + L"}";
-    g_webview->PostWebMessageAsJson(json.c_str());
-}
-
-// Full session password (docs/full-session.md): read natively from the DPAPI file, handed to the page only on "Reveal".
-void send_full_session_password(bool ok, const std::string& value) {
-    if (!g_webview) return;
-    std::wstring json = std::wstring(L"{\"type\":\"fullSessionPassword\",\"ok\":") + (ok ? L"true" : L"false") +
-        (ok ? L",\"password\":" : L",\"message\":") + json_string(utf8_to_wide(value)) + L"}";
-    g_webview->PostWebMessageAsJson(json.c_str());
 }
 
 bool is_wsmd_listening() {
@@ -89,30 +54,6 @@ bool is_wsmd_listening() {
     }
     WSACleanup();
     return ok;
-}
-
-// Wakes (resumes or boots) the macOS runtime through wsmd, so a password change never fails only
-// because the runtime was paused while idle. Waits for wsmd's answer, at most ~3 minutes.
-void wake_runtime() {
-    WSADATA wsa{};
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return;
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s != INVALID_SOCKET) {
-        DWORD timeout = 180000;
-        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(17421);
-        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-        if (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) {
-            const char req[] = "POST /api/vm/start HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            send(s, req, static_cast<int>(sizeof(req) - 1), 0);
-            char buf[512];
-            while (recv(s, buf, sizeof(buf), 0) > 0) {}
-        }
-        closesocket(s);
-    }
-    WSACleanup();
 }
 
 std::wstring exe_dir() {
@@ -141,7 +82,6 @@ void ensure_wsmd_running() {
 // Watchdog: while the Manager is open, a wsmd that was up and then vanished (a crash, e.g. inside a
 // vendor graphics driver) is started again, at most 3 times per minute. The macOS runtime (QEMU) keeps
 // running without wsmd, but the windows and input bridge are wsmd's.
-constexpr UINT_PTR kWsmdWatchdogTimer = 0x57D;
 void wsmd_watchdog_tick() {
     static bool was_up = false;
     static ULONGLONG recent[3] = {0, 0, 0};
@@ -154,289 +94,172 @@ void wsmd_watchdog_tick() {
     ensure_wsmd_running();
 }
 
-// ---------- WinUI Manager (src/wsm-manager-winui) ----------
-// Opt-in for now: "--winui" on the command line, WSM_MANAGER_UI=winui, or "winui" in <root>\runtime\config\manager-ui.
-// "--webview" always keeps the WebView2 window. The WinUI app is published to <bin>\winui\ (scripts/build-manager-winui.ps1
-// or the WSM_BUILD_WINUI_MANAGER CMake option). Without it, or if it fails to start, the WebView2 window opens as before.
-bool want_winui() {
-    const wchar_t* cmd = GetCommandLineW();
-    if (wcsstr(cmd, L"--webview")) return false;
-    if (wcsstr(cmd, L"--winui")) return true;
-    wchar_t env[16] = {};
-    if (GetEnvironmentVariableW(L"WSM_MANAGER_UI", env, 16) > 0) return _wcsicmp(env, L"winui") == 0;
-    std::ifstream f(wsm::core::resolve_wsm_root() + "\\runtime\\config\\manager-ui");
-    std::string line;
-    if (!std::getline(f, line)) return false;
-    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
-    return line == "winui";
+void show_error(const std::wstring& text) {
+    MessageBoxW(nullptr, text.c_str(), L"WSM", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
 }
 
-// Starts the WinUI Manager and stays alive as its wsmd watchdog until it exits. Returns false (and starts nothing
-// lasting) when the app is missing or dies at once, so the caller falls back to the WebView2 window.
-bool run_winui_manager(int& exit_code) {
-    const std::wstring exe = exe_dir() + L"\\winui\\WsmManagerWinUI.exe";
-    if (!std::filesystem::exists(exe)) return false;
-    // The WinUI app resolves the WSM root like wsm::core::resolve_wsm_root; pass ours so both agree.
-    SetEnvironmentVariableW(L"WSM_ROOT", utf8_to_wide(wsm::core::resolve_wsm_root()).c_str());
-    std::wstring cmd = L"\"" + exe + L"\"";
-    if (wcsstr(GetCommandLineW(), L"--settings")) cmd += L" --settings";
-    if (wcsstr(GetCommandLineW(), L"--setup")) cmd += L" --setup";
-    STARTUPINFOW si{};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    const std::wstring dir = exe_dir() + L"\\winui";
-    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) return false;
-    CloseHandle(pi.hThread);
-    AllowSetForegroundWindow(pi.dwProcessId);
-    const ULONGLONG started = GetTickCount64();
-    for (;;) {
-        if (WaitForSingleObject(pi.hProcess, 5000) != WAIT_TIMEOUT) break;
-        wsmd_watchdog_tick();
-    }
-    DWORD code = 0;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hProcess);
-    if (code != 0 && GetTickCount64() - started < 4000) return false;   // crashed while starting: use the WebView2 window
-    exit_code = static_cast<int>(code);
-    return true;
+// One Manager per WSM root. The name holds a hash of the root, so two portable copies don't block each other.
+HANDLE claim_single_instance(const std::string& root) {
+    std::string key = root;
+    for (char& c : key) c = static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    unsigned long long h = 1469598103934665603ull;                     // FNV-1a
+    for (unsigned char c : key) { h ^= c; h *= 1099511628211ull; }
+    const std::wstring name = L"Local\\WSM.Manager." + std::to_wstring(h);
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, name.c_str());
+    if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(mutex); return nullptr; }
+    return mutex ? mutex : INVALID_HANDLE_VALUE;                       // INVALID: no mutex, run anyway
 }
 
-LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    switch (msg) {
-        case WM_TIMER:
-            if (wParam == kWsmdWatchdogTimer) { wsmd_watchdog_tick(); return 0; }
-            return DefWindowProcW(hwnd, msg, wParam, lParam);
-        case kPasswordResult: {
-            auto* result = reinterpret_cast<PasswordResult*>(lParam);
-            g_password_busy = false;
-            if (result) { send_password_result(result->get ? L"get" : L"set", result->ok, result->error); delete result; }
-            return 0;
+// A second start: bring the open Manager to the front (it may still be starting: wait a little for its window).
+void activate_running_manager() {
+    for (int i = 0; i < 30; ++i) {
+        if (HWND w = wsm::runtime::find_manager_window()) {
+            if (IsIconic(w)) ShowWindow(w, SW_RESTORE);
+            SetForegroundWindow(w);
+            return;
         }
-        case WM_SETTINGCHANGE:                       // the user switched light/dark or transparency: follow it
-            if (lParam && wcscmp(reinterpret_cast<const wchar_t*>(lParam), L"ImmersiveColorSet") == 0)
-                wsm::runtime::frame::apply_frame(hwnd, wsm::runtime::frame::Kind::MainWindow);
-            break;
-        case WM_SIZE:
-            if (g_controller) {
-                RECT bounds{};
-                GetClientRect(hwnd, &bounds);
-                g_controller->put_Bounds(bounds);
-            }
-            return 0;
-        case WM_GETMINMAXINFO: {
-            auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
-            mmi->ptMinTrackSize.x = 960;
-            mmi->ptMinTrackSize.y = 640;
-            return 0;
-        }
-        case WM_DESTROY:
-            PostQuitMessage(0);
-            return 0;
-        default:
-            return DefWindowProcW(hwnd, msg, wParam, lParam);
+        Sleep(100);
     }
 }
 
-} // namespace
+std::wstring quote_arg(const std::wstring& a) {
+    if (!a.empty() && a.find_first_of(L" \t\"") == std::wstring::npos) return a;
+    std::wstring out = L"\"";
+    size_t slashes = 0;
+    for (wchar_t c : a) {
+        if (c == L'\\') { ++slashes; continue; }
+        if (c == L'"') out.append(slashes * 2 + 1, L'\\');
+        else out.append(slashes, L'\\');
+        slashes = 0;
+        out += c;
+    }
+    out.append(slashes * 2, L'\\');
+    return out + L"\"";
+}
 
-int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
+// The app's command line: our switches, translated. Unknown arguments are dropped.
+std::wstring app_arguments() {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    std::wstring out;
+    for (int i = 1; argv && i < argc; ++i) {
+        const std::wstring a = argv[i];
+        if (a == L"--settings" || a == L"--setup") out += L" " + a;
+        else if (a == L"--snapshots") out += L" --page Snapshots";
+        else if ((a == L"--page" || a == L"--screenshot") && i + 1 < argc) out += L" " + a + L" " + quote_arg(argv[++i]);
+        // --winui, --webview and anything else: ignored.
+    }
+    if (argv) LocalFree(argv);
+    return out;
+}
+
+// Hidden top-level window: wsmd's tray "Quit" (and Windows at log-off) close WsmManager.exe through its windows.
+// Closing it closes the app's window too; the job object ends the app if that doesn't happen in time.
+HWND g_app_window_owner = nullptr;
+DWORD g_app_pid = 0;
+LRESULT CALLBACK HostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_CLOSE) {
+        EnumWindows([](HWND w, LPARAM pid) -> BOOL {
+            DWORD owner = 0;
+            GetWindowThreadProcessId(w, &owner);
+            if (owner == static_cast<DWORD>(pid)) PostMessageW(w, WM_CLOSE, 0, 0);
+            return TRUE;
+        }, static_cast<LPARAM>(g_app_pid));
+        SetTimer(hwnd, 1, 2500, nullptr);                              // then give up waiting and exit
+        return 0;
+    }
+    if (msg == WM_TIMER && wParam == 1) { DestroyWindow(hwnd); return 0; }
+    if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+}  // namespace
+
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+    const std::string root = wsm::core::resolve_wsm_root();
+    HANDLE instance = claim_single_instance(root);
+    if (!instance) { activate_running_manager(); return 0; }
 
     ensure_wsmd_running();
 
-    if (want_winui()) {
-        int code = 0;
-        if (run_winui_manager(code)) { CoUninitialize(); return code; }
+    const std::wstring dir = exe_dir() + L"\\winui";
+    const std::wstring exe = dir + L"\\WsmManagerWinUI.exe";
+    if (!std::filesystem::exists(exe)) {
+        show_error(L"WSM Manager is missing from this installation:\n" + exe +
+                   L"\n\nRun the WSM installer again and choose to update or repair it. Your macOS runtime, Mac apps and "
+                   L"settings are kept.");
+        return 2;
     }
+
+    // The app resolves the WSM root like wsm::core::resolve_wsm_root; pass ours so both agree.
+    SetEnvironmentVariableW(L"WSM_ROOT", utf8_to_wide(root).c_str());
+
+    // The app lives in a job that ends it if this launcher ends (or is ended by the tray's Quit). What the app itself
+    // starts (Windows Terminal, Explorer, ...) silently breaks away and stays.
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) { CloseHandle(job); job = nullptr; }
+    }
+
+    std::wstring cmd = L"\"" + exe + L"\"" + app_arguments();
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, dir.c_str(), &si, &pi)) {
+        const DWORD err = GetLastError();
+        show_error(L"WSM Manager couldn't be started (Windows error " + std::to_wstring(err) + L").\n" + exe +
+                   L"\n\nRun the WSM installer again and choose to update or repair it.");
+        return 3;
+    }
+    if (job && !AssignProcessToJobObject(job, pi.hProcess)) { CloseHandle(job); job = nullptr; }
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+    AllowSetForegroundWindow(pi.dwProcessId);
+    g_app_pid = pi.dwProcessId;
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = WndProc;
+    wc.lpfnWndProc = HostProc;
     wc.hInstance = hInstance;
-    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
-    wc.lpszClassName = L"WsmNativeManagerWindow";
-    wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(1));
-    wc.hIconSm = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(1), IMAGE_ICON, 16, 16, 0));
+    wc.lpszClassName = L"WsmManagerLauncher";
     RegisterClassExW(&wc);
+    g_app_window_owner = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"WSM Manager launcher", WS_POPUP,
+                                         0, 0, 0, 0, nullptr, nullptr, hInstance, nullptr);
 
-    int sw = GetSystemMetrics(SM_CXSCREEN);
-    int sh = GetSystemMetrics(SM_CYSCREEN);
-    int w = 1280, h = 820;
-    int x = (sw - w) / 2, y = (sh - h) / 2;
-
-    HWND hwnd = CreateWindowExW(
-        0, L"WsmNativeManagerWindow", L"WSM",
-        WS_OVERLAPPEDWINDOW, x, y, w, h,
-        nullptr, nullptr, hInstance, nullptr
-    );
-    if (!hwnd) {
-        CoUninitialize();
-        return 1;
+    const ULONGLONG started = GetTickCount64();
+    ULONGLONG last_tick = started;
+    bool quit = false;
+    while (!quit) {
+        const DWORD r = MsgWaitForMultipleObjects(1, &pi.hProcess, FALSE, 1000, QS_ALLINPUT);
+        if (r == WAIT_OBJECT_0) break;                                  // the app closed
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) { quit = true; break; }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (GetTickCount64() - last_tick >= 5000) { last_tick = GetTickCount64(); wsmd_watchdog_tick(); }
     }
 
-    // Enable Windows 11 Immersive Dark Titlebar & Mica Backdrop
-    // Title bar follows the system theme (it was always dark, which looked wrong next to the light page); Mica where supported.
-    wsm::runtime::frame::apply_frame(hwnd, wsm::runtime::frame::Kind::MainWindow);
-
-    SetTimer(hwnd, kWsmdWatchdogTimer, 5000, nullptr);
-    ShowWindow(hwnd, nCmdShow);
-    UpdateWindow(hwnd);
-
-    std::wstring user_data_dir = utf8_to_wide(wsm::core::resolve_wsm_root() + "\\cache\\webview2");
-    std::filesystem::create_directories(user_data_dir);
-
-    CreateCoreWebView2EnvironmentWithOptions(
-        nullptr, user_data_dir.c_str(), nullptr,
-        Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
-            [hwnd](HRESULT result, ICoreWebView2Environment* env) -> HRESULT {
-                if (FAILED(result) || !env) return result;
-                env->CreateCoreWebView2Controller(
-                    hwnd,
-                    Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-                        [hwnd](HRESULT res, ICoreWebView2Controller* ctrl) -> HRESULT {
-                            if (FAILED(res) || !ctrl) return res;
-                            g_controller = ctrl;
-                            g_controller->get_CoreWebView2(&g_webview);
-
-                            ComPtr<ICoreWebView2Settings> settings;
-                            if (SUCCEEDED(g_webview->get_Settings(&settings))) {
-                                settings->put_AreDefaultContextMenusEnabled(FALSE);
-                                settings->put_AreDevToolsEnabled(FALSE);
-                                settings->put_IsStatusBarEnabled(FALSE);
-                                settings->put_IsZoomControlEnabled(FALSE);
-                            }
-
-                            RECT bounds{};
-                            GetClientRect(hwnd, &bounds);
-                            g_controller->put_Bounds(bounds);
-                            // Transparent WebView so the window's Mica backdrop shows through.
-                            ComPtr<ICoreWebView2Controller2> c2;
-                            if (SUCCEEDED(g_controller.As(&c2))) c2->put_DefaultBackgroundColor({0, 0, 0, 0});
-                            const bool ready = std::filesystem::exists(wsm::core::resolve_wsm_root() + "\\runtime\\config\\runtime-ready.json");
-                            std::wstring url = ready ? L"http://127.0.0.1:17421/" : L"http://127.0.0.1:17421/setup";
-                            if (ready && wcsstr(GetCommandLineW(), L"--settings")) url += L"#settings";
-                            else if (ready && wcsstr(GetCommandLineW(), L"--snapshots")) url += L"#snapshots";
-                            // Drag and drop: the page posts dropped files ("install"); a web page
-                            // can't see file paths, so the host reads them and hands them back.
-                            g_webview->add_WebMessageReceived(
-                                Callback<ICoreWebView2WebMessageReceivedEventHandler>(
-                                    [hwnd](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
-                                        LPWSTR raw_source = nullptr;
-                                        std::wstring source;
-                                        if (SUCCEEDED(args->get_Source(&raw_source)) && raw_source) source = raw_source;
-                                        CoTaskMemFree(raw_source);
-                                        const std::wstring allowed = L"http://127.0.0.1:17421/";
-                                        const bool trusted = source == allowed || source.rfind(allowed + L"#", 0) == 0;
-                                        LPWSTR raw_message = nullptr;
-                                        if (trusted && SUCCEEDED(args->TryGetWebMessageAsString(&raw_message)) && raw_message) {
-                                            std::wstring message(raw_message); CoTaskMemFree(raw_message);
-                                            if (message == L"full-session-password:get") {
-                                                std::string pw, error;
-                                                const bool ok = wsm::runtime::fullsession::load_password(wsm::core::resolve_wsm_root(), pw, error);
-                                                send_full_session_password(ok, ok ? pw : error);
-                                                pw.assign(pw.size(), '\0');
-                                                return S_OK;
-                                            }
-                                            if (message == L"runtime-password:capabilities") {
-                                                send_password_result(L"capabilities", true, "");
-                                                return S_OK;
-                                            }
-                                            if (message == L"runtime-password:get" &&
-                                                wsm::runtime::runtime_password_pending(wsm::core::resolve_wsm_root())) {
-                                                // An earlier change was interrupted: ask macOS which password it
-                                                // accepts before showing one (off the UI thread; needs SSH).
-                                                if (g_password_busy.exchange(true)) { send_password_result(L"get", false, "A password change is in progress."); return S_OK; }
-                                                const std::string root = wsm::core::resolve_wsm_root();
-                                                std::thread([hwnd, root] {
-                                                    auto* result = new PasswordResult{};
-                                                    result->get = true;
-                                                    wake_runtime();
-                                                    std::string error, password;
-                                                    if (wsm::runtime::reconcile_runtime_password(root, error) &&
-                                                        wsm::runtime::read_runtime_password(root, password, error)) {
-                                                        result->ok = true; result->error = password;
-                                                    } else {
-                                                        result->ok = false; result->error = error;
-                                                    }
-                                                    if (!PostMessageW(hwnd, kPasswordResult, 0, reinterpret_cast<LPARAM>(result))) delete result;
-                                                }).detach();
-                                                return S_OK;
-                                            }
-                                            if (message == L"runtime-password:get") {
-                                                std::string password, error;
-                                                bool ok = !g_password_busy && wsm::runtime::read_runtime_password(wsm::core::resolve_wsm_root(), password, error);
-                                                if (g_password_busy) error = "A password change is in progress.";
-                                                send_password_result(L"get", ok, ok ? password : error);
-                                                return S_OK;
-                                            }
-                                            const std::wstring prefix = L"runtime-password:set:";
-                                            if (message.rfind(prefix, 0) == 0) {
-                                                std::wstring proposed = message.substr(prefix.size());
-                                                std::string password;
-                                                for (wchar_t c : proposed) {
-                                                    if (c < 32 || c > 126) { send_password_result(L"set", false, "Use standard printable characters without line breaks."); return S_OK; }
-                                                    password.push_back(static_cast<char>(c));
-                                                }
-                                                if (g_password_busy.exchange(true)) { send_password_result(L"set", false, "A password change is already in progress."); return S_OK; }
-                                                const std::string root = wsm::core::resolve_wsm_root();
-                                                std::thread([hwnd, root, password] {
-                                                    auto* result = new PasswordResult{};
-                                                    try {
-                                                        wake_runtime();
-                                                        result->ok = wsm::runtime::change_runtime_password(root, password, result->error);
-                                                    } catch (...) {
-                                                        result->ok = false;
-                                                        result->error = "The password change stopped unexpectedly. Check the runtime and any pending password file before retrying.";
-                                                    }
-                                                    if (!PostMessageW(hwnd, kPasswordResult, 0, reinterpret_cast<LPARAM>(result))) delete result;
-                                                }).detach();
-                                                return S_OK;
-                                            }
-                                        } else if (raw_message) CoTaskMemFree(raw_message);
-                                        ComPtr<ICoreWebView2WebMessageReceivedEventArgs2> a2;
-                                        ComPtr<ICoreWebView2ObjectCollectionView> objs;
-                                        if (FAILED(ComPtr<ICoreWebView2WebMessageReceivedEventArgs>(args).As(&a2)) ||
-                                            FAILED(a2->get_AdditionalObjects(&objs)) || !objs) return S_OK;
-                                        UINT32 n = 0;
-                                        objs->get_Count(&n);
-                                        for (UINT32 i = 0; i < n; ++i) {
-                                            ComPtr<IUnknown> o;
-                                            ComPtr<ICoreWebView2File> file;
-                                            LPWSTR path = nullptr;
-                                            if (FAILED(objs->GetValueAtIndex(i, &o)) || FAILED(o.As(&file)) ||
-                                                FAILED(file->get_Path(&path)) || !path) continue;
-                                            std::wstring json = L"{\"installPath\":\"";
-                                            for (const wchar_t* c = path; *c; ++c) {
-                                                if (*c == L'\\' || *c == L'"') json += L'\\';
-                                                json += *c;
-                                            }
-                                            json += L"\"}";
-                                            CoTaskMemFree(path);
-                                            if (g_webview) g_webview->PostWebMessageAsJson(json.c_str());
-                                        }
-                                        return S_OK;
-                                    }).Get(),
-                                nullptr);
-                            g_webview->Navigate(url.c_str());
-                            return S_OK;
-                        }
-                    ).Get()
-                );
-                return S_OK;
-            }
-        ).Get()
-    );
-
-    MSG msg{};
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+    DWORD code = 0;
+    if (!quit) {
+        GetExitCodeProcess(pi.hProcess, &code);
+        // Died while starting (a broken or partial install, a missing Windows App SDK file): say so instead of vanishing.
+        if (code != 0 && GetTickCount64() - started < 4000) {
+            wchar_t hex[16] = {};
+            swprintf(hex, 16, L"0x%08lX", static_cast<unsigned long>(code));
+            show_error(std::wstring(L"WSM Manager stopped while starting (exit code ") + hex +
+                       L").\n\nRun the WSM installer again and choose to update or repair it. If it keeps happening, "
+                       L"report it with the logs in " + utf8_to_wide(root) + L"\\logs.");
+        }
     }
-
-    g_webview.Reset();
-    g_controller.Reset();
-    CoUninitialize();
-    return 0;
+    CloseHandle(pi.hProcess);
+    if (g_app_window_owner && IsWindow(g_app_window_owner)) DestroyWindow(g_app_window_owner);
+    if (job) CloseHandle(job);                                          // ends the app if it is still open
+    if (instance != INVALID_HANDLE_VALUE) { ReleaseMutex(instance); CloseHandle(instance); }
+    return static_cast<int>(code);
 }

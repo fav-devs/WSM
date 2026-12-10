@@ -71,22 +71,15 @@ target_link_libraries(wsmd PRIVATE
     ws2_32
 )
 
-add_executable(WsmManager WIN32 src/wsm_manager_launcher.cpp src/runtime_password.cpp src/session_secret.cpp)
+# WsmManager.exe: the Manager's entry point. It starts the WinUI app in bin/winui and watches wsmd while it is open
+# (src/wsm_manager_launcher.cpp). It has no UI of its own.
+add_executable(WsmManager WIN32 src/wsm_manager_launcher.cpp)
 target_include_directories(WsmManager PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-set(WSM_WEBVIEW2_DIR "${PROJECT_SOURCE_DIR}/third_party/webview2" CACHE PATH "Extracted Microsoft.Web.WebView2 SDK")
-target_include_directories(WsmManager PRIVATE
-    "${WSM_WEBVIEW2_DIR}/build/native/include"
-)
 target_link_libraries(WsmManager PRIVATE
     wsm-core
-    "${WSM_WEBVIEW2_DIR}/build/native/x64/WebView2LoaderStatic.lib"
-    dwmapi
-    ole32
     ws2_32
     shell32
-    advapi32
-    bcrypt
-    crypt32
+    user32
 )
 
 # Native half of the WinUI Manager (src/wsm-manager-winui): the password calls that must not go over wsmd's HTTP API.
@@ -95,17 +88,22 @@ add_library(wsm_manager_bridge SHARED src/wsm_manager_bridge.cpp src/runtime_pas
 target_include_directories(wsm_manager_bridge PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(wsm_manager_bridge PRIVATE wsm-core ole32 ws2_32 shell32 advapi32 bcrypt crypt32)
 
-# The WinUI 3 Manager itself is a .NET project. Off by default so a C++-only build (and CI) doesn't need the .NET SDK;
-# scripts/build-manager-winui.ps1 builds it on its own. With the option on, "cmake --build" also publishes it to bin/winui.
-option(WSM_BUILD_WINUI_MANAGER "Build the WinUI 3 Manager (needs the .NET 9 SDK)" OFF)
+# The WinUI 3 Manager is a .NET project, published self-contained (the .NET and Windows App SDK runtimes are in the
+# folder, nothing to install on the target PC) to bin/winui. It is the only Manager, so it is part of the normal build.
+# -DWSM_BUILD_WINUI_MANAGER=OFF skips it for a C++-only build (CI); scripts/build-manager-winui.ps1 then builds it alone.
+option(WSM_BUILD_WINUI_MANAGER "Build the WinUI 3 Manager (needs the .NET 9 SDK)" ON)
 if(WSM_BUILD_WINUI_MANAGER)
-    find_program(WSM_DOTNET dotnet REQUIRED)
+    find_program(WSM_DOTNET dotnet)
+    if(NOT WSM_DOTNET)
+        message(FATAL_ERROR "The WinUI Manager needs the .NET 9 SDK (x64): https://dotnet.microsoft.com/download/dotnet/9.0\n"
+                            "Install it, or configure with -DWSM_BUILD_WINUI_MANAGER=OFF for a C++-only build.")
+    endif()
     set(WSM_WINUI_PROJECT "${PROJECT_SOURCE_DIR}/src/wsm-manager-winui/WsmManager.csproj")
     add_custom_target(wsm_manager_winui ALL
         COMMAND "${WSM_DOTNET}" publish "${WSM_WINUI_PROJECT}" -c Release -p:Platform=x64 -r win-x64 --self-contained true
                 -o "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/winui"
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/src/wsm-manager-winui"
-        COMMENT "Building the WinUI Manager"
+        COMMENT "Publishing the WinUI Manager to bin/winui"
         VERBATIM)
     add_dependencies(wsm_manager_winui wsm_manager_bridge)
 endif()
