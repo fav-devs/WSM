@@ -176,6 +176,7 @@ private:
         bool menubar_child = false;   // a menu opened from WSM's menu bar: placed under it
         bool toolbar_popup = false;   // a list or popover hanging from a window's toolbar (shown as a menu)
         uint32_t owner_wid = 0;       // the window it belongs to (sheet, dialog, panel: window_owner.hpp), 0 = none
+        int64_t born_ms = 0;          // when it first appeared (a missing owner is looked for again for a moment)
         int covered_rects = -1;   // diagnostics: rects masked in its last rendered frame          // consecutive window lists without it (activation blips)
     };
 
@@ -218,6 +219,8 @@ private:
     void input_loop();
     void apply_window_list(const std::string& line);
     void sync_host_window(GuestWin& g);
+    // Caller holds mu_. The window this one belongs to (window_owner.hpp), 0 = none.
+    uint32_t pick_owner(const GuestWin& g) const;
     bool lookup(uint64_t host_id, GuestWin& out) const;
     std::vector<std::string> stage_dropped_files(const std::vector<std::wstring>& list, bool share_on);
     void open_staged_files(const std::string& bundle, const std::vector<std::string>& guest_paths);

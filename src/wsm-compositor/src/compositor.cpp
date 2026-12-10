@@ -215,6 +215,8 @@ struct WindowEntry {
     bool menu = false;
     bool app_window = false;     // created with WS_EX_APPWINDOW (its own taskbar button) when not owned
     uint64_t owner_id = 0;       // the window that owns it (a Mac sheet, dialog or panel of that window), 0 = none
+    bool modal = false;          // it blocks its owner (a sheet, dialog or modal panel): a click there flashes it
+    bool swallow_up = false;     // the press went to the modal window: its release goes nowhere either
     // Keeping the Mac and the Windows window the same size (window_sync.hpp).
     sync::SizeSync size_sync;
     sync::SizeLimits limits;       // what the Mac app accepts (learned from refusals)
@@ -1361,6 +1363,26 @@ struct RootlessCompositor::Impl {
             case WM_MBUTTONDOWN: case WM_MBUTTONUP:
             case WM_LBUTTONDBLCLK: case WM_RBUTTONDBLCLK: case WM_MBUTTONDBLCLK: {
                 const bool pressed = msg != WM_LBUTTONUP && msg != WM_RBUTTONUP && msg != WM_MBUTTONUP;
+                {
+                    // A sheet or dialog is open on this window: as on Windows (and the Mac, which
+                    // ignores the click), the press flashes that window and gives it the focus.
+                    HWND modal = nullptr;
+                    {
+                        std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                        auto it = self->windows.find(wid);
+                        if (it != self->windows.end()) {
+                            if (pressed) { modal = self->modal_child(wid); it->second->swallow_up = modal != nullptr; }
+                            else if (it->second->swallow_up) { it->second->swallow_up = false; return 0; }
+                        }
+                    }
+                    if (modal) {
+                        FLASHWINFO fi{sizeof(fi), modal, FLASHW_CAPTION, 3, 70};
+                        FlashWindowEx(&fi);
+                        MessageBeep(MB_OK);
+                        SetForegroundWindow(modal);
+                        return 0;
+                    }
+                }
                 // Keep receiving moves while a button is held (drags that leave the window).
                 if (pressed) SetCapture(hwnd);
                 else if (!(wParam & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON))) ReleaseCapture();
@@ -1460,6 +1482,13 @@ struct RootlessCompositor::Impl {
 
     // Returns a size the Mac window should be given (Windows' size is the authority), to be sent
     // by the caller once the lock is released: the runtime answers by moving windows.
+    // Caller holds the mutex. A visible modal window (sheet, dialog, modal panel) this window owns, or nullptr.
+    HWND modal_child(uint64_t wid) const {
+        for (const auto& [id, e] : windows)
+            if (e->owner_id == wid && e->modal && e->hwnd && IsWindowVisible(e->hwnd)) return e->hwnd;
+        return nullptr;
+    }
+
     // Caller holds the mutex. The HWND that should own a window (desc.parent_window_id), or nullptr.
     HWND owner_hwnd_for(uint64_t parent_id, uint64_t self_id) const {
         if (!parent_id || parent_id == self_id) return nullptr;
@@ -1515,6 +1544,7 @@ struct RootlessCompositor::Impl {
             // A sheet, dialog or panel of another streamed window: owned by it (no taskbar button).
             HWND owner = menu ? nullptr : owner_hwnd_for(desc.parent_window_id, desc.window_id);
             entry->app_window = popup && !menu;
+            entry->modal = (desc.style_flags & (1u << 4)) != 0;
             entry->owner_id = owner ? desc.parent_window_id : 0;
             if (menu) ex_style |= WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
             else if (popup && !owner) ex_style |= WS_EX_APPWINDOW;
@@ -1564,6 +1594,7 @@ struct RootlessCompositor::Impl {
                 SetWindowTextW(entry.hwnd, utf8_to_wide(title).c_str());
             }
             entry.visible = desc.visible != 0;
+            entry.modal = (desc.style_flags & (1u << 4)) != 0;
             set_owner(entry, desc.parent_window_id);
             RECT cur{};
             GetWindowRect(entry.hwnd, &cur);

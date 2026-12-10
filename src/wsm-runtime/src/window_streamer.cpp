@@ -1233,24 +1233,19 @@ void WindowStreamer::apply_window_list(const std::string& list) {
             }
             // A sheet, dialog or panel of another window of the app becomes an owned Windows window:
             // in front of it, no taskbar button of its own, minimized and moved with it.
-            if (app_layer(wins_[wid].layer) && !wins_[wid].menubar_child && !wins_[wid].toolbar_popup) {
-                auto as_owner = [](const GuestWin& w) {
-                    owner::Win o;
-                    o.wid = w.wid; o.pid = w.pid; o.layer = w.layer; o.x = w.x; o.y = w.y; o.w = w.w; o.h = w.h; o.z = w.z;
-                    o.menu = w.toolbar_popup || w.menubar_child || !app_layer(w.layer); o.owner = w.owner_wid;
-                    return o;
-                };
-                std::vector<owner::Win> others;
-                for (const auto& [ow, o] : wins_) if (ow != wid && ow != kMenuBarWid) others.push_back(as_owner(o));
-                wins_[wid].owner_wid = owner::pick(as_owner(wins_[wid]), others);
-            }
+            wins_[wid].born_ms = now_ms();
+            wins_[wid].owner_wid = pick_owner(wins_[wid]);
             sync_host_window(wins_[wid]);
             if (s.bundle == "com.apple.iphonesimulator" && app_layer(s.layer)) tune_simulators();
         } else {
             GuestWin& g = it->second;
             bool moved = g.x != s.x || g.y != s.y || g.w != s.w || g.h != s.h;
             g.x = s.x; g.y = s.y; g.w = s.w; g.h = s.h; g.layer = g.toolbar_popup ? kPopupLayer : s.layer; g.z = s.z;
-            if (moved) { g.last_hash = 0; g.changed_ms = now_ms(); sync_host_window(g); }
+            bool resync = false;
+            if (moved) { g.last_hash = 0; g.changed_ms = now_ms(); resync = true; }
+            // Its parent may have been reported after it: look again for a moment.
+            if (!g.owner_wid && now_ms() - g.born_ms < owner::kLateOwnerMs && (g.owner_wid = pick_owner(g))) resync = true;
+            if (resync) sync_host_window(g);
             // An app still launching reports no bundle ID with its first window (macOS has not
             // registered it yet): its taskbar button had no icon and no group of its own for
             // good. Once the ID comes, the window takes them.
@@ -1298,7 +1293,12 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
     d.pid = g.pid;
     d.style_flags = (1u << 3) | (!app_layer(g.layer) ? (1u << 6) : 0u);
     d.bounds = {g.x + off->second.first, g.y + off->second.second, g.w, g.h};
-    if (g.owner_wid && wins_.count(g.owner_wid)) d.parent_window_id = kIdBase | g.owner_wid;
+    if (g.owner_wid && wins_.count(g.owner_wid)) {
+        d.parent_window_id = kIdBase | g.owner_wid;
+        owner::Win me;
+        me.layer = g.layer; me.menu = g.toolbar_popup || g.menubar_child;
+        if (owner::modal(me, g.owner_wid)) d.style_flags |= 1u << 4;   // a click on the parent flashes it
+    }
     d.visible = 1;
     compositor_.create_or_update_window(d, g.owner);
     if (!g.created) {
@@ -1325,6 +1325,19 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
             }
         }).detach();
     }
+}
+
+uint32_t WindowStreamer::pick_owner(const GuestWin& g) const {
+    if (!app_layer(g.layer) || g.menubar_child || g.toolbar_popup || g.wid == kMenuBarWid) return 0;
+    auto as_owner = [](const GuestWin& w) {
+        owner::Win o;
+        o.wid = w.wid; o.pid = w.pid; o.layer = w.layer; o.x = w.x; o.y = w.y; o.w = w.w; o.h = w.h; o.z = w.z;
+        o.menu = w.toolbar_popup || w.menubar_child || !app_layer(w.layer); o.owner = w.owner_wid;
+        return o;
+    };
+    std::vector<owner::Win> others;
+    for (const auto& [ow, o] : wins_) if (ow != g.wid && ow != kMenuBarWid) others.push_back(as_owner(o));
+    return owner::pick(as_owner(g), others);
 }
 
 bool WindowStreamer::lookup(uint64_t host_id, GuestWin& out) const {
