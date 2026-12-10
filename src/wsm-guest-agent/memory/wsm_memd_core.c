@@ -48,6 +48,7 @@ void wsm_memd_reconfigure(struct wsm_memd *d, const struct wsm_mem_config *cfg)
 static int call_balloon(struct wsm_memd *d, uint64_t target, uint64_t step)
 {
     struct wsm_memd_balloon b;
+    int prev = d->balloon_err;
     int rc = d->ops.balloon(d->ops.ctx, target, step, &b);
     d->balloon_err = rc;
     if (rc != 0) {
@@ -56,7 +57,14 @@ static int call_balloon(struct wsm_memd *d, uint64_t target, uint64_t step)
         return rc;
     }
     d->have_balloon = 1;
+    if (!b.caps && d->bal.caps) b.caps = d->bal.caps;   /* the caps do not change while the kext runs: keep them */
     d->bal = b;
+    if (!step) {
+        /* a report-only call: the kext's last_error is only about moves, so keep what the last move said; only a
+           "cannot reach the balloon" from before is over now */
+        if (prev && !strcmp(d->error, balloon_error_text(prev))) set_error(d, "");
+        return 0;
+    }
     if (b.last_error == 0x100) {
         set_error(d, "macOS had no memory to give right now");
     } else if (b.last_error) {
@@ -159,40 +167,70 @@ static const char *action_name(int a)
     return a == WSM_MEM_GROW ? "grow" : a == WSM_MEM_SHRINK ? "shrink" : "hold";
 }
 
-static const char *mode_name(uint64_t caps)
+static const char *mode_name(uint32_t mode)
 {
-    switch ((uint32_t)(caps >> 32)) {
+    switch (mode) {
+    case WSMBUS_BAL_MODE_OFF: return "off";
     case WSMBUS_BAL_MODE_DISCARD: return "discard";
     case WSMBUS_BAL_MODE_RESET: return "reset";
     case WSMBUS_BAL_MODE_DECOMMIT: return "decommit";
     case WSMBUS_BAL_MODE_TRIM: return "trim";
     case WSMBUS_BAL_MODE_TRIM_RESET: return "trim-reset";
-    default: return "off";
+    default: return NULL;
     }
+}
+
+/* How Windows frees what the balloon holds. The device's BAL_CAPS is the word on it; when the kext has not passed
+   them on (no balloon yet, an older kext), what Windows says it started QEMU with. A mode this build does not know is
+   shown by number, never as "off" (an older wsm-memd once showed trim-reset as "off"). */
+static void balloon_mode(const struct wsm_memd *d, char *buf, size_t len, const char **from)
+{
+    uint32_t mode;
+    const char *n;
+    if (d->bal.caps) {
+        mode = (uint32_t)(d->bal.caps >> 32);
+        *from = "device";
+    } else if (d->host.magic == WSMBUS_MEM_HOST_MAGIC && d->host.bal_mode) {
+        mode = d->host.bal_mode - 1;
+        *from = "windows";
+    } else {
+        snprintf(buf, len, "%s", d->bal.released ? "releasing" : "off");
+        *from = "none";
+        return;
+    }
+    n = mode_name(mode);
+    if (n) snprintf(buf, len, "%s", n);
+    else snprintf(buf, len, "mode-%u", mode);
 }
 
 int wsm_memd_status_json(const struct wsm_memd *d, char *buf, size_t len)
 {
     const struct wsm_mem_sample *s = &d->last;
     uint64_t allowance = s->total - (d->bal.bytes < s->total ? d->bal.bytes : s->total);
-    char err[sizeof(d->error) * 2];
+    char err[sizeof(d->error) * 2], mode[24];
+    const char *from = "none", *win = NULL;
     size_t j = 0;
     for (const char *p = d->error; *p && j + 2 < sizeof(err); p++) {   /* the messages are ours; escape anyway */
         if (*p == '"' || *p == '\\') err[j++] = '\\';
         err[j++] = (*p >= 0x20) ? *p : ' ';
     }
     err[j] = 0;
+    balloon_mode(d, mode, sizeof(mode), &from);
+    if (d->host.magic == WSMBUS_MEM_HOST_MAGIC && d->host.bal_mode) win = mode_name(d->host.bal_mode - 1);
     int n = snprintf(buf, len,
-                     "{\"enabled\":%s,\"active\":%s,\"balloon_mode\":\"%s\",\"total_mib\":%u,\"used_mib\":%u,"
+                     "{\"enabled\":%s,\"active\":%s,\"balloon_mode\":\"%s\",\"balloon_mode_from\":\"%s\","
+                     "\"windows_mode\":\"%s\",\"total_mib\":%u,\"used_mib\":%u,"
                      "\"allowance_mib\":%u,\"target_mib\":%u,\"balloon_mib\":%u,\"released_mib\":%u,\"cache_mib\":%u,"
                      "\"compressed_mib\":%u,\"free_mib\":%u,\"headroom_mib\":%u,\"floor_mib\":%u,\"pressure\":%d,"
                      "\"action\":\"%s\",\"reason\":\"%s\",\"grows\":%llu,\"shrinks\":%llu,\"host_limit_mib\":%u,"
-                     "\"host_low\":%s,\"error\":\"%s\"}",
+                     "\"host_low\":%s,\"qemu_ws_mib\":%u,\"self_holds\":%llu,\"error\":\"%s\"}",
                      d->disabled ? "false" : "true", (d->have_balloon && !d->disabled) ? "true" : "false",
-                     mode_name(d->bal.caps), mib(s->total), mib(d->dec.used), mib(allowance), mib(d->dec.target),
+                     mode, from, win ? win : "", mib(s->total), mib(d->dec.used), mib(allowance), mib(d->dec.target),
                      mib(d->bal.bytes), mib(d->bal.released), mib(s->external), mib(s->compressor), mib(s->free_b),
                      mib(d->policy.cfg.headroom), mib(d->policy.cfg.floor), s->pressure, action_name(d->dec.action),
                      d->dec.reason ? d->dec.reason : "", (unsigned long long)d->policy.grows,
-                     (unsigned long long)d->policy.shrinks, mib(s->host_limit), s->host_low ? "true" : "false", err);
+                     (unsigned long long)d->policy.shrinks, mib(s->host_limit), s->host_low ? "true" : "false",
+                     d->host.magic == WSMBUS_MEM_HOST_MAGIC ? d->host.qemu_ws_mib : 0u,
+                     (unsigned long long)d->policy.self_holds, err);
     return (n < 0 || (size_t)n >= len) ? -1 : n;
 }

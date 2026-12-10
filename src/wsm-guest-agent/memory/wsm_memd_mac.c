@@ -83,6 +83,10 @@ static int mac_sample(void *vctx, struct wsm_mem_sample *s)
     s->compressor = (uint64_t)vs.compressor_page_count * page;
     s->compressions = vs.compressions;
     s->swapouts = vs.swapouts;
+    s->decompressions = vs.decompressions;
+    s->swapins = vs.swapins;
+    s->pageins = vs.pageins;
+    s->inactive = (uint64_t)vs.inactive_count * page;
     s->pressure = level >= 4 ? WSM_MEM_PRESSURE_CRITICAL : level >= 2 ? WSM_MEM_PRESSURE_WARN : WSM_MEM_PRESSURE_NORMAL;
     if (ctx && ctx->dry_run) s->wired += ctx->fake_balloon;   /* as if the pretend balloon were wired */
     return 0;
@@ -171,14 +175,15 @@ static int cmd_sample(void)
         return 1;
     }
     printf("{\"total_mib\":%llu,\"used_mib\":%llu,\"app_mib\":%llu,\"wired_mib\":%llu,\"compressed_mib\":%llu,"
-           "\"cache_mib\":%llu,\"free_mib\":%llu,\"purgeable_mib\":%llu,\"pressure\":%d,\"compressions\":%llu,"
-           "\"swapouts\":%llu}\n",
+           "\"cache_mib\":%llu,\"free_mib\":%llu,\"inactive_mib\":%llu,\"purgeable_mib\":%llu,\"pressure\":%d,"
+           "\"compressions\":%llu,\"swapouts\":%llu,\"decompressions\":%llu,\"swapins\":%llu,\"pageins\":%llu}\n",
            (unsigned long long)(s.total >> 20), (unsigned long long)(wsm_mem_used(&s) >> 20),
            (unsigned long long)((s.internal - (s.purgeable < s.internal ? s.purgeable : s.internal)) >> 20),
            (unsigned long long)(s.wired >> 20), (unsigned long long)(s.compressor >> 20),
            (unsigned long long)(s.external >> 20), (unsigned long long)(s.free_b >> 20),
-           (unsigned long long)(s.purgeable >> 20), s.pressure, (unsigned long long)s.compressions,
-           (unsigned long long)s.swapouts);
+           (unsigned long long)(s.inactive >> 20), (unsigned long long)(s.purgeable >> 20), s.pressure,
+           (unsigned long long)s.compressions, (unsigned long long)s.swapouts, (unsigned long long)s.decompressions,
+           (unsigned long long)s.swapins, (unsigned long long)s.pageins);
     return 0;
 }
 
@@ -194,7 +199,7 @@ int main(int argc, char **argv)
     struct mac_ctx ctx = {0};
     struct wsm_mem_config cfg;
     struct wsm_memd d;
-    char js[1024];
+    char js[1536];
 
     if (argc < 2) return usage();
     if (!strcmp(argv[1], "sample")) return cmd_sample();

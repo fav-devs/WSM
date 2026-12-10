@@ -817,7 +817,7 @@ cmd_fs() {
 SYS_DAEMONS=${WSMG_SYSTEM_DAEMONS:-/Library/LaunchDaemons}
 SYS_LOGS=${WSMG_SYSTEM_LOGS:-/Library/Logs/WSM}
 MEMD_LABEL=com.wsm.memd
-MEM_KEYS="enabled headroom_mib floor_mib ceiling_mib granule_mib hysteresis_mib shrink_step_mib shrink_after_s starve_rate"
+MEM_KEYS="enabled headroom_mib floor_mib ceiling_mib granule_mib hysteresis_mib shrink_step_mib shrink_interval_s shrink_after_s cooldown_s starve_rate refault_rate"
 memd_plist() { echo "$SYS_DAEMONS/$MEMD_LABEL.plist"; }
 mem_conf() { echo "$SYS_DIR/memory.conf"; }
 mem_state() { echo "$SYS_DIR/memory.json"; }
@@ -925,13 +925,24 @@ memory_status() {
     case "$j" in *'"active":true'*) on=on ;; esac
     case "$j" in *'"enabled":false'*) on="turned off" ;; esac
     mode=$(json_str "$j" balloon_mode)
-    say "adaptive memory: $on (balloon: $mode)"
-    if [ "$on" = on ] && [ "$mode" = off ]; then
+    rel=$(json_num "$j" released_mib)
+    case "$mode" in
+        ""|off)
+            # an older wsm-memd named modes it did not know "off": pages Windows freed say otherwise
+            if [ "${rel:-0}" -gt 0 ]; then bal="releasing, Windows freed $(gb "$rel"); mode not reported"
+            else bal=off; fi ;;
+        *) bal="$mode, Windows freed $(gb "${rel:-0}")" ;;
+    esac
+    [ "$(json_str "$j" balloon_mode_from)" = windows ] && bal="$bal (as Windows reports it)"
+    say "adaptive memory: $on (balloon: $bal)"
+    if [ "$on" = on ] && [ "$bal" = off ]; then
         say "                 Windows keeps the pages: on Windows run 'wsm memory release trim', then restart macOS"
     fi
     say "macOS uses:      $(gb "$(json_num "$j" used_mib)") (apps, kernel, compressed; the file cache is not counted)"
     say "macOS may use:   $(gb "$(json_num "$j" allowance_mib)") of $(gb "$(json_num "$j" total_mib)") (headroom $(gb "$(json_num "$j" headroom_mib)"), never below $(gb "$(json_num "$j" floor_mib)"))"
-    say "given back:      $(gb "$(json_num "$j" balloon_mib)") (Windows freed $(gb "$(json_num "$j" released_mib)"))"
+    ws=$(json_num "$j" qemu_ws_mib)
+    if [ "${ws:-0}" -gt 0 ]; then ws="; QEMU holds $(gb "$ws") on the PC"; else ws=""; fi
+    say "given back:      $(gb "$(json_num "$j" balloon_mib)") (Windows freed $(gb "${rel:-0}")$ws)"
     say "file cache:      $(gb "$(json_num "$j" cache_mib)"), compressed $(gb "$(json_num "$j" compressed_mib)")"
     say "last decision:   $(json_str "$j" action): $(json_str "$j" reason) ($(json_num "$j" grows) grows, $(json_num "$j" shrinks) shrinks)"
     e=$(json_str "$j" error)
