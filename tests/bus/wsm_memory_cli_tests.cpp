@@ -13,6 +13,7 @@ struct FakeDaemon {
     int code = 200;
     mem::Settings s;
     std::string state = "{\"bus_open\":false,\"reported\":false}";
+    std::string qmp;   // ",\"qmp\":{...}" as wsmd adds it, or nothing (an older wsmd)
     std::string last_method, last_body;
 
     mem::cli::DaemonCall fn() {
@@ -33,7 +34,7 @@ struct FakeDaemon {
             }
             std::string js = mem::settings_json(s);
             js.pop_back();
-            out = "{\"ok\":true," + js.substr(1) + ",\"state\":" + state + "}";
+            out = "{\"ok\":true," + js.substr(1) + qmp + ",\"state\":" + state + "}";
             return 200;
         };
     }
@@ -99,6 +100,17 @@ static void test_not_connected_says_why() {
     d.state = "{\"bus_open\":false,\"reported\":false}";   // an older wsmd: no reason, no line
     CHECK_EQ(run(d, {"status"}, &out), 0);
     CHECK(out.find("why:") == std::string::npos);
+    CHECK(out.find("QMP") == std::string::npos);
+    // QMP lost (the reims-ctl socket that moved to %TEMP%): said, and that the bus does not need it
+    d.qmp = ",\"qmp\":{\"socket\":\"C:\\\\vm\\\\wsm-ctl.sock\",\"from\":\"expected\",\"reachable\":false,\"qemu_pid\":4242}";
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("QMP) does not answer at C:\\vm\\wsm-ctl.sock (expected); the bus does not need it") != std::string::npos);
+    d.qmp = ",\"qmp\":{\"socket\":\"x\",\"from\":\"expected\",\"reachable\":false,\"qemu_pid\":0}";
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("QEMU is not running") != std::string::npos);
+    d.qmp = ",\"qmp\":{\"socket\":\"x\",\"from\":\"own\",\"reachable\":true,\"qemu_pid\":7}";
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("QMP") == std::string::npos);
 }
 
 static void test_settings_commands() {

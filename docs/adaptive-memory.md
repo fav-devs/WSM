@@ -367,7 +367,7 @@ The owner's Mac is never used. Dev VM and PC only.
    - stress it: `stress-ng --vm` or a large build;
    - kill wsm-memd with `-9` and check that the kext gives everything back after 30 s;
    - reboot the guest and check that macOS sees all of its RAM.
-4. Then the Manager page (not written yet: the numbers are in `/api/vm/status` → `adaptive_memory`).
+4. Then the Manager's Memory page.
 
 ## Measured on the real Mac (trim-reset)
 
@@ -400,6 +400,35 @@ Now ([`bus_connect.hpp`](../src/wsm-runtime/include/wsm/bus/bus_connect.hpp)):
 
 `memory_json()` has a `bus` object: the name, the object tried, the Win32 error, both session ids and the reason.
 `wsm memory status` prints the reason (`why: ...`).
+
+**The real cause: QMP.** A deploy of that build to the real Mac found what actually kept the bus closed. wsmd never left
+state `starting`, so it never watched the bus. `RuntimeHost::qmp_socket()` pointed at `vms\wsm-default\qmp.sock`.
+The installed reims-ctl creates its QMP socket only under `%TEMP%\reims-ctl\<hash>.qmp`. So every QMP check failed,
+and the state never became "running".
+
+The workaround, applied by hand, was a `-qmp unix:…/vms/wsm-default/qmp.sock,server=on,wait=off` line in vm.toml. With
+it the state became `ready`, the bus opened, and `wsm memory verify` said `returned`: 6.9 GB given back, working set
+−64%. The fix ([`qmp_locate.hpp`](../src/wsm-runtime/include/wsm/qmp_locate.hpp)) has three parts:
+- **WSM's own socket.** The first start, and the provisioner, add
+  `-qmp unix:<vm dir>/wsm-ctl.sock,server=on,wait=off` to vm.toml's extra args. This works through the device
+  settings code that already writes `balloon=`, so a start that lacks it rewrites vm.toml once.
+- **Finding the socket.** wsmd tries these in order and uses the first that exists:
+  1. its own socket, if vm.toml has it;
+  2. any other `-qmp` in vm.toml;
+  3. `vm dir\qmp.sock`;
+  4. the newest `%TEMP%\reims-ctl\*.qmp`.
+- **The bus no longer waits for QMP.** The watcher starts when QEMU's process runs.
+  - If QMP still does not answer 2 minutes after QEMU started, the state is `ready` without it.
+  - `/api/vm/status` has `qmp_socket` and `qmp_from`.
+  - `wsm memory status` says when QMP does not answer and where wsmd looked.
+
+### With the proportional release (real Mac, trim-reset)
+
+| What | Before | Proportional release |
+|---|---|---|
+| QEMU's working set, idle | 9.3 GB → 4.0 GB in ~5 min | 8.5 GB → 5.8 GB in 20 s, 4.6 GB in 50 s, 4.0 GB at ~2 min |
+| Safari growing | allowance 4.5 → 6.5 GB in 10 s | allowance 3.3 → 4.4 GB in 7 s |
+| `wsm memory verify` | — | `returned`: 6.9 GB given back, working set −64% |
 
 ## Measured on the clone (trim-reset)
 

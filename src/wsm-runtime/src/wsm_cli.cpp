@@ -1,3 +1,4 @@
+#include "wsm/runtime_host.hpp"
 #include "wsm/host_probe.hpp"
 #include "wsm/manager_window.hpp"
 #include "wsm/vm_manager.hpp"
@@ -244,7 +245,7 @@ static int storage_command(int argc, char** argv) {
         else if (a.rfind("--", 0) != 0) path_arg = a;
     }
     if (!st::valid_format(d.format) || d.size_gib == 0) { std::cerr << "wsm storage: --format raw|qcow2|vhdx and --size GiB > 0\n"; return 2; }
-    const std::string qmp_sock = root + "\\runtime\\reims-ctl\\vms\\wsm-default\\qmp.sock";
+    const std::string qmp_sock = wsm::runtime::locate_qmp_socket(root + "\\runtime\\reims-ctl\\vms\\wsm-default");
     wsm::core::QmpUnixClient qmp(qmp_sock);
     auto run_all = [&](const std::vector<std::string>& cmds) {
         for (const auto& c : cmds) {

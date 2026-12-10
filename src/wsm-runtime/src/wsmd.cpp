@@ -1527,6 +1527,7 @@ int main(int argc, char** argv) {
     }
 
     std::atomic<uint32_t> qemu_pid_cache{0};
+    std::atomic<bool> qmp_reachable_cache{false};   // the tray thread's last QMP answer (memory status shows it)
     std::atomic<int> vm_state_cache{static_cast<int>(wsm::runtime::TrayVm::Stopped)};   // refreshed every 2 s; endpoints use it instead of asking QMP
     // Tray menu state: a small thread so a slow QMP answer never stalls the menu or the HTTP loop.
     std::thread([&] {
@@ -1546,6 +1547,7 @@ int main(int argc, char** argv) {
             const auto fst = full_session.state();
             ts.session_active = fst != fs::State::Off && fst != fs::State::Failed;
             qemu_pid_cache.store(rt.pid);
+            qmp_reachable_cache.store(rt.qmp_reachable);
             vm_state_cache.store(static_cast<int>(ts.vm));
             tray.set_state(ts);
             for (int i = 0; i < 20 && g_running.load(); ++i) Sleep(100);
@@ -1663,7 +1665,9 @@ int main(int argc, char** argv) {
             if (tick % 20 == 0) {   // every 2 s: macOS up or down
                 const bool running = usb_backend.vm_running();
                 usb_dedicated.vm_state(running);       // stopped: every given USB device is Windows' again
-                device_host.vm_running(running);       // stopped: every virtual device closed
+                // The bus follows QEMU's process, not QMP: a QMP socket wsmd cannot reach (reims-ctl's moved to
+                // %TEMP%) once kept macOS "starting" and the bus unwatched for good (qmp_locate.hpp).
+                device_host.vm_running(running || qemu_pid_cache.load() != 0);   // stopped: every virtual device closed
                 if (running && tick % 60 == 0) usb_dedicated.refresh();   // plugged-in devices with a "mac" choice
             }
             DWORD fg_pid = 0;                          // the Mac's windows live in this process
@@ -1942,7 +1946,15 @@ int main(int argc, char** argv) {
             } else {
                 std::string js = wsm::bus::mem::settings_json(memory_settings);
                 js.pop_back();
-                resp = http_response(200, "OK", "{\"ok\":true," + js.substr(1) + note + ",\"state\":" + device_host.memory_json() + "}");
+                // QMP is QEMU's control socket: when wsmd cannot reach it the bus still opens (it follows QEMU's
+                // process), but this says where wsmd looked, so a "bus not open" can be told apart from a lost QMP.
+                std::string qmp_from;
+                const std::string qmp_sock = wsm::runtime::locate_qmp_socket(runtime.vm_dir(), &qmp_from);
+                const std::string qmp = ",\"qmp\":{\"socket\":" + wsm::runtime::mj::quote(qmp_sock) + ",\"from\":" +
+                                        wsm::runtime::mj::quote(qmp_from) + ",\"reachable\":" +
+                                        (qmp_reachable_cache.load() ? "true" : "false") + ",\"qemu_pid\":" +
+                                        std::to_string(qemu_pid_cache.load()) + "}";
+                resp = http_response(200, "OK", "{\"ok\":true," + js.substr(1) + note + qmp + ",\"state\":" + device_host.memory_json() + "}");
             }
         } else if (method == "GET" && path == "/api/devices/endpoints") {
             resp = http_response(200, "OK", wsm::devices::DeviceHost::endpoints_json());
@@ -1991,7 +2003,7 @@ int main(int argc, char** argv) {
                         "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-host\",\"bus\":\"xhci.0\",\"id\":\"" + qid + "\",\"hostbus\":" + std::to_string(bus) + ",\"hostaddr\":" + std::to_string(address) + ",\"vendorid\":" + std::to_string(vendor) + ",\"productid\":" + std::to_string(product) + "}}" :
                         "{\"execute\":\"device_del\",\"arguments\":{\"id\":\"" + qid + "\"}}";
                     std::string result;
-                    wsm::core::QmpUnixClient qmp(wsm_root + "\\runtime\\reims-ctl\\vms\\wsm-default\\qmp.sock");
+                    wsm::core::QmpUnixClient qmp(runtime.qmp_socket());
                     bool ok = qmp.execute(command, result, 10000) && result.find("\"return\"") != std::string::npos;
                     if (!ok && attach) {
                         // Bus/address as QEMU's libusb backend sees them may still differ (a
@@ -2619,6 +2631,8 @@ int main(int argc, char** argv) {
                  << ",\"exit_code\":" << st.last_exit_code
                  << ",\"uptime_ms\":" << st.uptime_ms
                  << ",\"qmp_reachable\":" << (rt.qmp_reachable ? "true" : "false")
+                 << ",\"qmp_socket\":\"" << json_escape_str(rt.qmp_socket) << "\""
+                 << ",\"qmp_from\":\"" << json_escape_str(rt.qmp_from) << "\""
                  << ",\"guest_connected\":" << (streamer.watching() ? "true" : "false")
                  << ",\"open_windows\":" << streamer.window_count()
                  << ",\"last_error\":\"" << json_escape_str(st.last_error) << "\""

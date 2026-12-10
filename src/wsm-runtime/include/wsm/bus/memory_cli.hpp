@@ -142,6 +142,11 @@ inline int memory_command(const std::vector<std::string>& args, const DaemonCall
         out << "macOS: not connected (the WSM bus is not open)\n";
         if (const Value* b = state.get("bus"); b && b->is_obj() && !b->str("problem").empty())
             out << "  why: " << b->str("problem") << "\n";
+        if (const Value* q = v.get("qmp"); q && q->is_obj() && !detail::flag(*q, "reachable")) {
+            out << "  QEMU's control socket (QMP) does not answer at " << q->str("socket") << " (" << q->str("from") << ")";
+            if (detail::num(*q, "qemu_pid") == "0") out << "; QEMU is not running\n";
+            else out << "; the bus does not need it. Restart macOS: WSM then adds its own QMP socket to vm.toml\n";
+        }
         return 0;
     }
     if (detail::flag(state, "reported")) {
