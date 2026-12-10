@@ -46,6 +46,17 @@ const DEV_REPORTS = {
   none: { xcode: { installed: false, version: "", build: "", path: "" }, clt: { installed: false, version: "" }, simulators: [], identities: [] },
 };
 const macUp = () => state() === "ready";
+const MACSET = [
+  { id: "notifications", kind: "toggle", title: "Mac notifications on Windows", detail: "Mac notifications show up as Windows notifications. wsm_notify needs Full Disk Access.", value: "on", choices: [] },
+  { id: "notify-content", kind: "choice", title: "What notifications show", detail: "full: title and text. title: the title only. none: only the app's name.", value: "full", choices: ["full", "title", "none"] },
+  { id: "links", kind: "toggle", title: "Open links on Windows", detail: "Web and mail links clicked on the Mac open on Windows (rules: link-rules.json). macOS asks once.", value: "off", choices: [] },
+  { id: "apps", kind: "toggle", title: "Mac apps on the Windows taskbar", detail: "Running apps and Dock badges on Windows, clipboard pictures, dragging files out, screen control for agents.", value: "on", choices: [] },
+  { id: "companion", kind: "toggle", title: "WSM Companion at login", detail: "The WSM menu in the Mac menu bar: Windows apps, windows and folders.", value: "on", choices: [] },
+];
+const MACSET_ACTIONS = [
+  { id: "restart-helpers", title: "Restart WSM helpers", detail: "Restarts the helpers that are on." },
+  { id: "doctor", title: "Check WSM", detail: "Checks the installed tools and says what is wrong." },
+];
 const filesJson = () => ({ running: MAC.files && macUp(), path: "C:\\Users\\you\\WSM-Mac", installed: MAC.installed, mac_running: macUp(), counters: MAC.files && macUp() ? { reads: 128, listings: 14 } : null });
 const HOSTUSE = { mode: "balanced", bg: true };
 
@@ -324,6 +335,30 @@ function api(req, res, url, body) {
   if (p === "/api/companion/log") return json(res, { now_ms: Date.now(), log: COMPANION.log });
   if (p === "/api/companion/push") { if (m !== "POST") return json(res, { ok: false }, 405); return json(res, { ok: macUp() }, macUp() ? 200 : 503); }
   if (p === "/api/companion/snapshot") return json(res, { v: 1, host: { name: "DESKTOP-WSM" }, apps: [], windows: [], folders: {} });
+  // Mac > Settings (docs/wsm-menu.md): what `wsmg settings --json` would say, through wsmd's checks.
+  if (p === "/api/guest/settings") {
+    if (m !== "GET" && m !== "POST") return json(res, { ok: false, error: "GET or POST" }, 405);
+    if (!macUp()) return json(res, { ok: false, error: "macOS is not running" }, 409);
+    if (!GUEST.installed) return json(res, { ok: false, error: "WSM's tools are not installed on the Mac yet (the guest payload installs them when macOS connects)" }, 409);
+    let output;
+    if (m === "POST") {
+      let b = {}; try { b = JSON.parse(body); } catch { return json(res, { ok: false, error: "the body must be a JSON object" }, 400); }
+      if (b.action) {
+        if (!MACSET_ACTIONS.some(a => a.id === b.action)) return json(res, { ok: false, error: `settings: unknown action '${b.action}'` }, 400);
+        output = b.action === "doctor"
+          ? "ok   version      0.3.0\nok   manifest\nok   payload hashes\nok   ~/bin/wsmg\nwarn agents        notify is off\nok   signatures"
+          : "restarted: apps companion";
+      } else {
+        const s = MACSET.find(x => x.id === b.id);
+        if (!s) return json(res, { ok: false, error: `settings: unknown setting '${b.id}'` }, 400);
+        if (s.value === "unavailable") return json(res, { ok: false, error: `settings: ${b.id} is not available in this build` }, 409);
+        const ok = s.kind === "choice" ? s.choices.includes(b.value) : b.value === "on" || b.value === "off";
+        if (!ok) return json(res, { ok: false, error: `settings: ${b.id} takes ${s.kind === "choice" ? s.choices.join(", ") : "on or off"}` }, 400);
+        s.value = b.value; output = "";
+      }
+    }
+    return json(res, { ok: true, ...(output !== undefined ? { output } : {}), settings: MACSET, actions: MACSET_ACTIONS });
+  }
   if (p === "/api/guest/status") {
     if (GUEST.busy && now() - GUEST.busy > 2500) { GUEST.busy = 0; GUEST.checked = Date.now(); if (GUEST.job !== "check") { GUEST.installed = "0.3.0"; GUEST.last = { ran: true, exit_code: 0, message: "installed wsm-guest 0.3.0" }; } }
     const reachable = macUp(), same = GUEST.installed === "0.3.0";

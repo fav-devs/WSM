@@ -158,6 +158,43 @@ static class Tests
         Eq(Agents.ActivityNote(0), "Nothing yet. Agents' actions show up here.");
         Eq(Agents.ActivityNote(1), "The last 1 action, newest first. Typed text is never recorded.");
 
+        // ---- Mac > Settings (MacSettings.cs, GET/POST /api/guest/settings)
+        var ms = MacSettings.Parse(J("""
+            {"ok":true,"settings":[
+             {"id":"notifications","kind":"toggle","title":"Mac notifications on Windows","detail":"d1","value":"on","choices":[]},
+             {"id":"notify-content","kind":"choice","title":"What notifications show","detail":"","value":"title","choices":["full","title","none",7]},
+             {"id":"links","kind":"toggle","title":"Open links on Windows","detail":"","value":"unavailable","choices":[]},
+             {"id":"apps","kind":"toggle","title":"","detail":"","value":"off","choices":[]},
+             {"id":"x","kind":"slider","title":"?","value":"on"},
+             {"id":"empty","kind":"choice","title":"?","value":"a","choices":[]},
+             {"kind":"toggle","value":"on"}],
+             "actions":[{"id":"doctor","title":"Check WSM","detail":"d"},{"title":"no id"}]}
+            """))!;
+        Eq(ms.Settings.Count, 4);                                        // unknown kind, choice without choices, no id: dropped
+        Check(ms.Settings[0].On && !ms.Settings[0].IsChoice && ms.Settings[0].Available, "toggle on");
+        Eq(string.Join(",", ms.Settings[1].Choices), "full,title,none"); // a number is not a choice
+        Check(!ms.Settings[2].Available, "unavailable");
+        Eq(ms.Settings[3].Title, "apps");                                // no title: the id
+        Eq(ms.Actions.Count, 1);
+        Check(MacSettings.Parse(J("""{"ok":false,"error":"macOS is not running"}""")) == null && MacSettings.Parse(null) == null, "no list");
+        Eq(MacSettings.Change("links", "on").ToJsonString(), "{\"id\":\"links\",\"value\":\"on\"}");
+        Eq(MacSettings.Run("doctor").ToJsonString(), "{\"action\":\"doctor\"}");
+        Eq(MacSettings.ChoiceTitle("notify-content", "none"), "Only the app's name");
+        Eq(MacSettings.ChoiceTitle("other", "fast-mode"), "Fast mode");
+        Eq(MacSettings.Done(ms.Settings[1], "full"), "What notifications show: Title and text.");
+        Eq(MacSettings.Done(ms.Settings[0], "off"), "Mac notifications on Windows: off.");
+        Check(MacSettings.Confirm("companion", "off") != null && MacSettings.Confirm("companion", "on") == null && MacSettings.Confirm("links", "off") == null, "confirm only turning off Companion/apps");
+        Eq(MacSettings.Report("  \r\n"), "Done.");
+        Eq(MacSettings.Report("ok a\r\nwarn b\n"), "ok a\nwarn b");
+        Check(MacSettings.Report(new string('x', 5000)).Length < 4100, "report capped");
+        Eq(MacSettings.StatusOf(new ApiResult { Status = 200, Json = J("""{"ok":true}""") }, ms, "x").Badge, "1 on");
+        Eq(MacSettings.StatusOf(new ApiResult { Offline = true }, null, "no service").Note, "no service");
+        Eq(MacSettings.StatusOf(new ApiResult { Status = 409, Json = J("""{"ok":false,"error":"macOS is not running"}""") }, null, "x").Badge, "Mac is off");
+        Eq(MacSettings.StatusOf(new ApiResult { Status = 409, Json = J("""{"ok":false,"error":"WSM's tools are not installed on the Mac yet"}""") }, null, "x").Badge, "Not on the Mac yet");
+        Eq(MacSettings.StatusOf(new ApiResult { Status = 404 }, null, "x").Badge, "Not in this version");
+        var bad = MacSettings.StatusOf(new ApiResult { Status = 500, Json = J("""{"ok":false,"error":"the Mac's answer is not JSON"}""") }, null, "x");
+        Check(bad.Tone == "bad" && bad.Note == "the Mac's answer is not JSON", "other errors shown as they are");
+
         Console.WriteLine($"winui unit tests: {checks} checks, {failures} failures");
         return failures == 0 ? 0 : 1;
     }
