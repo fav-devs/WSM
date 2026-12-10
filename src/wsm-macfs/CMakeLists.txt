@@ -24,7 +24,9 @@ option(WSM_MACFS_SANITIZE "Build the tests with AddressSanitizer + UBSan (Linux/
 add_library(wsm-macfs-client STATIC
     src/name_codec.cpp
     src/rev_client.cpp
-    src/fuse_client.cpp)
+    src/fuse_client.cpp
+    src/fs_mapping.cpp
+    src/service_config.cpp)
 target_include_directories(wsm-macfs-client PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${WSM_MACFS_ROOT}/src/wsm-fs-kext"           # wsm_fs_proto.h (the shared protocol)
@@ -54,7 +56,7 @@ if(NOT WIN32)
     target_compile_options(wsm-macfs-server PRIVATE -Wall -Wextra)
     target_link_libraries(wsm-macfs-server PUBLIC Threads::Threads)
 
-    set(TESTS test_ring test_name_codec test_server test_loopback)
+    set(TESTS test_ring test_name_codec test_mapping test_server test_loopback)
     foreach(t ${TESTS})
         add_executable(macfs_${t} tests/${t}.cpp)
         target_link_libraries(macfs_${t} PRIVATE wsm-macfs-client wsm-macfs-server)
@@ -63,7 +65,7 @@ if(NOT WIN32)
         set_tests_properties(macfs_${t} PROPERTIES TIMEOUT 300)
     endforeach()
     if(WSM_MACFS_SANITIZE)
-        foreach(tgt wsm-macfs-client wsm-macfs-server macfs_test_ring macfs_test_name_codec macfs_test_server macfs_test_loopback)
+        foreach(tgt wsm-macfs-client wsm-macfs-server macfs_test_ring macfs_test_name_codec macfs_test_mapping macfs_test_server macfs_test_loopback)
             target_compile_options(${tgt} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
             target_link_options(${tgt} PRIVATE -fsanitize=address,undefined)
         endforeach()
