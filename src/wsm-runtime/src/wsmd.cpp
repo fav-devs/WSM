@@ -1650,7 +1650,7 @@ int main(int argc, char** argv) {
         if (!problem.empty()) std::cerr << "[wsmd] memory.json ignored: " << problem << "\n";
     }
     device_host.set_memory_settings(memory_settings);
-    device_host.set_qemu_pid_provider([&runtime] { return runtime.qemu_pid(); });   // the release check reads QEMU's memory
+    device_host.set_qemu_pid_provider([&runtime] { return runtime.memory_qemu_pid(); });   // the release check reads QEMU's memory
     runtime.set_devices_args_provider([&] {
         std::vector<std::string> skipped;
         std::string args = device_host.qemu_args(&skipped);

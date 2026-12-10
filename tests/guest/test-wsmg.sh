@@ -221,7 +221,7 @@ expect "memory: a new binary restarts the daemon" grep -q "kickstart com.wsm.mem
 expect "memory: the binary replaced" cmp -s "$G/current/build/wsm-memd" "$WSMG_SYSTEM_DIR/wsm-memd"
 printf '%s\n' '{"enabled":true,"active":true,"balloon_mode":"discard","total_mib":8192,"used_mib":2048,"allowance_mib":3072,"target_mib":3072,"balloon_mib":5120,"released_mib":5120,"cache_mib":700,"compressed_mib":0,"free_mib":300,"headroom_mib":1024,"floor_mib":2048,"pressure":0,"action":"hold","reason":"steady","grows":3,"shrinks":20,"host_limit_mib":0,"host_low":false,"error":""}' > "$WSMG_SYSTEM_DIR/memory.json"
 out=$(sh "$W" memory status)
-expect "memory status: on" contains "$out" "adaptive memory: on (balloon: discard)"
+expect "memory status: on" contains "$out" "adaptive memory: on (balloon: discard, Windows freed 5.0 GB)"
 expect "memory status: uses" contains "$out" "macOS uses:      2.0 GB"
 expect "memory status: may use" contains "$out" "macOS may use:   3.0 GB of 8.0 GB (headroom 1.0 GB, never below 2.0 GB)"
 expect "memory status: given back" contains "$out" "given back:      5.0 GB (Windows freed 5.0 GB)"
@@ -231,7 +231,22 @@ refuse "memory status: no release hint while Windows releases" contains "$out" "
 sed 's/"balloon_mode":"discard"/"balloon_mode":"off"/' "$WSMG_SYSTEM_DIR/memory.json" > "$WSMG_SYSTEM_DIR/memory.json.off"
 mv "$WSMG_SYSTEM_DIR/memory.json.off" "$WSMG_SYSTEM_DIR/memory.json"
 out=$(sh "$W" memory status)
+# an older wsm-memd said "off" in trim-reset: freed pages show it is not
+expect "memory status: off with pages freed is not off" contains "$out" "(balloon: releasing, Windows freed 5.0 GB; mode not reported)"
+refuse "memory status: no release hint when Windows freed pages" contains "$out" "wsm memory release trim"
+sed 's/"released_mib":5120/"released_mib":0/' "$WSMG_SYSTEM_DIR/memory.json" > "$WSMG_SYSTEM_DIR/memory.json.off"
+mv "$WSMG_SYSTEM_DIR/memory.json.off" "$WSMG_SYSTEM_DIR/memory.json"
+out=$(sh "$W" memory status)
+expect "memory status: really off" contains "$out" "adaptive memory: on (balloon: off)"
 expect "memory status: release off on Windows is pointed out" contains "$out" "on Windows run 'wsm memory release trim'"
+# the trim-reset status as the new wsm-memd writes it (mode from the device, QEMU's working set from Windows)
+printf '%s\n' '{"enabled":true,"active":true,"balloon_mode":"trim-reset","balloon_mode_from":"device","windows_mode":"trim-reset","total_mib":8192,"used_mib":2048,"allowance_mib":3072,"target_mib":3072,"balloon_mib":5120,"released_mib":2765,"cache_mib":700,"compressed_mib":0,"free_mib":300,"headroom_mib":1024,"floor_mib":2048,"pressure":0,"action":"hold","reason":"steady","grows":0,"shrinks":40,"host_limit_mib":0,"host_low":false,"qemu_ws_mib":3072,"self_holds":9,"error":""}' > "$WSMG_SYSTEM_DIR/memory.json"
+out=$(sh "$W" memory status)
+expect "memory status: trim-reset named" contains "$out" "adaptive memory: on (balloon: trim-reset, Windows freed 2.7 GB)"
+expect "memory status: QEMU's working set" contains "$out" "given back:      5.0 GB (Windows freed 2.7 GB; QEMU holds 3.0 GB on the PC)"
+sed 's/"balloon_mode_from":"device"/"balloon_mode_from":"windows"/' "$WSMG_SYSTEM_DIR/memory.json" > "$WSMG_SYSTEM_DIR/memory.json.w"
+mv "$WSMG_SYSTEM_DIR/memory.json.w" "$WSMG_SYSTEM_DIR/memory.json"
+expect "memory status: mode from Windows marked" contains "$(sh "$W" memory status)" "(balloon: trim-reset, Windows freed 2.7 GB (as Windows reports it))"
 sed 's/"balloon_mode":"off"/"balloon_mode":"discard"/' "$WSMG_SYSTEM_DIR/memory.json" > "$WSMG_SYSTEM_DIR/memory.json.d"
 mv "$WSMG_SYSTEM_DIR/memory.json.d" "$WSMG_SYSTEM_DIR/memory.json"
 expect "memory status --json is the daemon's file" [ "$(sh "$W" memory status --json)" = "$(cat "$WSMG_SYSTEM_DIR/memory.json")" ]
@@ -242,6 +257,8 @@ expect "memory set: value" grep -qx "headroom_mib = 2048" "$WSMG_SYSTEM_DIR/memo
 expect "memory set: other keys kept" grep -qx "floor_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
 expect "memory set: the daemon reloads" grep -q "launchctl kill HUP system/com.wsm.memd" "$MOCK_LOG"
 expect "memory set: unknown key refused" rc_is 2 sh "$W" memory set bogus 1
+sh "$W" memory set cooldown_s 120 > /dev/null
+expect "memory set: the cooldown is a setting" grep -qx "cooldown_s = 120" "$WSMG_SYSTEM_DIR/memory.conf"
 expect "memory set: bad value refused" rc_is 2 sh "$W" memory set floor_mib 2g
 expect "memory sample runs the daemon" [ "$(sh "$W" memory sample)" = "wsm-memd sample" ]
 sh "$W" memory disable > /dev/null

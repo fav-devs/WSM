@@ -46,18 +46,32 @@ target    = used + headroom (1 GB by default)
 - **Grow at once, following the use.** As soon as used + headroom is above the allowance, the allowance goes to used +
   headroom (in 64 MB steps), within a second. A build that climbs from 2 to 7 GB gets 3, 3.2, 3.4, ... 8 GB on the way.
   It does not get 10 GB at the first sign of load.
-- **One more headroom on real shortage only.** "Real" means macOS says so (memory pressure warn/critical), or it
-  compresses or swaps faster than 10 MB/s (it always compresses a little in the background). A fast burst, for
-  example a linker taking 1.5 GB in a second, gets an extra step at once.
-- **Shrink slowly.** Only after the surplus has lasted 60 s, never within 60 s of a grow or a shortage, and at most
-  256 MB per second. So the next step of a build that pauses finds its memory still there. Hysteresis: a surplus under
-  256 MB is ignored, but once a shrink starts it goes all the way to the target.
+- **One more headroom on real shortage only.** "Real" means one of:
+  - memory pressure critical;
+  - pages coming back from the compressor or swap (decompressions + swap-ins) faster than 10 MB/s (`refault_rate`), or
+    file pages read back that fast while free + inactive memory is low;
+  - memory pressure warn, or compressing / swapping out faster than 10 MB/s (`starve_rate`) while free + inactive is
+    below half the headroom. Neither counts when it is our own doing (next point).
+
+  A fast burst, for example a linker taking 1.5 GB in a second, gets an extra step at once.
+- **Our own shrink is not a shortage.** Taking pages makes macOS compress some idle app memory (and sometimes say
+  "warn") even with file cache left. For 90 s after a shrink (`cooldown_s`), as long as the use has not grown by a
+  quarter headroom since, compressing and warn are put down to the shrink: no grow. A warn also makes the next shrink
+  wait 90 s. Pages coming back and critical pressure still count. Before this, the policy flapped at idle on the clone:
+  each shrink made macOS compress, the compression read as a shortage, and the allowance jumped back up a headroom
+  (~34 grows against 61 shrinks in the first minutes).
+- **Shrink slowly.** Only after the surplus has lasted 60 s, never within 60 s of a grow or a shortage, never under
+  warn pressure, and 128 MB at a time with 3 s between steps (`shrink_step_mib`, `shrink_interval_s`): about 40 MB/s,
+  so 8 GB down to 3 GB takes about three minutes. So the next step of a build that pauses finds its memory still there.
+  A shrink aims at the highest use of the last 90 s, so pages macOS compressed because of the shrink do not pull the
+  target further down. Hysteresis: a surplus under 256 MB is ignored, but once a shrink starts it goes all the way to
+  the target.
 - **Opening a big app by mistake** raises the allowance by what that app really uses (say 700 MB), and that goes back
   a minute after it is closed.
 - **Limits.** Never below the floor (2 GB by default) and never above what macOS booted with. A limit set on the
   Windows side is honoured unless macOS needs more: it never gets less than used + a quarter of the headroom.
-  "The PC is low on memory" (less than 1.5 GB or a tenth of its RAM available) removes the 60 s wait and shrinks 4×
-  faster.
+  "The PC is low on memory" (less than 1.5 GB or a tenth of its RAM available) removes the waits and shrinks 512 MB a
+  second (still not under warn pressure).
 
 All of this is [`wsm_mem_policy.c`](../src/wsm-guest-agent/memory/wsm_mem_policy.c): pure C, a decision per sample.
 Its tests run it against a model of macOS's memory manager (apps, compressor, file cache, wired)
@@ -71,6 +85,12 @@ Its tests run it against a model of macOS's memory manager (apps, compressor, fi
 - an app opened by mistake;
 - 30 minutes of ±200 MB noise with no pumping;
 - pressure and compression signals;
+- the idle trace measured on the clone: macOS compresses 30% of every balloon step out of idle app pages. The policy
+  settles at use + headroom with no grow, while the same trace with the old pacing (256 MB a second, no cooldown) still
+  flaps. Then a 4200 MB hog takes the allowance from 2.75 to 6.9 GB within 30 s, also when it starts in the middle of a
+  shrink;
+- the cooldown rules one by one (our compressing, our warn and the 90 s pause, refaults inside the cooldown, compressing
+  with and without free + inactive, file page-ins);
 - the ceiling and the host limit;
 - 100,000 random samples that never break the floor or the ceiling.
 
@@ -198,10 +218,11 @@ ever free: the balloon is what makes macOS give RAM up.
 
 Part of the guest payload, built by `build-all.sh`, installed and driven by `wsmg`. Once a second it:
 
-1. reads `host_statistics64(HOST_VM_INFO64)`, `hw.memsize` and `kern.memorystatus_vm_pressure_level`;
+1. reads `host_statistics64(HOST_VM_INFO64)` (free, inactive, app, wired, compressor; compressions, decompressions,
+   swap-outs, swap-ins, page-ins), `hw.memsize` and `kern.memorystatus_vm_pressure_level`;
 2. adds the PC's side from the bus header (limit, "PC is low", "off");
 3. asks the policy;
-4. moves the balloon (grow: all at once; shrink: at most 256 MB);
+4. moves the balloon (grow: all at once; shrink: 128 MB every 3 s at most);
 5. writes the report for Windows and a status file.
 
 - On SIGTERM it gives everything back. A crash is covered by the kext.
@@ -220,13 +241,21 @@ passwordless sudo, like `session-menu`.
 wsmg memory status
 ```
 
-Shows what macOS uses, what it may use, what went back and the last decision. Add `--json` for the raw status.
+Shows what macOS uses, what it may use, what went back and the last decision. The first line names how Windows frees
+the pages and how much it freed, for example `adaptive memory: on (balloon: trim-reset, Windows freed 2.7 GB)`. The
+mode is the device's (`BAL_CAPS`); if the kext has not passed it on, it is what Windows says it started QEMU with
+(marked "as Windows reports it"). A mode this build does not know is shown by number, never as `off`. An older
+wsm-memd showed trim-reset as `off`; a status that says `off` while Windows freed pages now reads `releasing`. Add
+`--json` for the raw status (`balloon_mode`, `balloon_mode_from`, `windows_mode`, `released_mib`, `qemu_ws_mib`,
+`self_holds`, ...).
 
 ```bash
 wsmg memory set headroom_mib 1536
 ```
 
-Also `floor_mib`, `ceiling_mib`, `shrink_after_s`, `enabled` and the rest. Settings live in
+Also `floor_mib`, `ceiling_mib`, `granule_mib`, `hysteresis_mib`, `shrink_step_mib` (128), `shrink_interval_s` (3),
+`shrink_after_s` (60), `cooldown_s` (90; 0 = off), `starve_rate` and `refault_rate` (pages per second, 2560 each), and
+`enabled`. Settings live in
 `/Library/Application Support/WSM/memory.conf` and are reloaded with SIGHUP.
 
 ```bash
@@ -244,8 +273,9 @@ Two seqlocked blocks in the bus header's reserved bytes (offset 2048), which the
 
 - **guest block:** written by the kext from wsm-memd's report. It holds total, used, allowance, target, balloon,
   released by Windows, file cache, compressed, pressure, the last decision and its reason, and an update stamp.
-- **host block:** written by wsmd once a second. It holds the PC's total and available memory, the user's limit, and
-  the flags "PC is low" and "adaptive memory off".
+- **host block:** written by wsmd once a second. It holds the PC's total and available memory, QEMU's working set,
+  the user's limit, the `balloon=` mode this QEMU was started with (`bal_mode`, mode + 1, 0 = not told), and the flags
+  "PC is low" and "adaptive memory off".
 
 wsmd's DeviceHost does this in the bus thread. The live state is served by:
 
@@ -269,6 +299,11 @@ gave back last fell (a deflate, a VM restart). Verdicts: `idle` (under 128 MiB g
 last 5 s), `returned` (QEMU's working set fell by at least half of what was given back), `partly` (10 to 50%), `kept`
 (less: release off, or the library holds the pages). The working set moves with everything the guest does, so this is
 evidence, not an account; the PC's available RAM and commit are shown beside it (commit stays put with `trim`).
+
+QEMU's process is the default VM's (`vms\wsm-default\qemu.pid`). When that VM is not running, it is the one other VM
+under `vms\` whose QEMU runs: a clone started for a test, so `wsm memory verify` works there too. With two or more
+running there is no telling which one reports, and the check waits. The check starts over whenever the process
+changes. `wsm memory status` also says when the `release` setting differs from the one this macOS was started with.
 
 `wsm memory` on Windows: `status` (settings, the Mac's numbers, QEMU's working set, the verdict), `release
 off|trim|trim-reset`, `on`, `off`, `limit <MiB>|0`, `verify [--json]` (exit 0 returned, 1 partly or kept, 3 nothing to
@@ -323,6 +358,33 @@ The owner's Mac is never used. Dev VM and PC only.
    - kill wsm-memd with `-9` and check that the kext gives everything back after 30 s;
    - reboot the guest and check that macOS sees all of its RAM.
 4. Then the Manager page (not written yet: the numbers are in `/api/vm/status` → `adaptive_memory`).
+
+## Measured on the clone (trim-reset)
+
+The first live run, on the disposable clone `wsm-clone-amdtest` (never the owner's Mac), with `release = trim-reset`
+and wsm-memd on: **passed**.
+
+| What | Result |
+|---|---|
+| QEMU's working set on Windows, idle | 5.7 GB → 3.0 GB |
+| A 4200 MB memory hog in the guest | allowance 3 → 5 GB in about 30 s |
+| Hangs, panics, GPU trouble | none |
+
+Two bugs showed up, both fixed since:
+
+- **Flapping at idle.** In the first minutes wsm-memd's log had about 34 grows against 61 shrinks. Every grow said
+  "compressing/swapping". The old pacing took 256 MB a second, so macOS compressed idle app pages to make room, at well
+  over the 10 MB/s that counted as a shortage. The policy then grew by a whole headroom and shrank again a minute
+  later. The fix is the cooldown and the slower pacing described in [The rule](#the-rule-the-owners). The model in
+  `tests/memory` reproduces the trace: with the old pacing 5 grows in 10 minutes, with the new one none, and the same
+  idle end point (~2.75 GB) in about 3 minutes.
+- **`wsmg memory status` said `balloon: off` in trim-reset.** The clone's wsm-memd predated the trim modes and
+  named every mode it did not know `off`. Unknown modes are now shown by number. Windows also passes the mode it
+  started QEMU with as a second source, and wsmg says `releasing` when pages were freed under a mode named `off`.
+
+To update a running guest after pulling: rebuild the guest bundle (wsmg and wsm-memd) and run `wsmg memory enable`
+again, which restarts the daemon when the binary changed. The kext is unchanged by these fixes. A QEMU rebuild is not
+needed either: the `bal_mode` value Windows writes only uses a spare field of the host block.
 
 ## Idle CPU (separate from memory)
 

@@ -180,7 +180,8 @@ struct wsmbus_mem_host {       /* 64 bytes at WSMBUS_MEMINFO_OFF + 128 */
     uint32_t host_total_mib;   /* the PC's RAM */
     uint32_t host_avail_mib;   /* the PC's available RAM */
     uint32_t qemu_ws_mib;      /* QEMU's working set as Windows sees it */
-    uint32_t reserved0;
+    uint32_t bal_mode;         /* the balloon= mode Windows started wsm-bus-pci with, + 1 (enum wsmbus_bal_mode + 1);
+                                  0 = not told (an older host). BAL_CAPS stays the device's own word on it */
     uint64_t update_ns;        /* host clock at the last write */
     uint8_t  reserved[24];
 };

@@ -89,6 +89,7 @@ struct DeviceHost::Impl : input::HidSink {
     std::vector<std::string> chan_lines;  // open bus channels, refreshed each second by the bus thread (status())
     bus::mem::Settings mem_settings;      // adaptive memory: what the host block says
     std::string mem_json;                 // the last state (bus thread, each second); empty = bus not open
+    std::string started_release;          // balloon= of the QEMU qemu_args() last built ("" = no wsm-bus-pci); under mu
     std::function<uint32_t()> qemu_pid;   // set once by wsmd before the bus thread starts
     std::unique_ptr<camera::UvcFeeder> uvc;
     // Shared: copied under `mu` and called outside it (InputHost calls back into the sink, which takes `mu`).
@@ -460,6 +461,7 @@ struct DeviceHost::Impl : input::HidSink {
         const DWORD pid = f ? f() : 0;
         if (pid != qemu_h_pid) {
             if (qemu_h) CloseHandle(qemu_h);
+            mem_check.reset();   // another QEMU (a restart, or a clone): a new baseline
             qemu_h = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
             qemu_h_pid = pid;
         }
@@ -485,7 +487,12 @@ struct DeviceHost::Impl : input::HidSink {
         }
         uint64_t ws_mib = 0, private_mib = 0;
         const bool have_qemu = qemu_memory(ws_mib, private_mib);
-        const auto host = bus::mem::make_host(s, ms.ullTotalPhys >> 20, ms.ullAvailPhys >> 20, ws_mib, qpc_ns());
+        std::string started;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            started = started_release;
+        }
+        const auto host = bus::mem::make_host(s, ms.ullTotalPhys >> 20, ms.ullAvailPhys >> 20, ws_mib, qpc_ns(), started);
         bus::mem::write_host(transport.shm(), host);
         wsmbus_mem_guest g{};
         const bool have = bus::mem::read_guest(transport.shm(), g);
@@ -562,7 +569,12 @@ std::string DeviceHost::qemu_args(std::vector<std::string>* skipped) {
             break;
         }
     }
-    return devices::qemu_args(s, m.vm, help, uvc_ready, skipped, release);
+    std::string args = devices::qemu_args(s, m.vm, help, uvc_ready, skipped, release);
+    {
+        std::lock_guard<std::mutex> lk(m.mu);
+        m.started_release = args.find("wsm-bus-pci") != std::string::npos ? release : "";
+    }
+    return args;
 }
 
 void DeviceHost::vm_running(bool running) {

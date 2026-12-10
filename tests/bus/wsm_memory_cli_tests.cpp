@@ -62,6 +62,23 @@ static std::string running_state(const mem::ReleaseCheck& c) {
     return "{\"bus_open\":true," + js.substr(1);
 }
 
+// A macOS started with release off while the setting now says trim: status says the change waits for a restart.
+static void test_started_with_other_release() {
+    FakeDaemon d;
+    d.s.release = "trim";
+    wsmbus_mem_guest g{};
+    const auto h = mem::make_host(d.s, 32768, 20000, 4200, 0, "off");
+    d.state = "{\"bus_open\":true," + mem::state_json(true, g, 100, h, d.s.release).substr(1);
+    CHECK(d.state.find("\"started_release\":\"off\"") != std::string::npos);
+    std::string out;
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("started with release off; the change applies at its next start") != std::string::npos);
+    const auto same = mem::make_host(d.s, 32768, 20000, 4200, 0, "trim");
+    d.state = "{\"bus_open\":true," + mem::state_json(true, g, 100, same, d.s.release).substr(1);
+    CHECK_EQ(run(d, {"status"}, &out), 0);
+    CHECK(out.find("started with release") == std::string::npos);
+}
+
 static void test_settings_commands() {
     FakeDaemon d;
     std::string out, err;
@@ -156,5 +173,6 @@ static void test_status_and_verify() {
 int main() {
     test_settings_commands();
     test_status_and_verify();
+    test_started_with_other_release();
     return finish("wsm_memory_cli_tests");
 }

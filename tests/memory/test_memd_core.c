@@ -129,7 +129,7 @@ static void test_converges_and_reports(void)
     CHECK(f.last_g.flags & WSMBUS_MEMF_ACTIVE);
     CHECK_STR(f.last_g.reason, "steady");
     CHECK(f.reports == 200);
-    CHECK(log_has(&f, "shrink: macOS 8192 -> 7936 MiB"));
+    CHECK(log_has(&f, "shrink: macOS 8192 -> 8064 MiB"));   /* 128 MiB steps */
     CHECK(wsm_memd_status_json(&d, js, sizeof(js)) > 0);
     CHECK(strstr(js, "\"active\":true") != NULL);
     CHECK(strstr(js, "\"allowance_mib\":3072") != NULL);
@@ -150,6 +150,55 @@ static void test_converges_and_reports(void)
     run(&f, &d, 1);
     CHECK(wsm_memd_status_json(&d, js, sizeof(js)) > 0);
     CHECK(strstr(js, "\"balloon_mode\":\"trim-reset\"") != NULL);
+}
+
+/* `wsmg memory status` showed "balloon: off" in trim-reset (a wsm-memd that did not know the mode): the mode now comes
+   from the device, else from Windows, and is never shown as "off" when it is not. */
+static void test_status_mode(void)
+{
+    struct fake f;
+    struct wsm_memd d;
+    char js[1536];
+    fake_init(&f, &d, NULL);
+    f.caps = WSMBUS_BAL_CAP_RELEASE | WSMBUS_BAL_CAP_ZERO | ((uint64_t)WSMBUS_BAL_MODE_TRIM_RESET << 32);
+    f.host.magic = WSMBUS_MEM_HOST_MAGIC;
+    f.host.bal_mode = WSMBUS_BAL_MODE_TRIM_RESET + 1;
+    f.host.qemu_ws_mib = 3072;
+    run(&f, &d, 200);
+    CHECK(wsm_memd_status_json(&d, js, sizeof(js)) > 0);
+    CHECK(strstr(js, "\"balloon_mode\":\"trim-reset\",\"balloon_mode_from\":\"device\"") != NULL);
+    CHECK(strstr(js, "\"windows_mode\":\"trim-reset\"") != NULL);
+    CHECK(strstr(js, "\"released_mib\":5120") != NULL);
+    CHECK(strstr(js, "\"qemu_ws_mib\":3072") != NULL);
+
+    /* a mode this build does not know: by number */
+    f.caps = WSMBUS_BAL_CAP_RELEASE | ((uint64_t)9 << 32);
+    run(&f, &d, 1);
+    wsm_memd_status_json(&d, js, sizeof(js));
+    CHECK(strstr(js, "\"balloon_mode\":\"mode-9\"") != NULL);
+
+    /* the kext passes no caps (older kext): they stay what they were ... */
+    f.caps = WSMBUS_BAL_CAP_RELEASE | ((uint64_t)WSMBUS_BAL_MODE_TRIM << 32);
+    run(&f, &d, 1);
+    f.caps = 0;
+    run(&f, &d, 1);
+    wsm_memd_status_json(&d, js, sizeof(js));
+    CHECK(strstr(js, "\"balloon_mode\":\"trim\",\"balloon_mode_from\":\"device\"") != NULL);
+    /* ... and with none ever seen, Windows' word is used */
+    fake_init(&f, &d, NULL);
+    f.caps = 0;
+    f.host.magic = WSMBUS_MEM_HOST_MAGIC;
+    f.host.bal_mode = WSMBUS_BAL_MODE_TRIM_RESET + 1;
+    run(&f, &d, 3);
+    wsm_memd_status_json(&d, js, sizeof(js));
+    CHECK(strstr(js, "\"balloon_mode\":\"trim-reset\",\"balloon_mode_from\":\"windows\"") != NULL);
+    /* nothing from either, but the kext says pages were freed: "releasing", not "off" */
+    f.host.bal_mode = 0;
+    f.bytes = 512 * MIB;
+    run(&f, &d, 1);
+    wsm_memd_status_json(&d, js, sizeof(js));
+    CHECK(strstr(js, "\"balloon_mode\":\"releasing\",\"balloon_mode_from\":\"none\"") != NULL);
+    CHECK(strstr(js, "\"windows_mode\":\"\"") != NULL);
 }
 
 static void test_no_balloon_watches_only(void)
@@ -197,7 +246,7 @@ static void test_host_off_limit_low(void)
     /* on again, with a 2.5 GB limit and "the PC is low": no minute of waiting */
     f.host.flags = WSMBUS_MEMF_HOST_LOW;
     f.host.limit_mib = 2560;
-    run(&f, &d, 10);
+    run(&f, &d, 15);                                    /* 512 MiB a second */
     CHECK_INT(f.total - f.bytes, 2560 * MIB);
 }
 
@@ -231,7 +280,7 @@ static void test_inflate_short(void)
     wsm_memd_status_json(&d, js, sizeof(js));
     CHECK(strstr(js, "macOS had no memory to give right now") != NULL);
     f.inflate_limit = 0;
-    run(&f, &d, 20);
+    run(&f, &d, 60);
     CHECK_INT(f.total - f.bytes, 3 * GIB);              /* and carries on once it can */
     wsm_memd_status_json(&d, js, sizeof(js));
     CHECK(strstr(js, "\"error\":\"\"") != NULL);
@@ -252,6 +301,7 @@ int main(void)
 {
     unused_helpers();
     test_converges_and_reports();
+    test_status_mode();
     test_no_balloon_watches_only();
     test_host_off_limit_low();
     test_config_disabled_and_reload();

@@ -136,6 +136,8 @@ inline int memory_command(const std::vector<std::string>& args, const DaemonCall
     if (const Value* n = v.get("note"); n && n->is_str()) out << n->s << "\n";
     out << "adaptive memory: " << (detail::flag(v, "adaptive") ? "on" : "off") << "   release on Windows: " << v.str("release")
         << "   limit: " << (detail::num(v, "limit_mib") == "0" ? std::string("none") : detail::num(v, "limit_mib") + " MiB") << "\n";
+    if (const std::string started = state.str("started_release"); !started.empty() && started != v.str("release"))
+        out << "  this macOS was started with release " << started << "; the change applies at its next start\n";
     if (!detail::flag(state, "bus_open")) {
         out << "macOS: not connected (the WSM bus is not open)\n";
         return 0;

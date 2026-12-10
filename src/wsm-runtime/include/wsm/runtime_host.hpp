@@ -50,6 +50,9 @@ public:
     std::string vm_dir() const { return vm_dir_; }
     // QEMU's process id from qemu.pid, 0 when it is not this WSM's QEMU running (cheap: no QMP; for once-a-second use).
     uint32_t qemu_pid() const { return pid(); }
+    // QEMU of this VM, else of the single other VM under vms\ that runs (a clone); 0 if none or several
+    // (bus::mem::choose_qemu_pid). For `wsm memory verify` on a clone.
+    uint32_t memory_qemu_pid() const;
     // Settings > Resources: CPU cores and memory for the runtime, from vm.toml.
     void resources(int& cpus, uint64_t& memory_mib) const;
     // Saves new values; they apply at the runtime's next start.
