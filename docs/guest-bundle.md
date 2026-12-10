@@ -175,6 +175,9 @@ host too old, or no bundle. "Check now" posts `/api/guest/check`; "Update" (or "
 `/api/guest/update`; "Reinstall" (only when up to date) posts `{"force":true}` after a confirm. While `busy` the
 row polls every 1.5 s. A failed last install is shown with its message.
 
+The WinUI Manager shows the same row on General, under "Install updates automatically" (`GuestCard` in
+`Pages/SettingsPage.xaml`). Its text and buttons come from `MacApps.Guest` (unit-tested in `tests/manager-winui`).
+
 ### Where it is wired
 
 - `src/wsm-runtime/src/wsmd.cpp`: `gb::AsyncUpdater guest_updater(<install>\guest, kWsmVersion)`,

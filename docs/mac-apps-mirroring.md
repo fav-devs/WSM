@@ -170,6 +170,11 @@ come from the guest, so the page builds rows with `textContent`, never `innerHTM
 Companion log (`/api/companion/log`, with `now_ms` for "2 min ago") and a "Send now" button
 (`/api/companion/push`).
 
+The WinUI Manager has the same page, **Running on the Mac** (first item of the Mac group, with the count
+as an info badge): `src/wsm-manager-winui/Pages/RunningPage.xaml(.cs)`. One card per app, rebuilt only when
+the answer changes so a poll never moves the keyboard focus. The texts and which buttons show come from
+`MacApps.cs`, which has no WinUI in it and is unit-tested on Linux (`tests/manager-winui`).
+
 ### Daemon endpoints
 
 The routes are `macapps::handle_api(method, path, body, model, now, send)`. In wsmd, `send` queues the

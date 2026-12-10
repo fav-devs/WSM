@@ -42,6 +42,10 @@
         <NavigationViewItem Content="Mac" SelectsOnInvoked="False" IsExpanded="True">
           <NavigationViewItem.Icon><FontIcon Glyph="&#xE7F8;"/></NavigationViewItem.Icon>
           <NavigationViewItem.MenuItems>
+            <NavigationViewItem Content="Running" Tag="Running">
+              <NavigationViewItem.Icon><FontIcon Glyph="&#xE7C4;"/></NavigationViewItem.Icon>
+              <NavigationViewItem.InfoBadge><InfoBadge x:Name="RunningCount" Visibility="Collapsed" Style="{StaticResource InformationalValueInfoBadgeStyle}"/></NavigationViewItem.InfoBadge>
+            </NavigationViewItem>
             <NavigationViewItem Content="Desktop" Tag="Desktop"><NavigationViewItem.Icon><FontIcon Glyph="&#xE7F4;"/></NavigationViewItem.Icon></NavigationViewItem>
             <NavigationViewItem Content="Files" Tag="Files"><NavigationViewItem.Icon><FontIcon Glyph="&#xE8B7;"/></NavigationViewItem.Icon></NavigationViewItem>
             <NavigationViewItem Content="Network" Tag="Network"><NavigationViewItem.Icon><FontIcon Glyph="&#xE968;"/></NavigationViewItem.Icon></NavigationViewItem>
