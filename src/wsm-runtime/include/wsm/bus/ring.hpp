@@ -85,6 +85,8 @@ public:
     uint64_t frames() const { return r_ ? detail::load_rlx(r_->frames) : 0; }
 
     // ---- producer ----
+    // Bytes the producer may still queue (space and credit), frame headers and padding included.
+    uint64_t free_bytes() const { return room(detail::load_rlx(r_->head)); }
     uint32_t writable() const {
         uint64_t head = detail::load_rlx(r_->head), avail = room(head);
         uint32_t pos = static_cast<uint32_t>(head & (size_ - 1)), to_end = size_ - pos;

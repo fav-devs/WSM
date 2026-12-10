@@ -3,7 +3,7 @@
 # a macOS SDK. Catches API misuse the stub headers of tests/guest cannot (this is how the protected closeGate() call was
 # found). Not a build: linking needs the dev VM (kext/build.sh, audio/build.sh).
 #   MACOS_SDK=/path/to/MacOSX11.3.sdk sh tests/bus/macos-sdk-check.sh
-# Skips (exit 0) when MACOS_SDK is not set. With an SDK older than the VM's, two kext calls that exist only in newer
+# Skips (exit 0) when MACOS_SDK is not set. Use a macOS 12+ SDK (checked with 15.5: clean). With an older SDK, two kext calls that exist only in newer
 # SDKs are expected and ignored: IOPCIDevice::setBusLeadEnable and IOPCIDevice::configureInterrupts (macOS 12+).
 set -eu
 [ -n "${MACOS_SDK:-}" ] || { echo "macos-sdk-check: MACOS_SDK not set, skipped"; exit 0; }
