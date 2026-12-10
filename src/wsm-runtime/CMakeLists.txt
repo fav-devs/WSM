@@ -122,6 +122,12 @@ add_executable(wsmlaunch WIN32 src/wsm_app_launcher.cpp)
 target_link_libraries(wsmlaunch PRIVATE ws2_32 shell32)
 target_include_directories(wsmlaunch PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
+# Mac Mode (docs/mac-mode.md): the shell of the "Mac" Windows account and the SYSTEM service helper, one exe.
+# scripts/Install-MacMode.ps1 copies it to %ProgramFiles%\WSM\MacMode (admin-only) and points the account's shell there.
+add_executable(wsm-macmode WIN32 src/wsm_mac_mode.cpp)
+target_include_directories(wsm-macmode PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(wsm-macmode PRIVATE ws2_32 iphlpapi wtsapi32 advapi32 user32 gdi32 shell32 ole32 uuid)
+
 # App icon: compiled with rc.exe directly (the Ninja RC rule passes "-I dir", which this rc rejects).
 set(WSM_RES "${CMAKE_CURRENT_BINARY_DIR}/wsm.res")
 add_custom_command(OUTPUT "${WSM_RES}"
@@ -129,7 +135,7 @@ add_custom_command(OUTPUT "${WSM_RES}"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/wsm.rc" "${CMAKE_SOURCE_DIR}/assets/brand/wsm.ico"
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 add_custom_target(wsm_icon_res DEPENDS "${WSM_RES}")
-foreach(t wsm wsmd WsmManager wsmlaunch)
+foreach(t wsm wsmd WsmManager wsmlaunch wsm-macmode)
     add_dependencies(${t} wsm_icon_res)
     target_link_options(${t} PRIVATE "${WSM_RES}")
 endforeach()

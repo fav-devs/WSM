@@ -22,6 +22,7 @@
 #include "wsm/window_streamer.hpp"
 #include "wsm/notify_api.hpp"
 #include "wsm/guest_display_api.hpp"
+#include "wsm/mac_mode.hpp"
 #include "wsmfile_service.hpp"
 #include "app_library_wiring.hpp"
 #include "wsm/notify_service.hpp"
@@ -680,10 +681,50 @@ int main(int argc, char** argv) {
         return e;
     };
     auto rp_current_toml = [&] { int c = 0; uint64_t m = 0; runtime.resources(c, m); return rp::Size{c, static_cast<int>(m)}; };
+    // Mac Mode (docs/mac-mode.md): in the Mac account's session the launcher starts wsmd with WSM_MAC_MODE=1 and the
+    // VM may get the size of %ProgramData%\WSM\MacMode\config.json (Install-MacMode.ps1 -RamGiB). The normal size is saved in
+    // mac-mode-restore.json and comes back at the first cold start outside Mac Mode.
+    const bool mac_mode = [] { char v[4]{}; return GetEnvironmentVariableA("WSM_MAC_MODE", v, sizeof(v)) > 0 && v[0] == '1'; }();
+    const std::string mm_file = [] {   // written by Install-MacMode.ps1; admin-only, like the services it names
+        char pd[MAX_PATH]{};
+        const DWORD n = GetEnvironmentVariableA("ProgramData", pd, MAX_PATH);
+        return std::string(n > 0 && n < MAX_PATH ? pd : "C:\\ProgramData") + "\\WSM\\MacMode\\config.json";
+    }();
+    const std::string mm_restore_file = wsm_root + "\\runtime\\config\\mac-mode-restore.json";
+    if (mac_mode) std::cerr << "[wsmd] Mac Mode session\n";
     runtime.set_start_size_provider([&](int& cpus, uint64_t& mib) {
         std::lock_guard<std::mutex> lk(rp_mu);
+        {
+            wsm::macmode::Config mm;
+            std::string mm_err;
+            if (mac_mode && !wsm::macmode::parse_config(read_file_text(mm_file), mm, mm_err)) mm = {};
+            rp::Size saved{};
+            bool has_saved = false;
+            {
+                std::ifstream f(mm_restore_file);
+                std::string text((std::istreambuf_iterator<char>(f)), {});
+                has_saved = rp::detail::number(text, "cpus", saved.cpus) && rp::detail::number(text, "memory_mib", saved.memory_mib) &&
+                            saved.cpus > 0 && saved.memory_mib > 0;
+            }
+            MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
+            GlobalMemoryStatusEx(&ms);
+            const auto d = wsm::macmode::start_size(mac_mode, mm.memory_mib, mm.cpus, has_saved ? &saved : nullptr, rp_cfg.enabled,
+                                                     rp_current_toml(), ms.ullTotalPhys >> 20,
+                                                     static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)));
+            std::error_code ec;
+            if (d.saved == wsm::macmode::SizeDecision::Saved::Write)
+                std::ofstream(mm_restore_file, std::ios::trunc) << "{\"cpus\":" << d.save.cpus << ",\"memory_mib\":" << d.save.memory_mib << "}\n";
+            else if (d.saved == wsm::macmode::SizeDecision::Saved::Remove) std::filesystem::remove(mm_restore_file, ec);
+            if (d.set) {
+                std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app)
+                    << (mac_mode ? "Mac Mode size: " : "normal size back after Mac Mode: ") << rp::describe(d.size) << "\n";
+                cpus = d.size.cpus; mib = static_cast<uint64_t>(d.size.memory_mib);
+                return true;
+            }
+            if (mac_mode && (mm.memory_mib > 0 || mm.cpus > 0)) return false;   // already the Mac Mode size: profiles stay out
+        }
         rp::Size out{};
-        if (!rp::size_for_start(rp_effective(), rp_want_desktop.load(), rp_current_toml(), out)) return false;
+        if (!rp::size_for_start(rp_effective(), rp_want_desktop.load() || mac_mode, rp_current_toml(), out)) return false;   // Mac Mode is a desktop session
         cpus = out.cpus; mib = static_cast<uint64_t>(out.memory_mib);
         return true;
     });

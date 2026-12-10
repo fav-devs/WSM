@@ -101,6 +101,10 @@ add_executable(wsm_guest_display_tests wsm_guest_display_tests.cpp)
 target_include_directories(wsm_guest_display_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_guest_display_tests COMMAND wsm_guest_display_tests)
 
+add_executable(wsm_mac_mode_tests wsm_mac_mode_tests.cpp)
+target_include_directories(wsm_mac_mode_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_mac_mode_tests COMMAND wsm_mac_mode_tests)
+
 add_executable(wsm_gpu_select_tests wsm_gpu_select_tests.cpp)
 target_include_directories(wsm_gpu_select_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_gpu_select_tests COMMAND wsm_gpu_select_tests)
