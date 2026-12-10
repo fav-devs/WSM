@@ -10,7 +10,7 @@ set -eu
 [ -d "$MACOS_SDK/System/Library/Frameworks/Kernel.framework" ] || { echo "not an SDK: $MACOS_SDK" >&2; exit 2; }
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 K="$MACOS_SDK/System/Library/Frameworks/Kernel.framework/Headers"
-INC="-I$ROOT/src/wsm-runtime/include/wsm/bus -I$ROOT/src/wsm-guest-agent/bus -I$ROOT/src/wsm-guest-agent/bus/kext -I$ROOT/src/wsm-guest-agent/audio"
+INC="-I$ROOT/src/wsm-runtime/include/wsm/bus -I$ROOT/src/wsm-guest-agent/bus -I$ROOT/src/wsm-guest-agent/bus/kext -I$ROOT/src/wsm-guest-agent/audio -I$ROOT/src/wsm-guest-agent/camera"
 T="-target x86_64-apple-macos11"
 fail=0
 known='setBusLeadEnable|configureInterrupts'
@@ -30,9 +30,18 @@ for f in "$ROOT"/src/wsm-guest-agent/bus/kext/kmod_info.c "$ROOT"/src/wsm-guest-
     check "kernel C $(basename "$f")" $T -nostdinc -isystem "$K" -isystem "$K/libkern" -fsyntax-only -DKERNEL -DAPPLE -DNeXT \
         -fno-builtin -fno-common -mkernel -std=gnu11 -Wall -Wextra -Wno-macro-redefined $INC "$f"
 done
-for f in bus/wsm_bus_client.c bus/wsmbusctl.c audio/wsm_audio_link.c audio/wsm_audio_plugin.c; do
+for f in bus/wsm_bus_client.c bus/wsmbusctl.c audio/wsm_audio_link.c audio/wsm_audio_plugin.c camera/wsm_cam_reasm.c; do
     # shellcheck disable=SC2086
     check "user $f" $T -isysroot "$MACOS_SDK" -std=c11 -fsyntax-only -Wall -Wextra -Wshadow $INC "$ROOT/src/wsm-guest-agent/$f"
 done
+if [ -f "$MACOS_SDK/System/Library/Frameworks/CoreMediaIO.framework/Headers/CMIOExtension.h" ]; then
+    for f in camera/extension/WsmCameraExtension.m camera/extension/WsmCameraActivator.m; do
+        # shellcheck disable=SC2086
+        check "objc $f" -target x86_64-apple-macos13 -isysroot "$MACOS_SDK" -x objective-c -fobjc-arc -fsyntax-only -Wall -Wextra \
+            -Wno-unused-parameter $INC "$ROOT/src/wsm-guest-agent/$f"
+    done
+else
+    echo "skipped: camera extension (needs a macOS 12.3+ SDK for CMIOExtension.h)"
+fi
 [ "$fail" = 0 ] && echo "MACOS SDK CHECK PASSED" || echo "MACOS SDK CHECK FAILED"
 exit "$fail"
