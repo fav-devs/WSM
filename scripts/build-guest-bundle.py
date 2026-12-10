@@ -60,7 +60,9 @@ SOURCES = [
     # adaptive memory (docs/adaptive-memory.md): wsm-memd and the part of libwsmbus + the bus contract it links
     ("src/wsm-guest-agent/memory", r".*\.(c|h)$"),
     ("src/wsm-guest-agent/bus", r"^wsm_bus_(client|ring)\.(c|h)$|^wsm_bus_uc\.h$"),
-    ("src/wsm-runtime/include/wsm/bus", r"^wsm_bus_proto\.h$"),
+    # window pictures over the bus (docs/window-bus.md): wsm-winbus, its relay core and the class payloads
+    ("src/wsm-guest-agent/window", r".*\.(c|h|plist)$"),
+    ("src/wsm-runtime/include/wsm/bus", r"^wsm_bus_(proto|devices)\.h$"),
     ("packaging/qemu/virtio-fs-wsm/real-mac", r".*\.(sh|plist)$"),   # wsmfs mount at boot (wsmg fs)
 ]
 TEXT_EXT = (".sh", ".c", ".h", ".m", ".plist", ".json", ".conf", ".txt")

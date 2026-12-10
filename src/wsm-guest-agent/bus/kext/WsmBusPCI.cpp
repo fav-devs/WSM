@@ -277,7 +277,7 @@ void WsmBusPCI::coreEvent(void *ctx, struct wsmbus_guest *, int kind, uint32_t c
 bool WsmBusPCI::userClassAllowed(uint32_t cls)
 {
     return cls == WSMBUS_CLASS_AUDIO_OUT || cls == WSMBUS_CLASS_AUDIO_IN || cls == WSMBUS_CLASS_CAMERA ||
-           cls == WSMBUS_CLASS_STATUS || cls == WSMBUS_CLASS_TEST;
+           cls == WSMBUS_CLASS_STATUS || cls == WSMBUS_CLASS_WINDOW || cls == WSMBUS_CLASS_TEST;
 }
 
 void WsmBusPCI::onEvent(int kind, uint32_t chan, int32_t status)
