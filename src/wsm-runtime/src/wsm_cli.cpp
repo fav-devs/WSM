@@ -38,6 +38,7 @@ static void print_usage() {
               << "  wsm open-url <url> [--mac]   Open a link on the Mac;  wsm links ...  Which links go to the Mac\n"
               << "  wsm config validate|show|diff|apply [--dry-run]|export|init|rollback [file]   wsm.toml: all settings in one file\n"
               << "  wsm usb list|attach <n>|detach <n>   Hand a USB device (iPhone, Bluetooth, webcam) to the Mac (experimental)\n"
+              << "  wsm usb devices|give <n>|return <n>|remember <n> ask|mac|windows   Any USB device, with guard rails\n"
               << "  wsm register-shell      Register .dmg, .pkg, .app double-click handlers in Windows\n"
               << "  wsm desktop [options]   Show the whole macOS desktop in one Windows window (toggle with Ctrl+Alt+M)\n"
               << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"

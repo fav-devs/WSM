@@ -37,6 +37,7 @@
 #include "wsm/reims_registry.hpp"
 #include "wsm/network_service.hpp"
 #include "wsm/usb_passthrough.hpp"
+#include "usb_dedicated_backend.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/runtime_idle.hpp"
 #include "wsm/updater.hpp"
@@ -1466,6 +1467,27 @@ int main(int argc, char** argv) {
         }
     }).detach();
 
+    // ---- Dedicated USB devices (docs/virtual-devices.md, "USB and Bluetooth"): give a whole device to macOS and get
+    // it back; remembered choices; everything returns to Windows when macOS stops. Own thread: QMP can take seconds.
+    const std::string usb_choices_file = wsm_root + "\\runtime\\config\\usb-choices.json";
+    const bool wsm_root_on_usb = probe_storage(wsm_root).bus == "usb";
+    wsm::runtime::WinUsbBackend usb_backend(
+        wsm_root, [&] { return runtime.qmp_socket(); },
+        [&] { return vm_state_cache.load() == static_cast<int>(wsm::runtime::TrayVm::Running); },
+        [wsm_root_on_usb] { return wsm_root_on_usb; });
+    wsm::devices::usb::DedicatedUsb usb_dedicated(
+        usb_backend, wsm::devices::usb::load_choices(read_file_text(usb_choices_file)),
+        [usb_choices_file](const std::string& json) { std::ofstream(usb_choices_file, std::ios::trunc) << json << "\n"; });
+    std::thread([&] {
+        int tick = 0;
+        while (g_running.load()) {
+            const bool running = usb_backend.vm_running();
+            usb_dedicated.vm_state(running);           // stopped: everything is Windows' again
+            if (running && tick++ % 3 == 0) usb_dedicated.refresh();   // plugged-in devices with a "mac" choice
+            for (int i = 0; i < 20 && g_running.load(); ++i) Sleep(100);
+        }
+    }).detach();
+
     // ---- Host resource usage (docs/host-resources.md): live CPU cap / priority / EcoQoS on QEMU, no restart.
     namespace hr = wsm::runtime::hostres;
     const std::string host_usage_file = wsm_root + "\\runtime\\config\\host-usage";
@@ -1657,6 +1679,11 @@ int main(int argc, char** argv) {
             std::string html = read_file_text(ui_dir + "\\setup.html");
             resp = html.empty() ? http_response(404, "Not Found", "Setup not found", "text/plain")
                                 : http_response(200, "OK", html, "text/html; charset=utf-8");
+        } else if (path == "/api/devices/usb" || path.rfind("/api/devices/usb/", 0) == 0) {
+            auto [code, body] = usb_dedicated.handle(method, path, extract_http_body(req));
+            resp = http_response(code, code == 200 ? "OK" : code == 400 ? "Bad Request" : code == 404 ? "Not Found" :
+                                       code == 405 ? "Method Not Allowed" : code == 409 ? "Conflict" : code == 412 ? "Precondition Failed" :
+                                       code == 403 ? "Forbidden" : "Bad Gateway", body);
         } else if ((method == "GET" && path == "/api/usb/devices") ||
                    (method == "POST" && (path == "/api/usb/attach" || path == "/api/usb/detach"))) {
             // These QMP devices last only for the current QEMU process.

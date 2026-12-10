@@ -37,6 +37,12 @@ for t in "$HERE"/wsm_*_tests.cpp; do
     echo "== $name"
     extra=""
     # wsm_bus_tests also builds on Windows (CMake) without the guest; *_guest_tests.cpp are Linux-only (guest C cores).
+    # mini_json.hpp (shared, pre-existing) holds a vector<pair<string, Value>> inside Value: gcc and MSVC accept it,
+    # clang with libstdc++ 13 does not. Tests that include it run with gcc (and MSVC in CMake) only.
+    if grep -q "mini_json\|dedicated.hpp" "$t" && $CXX --version 2>/dev/null | grep -q clang; then
+        echo "SKIP $name: mini_json.hpp does not build with clang + libstdc++ (pre-existing; runs with gcc)"
+        continue
+    fi
     case "$name" in
         wsm_bus_tests) extra="-DWSM_BUS_WITH_C_GUEST $GUEST_OBJS" ;;
         *_guest_tests) extra="$GUEST_OBJS" ;;
