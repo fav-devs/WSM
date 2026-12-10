@@ -16,6 +16,7 @@
 #include "wsm/desktop_input.hpp"
 #include "wsm/desktop_window.hpp"
 #include "wsm/protocol.hpp"
+#include "wsm/window_offsets.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -298,7 +299,10 @@ private:
     mutable std::mutex mu_;
     std::map<uint32_t, GuestWin> wins_;
     std::map<std::string, int64_t> pending_launches_;
-    std::map<uint32_t, std::pair<int, int>> pid_offset_;  // host = runtime + offset
+    offsets::Book offsets_;   // host = runtime + offset, per window (window_offsets.hpp)
+    // Caller holds mu_. The window's offset ({0, 0} while nothing is known for its app).
+    std::pair<int, int> offset_of(const GuestWin& g);
+    static bool own_offset(const GuestWin& g) { return app_layer(g.layer) && !g.toolbar_popup && !g.menubar_child; }
     uint64_t resize_window_ = 0;                          // edge drag in progress (mu_)
     int64_t resize_end_ms_ = 0;                           // last edge drag ended (mu_)
     // Windows sized the window itself (Snap, Maximize, the window menu; #154) or it went into

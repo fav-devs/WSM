@@ -1177,7 +1177,7 @@ void WindowStreamer::apply_window_list(const std::string& list) {
             if (t - it->second > 2500) {
                 uint32_t pid = it->first;
                 std::thread([this, pid] { quick("kill -TERM " + std::to_string(pid), nullptr, 15000); }).detach();
-                pid_offset_.erase(pid);
+                offsets_.forget_app(pid);
                 it = pid_empty_since_.erase(it);
                 continue;
             }
@@ -1199,6 +1199,7 @@ void WindowStreamer::apply_window_list(const std::string& list) {
         for (auto& [ow, o] : wins_)
             if (o.owner_wid == wid && std::find(gone.begin(), gone.end(), ow) == gone.end()) { o.owner_wid = 0; sync_host_window(o); }
         compositor_.destroy_window(kIdBase | wid);
+        offsets_.forget(wid);
         wins_.erase(wid);
     }
     for (auto& [wid, s] : seen) {
@@ -1271,11 +1272,11 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
         compositor_.create_or_update_window(d, g.wid == kMenuBarWid ? "Menu bar" : g.owner);
         return;
     }
-    auto off = pid_offset_.find(g.pid);
-    if (off == pid_offset_.end()) {
+    auto known = offsets_.get(g.wid, g.pid, g.owner_wid, own_offset(g));
+    if (!known) {
         // First window of this app: place it where it is in the runtime, kept inside the
-        // primary monitor's work area. Later windows of the app keep the same offset so menus
-        // and sheets line up with their parent.
+        // primary monitor's work area. Later windows of the app start with the same offset
+        // (sheets with their window's, menus with the active window's: window_offsets.hpp).
         RECT wa{};
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
         // Window geometry is in runtime points; the compositor multiplies it by its UI scale.
@@ -1286,13 +1287,15 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
         if (g.y + g.h > wa.bottom) oy = wa.bottom - (g.y + g.h);
         if (g.x + ox < wa.left) ox = wa.left - g.x;
         if (g.y + oy < wa.top) oy = wa.top - g.y;
-        off = pid_offset_.emplace(g.pid, std::make_pair(ox, oy)).first;
+        offsets_.set_app(g.pid, {ox, oy});
+        known = offsets_.get(g.wid, g.pid, g.owner_wid, own_offset(g));
     }
+    const std::pair<int, int> off = known.value_or(std::make_pair(0, 0));
     proto::WindowDescriptor d{};
     d.window_id = kIdBase | g.wid;
     d.pid = g.pid;
     d.style_flags = (1u << 3) | (!app_layer(g.layer) ? (1u << 6) : 0u);
-    d.bounds = {g.x + off->second.first, g.y + off->second.second, g.w, g.h};
+    d.bounds = {g.x + off.first, g.y + off.second, g.w, g.h};
     if (g.owner_wid && wins_.count(g.owner_wid)) {
         d.parent_window_id = kIdBase | g.owner_wid;
         owner::Win me;
@@ -1325,6 +1328,10 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
             }
         }).detach();
     }
+}
+
+std::pair<int, int> WindowStreamer::offset_of(const GuestWin& g) {
+    return offsets_.get(g.wid, g.pid, g.owner_wid, own_offset(g)).value_or(std::make_pair(0, 0));
 }
 
 uint32_t WindowStreamer::pick_owner(const GuestWin& g) const {
@@ -2476,7 +2483,11 @@ void WindowStreamer::fit_offscreen_windows() {
         if (dy >= 0) continue;
         {
             std::lock_guard<std::mutex> lk(mu_);
-            pid_offset_[f.pid].second -= dy;   // the Windows window doesn't move
+            if (auto it = wins_.find(f.wid); it != wins_.end()) {
+                auto o = offset_of(it->second);
+                o.second -= dy;                    // the Windows window doesn't move
+                offsets_.set(f.wid, f.pid, o, own_offset(it->second));
+            }
         }
         queue_abs(point->first, point->second);
         queue_events("E{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}");
@@ -2574,7 +2585,7 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
     std::pair<int, int> off{0, 0};
     {
         std::lock_guard<std::mutex> lk(mu_);
-        if (auto it = pid_offset_.find(g.pid); it != pid_offset_.end()) off = it->second;
+        if (auto it = wins_.find(g.wid); it != wins_.end()) off = offset_of(it->second);
     }
     const bool left = edge == WMSZ_LEFT || edge == WMSZ_BOTTOMLEFT || edge == WMSZ_TOPLEFT;
     const bool right = edge == WMSZ_RIGHT || edge == WMSZ_BOTTOMRIGHT || edge == WMSZ_TOPRIGHT;
@@ -2631,6 +2642,7 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus)) {
         release_held_input(false);
         if (app_layer(g.layer)) focused_host_id_.store(ev.window_id);
+        if (app_layer(g.layer)) { std::lock_guard<std::mutex> lk(mu_); offsets_.focus(g.wid); }   // its menus open at it
     }
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus) && app_layer(g.layer) && !g.bundle.empty()) {
         // A real pointer press can focus naturally; injecting another click first
@@ -2643,14 +2655,21 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
         // so later geometry updates from the runtime keep the Windows position.
         if (app_layer(g.layer)) {
             std::lock_guard<std::mutex> lk(mu_);
-            const auto before = pid_offset_.count(g.pid) ? pid_offset_[g.pid] : std::make_pair(INT32_MIN, INT32_MIN);
-            pid_offset_[g.pid] = {ev.arg1 - g.x, ev.arg2 - g.y};
+            const auto before = offsets_.get(g.wid, g.pid, g.owner_wid, own_offset(g));
+            const std::pair<int, int> now{ev.arg1 - g.x, ev.arg2 - g.y};
+            // Only this window (and the app's menus): the app's other windows stay where they are.
+            offsets_.set(g.wid, g.pid, now, own_offset(g));
             // Its sheets, dialogs and panels move with it (as on the Mac), and theirs with them.
-            if (before != pid_offset_[g.pid]) {
+            if (before != now) {
                 std::vector<uint32_t> parents{g.wid};
                 for (size_t i = 0; i < parents.size() && i < 64; ++i)
                     for (auto& [ow, o] : wins_)
-                        if (o.owner_wid == parents[i] && ow != g.wid) { parents.push_back(ow); sync_host_window(o); }
+                        if (o.owner_wid == parents[i] && ow != g.wid) {
+                            parents.push_back(ow);
+                            offsets_.set(ow, o.pid, now, own_offset(o));
+                            sync_host_window(o);
+                        }
+                offsets_.set(g.wid, g.pid, now, own_offset(g));   // the app's offset: the moved window's
             }
         }
         return true;
@@ -2713,7 +2732,8 @@ void WindowStreamer::set_host_fullscreen(const GuestWin& g, bool on) {
         if (compositor_.window_screen_rect(id, l, t, r, b)) { p.host_x = std::lround(l / k); p.host_y = std::lround(t / k); }
         std::lock_guard<std::mutex> lk(mu_);
         if (host_fullscreen_.count(g.wid)) return;
-        const auto off = pid_offset_.count(g.pid) ? pid_offset_[g.pid] : std::make_pair(0, 0);
+        std::pair<int, int> off{0, 0};
+        if (auto it = wins_.find(g.wid); it != wins_.end()) off = offset_of(it->second);
         host_fullscreen_[g.wid] = {g.x, g.y, g.w, g.h, g.x + off.first, g.y + off.second};
         const int top = menubar_h_ > 0 ? menubar_h_ : 30;
         p.x = 0; p.y = top; p.w = screen_w_; p.h = screen_h_ - top;
@@ -2773,7 +2793,7 @@ void WindowStreamer::drag_place(const Place& p) {
         if (it == wins_.end() || resize_window_) return;
         g = it->second;
         sw = screen_w_; sh = screen_h_;
-        if (auto o = pid_offset_.find(g.pid); o != pid_offset_.end()) off = o->second;
+        off = offset_of(it->second);
     }
     const int hx = p.has_host ? p.host_x : g.x + off.first;
     const int hy = p.has_host ? p.host_y : g.y + off.second;
@@ -2820,7 +2840,7 @@ void WindowStreamer::drag_place(const Place& p) {
     {
         // The Windows window keeps its origin while the Mac window changes under it.
         std::lock_guard<std::mutex> lk(mu_);
-        pid_offset_[g.pid] = {hx - p.x, hy - p.y};
+        offsets_.set(g.wid, g.pid, {hx - p.x, hy - p.y}, own_offset(g));
     }
     const int tr = std::min(p.x + p.w, sw), tb = std::min(p.y + p.h, sh);
     // A point of the edge no other window covers (a press there would go to that window),
@@ -2868,7 +2888,7 @@ void WindowStreamer::drag_place(const Place& p) {
         std::lock_guard<std::mutex> lk(mu_);
         auto it = wins_.find(p.wid);
         if (it == wins_.end()) return;
-        pid_offset_[it->second.pid] = {hx - it->second.x, hy - it->second.y};
+        offsets_.set(it->second.wid, it->second.pid, {hx - it->second.x, hy - it->second.y}, own_offset(it->second));
         it->second.last_hash = 0;
         sync_host_window(it->second);
     };
