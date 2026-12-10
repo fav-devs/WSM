@@ -1153,8 +1153,8 @@ struct RootlessCompositor::Impl {
                 if (wParam == HTMINBUTTON) { ShowWindow(hwnd, SW_MINIMIZE); return 0; }
                 if (wParam == HTMAXBUTTON) { self->toggle_fullscreen(wid); return 0; }
                 if (wParam == HTCLOSE) return 0;
-                if (wParam == HTLEFT || wParam == HTRIGHT || wParam == HTBOTTOM ||
-                    wParam == HTBOTTOMLEFT || wParam == HTBOTTOMRIGHT) {
+                if (wParam == HTLEFT || wParam == HTRIGHT || wParam == HTBOTTOM || wParam == HTBOTTOMLEFT ||
+                    wParam == HTBOTTOMRIGHT || wParam == HTTOP || wParam == HTTOPLEFT || wParam == HTTOPRIGHT) {
                     // A borderless popup has no sizing frame: start Windows' size loop for that
                     // edge (SC_SIZE + WMSZ_*, which is the hit-test code minus 9).
                     SendMessageW(hwnd, WM_SYSCOMMAND, SC_SIZE + (wParam - 9), lParam);
@@ -1203,24 +1203,18 @@ struct RootlessCompositor::Impl {
             case WM_NCLBUTTONUP:
                 if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE) return 0;
                 break;
-            case WM_NCLBUTTONDBLCLK:
-                // No Windows maximize (the guest owns the window's size). The second click of a
-                // double-click on the bar goes to the app, which then sees a double-click.
-                if (wParam == HTCAPTION && self->callbacks.on_mouse_button) {
-                    POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-                    ScreenToClient(hwnd, &pt);
-                    self->map_point(wid, pt.x, pt.y);
-                    proto::InputMouseButtonEvent ev{};
-                    ev.window_id = wid;
-                    ev.x = pt.x;
-                    ev.y = pt.y;
-                    ev.modifiers = current_modifiers();
-                    ev.pressed = 1;
-                    self->callbacks.on_mouse_button(ev);
-                    ev.pressed = 0;
-                    self->callbacks.on_mouse_button(ev);
-                }
+            case WM_NCLBUTTONDBLCLK: {
+                // As in any Windows app: a double-click on the title bar maximizes the window (to the
+                // work area; the Mac window follows like for Win+Up) or restores it. The Mac only had
+                // the first click, so its own double-click action (zoom or minimize) does not run too.
+                if (wParam != HTCAPTION) return 0;
+                bool ok = false;
+                { std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                  auto it = self->windows.find(wid);
+                  ok = it != self->windows.end() && !it->second->menu && !it->second->fullscreen; }
+                if (ok) ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
                 return 0;
+            }
             case WM_ENTERSIZEMOVE:
             case WM_EXITSIZEMOVE: {
                 // While the user drags, Windows owns the position: runtime updates must not
