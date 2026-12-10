@@ -11,7 +11,35 @@ public sealed partial class DevicesPage : Page
     bool rendering;
 
     public DevicesPage() => InitializeComponent();
-    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Task.WhenAll(RefreshSecond(), RefreshMic(), RefreshVirtual());   // RefreshVirtual: DevicesPage.Virtual.cs
+    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Task.WhenAll(RefreshSecond(), RefreshMic(), RefreshVirtual(), RefreshMacDisplay());   // RefreshVirtual: DevicesPage.Virtual.cs
+
+    // ---------- Mac display resolution: GET/POST /api/vm/guest-display {setting:{mode}, resolved, current, restart_required} ----------
+    async Task RefreshMacDisplay()
+    {
+        var r = await Api.Get("/api/vm/guest-display");
+        if (r.Json.N("setting") is not JsonObject st) { MacDisplayCard.Visibility = Visibility.Collapsed; return; }
+        MacDisplayCard.Visibility = Visibility.Visible;
+        var mode = st.S("mode") ?? "auto";
+        rendering = true;
+        foreach (var o in MacDisplayMode.Items)
+            if (o is ComboBoxItem c && (string)c.Tag == mode) MacDisplayMode.SelectedItem = c;
+        rendering = false;
+        var res = r.Json.N("resolved"); var cur = r.Json.N("current");
+        int rw = res.I("width"), rh = res.I("height"), cw = cur.I("width"), ch = cur.I("height");
+        MacDisplayNow.Text = rw > 0 ? $"{rw} x {rh}" : "1920 x 1080";
+        if (cw > 0 && (cw != rw || ch != rh)) MacDisplayNow.Text += $" (now {cw} x {ch})";
+        MacDisplayBadge.Visibility = r.Json.B("restart_required") ? Visibility.Visible : Visibility.Collapsed;
+    }
+    async void MacDisplay_Changed(object s, SelectionChangedEventArgs e)
+    {
+        if (rendering || MacDisplayMode.SelectedItem is not ComboBoxItem c || (string)c.Tag == "custom") return;
+        MacDisplayMode.IsEnabled = false;
+        var r = await Api.Post("/api/vm/guest-display", new JsonObject { ["mode"] = (string)c.Tag });
+        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
+        else Ui.Toast("Saved. It applies the next time macOS starts.", InfoBarSeverity.Success);
+        MacDisplayMode.IsEnabled = true;
+        await RefreshMacDisplay();
+    }
 
     // ---------- microphone: GET/POST /api/settings/audio-input (body on/off) {enabled, windows_consent}. Hidden on an older wsmd. ----------
     async Task RefreshMic()

@@ -20,6 +20,25 @@
         </StackPanel>
       </tk:SettingsCard>
 
+      <!-- The Mac's screen size for window mode (docs/window-mode-resize.md). Hidden on a wsmd without /api/vm/guest-display. -->
+      <tk:SettingsCard x:Name="MacDisplayCard" Header="Mac display resolution" Visibility="Collapsed"
+                       Description="Auto matches your largest monitor, so Mac windows are pixel-sharp. Applies the next time macOS starts.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7F8;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="MacDisplayBadge" Text="Restart macOS" Tone="busy" Glyph="&#xE72C;" Visibility="Collapsed"/>
+          <TextBlock x:Name="MacDisplayNow" VerticalAlignment="Center" Opacity="0.7"/>
+          <ComboBox x:Name="MacDisplayMode" SelectionChanged="MacDisplay_Changed" MinWidth="200" AutomationProperties.Name="Mac display resolution">
+            <ComboBoxItem Tag="auto" Content="Auto (match monitor)"/>
+            <ComboBoxItem Tag="1080p" Content="1920 x 1080"/>
+            <ComboBoxItem Tag="1440p" Content="2560 x 1440"/>
+            <ComboBoxItem Tag="4k" Content="3840 x 2160"/>
+            <ComboBoxItem Tag="hidpi" Content="HiDPI (2x, sharpest)"/>
+            <ComboBoxItem Tag="device" Content="Device default"/>
+            <ComboBoxItem Tag="custom" Content="Custom" IsEnabled="False"/>
+          </ComboBox>
+        </StackPanel>
+      </tk:SettingsCard>
+
       <!-- Virtual devices over the WSM bus (docs/virtual-devices.md). Hidden on a wsmd without /api/settings/devices. -->
       <StackPanel x:Name="VirtualPanel" Spacing="4" Visibility="Collapsed">
         <TextBlock Text="Shared with Windows" Style="{StaticResource SectionHeader}"/>
