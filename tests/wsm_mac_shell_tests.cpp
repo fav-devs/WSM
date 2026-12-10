@@ -252,6 +252,9 @@ int main() {
             CHECK(p.str("commandline") == "\"C:\\Program Files\\WSM\\wsm.exe\" shell --home");
             CHECK(p.str("icon") == "C:\\Program Files\\WSM\\wsm.ico");
         }
+        mj::Value w;
+        CHECK(mj::parse(terminal_fragment("C:\\wsm.exe", ""), w) && w.get("profiles") && !w.get("profiles")->a[0].get("icon") &&
+              w.get("profiles")->a[0].str("commandline") == "C:\\wsm.exe shell --home");
     }
     // UTF-8 for JSON.
     {

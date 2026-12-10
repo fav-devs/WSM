@@ -280,13 +280,14 @@ inline std::string status_text(const VmStatus& s) {
 // ---------------------------------------------------------------- Windows Terminal (a JSON fragment)
 // %LOCALAPPDATA%\Microsoft\Windows Terminal\Fragments\WSM\wsm.json adds "macOS" to the new-tab menu, like a WSL
 // distribution. The GUID is fixed so the user's own tweaks to the profile (font, colors) stay attached to it.
+// icon "" leaves the icon out (Windows Terminal shows its default).
 constexpr const char* kTerminalProfileGuid = "{3f8a5c2e-9b14-4d6a-8e07-5a1c3b9d2f60}";
 inline std::string terminal_fragment(const std::string& wsm_exe, const std::string& icon) {
     return std::string("{\n  \"$help\": \"https://aka.ms/terminal-documentation\",\n  \"profiles\": [\n    {\n") +
            "      \"guid\": " + mj::quote(kTerminalProfileGuid) + ",\n" +
            "      \"name\": \"macOS\",\n" +
            "      \"commandline\": " + mj::quote(win_quote(wsm_exe) + " shell --home") + ",\n" +
-           "      \"icon\": " + mj::quote(icon) + ",\n" +
+           (icon.empty() ? std::string() : "      \"icon\": " + mj::quote(icon) + ",\n") +
            "      \"tabTitle\": \"macOS\",\n" +
            "      \"hidden\": false\n    }\n  ]\n}\n";
 }

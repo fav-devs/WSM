@@ -61,12 +61,14 @@ add_executable(wsm-netbridge src/wsm_netbridge.cpp)
 target_include_directories(wsm-netbridge PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(wsm-netbridge PRIVATE ws2_32 iphlpapi)
 
-add_executable(wsm src/wsm_cli.cpp)
+add_executable(wsm src/wsm_cli.cpp src/agent_cli.cpp)
 target_link_libraries(wsm PRIVATE
     wsm-core
     wsm-compositor
     wsm-services
     wsm-appman
+    shell32
+    ole32
 )
 
 add_executable(wsmd src/wsmd.cpp src/runtime_password.cpp)
