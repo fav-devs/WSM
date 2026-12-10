@@ -924,7 +924,11 @@ memory_status() {
     on="watching only"
     case "$j" in *'"active":true'*) on=on ;; esac
     case "$j" in *'"enabled":false'*) on="turned off" ;; esac
-    say "adaptive memory: $on (balloon: $(json_str "$j" balloon_mode))"
+    mode=$(json_str "$j" balloon_mode)
+    say "adaptive memory: $on (balloon: $mode)"
+    if [ "$on" = on ] && [ "$mode" = off ]; then
+        say "                 Windows keeps the pages: on Windows run 'wsm memory release trim', then restart macOS"
+    fi
     say "macOS uses:      $(gb "$(json_num "$j" used_mib)") (apps, kernel, compressed; the file cache is not counted)"
     say "macOS may use:   $(gb "$(json_num "$j" allowance_mib)") of $(gb "$(json_num "$j" total_mib)") (headroom $(gb "$(json_num "$j" headroom_mib)"), never below $(gb "$(json_num "$j" floor_mib)"))"
     say "given back:      $(gb "$(json_num "$j" balloon_mib)") (Windows freed $(gb "$(json_num "$j" released_mib)"))"
