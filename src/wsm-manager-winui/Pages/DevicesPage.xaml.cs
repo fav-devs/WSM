@@ -35,7 +35,7 @@ public sealed partial class DevicesPage : Page
         if (rendering || MacDisplayMode.SelectedItem is not ComboBoxItem c || (string)c.Tag == "custom") return;
         MacDisplayMode.IsEnabled = false;
         var r = await Api.Post("/api/vm/guest-display", new JsonObject { ["mode"] = (string)c.Tag });
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.Waiting : "Couldn't change the setting.", InfoBarSeverity.Error);
         else Ui.Toast("Saved. It applies the next time macOS starts.", InfoBarSeverity.Success);
         MacDisplayMode.IsEnabled = true;
         await RefreshMacDisplay();
