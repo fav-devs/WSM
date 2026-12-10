@@ -1,10 +1,12 @@
 /* wsm_memd_core.c - see wsm_memd_core.h and docs/adaptive-memory.md. */
 #include "wsm_memd_core.h"
+#include "wsm_bus_uc.h"   /* WSMBUS_BALLOON_CHUNK */
 
 #include <stdio.h>
 #include <string.h>
 
 #define MIB WSM_MEM_MIB
+#define GIB_ (1024 * MIB)
 
 static uint32_t mib(uint64_t b) { return (uint32_t)(b / MIB > 0xFFFFFFFFu ? 0xFFFFFFFFu : b / MIB); }
 
@@ -98,6 +100,7 @@ static void publish(struct wsm_memd *d)
     g.compressed_mib = mib(s->compressor);
     g.free_mib = mib(s->free_b);
     g.headroom_mib = mib(d->policy.cfg.headroom);
+    g.hinted_mib = mib(d->hint_total);
     g.pressure = (uint32_t)s->pressure;
     g.grows = d->policy.grows;
     g.shrinks = d->policy.shrinks;
@@ -154,9 +157,17 @@ static void safety_check(struct wsm_memd *d, const struct wsm_mem_sample *s)
         return;
     }
     if (c->safe_stall_ms && gap >= c->safe_stall_ms) {
-        snprintf(why, sizeof(why), "macOS stalled for %llu s", (unsigned long long)(gap / 1000));
-        trip(d, s, why, "safety: macOS stalled");
-        return;
+        /* A stall with macOS under pressure after it may be the balloon's doing: trip. With normal pressure it was
+           Windows (a busy host, a paused VM): steering goes on from where it was (the rates restart). */
+        if (s->pressure >= WSM_MEM_PRESSURE_WARN) {
+            snprintf(why, sizeof(why), "macOS stalled for %llu s", (unsigned long long)(gap / 1000));
+            trip(d, s, why, "safety: macOS stalled");
+            return;
+        }
+        d->stalls++;
+        snprintf(why, sizeof(why), "macOS was stalled for %llu s (pressure normal: Windows was busy); steering on",
+                 (unsigned long long)(gap / 1000));
+        logf_(d, why);
     }
     if (s->pressure >= WSM_MEM_PRESSURE_CRITICAL) {
         if (!d->crit_since_ms) d->crit_since_ms = s->t_ms ? s->t_ms : 1;
@@ -166,6 +177,43 @@ static void safety_check(struct wsm_memd *d, const struct wsm_mem_sample *s)
         }
     } else {
         d->crit_since_ms = 0;
+    }
+}
+
+/* Free-page hint. Pages macOS has free were touched once and stay in QEMU's working set although nothing uses them; the
+   balloon only frees what it holds. On a quiet tick (no balloon move, normal pressure), when macOS's free memory grew
+   since the last pass, the kext takes that free memory, the host releases it, and the kext gives it straight back:
+   macOS keeps the pages (they come back on the next touch), Windows gets the RAM until then. Not in decommit mode (a
+   page given back must be re-committed there, which can fail), never below a reserve of free memory. */
+static void free_page_hint(struct wsm_memd *d, const struct wsm_mem_sample *s)
+{
+    const struct wsm_mem_config *c = &d->policy.cfg;
+    uint64_t reserve = c->headroom / 2 > 512 * MIB ? c->headroom / 2 : 512 * MIB, amount, done = 0;
+    char line[160];
+    int rc;
+    if (!d->ops.hint || d->hint_off || !c->hint_interval_ms || !d->have_balloon) return;
+    if (!(d->bal.caps & WSMBUS_BAL_CAP_RELEASE) || (uint32_t)(d->bal.caps >> 32) == WSMBUS_BAL_MODE_DECOMMIT) return;
+    if (s->pressure != WSM_MEM_PRESSURE_NORMAL || s->host_low) return;
+    if (s->free_b < d->hint_mark) d->hint_mark = s->free_b;   /* used since: count new free pages from here */
+    if (d->hint_passes && (s->t_ms - d->last_hint_ms < c->hint_interval_ms || s->free_b < d->hint_mark + 256 * MIB)) return;
+    if (s->free_b < reserve + 64 * MIB) return;
+    amount = s->free_b - reserve;
+    if (amount > c->hint_max) amount = c->hint_max;
+    amount = amount / WSMBUS_BALLOON_CHUNK * WSMBUS_BALLOON_CHUNK;
+    rc = d->ops.hint(d->ops.ctx, amount, &done);
+    d->last_hint_ms = s->t_ms;
+    d->hint_mark = s->free_b;
+    if (rc != 0) {
+        d->hint_off = 1;
+        logf_(d, "free-page hints: not available from this kext (only the balloon releases memory)");
+        return;
+    }
+    d->hint_passes++;
+    d->hint_last = done;
+    d->hint_total += done;
+    if (d->hint_passes == 1 || done >= GIB_) {
+        snprintf(line, sizeof(line), "free-page hint: %u MiB of macOS's free memory handed to Windows", mib(done));
+        logf_(d, line);
     }
 }
 
@@ -192,12 +240,15 @@ int wsm_memd_tick(struct wsm_memd *d)
         s.host_low = (d->host.flags & WSMBUS_MEMF_HOST_LOW) != 0;
     }
     d->disabled = !d->policy.cfg.enabled || (d->host.magic == WSMBUS_MEM_HOST_MAGIC && (d->host.flags & WSMBUS_MEMF_HOST_OFF));
+    /* a long gap (a stall): counters over it give rates that mean nothing; the next tick starts them afresh */
+    if (d->prev_tick_ms && s.t_ms > d->prev_tick_ms + 10000) wsm_mem_policy_rebase(&d->policy);
     safety_check(d, &s);
 
     if (d->disabled || d->safe) {
         /* off (or tripped): everything back to macOS, then just report */
         memset(&d->dec, 0, sizeof(d->dec));
         d->dec.used = wsm_mem_used(&s);
+        d->dec.need = wsm_mem_need(&s);
         d->dec.allowance = d->dec.new_allowance = d->dec.target = s.total - (s.balloon < s.total ? s.balloon : s.total);
         d->dec.reason = d->disabled ? (d->policy.cfg.enabled ? "turned off on Windows" : "turned off") : d->safe_reason;
         if (d->have_balloon && d->bal.bytes) {
@@ -222,6 +273,7 @@ int wsm_memd_tick(struct wsm_memd *d)
     } else if (!d->have_balloon) {
         d->dec.reason = "watching only (no balloon)";
     }
+    if (d->dec.action == WSM_MEM_HOLD) free_page_hint(d, &s);
     d->last = s;
     publish(d);
     return d->have_balloon ? d->dec.action : WSM_MEM_HOLD;
@@ -300,6 +352,8 @@ int wsm_memd_status_json(const struct wsm_memd *d, char *buf, size_t len)
                      "\"compressed_mib\":%u,\"free_mib\":%u,\"headroom_mib\":%u,\"floor_mib\":%u,\"pressure\":%d,"
                      "\"action\":\"%s\",\"reason\":\"%s\",\"grows\":%llu,\"shrinks\":%llu,\"host_limit_mib\":%u,"
                      "\"host_low\":%s,\"qemu_ws_mib\":%u,\"self_holds\":%llu,\"error\":\"%s\","
+                     "\"need_mib\":%u,\"reclaimable_mib\":%u,\"backoffs\":%llu,\"stalls\":%llu,"
+                     "\"hint_last_mib\":%u,\"hint_total_mib\":%u,\"hint_passes\":%llu,\"hints\":%s,"
                      "\"safe_mode\":%s,\"safe_trips\":%u,\"safe_retry_s\":%llu,\"safe_why\":\"%s\"}",
                      d->disabled ? "false" : "true", (d->have_balloon && !d->disabled) ? "true" : "false",
                      mode, from, win ? win : "", mib(s->total), mib(d->dec.used), mib(allowance), mib(d->dec.target),
@@ -308,7 +362,11 @@ int wsm_memd_status_json(const struct wsm_memd *d, char *buf, size_t len)
                      d->dec.reason ? d->dec.reason : "", (unsigned long long)d->policy.grows,
                      (unsigned long long)d->policy.shrinks, mib(s->host_limit), s->host_low ? "true" : "false",
                      d->host.magic == WSMBUS_MEM_HOST_MAGIC ? d->host.qemu_ws_mib : 0u,
-                     (unsigned long long)d->policy.self_holds, err, d->safe ? "true" : "false", d->safe_trips,
+                     (unsigned long long)d->policy.self_holds, err, mib(d->dec.need), mib(wsm_mem_reclaimable(s)),
+                     (unsigned long long)d->policy.backoffs, (unsigned long long)d->stalls, mib(d->hint_last),
+                     mib(d->hint_total), (unsigned long long)d->hint_passes,
+                     (d->ops.hint && !d->hint_off && d->policy.cfg.hint_interval_ms) ? "true" : "false",
+                     d->safe ? "true" : "false", d->safe_trips,
                      (unsigned long long)(d->safe && d->safe_until_ms > s->t_ms ? (d->safe_until_ms - s->t_ms + 999) / 1000 : 0),
                      why);
     return (n < 0 || (size_t)n >= len) ? -1 : n;

@@ -5,7 +5,8 @@
  *   - wired = the kernel's own + the balloon;
  *   - optionally (squeeze_pct, the idle trace measured on a live guest): each balloon step makes macOS compress that
  *     share of it out of the apps' idle pages, even with file cache left, and a big step reads as warn pressure for a
- *     tick. Those pages stay compressed (idle) unless the apps touch them again (touch_pct per second: refaults). */
+ *     tick. Those pages stay compressed (idle) unless the apps touch them again (touch_pct per second: refaults).
+ *   - memory the apps free comes out of the compressor first, without a decompression (macOS frees compressed pages). */
 #include "../guest/wsm_test.h"
 #include "wsm_mem_policy.h"
 
@@ -26,7 +27,7 @@ struct mac {
     unsigned squeeze_pct, touch_pct;
     uint64_t squeezed;          /* original bytes macOS compressed because the balloon took pages */
     uint64_t last_balloon;      /* balloon at the previous sample */
-    uint64_t prev_compressions, prev_t;
+    uint64_t prev_compressions, prev_t, last_want;
     /* what a run saw */
     uint64_t peak_compressed, starved_ticks, ticks, grows, shrinks, max_allowance, min_allowance;
     uint64_t self_ticks, max_compress_rate, warn_ticks;
@@ -41,6 +42,7 @@ static void mac_init(struct mac *m, uint64_t total, uint64_t app)
     m->min_free = 64 * MIB;
     m->want_app = app;
     m->min_allowance = UINT64_MAX;
+    m->last_want = app;
 }
 
 static void mac_sample(struct mac *m, struct wsm_mem_sample *s)
@@ -60,6 +62,11 @@ static void mac_sample(struct mac *m, struct wsm_mem_sample *s)
     if (m->squeezed > m->want_app / 2) m->squeezed = m->want_app / 2;   /* the apps shrank */
     if (m->touch_pct && m->squeezed) m->squeezed -= m->squeezed * m->touch_pct / 100;
     m->last_balloon = m->balloon;
+    if (m->want_app < m->last_want) {   /* freed: compressed pages go first, and are not decompressed */
+        uint64_t freed = m->last_want - m->want_app;
+        prev = prev > freed ? prev - freed : 0;
+    }
+    m->last_want = m->want_app;
 
     if (m->want_app <= cap) {
         need = 0;
@@ -92,6 +99,7 @@ static void mac_sample(struct mac *m, struct wsm_mem_sample *s)
     s->inactive = cache * 3 / 4;                       /* most of the file cache sits on the inactive queue */
     s->wired = m->kernel_wired + m->balloon;
     s->compressor = comp_phys;
+    s->compressed_orig = orig;
     s->free_b = cap - resident - comp_phys - cache + m->min_free;
     s->compressions = m->compressions;
     s->swapouts = m->swapouts;
@@ -133,7 +141,6 @@ static void run_for(struct mac *m, struct wsm_mem_policy *p, int seconds)
 
 static uint64_t allowance(const struct mac *m) { return m->total - m->balloon; }
 
-/* ---- unit checks ---- */
 static void test_used(void)
 {
     struct wsm_mem_sample s = {0};
@@ -143,7 +150,12 @@ static void test_used(void)
     s.balloon = 4 * GIB;
     s.compressor = 256 * MIB;
     s.external = 2 * GIB;   /* file cache: not counted */
+    s.free_b = 300 * MIB;
     CHECK_INT(wsm_mem_used(&s), 2560 * MIB + GIB + 256 * MIB);
+    CHECK_INT(wsm_mem_need(&s), wsm_mem_used(&s));            /* compressed size not known: as it is */
+    s.compressed_orig = 640 * MIB;                            /* 640 MiB of pages in 256 MiB: counted in full */
+    CHECK_INT(wsm_mem_need(&s), 2560 * MIB + GIB + 640 * MIB);
+    CHECK_INT(wsm_mem_reclaimable(&s), 300 * MIB + 2 * GIB + 512 * MIB);   /* free + file cache + purgeable */
     s.purgeable = 4 * GIB;  /* nonsense input saturates instead of wrapping */
     s.balloon = 6 * GIB;
     CHECK_INT(wsm_mem_used(&s), 256 * MIB);
@@ -156,38 +168,41 @@ static void test_defaults_and_sanitize(void)
     CHECK_INT(c.headroom, GIB);
     CHECK_INT(c.floor, 2 * GIB);
     CHECK_INT(c.shrink_step, 128 * MIB);
-    CHECK_INT(c.shrink_interval_ms, 3000);
-    CHECK_INT(c.cooldown_ms, 90000);
+    CHECK_INT(c.shrink_interval_ms, 2000);
     CHECK_INT(c.shrink_step_max, GIB);
-    CHECK_INT(c.shrink_pct, 25);
+    CHECK_INT(c.shrink_pct, 50);
     CHECK_INT(c.shrink_fast_interval_ms, 1000);
-    CHECK_INT(c.clean_wait_ms, 15000);
-    CHECK_INT(c.warn_pause_ms, 30000);
+    CHECK_INT(c.hold_ms, 10000);         /* the only wait, and short */
+    CHECK_INT(c.backoff_ms, 5000);
+    CHECK_INT(c.hint_interval_ms, 10000);
+    CHECK_INT(c.hint_max, 2 * GIB);
     CHECK_INT(wsm_mem_config_sanitize(&c), 0);
-    c.cooldown_ms = 0;                   /* 0 = no cooldown: allowed */
+    c.hint_interval_ms = 0;              /* 0 = no free-page hints: allowed */
     CHECK_INT(wsm_mem_config_sanitize(&c), 0);
     c.headroom = 1;
     c.floor = 0;
-    c.shrink_after_ms = 1;
+    c.hold_ms = 600000;                  /* a long hold is what this design removes: at most a minute */
+    c.backoff_ms = 0;
     c.shrink_interval_ms = 0;
-    c.cooldown_ms = 99999999;
     c.refault_rate = 0;
     c.shrink_step_max = MIB;             /* below the smallest step */
     c.shrink_pct = 400;
     c.shrink_fast_interval_ms = 999999;  /* slower than the slow interval */
-    c.clean_wait_ms = 0;
+    c.hint_interval_ms = 500;
+    c.hint_max = 0;
     c.ceiling = 512 * MIB;
     CHECK_INT(wsm_mem_config_sanitize(&c), 1);
     CHECK_INT(c.headroom, 256 * MIB);
     CHECK_INT(c.floor, GIB);
-    CHECK_INT(c.shrink_after_ms, 5000);
+    CHECK_INT(c.hold_ms, 60000);
+    CHECK_INT(c.backoff_ms, 1000);
     CHECK_INT(c.shrink_interval_ms, 1000);
-    CHECK_INT(c.cooldown_ms, 3600000);
     CHECK_INT(c.refault_rate, 64);
     CHECK_INT(c.shrink_step_max, c.shrink_step);
     CHECK_INT(c.shrink_pct, 100);
     CHECK_INT(c.shrink_fast_interval_ms, c.shrink_interval_ms);
-    CHECK_INT(c.clean_wait_ms, 1000);
+    CHECK_INT(c.hint_interval_ms, 2000);
+    CHECK_INT(c.hint_max, 2 * MIB);
     CHECK_INT(c.ceiling, GIB);
 }
 
@@ -196,11 +211,13 @@ static void test_parse(void)
     struct wsm_mem_config c;
     wsm_mem_config_default(&c);
     int bad = wsm_mem_config_parse(&c, "# adaptive memory\n headroom_mib = 1536\nfloor_mib=3072\r\n"
-                                       "shrink_after_s = 30\nstarve_rate=5000\nbogus = 1\nheadroom_mib = -1\nno equals\n"
-                                       "ceiling_mib = 99999999999999\n\nshrink_interval_s = 10\ncooldown_s=120\n"
+                                       "hold_s = 8\nstarve_rate=5000\nbogus = 1\nheadroom_mib = -1\nno equals\n"
+                                       "ceiling_mib = 99999999999999\n\nshrink_interval_s = 10\nbackoff_s=3\n"
                                        "refault_rate = 4000\nshrink_step_max_mib = 512\nshrink_pct = 50\n"
-                                       "shrink_fast_interval_s = 2\nclean_wait_s = 20\nwarn_pause_s = 45\n"
-                                       "safe_critical_s = 40\nsafe_stall_s = 0\nsafe_retry_s = 600\n");
+                                       "shrink_fast_interval_s = 2\nhint_s = 20\nhint_max_mib = 1024\n"
+                                       "safe_critical_s = 40\nsafe_stall_s = 0\nsafe_retry_s = 600\n"
+                                       /* an older install's memory.conf: the long waits are accepted and ignored */
+                                       "shrink_after_s = 60\nclean_wait_s = 15\ncooldown_s = 90\nwarn_pause_s = 30\n");
     CHECK_INT(bad, 4);
     CHECK_INT(c.safe_critical_ms, 40000);
     CHECK_INT(c.safe_stall_ms, 0);
@@ -210,16 +227,16 @@ static void test_parse(void)
     CHECK_INT(c.safe_critical_ms, 5000);
     CHECK_INT(c.safe_stall_ms, 0);                      /* 0 stays off */
     CHECK_INT(c.shrink_interval_ms, 10000);
-    CHECK_INT(c.cooldown_ms, 120000);
+    CHECK_INT(c.hold_ms, 8000);
+    CHECK_INT(c.backoff_ms, 3000);
     CHECK_INT(c.refault_rate, 4000);
     CHECK_INT(c.shrink_step_max, 512 * MIB);
     CHECK_INT(c.shrink_pct, 50);
     CHECK_INT(c.shrink_fast_interval_ms, 2000);
-    CHECK_INT(c.clean_wait_ms, 20000);
-    CHECK_INT(c.warn_pause_ms, 45000);
+    CHECK_INT(c.hint_interval_ms, 20000);
+    CHECK_INT(c.hint_max, GIB);
     CHECK_INT(c.headroom, 1536 * MIB);
     CHECK_INT(c.floor, 3072 * MIB);
-    CHECK_INT(c.shrink_after_ms, 30000);
     CHECK_INT(c.starve_rate, 5000);
     CHECK_INT(c.ceiling, 0);
 }
@@ -373,27 +390,30 @@ static void test_release_after_clean_build(void)
     CHECK_INT(m.peak_compressed, 0);
 }
 
-/* A build that ran out (compressing, pressure): after it ends the allowance stays for the full cooldown, then goes. */
-static void test_hold_after_pressure(void)
+/* A build that ran out (compressing, pressure): earlier pressure does not keep the allowance up. Once the build ends the
+   allowance is within use + 1.5 GB in 30 s. */
+static void test_no_hold_after_pressure(void)
 {
     struct mac m;
     struct wsm_mem_policy p;
+    struct wsm_mem_sample s;
     wsm_mem_policy_init(&p, NULL);
     mac_init(&m, 12 * GIB, GIB);
     run_for(&m, &p, 300);
     m.want_app += 4 * GIB;               /* all at once: macOS compresses, pressure, a shortage */
     run_for(&m, &p, 10);
     CHECK(m.starved_ticks > 0);
-    m.want_app = GIB;
-    run_for(&m, &p, 85);
-    /* the extra headroom the shortage added may go, but what the build used (6.2 GB + headroom) stays for the cooldown */
     CHECK(allowance(&m) >= 7 * GIB);
-    run_for(&m, &p, 120);
-    CHECK(allowance(&m) <= 3300 * MIB);  /* and then it goes */
+    m.want_app = GIB;
+    run_for(&m, &p, 30);
+    mac_sample(&m, &s);
+    CHECK(allowance(&m) <= wsm_mem_used(&s) + GIB + GIB / 2);
+    run_for(&m, &p, 60);
+    CHECK(allowance(&m) <= 3300 * MIB);  /* and all the way to use + headroom */
 }
 
 /* A big app opened by mistake: the allowance rises by what it really uses (here 700 MB), not to the maximum,
-   and goes back down after it is closed. */
+   and goes back down within seconds of closing it. */
 static void test_app_opened_by_mistake(void)
 {
     struct mac m;
@@ -407,13 +427,13 @@ static void test_app_opened_by_mistake(void)
     CHECK(allowance(&m) <= base + 768 * MIB);
     CHECK(allowance(&m) < 5 * GIB);
     m.want_app -= 700 * MIB;
-    run_for(&m, &p, 90);
-    CHECK(allowance(&m) > base);         /* the target is the highest use of the last 90 s */
-    run_for(&m, &p, 60);
-    CHECK_INT(allowance(&m), base);
+    run_for(&m, &p, 8);
+    CHECK(allowance(&m) > base);         /* a short hold (10 s) ... */
+    run_for(&m, &p, 22);
+    CHECK_INT(allowance(&m), base);      /* ... and it is back within 30 s */
 }
 
-/* Small jitter around a steady load does not make the balloon pump. */
+/* Jitter around a steady load (+-200 MiB every second) does not make the balloon swing. */
 static void test_no_oscillation(void)
 {
     struct mac m;
@@ -421,15 +441,21 @@ static void test_no_oscillation(void)
     wsm_mem_policy_init(&p, NULL);
     mac_init(&m, 10 * GIB, 2 * GIB);
     run_for(&m, &p, 400);
-    uint64_t g0 = m.grows, s0 = m.shrinks;
+    uint64_t g0 = m.grows, s0 = m.shrinks, lo = UINT64_MAX, hi = 0;
     unsigned seed = 1;
     for (int i = 0; i < 1800; i++) {     /* 30 minutes of +-200 MiB noise */
         seed = seed * 1103515245u + 12345u;
         m.want_app = 2 * GIB - 200 * MIB + (uint64_t)((seed >> 8) % 400) * MIB;
         mac_tick(&m, &p, NULL);
+        if (i < 60) continue;            /* the first minute finds the top of the noise */
+        if (allowance(&m) < lo) lo = allowance(&m);
+        if (allowance(&m) > hi) hi = allowance(&m);
     }
-    CHECK(m.grows - g0 <= 3);
-    CHECK(m.shrinks - s0 <= 6);
+    /* the hold is short (10 s), so a dip that lasts it gives back one small step, and the next peak takes it again:
+       a step or two of 64-128 MiB, about once every two minutes. Never a big swing. */
+    CHECK(m.grows - g0 <= 24);
+    CHECK(m.shrinks - s0 <= 14);
+    CHECK(hi - lo <= 192 * MIB);
     CHECK_INT(m.peak_compressed, 0);
 }
 
@@ -538,35 +564,17 @@ static void test_idle_trace_no_flapping(void)
     CHECK(m.grows - g0 >= 1);
 }
 
-/* The same trace with the old pacing (256 MiB a second, no cooldown) still flaps: this is the bug seen live. */
-static void test_idle_trace_old_pacing_flaps(void)
-{
-    struct mac m;
-    struct wsm_mem_policy p;
-    struct wsm_mem_config c;
-    wsm_mem_config_default(&c);
-    c.shrink_step = 256 * MIB;
-    c.shrink_step_max = 256 * MIB;
-    c.shrink_interval_ms = 1000;
-    c.shrink_fast_interval_ms = 1000;
-    c.clean_wait_ms = 60000;
-    c.cooldown_ms = 0;
-    idle_trace_init(&m, &p, &c);
-    run_for(&m, &p, 600);
-    CHECK(m.grows >= 3);
-    CHECK(m.starved_ticks >= 3);
-}
 
 /* A hog that starts while the idle shrink is still going: the use grows past the shrink, so the pressure is real and
    is not put down to the shrink. */
-static void test_hog_during_cooldown(void)
+static void test_hog_during_shrink(void)
 {
     struct mac m;
     struct wsm_mem_policy p;
     idle_trace_init(&m, &p, NULL);
-    run_for(&m, &p, 60);                 /* in the middle of shrinking (paused after a warn), within the cooldown */
+    for (int i = 0; i < 120 && allowance(&m) > 6 * GIB; i++) mac_tick(&m, &p, NULL);   /* in the middle of shrinking */
     CHECK(allowance(&m) < 7 * GIB && allowance(&m) > 4 * GIB);
-    CHECK(p.ever_shrank && m.t_ms - p.last_shrink_ms < p.cfg.cooldown_ms);
+    CHECK(p.ever_shrank && m.t_ms - p.last_shrink_ms < p.cfg.hold_ms);
     uint64_t g0 = m.grows;
     for (int i = 0; i < 6; i++) {
         m.want_app += 700 * MIB;
@@ -579,7 +587,7 @@ static void test_hog_during_cooldown(void)
     CHECK(allowance(&m) >= wsm_mem_used(&s) + GIB / 2);
 }
 
-/* A warn about one of our shrinks halves the step size for the rest of that release. */
+/* A warn about one of our shrinks halves the step size for the rest of that release, after a short pause. */
 static void test_warn_halves_the_step(void)
 {
     struct wsm_mem_policy p;
@@ -591,38 +599,43 @@ static void test_warn_halves_the_step(void)
     s.internal = GIB;                    /* 2 GB used, 16 GB allowed */
     s.free_b = 8 * GIB;
     s.inactive = 4 * GIB;
+    s.external = 5 * GIB;
     uint64_t t = 0;
     do {
         s.t_ms = t;
         wsm_mem_policy_step(&p, &s, &d);
         t += 1000;
     } while (d.action != WSM_MEM_SHRINK && t < 100000);
+    CHECK_INT(t, 11000);                                 /* the surplus lasted the hold (10 s) */
     CHECK_INT(d.allowance - d.new_allowance, GIB);       /* far from the target: the biggest step */
     s.balloon = d.new_balloon;
     s.wired = GIB + s.balloon;
+    s.free_b -= GIB;
     s.t_ms = t;
     s.pressure = WSM_MEM_PRESSURE_WARN;                  /* macOS felt it */
     wsm_mem_policy_step(&p, &s, &d);
     CHECK(d.self_induced);
     CHECK_INT(d.action, WSM_MEM_HOLD);
     s.pressure = 0;
+    uint64_t warned = t;
     for (t += 1000; d.action != WSM_MEM_SHRINK && t < 200000; t += 1000) {
         s.t_ms = t;
         wsm_mem_policy_step(&p, &s, &d);
     }
-    CHECK(t >= 30000);                                   /* the pause */
+    CHECK(t - 1000 - warned >= 5000);                    /* the pause: 5 s, not half a minute */
+    CHECK(t - 1000 - warned <= 6000);
     CHECK_INT(d.allowance - d.new_allowance, GIB / 2);   /* and half the step */
 }
 
 /* The rules one by one, on hand-made samples. */
-static void test_cooldown_rules(void)
+static void test_hold_rules(void)
 {
     struct wsm_mem_policy p;
     struct wsm_mem_decision d;
     struct wsm_mem_sample s = {0};
     struct wsm_mem_config c;
     wsm_mem_config_default(&c);
-    c.shrink_after_ms = 5000;
+    c.hold_ms = 5000;
     c.shrink_step_max = c.shrink_step;   /* fixed steps: the rules, not the pace */
     wsm_mem_policy_init(&p, &c);
     s.total = 8 * GIB;
@@ -630,6 +643,7 @@ static void test_cooldown_rules(void)
     s.internal = GIB;                    /* 2 GB used, 8 GB allowed: a surplus */
     s.free_b = 3 * GIB;
     s.inactive = 2 * GIB;
+    s.external = 2 * GIB;
     for (int i = 0; i <= 5; i++) {
         s.t_ms = (uint64_t)i * 1000;
         wsm_mem_policy_step(&p, &s, &d);
@@ -648,7 +662,7 @@ static void test_cooldown_rules(void)
     CHECK_INT(d.action, WSM_MEM_HOLD);
     CHECK_STR(d.reason, "macOS adjusting to our shrink");
 
-    /* warn right after the shrink: no grow, and the next shrink waits warn_pause (30 s) */
+    /* warn right after the shrink: no grow, and the next shrink waits backoff (5 s) */
     s.t_ms = 7000;
     s.pressure = WSM_MEM_PRESSURE_WARN;
     wsm_mem_policy_step(&p, &s, &d);
@@ -656,30 +670,68 @@ static void test_cooldown_rules(void)
     CHECK(d.self_induced);
     CHECK_INT(d.action, WSM_MEM_HOLD);
     s.pressure = 0;
-    for (uint64_t t = 8000; t < 7000 + c.warn_pause_ms; t += 1000) {
+    for (uint64_t t = 8000; t < 7000 + c.backoff_ms; t += 1000) {
         s.t_ms = t;
         wsm_mem_policy_step(&p, &s, &d);
         CHECK_INT(d.action, WSM_MEM_HOLD);
         if (d.action != WSM_MEM_HOLD) return;
     }
     CHECK_STR(d.reason, "macOS adjusting to our shrink, waiting");
-    s.t_ms = 7000 + c.warn_pause_ms;
+    s.t_ms = 7000 + c.backoff_ms;
     wsm_mem_policy_step(&p, &s, &d);
     CHECK_INT(d.action, WSM_MEM_SHRINK);  /* and then carries on */
+    uint64_t before = d.allowance;
     s.balloon = d.new_balloon;
     s.wired = GIB + s.balloon;
 
-    /* pages coming back fast count even within the cooldown (above twice the rate) */
+    /* pages coming back right after our shrink with cache to spare: churn, no grow */
     s.t_ms += 1000;
-    s.decompressions += 2 * c.refault_rate + 100;
+    s.decompressions += 2 * c.refault_rate * 2;
     wsm_mem_policy_step(&p, &s, &d);
+    CHECK(!d.starved);
+    CHECK(d.self_induced);
+    CHECK_INT(d.action, WSM_MEM_HOLD);
+    CHECK_INT(p.backoffs, 0);
+
+    /* ... near the bottom (less than two headrooms macOS could drop): that step went too far. It is given back at once
+       (no shortage, no extra headroom), once */
+    s.free_b = GIB;
+    s.external = 512 * MIB;
+    s.inactive = GIB;
+    s.t_ms += 1000;
+    s.decompressions += 2 * c.refault_rate * 2;
+    wsm_mem_policy_step(&p, &s, &d);
+    CHECK(!d.starved);
+    CHECK(d.self_induced);
+    CHECK_INT(d.action, WSM_MEM_GROW);
+    CHECK_STR(d.reason, "macOS needed that back");
+    CHECK_INT(d.new_allowance, before);
+    CHECK_INT(p.backoffs, 1);
+    s.balloon = d.new_balloon;
+    s.wired = GIB + s.balloon;
+    /* still coming back after the back-off, with plenty left: macOS filling the room it got back, no grow */
+    s.t_ms += 1000;
+    s.decompressions += 2 * c.refault_rate * 2;
+    wsm_mem_policy_step(&p, &s, &d);
+    CHECK(!d.starved);
+    CHECK(d.self_induced);
+    CHECK_INT(d.action, WSM_MEM_HOLD);
+    /* ... with little left: a real shortage */
+    s.t_ms += 1000;
+    s.decompressions += 2 * c.refault_rate * 2;
+    s.free_b = 100 * MIB;
+    s.inactive = 100 * MIB;
+    wsm_mem_policy_step(&p, &s, &d);
+    s.free_b = 3 * GIB;
+    s.inactive = 2 * GIB;
+    s.external = 2 * GIB;
     CHECK(d.starved);
     CHECK_INT(d.action, WSM_MEM_GROW);
     CHECK_STR(d.reason, "paging back in");
     s.balloon = d.new_balloon;
     s.wired = GIB + s.balloon;
 
-    /* outside any cooldown: compressing with plenty of free + inactive is not a shortage, with little it is */
+    /* outside the hold: compressing with plenty of free + inactive is not a shortage, with little it is */
     wsm_mem_policy_init(&p, &c);
     s.balloon = 4 * GIB;
     s.wired = GIB + s.balloon;
@@ -718,6 +770,138 @@ static void test_cooldown_rules(void)
     wsm_mem_policy_step(&p, &s, &d);
     CHECK(d.starved);
     CHECK_STR(d.reason, "paging back in");
+
+    /* a shrink only goes into what macOS can drop: free + file cache + purgeable, less half a headroom */
+    wsm_mem_policy_init(&p, NULL);
+    memset(&s, 0, sizeof(s));
+    s.total = 8 * GIB;
+    s.wired = GIB;
+    s.internal = GIB;                    /* 2 GB used, 8 GB allowed: 5 GB of slack on paper ... */
+    s.free_b = 512 * MIB + 200 * MIB;    /* ... but macOS reports only 712 MB it could drop */
+    for (int i = 0; i <= 11; i++) {
+        s.t_ms = (uint64_t)i * 1000;
+        wsm_mem_policy_step(&p, &s, &d);
+    }
+    CHECK_INT(d.action, WSM_MEM_SHRINK);
+    CHECK_INT(d.allowance - d.new_allowance, 200 * MIB);
+    s.balloon = d.new_balloon;
+    s.wired = GIB + s.balloon;
+    s.free_b = 512 * MIB;
+    s.t_ms += 3000;
+    wsm_mem_policy_step(&p, &s, &d);
+    CHECK_INT(d.action, WSM_MEM_HOLD);
+    CHECK_STR(d.reason, "nothing macOS can drop");
+}
+
+/* ---- the Xcode spike (seen on the real Mac): 10 GB macOS, ~4 GB used; Xcode opens and pushes it to ~9 GB, then it
+   drops back to ~4 GB. The old policy kept 9 GB for minutes (a 5 GB gap between what macOS used and what Windows gave
+   it). Now: QEMU's working set (here: the allowance, every page of which macOS has touched, the file cache filling the
+   rest) is within used + 1.5 GB 20 s after the spike ends and at used + headroom by 30 s, the release starts within
+   the short hold, and a cache full of Xcode's files holds nothing. ---- */
+static void xcode_init(struct mac *m, struct wsm_mem_policy *p)
+{
+    wsm_mem_policy_init(p, NULL);
+    mac_init(m, 10 * GIB, 2800 * MIB);   /* 2.8 GB apps + 1.2 GB kernel = 4 GB used */
+    m->files = 12 * GIB;                 /* Xcode's index, SDKs, DerivedData: more than fits; the cache takes it all */
+    run_for(m, p, 120);                  /* settled at 4 GB + headroom */
+}
+
+/* 30 s after the spike ended: 1 if the allowance was within used + 1.5 GB by 20 s and at the target (used + headroom,
+   rounded) by 30 s */
+static int spike_end_check(struct mac *m, struct wsm_mem_policy *p, int *first_shrink_s)
+{
+    struct wsm_mem_sample s;
+    uint64_t start = allowance(m);
+    int ok = 1;
+    *first_shrink_s = -1;
+    for (int t = 1; t <= 30; t++) {
+        mac_tick(m, p, NULL);
+        if (*first_shrink_s < 0 && allowance(m) < start) *first_shrink_s = t;
+        mac_sample(m, &s);
+        if (t == 20 && allowance(m) > wsm_mem_used(&s) + GIB + GIB / 2) ok = 0;
+    }
+    if (allowance(m) > wsm_mem_used(&s) + GIB + 64 * MIB) ok = 0;
+    return ok;
+}
+
+static void test_xcode_spike(void)
+{
+    struct mac m;
+    struct wsm_mem_policy p;
+    struct wsm_mem_sample s;
+    int first;
+    xcode_init(&m, &p);
+    mac_sample(&m, &s);
+    CHECK_INT(wsm_mem_used(&s), 4000 * MIB);
+    CHECK(allowance(&m) <= 5 * GIB + 128 * MIB);
+    CHECK(s.external > 0);               /* the cache fills what is left ... */
+    CHECK(s.free_b < 256 * MIB);         /* ... and holds nothing: the target ignores it */
+
+    for (int i = 0; i < 10; i++) {       /* Xcode opens: +500 MB a second, 4 -> 9 GB */
+        m.want_app += 500 * MIB;
+        mac_tick(&m, &p, NULL);
+    }
+    run_for(&m, &p, 60);                 /* a minute of indexing at 9 GB */
+    mac_sample(&m, &s);
+    CHECK(wsm_mem_used(&s) >= 8900 * MIB);
+    CHECK(allowance(&m) >= wsm_mem_used(&s) + GIB / 2);   /* grew with it */
+    CHECK_INT(m.starved_ticks, 0);
+
+    m.want_app -= 2500 * MIB;            /* indexing done, windows closed: back to 4 GB in 2 s */
+    mac_tick(&m, &p, NULL);
+    m.want_app -= 2500 * MIB;
+    CHECK(spike_end_check(&m, &p, &first));
+    CHECK(first > 0 && first <= 12);     /* the release starts within the hold */
+    run_for(&m, &p, 60);
+    mac_sample(&m, &s);
+    CHECK(allowance(&m) <= wsm_mem_used(&s) + GIB + 64 * MIB);   /* and ends at use + headroom */
+    CHECK_INT(m.peak_compressed, 0);
+}
+
+/* The same spike too fast to stay ahead of (5 GB at once: compression, pressure, a shortage): the earlier pressure
+   does not hold the allowance up either. */
+static void test_xcode_spike_with_pressure(void)
+{
+    struct mac m;
+    struct wsm_mem_policy p;
+    struct wsm_mem_sample s;
+    int first;
+    xcode_init(&m, &p);
+    m.want_app += 5 * GIB;
+    run_for(&m, &p, 30);
+    CHECK(m.starved_ticks > 0);
+    CHECK(m.peak_compressed > 0);
+    mac_sample(&m, &s);
+    CHECK(allowance(&m) >= wsm_mem_used(&s));
+    m.want_app -= 5 * GIB;
+    CHECK(spike_end_check(&m, &p, &first));
+    CHECK(first > 0 && first <= 12);
+    run_for(&m, &p, 60);
+    mac_sample(&m, &s);
+    CHECK(allowance(&m) <= wsm_mem_used(&s) + GIB + 64 * MIB);
+}
+
+/* The idle trace where macOS touches some of the pages it compressed because of a shrink again (refaults): the policy
+   gives a step back at most once per step and settles, no pumping, no shortage. */
+static void test_idle_trace_refaults(void)
+{
+    struct mac m;
+    struct wsm_mem_policy p;
+    idle_trace_init(&m, &p, NULL);
+    m.touch_pct = 20;
+    run_for(&m, &p, 600);
+    CHECK_INT(m.starved_ticks, 0);
+    CHECK(p.backoffs <= 8);
+    CHECK(m.grows <= p.backoffs);        /* only back-offs, no shortage grows */
+    struct wsm_mem_sample s;
+    mac_sample(&m, &s);
+    CHECK(allowance(&m) >= wsm_mem_need(&s) + p.cfg.headroom);
+    /* within the hysteresis of the target (need + headroom, rounded up to 64 MiB) */
+    CHECK(allowance(&m) <= wsm_mem_need(&s) + p.cfg.headroom + p.cfg.granule + p.cfg.hysteresis);
+    uint64_t g0 = m.grows, s0 = m.shrinks;
+    run_for(&m, &p, 1800);
+    CHECK(m.grows - g0 <= 1);
+    CHECK(m.shrinks - s0 <= 2);
 }
 
 /* Ceiling, host limit and "the PC needs memory". */
@@ -811,15 +995,17 @@ int main(void)
     test_fast_burst();
     test_release_is_fast();
     test_release_after_clean_build();
-    test_hold_after_pressure();
+    test_no_hold_after_pressure();
     test_app_opened_by_mistake();
     test_no_oscillation();
     test_pressure_grows();
     test_compression_rate();
     test_idle_trace_no_flapping();
-    test_idle_trace_old_pacing_flaps();
-    test_hog_during_cooldown();
-    test_cooldown_rules();
+    test_hog_during_shrink();
+    test_hold_rules();
+    test_xcode_spike();
+    test_xcode_spike_with_pressure();
+    test_idle_trace_refaults();
     test_warn_halves_the_step();
     test_limits();
     test_random_invariants();

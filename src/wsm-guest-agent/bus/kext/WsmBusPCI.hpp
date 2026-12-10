@@ -47,6 +47,7 @@ public:
     IOReturn ucClock(uint64_t out[3]);
     IOReturn ucBalloon(WsmBusUserClient *c, uint64_t target, uint64_t maxStep, uint64_t out[5]);
     IOReturn ucMemReport(WsmBusUserClient *c, const struct wsmbus_mem_guest *in, struct wsmbus_mem_host *out);
+    IOReturn ucFreeHint(WsmBusUserClient *c, uint64_t maxBytes, uint64_t out[2]);
     void ucGone(WsmBusUserClient *c);
 
     // ---- bus core callbacks (struct wsmbus_guest_ops; gate held) ----

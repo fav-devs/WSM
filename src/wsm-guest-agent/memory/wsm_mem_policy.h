@@ -4,14 +4,18 @@
  * The same file builds on Linux for the tests (tests/memory).
  *
  * The rule, in the owner's words: "if the Mac is using 2 GB, Windows gives it 3 GB; if it grows to 3 GB, give it 4 GB."
+ * And after real use (Xcode): the allowance follows what macOS ACTUALLY uses, within seconds, in both directions; it is
+ * never held high for minutes because of a past spike.
  *
  *     allowance = what macOS may use        = RAM macOS booted with - balloon
- *     used      = what macOS actually needs = app memory + wired (without the balloon) + compressed
- *                 (Activity Monitor's "Memory Used"; the file cache is NOT counted: macOS fills any free RAM with it
- *                 and drops it as soon as something else needs the page)
- *     target    = used + headroom
+ *     used      = what macOS cannot drop    = anonymous memory (active, inactive and speculative; without purgeable)
+ *                 + wired (without the balloon) + the compressor (Activity Monitor's "Memory Used")
+ *     need      = used, with compressed pages counted at their full size (what the target is built on)
+ *     reclaimable = free + file cache + purgeable: macOS drops these as soon as something else needs the page, so a
+ *                 cache full of Xcode's files never holds RAM
+ *     target    = need + headroom
  *
- *  - GROW at once (deflate the balloon) as soon as used + headroom is above the allowance (in `granule` steps), and by
+ *  - GROW at once (deflate the balloon) as soon as need + headroom is above the allowance (in `granule` steps), and by
  *    one more headroom when macOS shows a REAL shortage:
  *      - the memory-pressure level is critical;
  *      - pages come back from the compressor / swap (decompressions + swapins) faster than `refault_rate`, or file
@@ -20,25 +24,24 @@
  *        half the headroom, and neither is our own doing (below).
  *    Growing follows the use; it never jumps to the maximum.
  *  - SHRINK in proportion (inflate the balloon): a step is `shrink_pct` of the slack above the target, between
- *    `shrink_step` and `shrink_step_max` (1 GiB, 750 MiB, ... near the target 128 MiB), one per
- *    `shrink_fast_interval_ms` while the steps are big and per `shrink_interval_ms` near the target. It starts once the
- *    surplus has lasted, not too soon after a grow or a shortage, and never under warn pressure. How long it waits
- *    depends on what came before: CLEAN (no real shortage since the last release finished, no warn from our own shrink
- *    within `cooldown_ms`, and a
- *    surplus of a headroom or more: plain unused memory, say a hog that grew the allowance by use and has ended, or the
- *    whole RAM at boot) waits `clean_wait_ms`;
- *    otherwise `shrink_after_ms`, and the shortage's own `shrink_after_ms`. A shrink aims at the highest use of the last
- *    `cooldown_ms` (clean: `clean_wait_ms`), so pages macOS compressed because of the shrink do not pull the target
- *    further down.
- *  - OUR OWN DOING: taking pages from macOS makes it compress (and briefly report warn) even with plenty of file cache
- *    left. For `cooldown_ms` after a shrink, while the use has not grown by a quarter headroom since, compressing and
- *    warn pressure are put down to the shrink: no grow; warn also makes the next shrink wait `warn_pause_ms` and halves
- *    the step size until the target is reached. Pages
- *    coming back (refaults) and critical pressure still count. (Without this the policy flapped at idle: each shrink
- *    made macOS compress, the compression read as a shortage, and the allowance jumped back up by a headroom.)
+ *    `shrink_step` and `shrink_step_max` (1 GiB, 1 GiB, 512 MiB, ... near the target 128 MiB), one per
+ *    `shrink_fast_interval_ms` while the steps are big and per `shrink_interval_ms` near the target, and never more than
+ *    the reclaimable memory less half a headroom. The only waits are short (`hold_ms`, 10 s): the surplus must have
+ *    lasted that long, the last grow must be that old, and a shrink aims at the highest need of that window. Nothing
+ *    earlier (a shortage a minute ago, a peak) keeps the allowance up.
+ *  - THE COMPRESSOR: taking pages from macOS can make it compress idle pages (and briefly report warn) even with file
+ *    cache left. Counting compressed pages at their full size keeps that from pulling the target down (it flapped at
+ *    idle before). Within `hold_ms` after a shrink, while the need has not grown by a quarter headroom since:
+ *      - compressing / warn are put down to the shrink: no grow; the next steps are half as big and wait `backoff_ms`;
+ *      - pages coming back (refaults, page-ins with little left) near the bottom (less than two headrooms macOS could
+ *        drop) mean it went one step too far: that step is given back at once (once per step), then `backoff_ms` and
+ *        half-size steps. Pages coming back with plenty to drop are churn (macOS compressed instead of dropping
+ *        cache), and after a back-off macOS filling the room it got back: no grow. Critical pressure always counts.
+ *    A release starts only once the slack above the highest need of the hold is a `hysteresis` or more (noise does not
+ *    pump the balloon); once it runs it goes all the way to the target.
  *  - The Windows side short of memory (host_low): no waiting, 4 steps per tick, but still not under warn pressure.
  *  - Never below `floor`, never above `ceiling` (default: everything macOS booted with), never above the host's limit
- *    unless macOS needs it (the host limit gives way to used + headroom / 4).
+ *    unless macOS needs it (the host limit gives way to need + headroom / 4).
  */
 #ifndef WSM_MEM_POLICY_H
 #define WSM_MEM_POLICY_H
@@ -64,6 +67,7 @@ struct wsm_mem_sample {
     uint64_t external;          /* file-backed pages (the file cache) */
     uint64_t wired;             /* wired, INCLUDING the balloon */
     uint64_t compressor;        /* physical memory the compressor occupies */
+    uint64_t compressed_orig;   /* what the pages in the compressor hold, uncompressed (0 = not known: = compressor) */
     uint64_t compressions;      /* pages compressed (cumulative) */
     uint64_t swapouts;          /* pages swapped out (cumulative) */
     uint64_t decompressions;    /* pages taken back out of the compressor (cumulative) */
@@ -77,32 +81,34 @@ struct wsm_mem_sample {
 
 struct wsm_mem_config {
     int enabled;                /* wsm-memd only: 0 = give macOS everything and stay out of the way. Default 1 */
-    uint64_t headroom;          /* slack kept above `used`. Default 1 GiB */
+    uint64_t headroom;          /* slack kept above `need`. Default 1 GiB */
     uint64_t floor;             /* smallest allowance. Default 2 GiB */
     uint64_t ceiling;           /* largest allowance, 0 = total. Clamped to total */
     uint64_t granule;           /* allowance targets are rounded up to this. Default 64 MiB */
     uint64_t hysteresis;        /* surplus that is ignored. Default 256 MiB */
-    uint64_t shrink_step;       /* smallest shrink step (near the target, and after macOS warned). Default 128 MiB */
+    uint64_t shrink_step;       /* smallest shrink step (near the target, and after macOS reacted). Default 128 MiB */
     uint64_t shrink_step_max;   /* largest shrink step. Default 1 GiB */
-    uint32_t shrink_pct;        /* a step is this share of the slack above the target, within the two. Default 25 */
-    uint32_t shrink_interval_ms;/* one shrink step per this near the target (steps under 2 x shrink_step). Default 3 s */
+    uint32_t shrink_pct;        /* a step is this share of the slack above the target, within the two. Default 50 */
+    uint32_t shrink_interval_ms;/* one shrink step per this near the target (steps under 2 x shrink_step). Default 2 s */
     uint32_t shrink_fast_interval_ms; /* ... and per this while the steps are bigger. Default 1 s */
-    uint32_t clean_wait_ms;     /* the waits (surplus, after a grow, the recent peak) when clean: no real shortage and no
-                                   warn from our own shrink for a cooldown. Default 15 s */
-    uint32_t warn_pause_ms;     /* after macOS warns about one of our shrinks: no shrink for this long, then steps half
-                                   the size. Default 30 s */
-    uint32_t shrink_after_ms;   /* surplus must last this long, and no grow/shortage for this long. Default 60 s */
-    uint32_t cooldown_ms;       /* after a shrink, compressing / warn are put down to it for this long. Default 90 s;
-                                   0 = off */
+    uint32_t hold_ms;           /* the only wait: a surplus must last this long, the last grow be this old; a shrink aims
+                                   at the highest need of this long; compressing / warn this soon after a shrink are put
+                                   down to it. Default 10 s (1..60 s) */
+    uint32_t backoff_ms;        /* after macOS reacted to a shrink (warn, pages coming back): no shrink for this long,
+                                   then steps half the size. Default 5 s (1..60 s) */
     uint64_t starve_rate;       /* compressions + swapouts, pages per second, that count as a shortage (with little free
                                    + inactive left). Default 2560 (10 MiB/s): macOS compresses a little all the time; a
                                    build that runs out compresses hundreds of MiB per second */
-    uint64_t refault_rate;      /* decompressions + swapins, pages per second, that count as a shortage at any time
-                                   (twice that within the cooldown). Default 2560 */
-    /* wsm-memd's self-protection (wsm_memd_core.c; the policy itself ignores these). While the balloon holds memory: */
+    uint64_t refault_rate;      /* decompressions + swapins, pages per second, that count as a shortage. Default 2560 */
+    /* wsm-memd only (wsm_memd_core.c; the policy itself ignores these). Free-page hints: macOS's free pages are handed
+       to Windows (taken, released, given straight back) so QEMU's working set drops to what macOS holds: */
+    uint32_t hint_interval_ms;  /* at most this often, when free memory grew. Default 10 s; 0 = off */
+    uint64_t hint_max;          /* at most this much per pass. Default 2 GiB */
+    /* self-protection, while the balloon holds memory: */
     uint32_t safe_critical_ms;  /* critical pressure this long: give macOS everything back and stop. Default 20 s; 0 off */
-    uint32_t safe_stall_ms;     /* a gap this long between two ticks (macOS stalled, wsm-memd starved): the same.
-                                   Default 30 s; 0 off */
+    uint32_t safe_stall_ms;     /* a gap this long between two ticks AND macOS under pressure after it (a stall the
+                                   balloon may have caused): the same. A stall with normal pressure (Windows was busy) only
+                                   restarts the rates. Default 30 s; 0 off */
     uint32_t safe_retry_ms;     /* after a trip, steer again after this long (a third trip: never, until wsm-memd
                                    restarts or reloads its settings). Default 30 min; 0 = never */
 };
@@ -112,12 +118,13 @@ enum wsm_mem_action { WSM_MEM_HOLD = 0, WSM_MEM_GROW = 1, WSM_MEM_SHRINK = 2 };
 struct wsm_mem_decision {
     int action;                 /* enum wsm_mem_action */
     uint64_t used;              /* as defined above */
-    uint64_t target;            /* used + headroom, rounded and clamped */
+    uint64_t need;              /* used, compressed pages at full size */
+    uint64_t target;            /* need + headroom, rounded and clamped */
     uint64_t allowance;         /* total - balloon, before this decision */
     uint64_t new_allowance;     /* after it (== allowance for HOLD) */
     uint64_t new_balloon;       /* total - new_allowance: what to ask WsmBus.kext for */
     int starved;                /* this tick saw a (real) shortage */
-    int self_induced;           /* this tick saw compressing / warn put down to our own recent shrink */
+    int self_induced;           /* this tick saw compressing / warn / refaults put down to our own recent shrink */
     const char *reason;         /* short, static, for the log and `wsmg memory status` */
 };
 
@@ -127,18 +134,16 @@ struct wsm_mem_policy {
     uint64_t prev_t_ms, prev_events, prev_refaults, prev_pageins;
     int surplus;                /* surplus seen on the previous tick */
     uint64_t surplus_since_ms;
-    uint64_t last_grow_ms, last_starve_ms, last_shrink_ms;
-    int ever_grew, ever_starved, ever_shrank;
-    uint64_t pause_until_ms;    /* no shrink before this (warn after our own shrink) */
-    uint64_t last_self_warn_ms; /* the last warn put down to our own shrink */
-    int ever_self_warn;
-    uint64_t step_cap;          /* largest shrink step until the target is reached, 0 = none (halved on each warn) */
+    uint64_t last_grow_ms, last_shrink_ms;
+    int ever_grew, ever_shrank;
+    uint64_t pause_until_ms;    /* no shrink before this (macOS reacted to one) */
+    uint64_t step_cap;          /* largest shrink step until the target is reached, 0 = none (halved on each reaction) */
     uint64_t last_step;         /* the last shrink step */
-    int dirty;                  /* a real shortage since the last release reached its target: long waits */
-    int releasing;              /* a release is under way: no more start-up waits until it reaches the target */
-    uint64_t used_hi, used_hi_ms;   /* highest use of the last cooldown_ms (the shrink target) */
-    uint64_t used_at_shrink;    /* use at the last shrink step */
-    uint64_t grows, shrinks, self_holds;   /* statistics */
+    int backed_off;             /* the last shrink step was given back already */
+    int releasing;              /* a release is under way (it goes on to the target without the hysteresis) */
+    uint64_t used_hi, used_hi_ms;   /* highest need of the last hold_ms (what a shrink aims at) */
+    uint64_t need_at_shrink;    /* need at the last shrink step */
+    uint64_t grows, shrinks, self_holds, backoffs;   /* statistics */
     uint64_t rate;              /* last compress + swap-out rate (pages/s) */
     uint64_t refault;           /* last decompress + swap-in rate (pages/s) */
     uint64_t pagein;            /* last file page-in rate (pages/s) */
@@ -150,12 +155,17 @@ int  wsm_mem_config_sanitize(struct wsm_mem_config *cfg);
 void wsm_mem_policy_init(struct wsm_mem_policy *p, const struct wsm_mem_config *cfg);
 /* Feed one sample, get what to do. Never returns a balloon above total - floor or an allowance above the ceiling. */
 void wsm_mem_policy_step(struct wsm_mem_policy *p, const struct wsm_mem_sample *s, struct wsm_mem_decision *d);
-/* used, as defined above (saturating) */
+/* used, need and reclaimable, as defined above (saturating) */
 uint64_t wsm_mem_used(const struct wsm_mem_sample *s);
+uint64_t wsm_mem_need(const struct wsm_mem_sample *s);
+uint64_t wsm_mem_reclaimable(const struct wsm_mem_sample *s);
+/* A rate-restart: the next sample's counters are a new baseline (after a stall their rates mean nothing). */
+void wsm_mem_policy_rebase(struct wsm_mem_policy *p);
 /* Parse "key = value" lines (enabled, headroom_mib, floor_mib, ceiling_mib, granule_mib, hysteresis_mib, shrink_step_mib,
-   shrink_step_max_mib, shrink_pct, shrink_interval_s, shrink_fast_interval_s, shrink_after_s, clean_wait_s, cooldown_s,
-   warn_pause_s,
-   starve_rate, refault_rate, safe_critical_s, safe_stall_s, safe_retry_s). Unknown keys and bad lines are skipped and counted in the return value. */
+   shrink_step_max_mib, shrink_pct, shrink_interval_s, shrink_fast_interval_s, hold_s, backoff_s, starve_rate,
+   refault_rate, hint_s, hint_max_mib, safe_critical_s, safe_stall_s, safe_retry_s). The keys of the old long waits
+   (shrink_after_s, clean_wait_s, cooldown_s, warn_pause_s) are accepted and ignored. Unknown keys and bad lines are
+   skipped and counted in the return value. */
 int  wsm_mem_config_parse(struct wsm_mem_config *cfg, const char *text);
 
 #ifdef __cplusplus

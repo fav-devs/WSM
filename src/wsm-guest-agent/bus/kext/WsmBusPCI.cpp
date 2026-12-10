@@ -485,6 +485,20 @@ IOReturn WsmBusPCI::ucBalloon(WsmBusUserClient *c, uint64_t target, uint64_t max
     return r;
 }
 
+IOReturn WsmBusPCI::ucFreeHint(WsmBusUserClient *c, uint64_t maxBytes, uint64_t out[2])
+{
+    GateArgs a = {};
+    if (!c->fAdmin) return kIOReturnNotPrivileged;
+    if (!fBalloon) return kIOReturnUnsupported;
+    a.c = c;
+    IOReturn r = GATED(gatedBalloonOwner);   // the balloon's owner only (wsm-memd)
+    if (r != kIOReturnSuccess) return r;
+    // Outside the gate, like the balloon: taking the pages may wait for macOS.
+    r = fBalloon->hint(maxBytes, out);
+    if (r == kIOReturnSuccess) setProperty("WsmBusBalloonHinted", out[1], 64);
+    return r;
+}
+
 IOReturn WsmBusPCI::ucMemReport(WsmBusUserClient *c, const struct wsmbus_mem_guest *in, struct wsmbus_mem_host *out)
 {
     GateArgs a = {};

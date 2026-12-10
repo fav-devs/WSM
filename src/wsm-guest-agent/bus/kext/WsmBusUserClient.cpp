@@ -17,6 +17,7 @@ const IOExternalMethodDispatch WsmBusUserClient::sMethods[WSMBUS_UC_COUNT] = {
     /* CLOCK      */ { M(sClock), 0, 0, 3, 0 },
     /* BALLOON    */ { M(sBalloon), 2, 0, 5, 0 },
     /* MEM_REPORT */ { M(sMemReport), 0, sizeof(struct wsmbus_mem_guest), 0, sizeof(struct wsmbus_mem_host) },
+    /* FREE_HINT  */ { M(sFreeHint), 1, 0, 2, 0 },
 };
 
 bool WsmBusUserClient::initWithTask(task_t owningTask, void *securityID, UInt32 type)
@@ -141,6 +142,11 @@ IOReturn WsmBusUserClient::sClock(WsmBusUserClient *me, void *, IOExternalMethod
 IOReturn WsmBusUserClient::sBalloon(WsmBusUserClient *me, void *, IOExternalMethodArguments *a)
 {
     return me->fBus->ucBalloon(me, a->scalarInput[0], a->scalarInput[1], a->scalarOutput);
+}
+
+IOReturn WsmBusUserClient::sFreeHint(WsmBusUserClient *me, void *, IOExternalMethodArguments *a)
+{
+    return me->fBus->ucFreeHint(me, a->scalarInput[0], a->scalarOutput);
 }
 
 IOReturn WsmBusUserClient::sMemReport(WsmBusUserClient *me, void *, IOExternalMethodArguments *a)

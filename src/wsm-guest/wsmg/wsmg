@@ -840,7 +840,9 @@ cmd_fs() {
 SYS_DAEMONS=${WSMG_SYSTEM_DAEMONS:-/Library/LaunchDaemons}
 SYS_LOGS=${WSMG_SYSTEM_LOGS:-/Library/Logs/WSM}
 MEMD_LABEL=com.wsm.memd
-MEM_KEYS="enabled headroom_mib floor_mib ceiling_mib granule_mib hysteresis_mib shrink_step_mib shrink_step_max_mib shrink_pct shrink_interval_s shrink_fast_interval_s shrink_after_s clean_wait_s cooldown_s warn_pause_s starve_rate refault_rate safe_critical_s safe_stall_s safe_retry_s"
+MEM_KEYS="enabled headroom_mib floor_mib ceiling_mib granule_mib hysteresis_mib shrink_step_mib shrink_step_max_mib shrink_pct shrink_interval_s shrink_fast_interval_s hold_s backoff_s starve_rate refault_rate hint_s hint_max_mib safe_critical_s safe_stall_s safe_retry_s"
+# the long waits of the first policy: wsm-memd ignores them now; `memory enable` takes them out of an older memory.conf
+MEM_OLD_KEYS="shrink_after_s clean_wait_s cooldown_s warn_pause_s"
 memd_plist() { echo "$SYS_DAEMONS/$MEMD_LABEL.plist"; }
 mem_memd_src() {   # the installed version's wsm-memd (also when run from a staged payload), else this payload's
     pd=$(payload_dir)
@@ -875,10 +877,19 @@ memory_enable() {
 enabled = 1
 headroom_mib = 1024
 floor_mib = 2048
-shrink_after_s = 60
+hold_s = 10
 CONF
         sudo_put "$new" "$conf" 644 || { rm -f "$new"; die "memory: could not write $conf" 1; }
         rm -f "$new"
+    else
+        old=$(printf '%s' "$MEM_OLD_KEYS" | tr ' ' '|')
+        if grep -Eq "^[[:space:]]*($old)[[:space:]]*=" "$conf"; then
+            new="$ROOT/.memconf.$$"
+            grep -Ev "^[[:space:]]*($old)[[:space:]]*=" "$conf" > "$new" || true
+            sudo_put "$new" "$conf" 644 || { rm -f "$new"; die "memory: could not write $conf" 1; }
+            rm -f "$new"
+            changed=1
+        fi
     fi
     new="$ROOT/.memd-plist.$$"
     cat > "$new" <<PLIST
@@ -895,7 +906,8 @@ CONF
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>ProcessType</key><string>Adaptive</string>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>Nice</key><integer>-10</integer>
   <key>StandardErrorPath</key><string>$(xml_esc "$SYS_LOGS/wsm-memd.log")</string>
 </dict></plist>
 PLIST
@@ -972,6 +984,8 @@ memory_status() {
     if [ "${ws:-0}" -gt 0 ]; then ws="; QEMU holds $(gb "$ws") on the PC"; else ws=""; fi
     say "given back:      $(gb "$(json_num "$j" balloon_mib)") (Windows freed $(gb "${rel:-0}")$ws)"
     say "file cache:      $(gb "$(json_num "$j" cache_mib)"), compressed $(gb "$(json_num "$j" compressed_mib)")"
+    hint=$(json_num "$j" hint_total_mib)
+    if [ "${hint:-0}" -gt 0 ]; then say "free-page hints: $(gb "$hint") of free memory handed to Windows so far (it stays macOS's)"; fi
     say "last decision:   $(json_str "$j" action): $(json_str "$j" reason) ($(json_num "$j" grows) grows, $(json_num "$j" shrinks) shrinks)"
     e=$(json_str "$j" error)
     if [ -n "$e" ]; then say "problem:         $e"; fi

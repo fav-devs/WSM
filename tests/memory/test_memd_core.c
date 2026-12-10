@@ -21,6 +21,9 @@ struct fake {
     struct wsmbus_mem_guest last_g;
     struct wsmbus_mem_host host;
     int reports;
+    /* free-page hints */
+    int hint_rc, hint_calls;
+    uint64_t hint_max_seen, hinted, free_extra;   /* free_extra: free memory macOS has on top of the model's */
     char log[256][240];
     int nlog;
 };
@@ -38,6 +41,10 @@ static int f_sample(void *ctx, struct wsm_mem_sample *s)
     s->wired = f->kernel_wired + f->bytes;
     s->external = avail > s->internal ? (avail - s->internal) / 2 : 0;
     s->free_b = avail - s->internal - s->external;
+    if (f->free_extra) {                                /* an app quit: its memory is free, not cache */
+        s->free_b += f->free_extra;
+        s->external = s->external > f->free_extra ? s->external - f->free_extra : 0;
+    }
     s->pressure = f->pressure;
     return 0;
 }
@@ -82,6 +89,17 @@ static int f_report(void *ctx, const struct wsmbus_mem_guest *g, struct wsmbus_m
     return 0;
 }
 
+static int f_hint(void *ctx, uint64_t max_bytes, uint64_t *done)
+{
+    struct fake *f = ctx;
+    f->hint_calls++;
+    if (f->hint_rc) return f->hint_rc;
+    if (max_bytes > f->hint_max_seen) f->hint_max_seen = max_bytes;
+    f->hinted += max_bytes;
+    *done = max_bytes;
+    return 0;
+}
+
 static void f_log(void *ctx, const char *line)
 {
     struct fake *f = ctx;
@@ -96,7 +114,7 @@ static void fake_init(struct fake *f, struct wsm_memd *d, const struct wsm_mem_c
     f->app = GIB;
     f->max = 7 * GIB;
     f->caps = WSMBUS_BAL_CAP_RELEASE | ((uint64_t)WSMBUS_BAL_MODE_DISCARD << 32);
-    struct wsm_memd_ops ops = { f, f_sample, f_balloon, f_report, f_log };
+    struct wsm_memd_ops ops = { f, f_sample, f_balloon, f_report, f_log, f_hint };
     wsm_memd_init(d, &ops, cfg);
 }
 
@@ -107,6 +125,8 @@ static void run(struct fake *f, struct wsm_memd *d, int n)
         f->t_ms += 1000;
     }
 }
+
+static uint64_t p_hint_max(const struct wsm_memd *d) { return d->policy.cfg.hint_max; }
 
 static int log_has(const struct fake *f, const char *needle)
 {
@@ -129,7 +149,7 @@ static void test_converges_and_reports(void)
     CHECK(f.last_g.flags & WSMBUS_MEMF_ACTIVE);
     CHECK_STR(f.last_g.reason, "steady");
     CHECK(f.reports == 200);
-    CHECK(log_has(&f, "shrink: macOS 8192 -> 7168 MiB"));   /* in proportion: a quarter of 5 GB, at most 1 GB */
+    CHECK(log_has(&f, "shrink: macOS 8192 -> 7168 MiB"));   /* in proportion: half of 5 GB, at most 1 GB */
     CHECK(wsm_memd_status_json(&d, js, sizeof(js)) > 0);
     CHECK(strstr(js, "\"active\":true") != NULL);
     CHECK(strstr(js, "\"allowance_mib\":3072") != NULL);
@@ -339,9 +359,23 @@ static void test_safety(void)
     CHECK(strstr(js, "\"safe_mode\":false") != NULL);
     CHECK(strstr(js, "\"error\":\"\"") != NULL);
 
-    /* a stall: two ticks 40 s apart (the VM froze) */
+    /* a stall with normal pressure after it: Windows was busy (the host's CPU stalled, the VM paused). Not the
+       balloon's doing: no trip, steering goes on, the rates restart */
     f.t_ms += 40000;
     run(&f, &d, 1);
+    CHECK(!d.safe);
+    CHECK(f.bytes > 0);
+    CHECK_INT(d.stalls, 1);
+    CHECK(log_has(&f, "macOS was stalled for 41 s (pressure normal: Windows was busy); steering on"));
+    CHECK(!d.policy.have_prev || d.policy.prev_t_ms == f.t_ms - 1000);   /* a fresh baseline */
+    run(&f, &d, 10);
+    CHECK_INT(f.total - f.bytes, 3 * GIB);
+
+    /* a stall with macOS under pressure after it (the VM froze, maybe for want of memory): trip */
+    f.t_ms += 40000;
+    f.pressure = WSM_MEM_PRESSURE_WARN;
+    run(&f, &d, 1);
+    f.pressure = WSM_MEM_PRESSURE_NORMAL;
     CHECK(d.safe);
     CHECK_INT(f.bytes, 0);
     CHECK(log_has(&f, "safety: macOS stalled for 41 s"));
@@ -350,7 +384,9 @@ static void test_safety(void)
     CHECK(!d.safe);
     /* the third trip: off until a restart or a reload */
     f.t_ms += 60000;
+    f.pressure = WSM_MEM_PRESSURE_CRITICAL;
     run(&f, &d, 1);
+    f.pressure = WSM_MEM_PRESSURE_NORMAL;
     CHECK(d.safe);
     CHECK(log_has(&f, "off until wsm-memd restarts (trip 3"));
     run(&f, &d, 4000);
@@ -384,6 +420,73 @@ static void test_safety(void)
     CHECK(!d.safe);
 }
 
+/* Free-page hints: on quiet ticks, macOS's free memory above a reserve is handed to Windows; again only when the free
+   memory grew; never while the balloon moves or under pressure; off for good when the kext cannot. */
+static void test_free_page_hints(void)
+{
+    struct fake f;
+    struct wsm_memd d;
+    char js[2048];
+    fake_init(&f, &d, NULL);
+    run(&f, &d, 200);                                   /* settled: 3 GB allowed, ~1 GB of it free + cache */
+    int calls = f.hint_calls;
+    CHECK(calls <= 1);                                  /* half of a 1 GB headroom is free here: at most one pass */
+    f.free_extra = 1536 * MIB;                          /* an app quit: 1.5 GB more free (the model takes it from cache) */
+    f.app -= 1536 * MIB;
+    run(&f, &d, 1);
+    /* the same tick shrinks (more surplus now), so no hint yet; once the balloon is quiet the free memory goes */
+    run(&f, &d, 40);
+    CHECK(f.hint_calls > calls);
+    CHECK(f.hint_max_seen <= p_hint_max(&d));
+    CHECK(f.hint_max_seen % CHUNK == 0);
+    CHECK(d.hint_total == f.hinted);
+    CHECK_INT(f.last_g.hinted_mib, (uint32_t)(f.hinted >> 20));
+    CHECK(log_has(&f, "free-page hint:"));
+    CHECK(wsm_memd_status_json(&d, js, sizeof(js)) > 0);
+    CHECK(strstr(js, "\"hints\":true") != NULL);
+    CHECK(strstr(js, "\"hint_passes\":") != NULL);
+
+    /* steady: the free memory did not grow, so no pass after pass on the same pages */
+    calls = f.hint_calls;
+    run(&f, &d, 120);
+    CHECK(f.hint_calls - calls <= 1);
+
+    /* not under pressure */
+    calls = f.hint_calls;
+    f.pressure = WSM_MEM_PRESSURE_WARN;
+    f.free_extra += 512 * MIB;
+    run(&f, &d, 30);
+    CHECK_INT(f.hint_calls, calls);
+    f.pressure = WSM_MEM_PRESSURE_NORMAL;
+
+    /* not in decommit mode */
+    f.caps = WSMBUS_BAL_CAP_RELEASE | WSMBUS_BAL_CAP_UNCOMMIT | ((uint64_t)WSMBUS_BAL_MODE_DECOMMIT << 32);
+    f.free_extra += 512 * MIB;
+    run(&f, &d, 30);
+    CHECK_INT(f.hint_calls, calls);
+
+    /* an older kext: one try, then off */
+    fake_init(&f, &d, NULL);
+    f.hint_rc = WSMBUS_E_IO;
+    run(&f, &d, 200);
+    f.free_extra = 2 * GIB;
+    run(&f, &d, 60);
+    CHECK_INT(f.hint_calls, 1);
+    CHECK(d.hint_off);
+    CHECK(log_has(&f, "free-page hints: not available"));
+    CHECK(wsm_memd_status_json(&d, js, sizeof(js)) > 0);
+    CHECK(strstr(js, "\"hints\":false") != NULL);
+
+    /* hint_s = 0: off */
+    struct wsm_mem_config c;
+    wsm_mem_config_default(&c);
+    c.hint_interval_ms = 0;
+    fake_init(&f, &d, &c);
+    f.free_extra = 2 * GIB;
+    run(&f, &d, 200);
+    CHECK_INT(f.hint_calls, 0);
+}
+
 int main(void)
 {
     unused_helpers();
@@ -395,5 +498,6 @@ int main(void)
     test_inflate_short();
     test_release();
     test_safety();
+    test_free_page_hints();
     return test_summary("test_memd_core");
 }

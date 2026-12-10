@@ -31,6 +31,11 @@ for t in "$HERE"/test_*.c; do
     [ -x "$TMP/$name" ] && run "$TMP/$name"
 done
 
+# libwsmbus (wsm-memd's way to the kext): type-checked against the IOKit stand-ins of tests/guest/stubs
+echo "== wsm_bus_client (type check)"
+# shellcheck disable=SC2086
+run $CC -std=c11 -fsyntax-only $WARN -I"$ROOT/tests/guest/stubs" $INC "$BUS/wsm_bus_client.c"
+
 # tools/whp-memprobe (Windows only): it must at least build cleanly with MinGW, where the cross compiler is installed
 MINGW=${MINGW_CC:-x86_64-w64-mingw32-gcc}
 if command -v "$MINGW" >/dev/null 2>&1; then

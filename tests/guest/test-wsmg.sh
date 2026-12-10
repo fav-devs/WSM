@@ -212,6 +212,10 @@ expect "memory: daemon plist" grep -q "<string>$WSMG_SYSTEM_DIR/wsm-memd</string
 expect "memory: plist keeps it alive" grep -q "<key>KeepAlive</key><true/>" "$MP"
 expect "memory: loaded" [ -f "$MOCK_LAUNCHD/com.wsm.memd" ]
 expect "memory: default settings" grep -qx "headroom_mib = 1024" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory: default hold is short" grep -qx "hold_s = 10" "$WSMG_SYSTEM_DIR/memory.conf"
+refuse "memory: no minute-long wait by default" grep -q "shrink_after_s" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory: the daemon runs at a higher priority" grep -q "<key>Nice</key><integer>-10</integer>" "$MP"
+expect "memory: and is not throttled like a background job" grep -q "<key>ProcessType</key><string>Interactive</string>" "$MP"
 expect "memory: not running yet" contains "$(sh "$W" memory status)" "installed, not running yet"
 : > "$MOCK_LAUNCHD/kicks"
 sh "$W" memory enable > /dev/null
@@ -219,6 +223,13 @@ expect "memory: enable again changes nothing" [ ! -s "$MOCK_LAUNCHD/kicks" ]
 echo changed >> "$WSMG_SYSTEM_DIR/wsm-memd"
 sh "$W" memory enable > /dev/null
 expect "memory: a new binary restarts the daemon" grep -q "kickstart com.wsm.memd" "$MOCK_LAUNCHD/kicks"
+# an older install's memory.conf: the long waits go, everything else stays, the daemon restarts
+printf 'shrink_after_s = 60\ncooldown_s = 90\n' >> "$WSMG_SYSTEM_DIR/memory.conf"
+: > "$MOCK_LAUNCHD/kicks"
+sh "$W" memory enable > /dev/null
+refuse "memory: old waits taken out of memory.conf" grep -Eq "shrink_after_s|cooldown_s" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory: other settings kept on the migration" grep -qx "headroom_mib = 1024" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory: the migration restarts the daemon" grep -q "kickstart com.wsm.memd" "$MOCK_LAUNCHD/kicks"
 expect "memory: the binary replaced" cmp -s "$G/current/build/wsm-memd" "$WSMG_SYSTEM_DIR/wsm-memd"
 printf '%s\n' '{"enabled":true,"active":true,"balloon_mode":"discard","total_mib":8192,"used_mib":2048,"allowance_mib":3072,"target_mib":3072,"balloon_mib":5120,"released_mib":5120,"cache_mib":700,"compressed_mib":0,"free_mib":300,"headroom_mib":1024,"floor_mib":2048,"pressure":0,"action":"hold","reason":"steady","grows":3,"shrinks":20,"host_limit_mib":0,"host_low":false,"error":""}' > "$WSMG_SYSTEM_DIR/memory.json"
 out=$(sh "$W" memory status)
@@ -241,10 +252,11 @@ out=$(sh "$W" memory status)
 expect "memory status: really off" contains "$out" "adaptive memory: on (balloon: off)"
 expect "memory status: release off on Windows is pointed out" contains "$out" "on Windows run 'wsm memory release trim'"
 # the trim-reset status as the new wsm-memd writes it (mode from the device, QEMU's working set from Windows)
-printf '%s\n' '{"enabled":true,"active":true,"balloon_mode":"trim-reset","balloon_mode_from":"device","windows_mode":"trim-reset","total_mib":8192,"used_mib":2048,"allowance_mib":3072,"target_mib":3072,"balloon_mib":5120,"released_mib":2765,"cache_mib":700,"compressed_mib":0,"free_mib":300,"headroom_mib":1024,"floor_mib":2048,"pressure":0,"action":"hold","reason":"steady","grows":0,"shrinks":40,"host_limit_mib":0,"host_low":false,"qemu_ws_mib":3072,"self_holds":9,"error":""}' > "$WSMG_SYSTEM_DIR/memory.json"
+printf '%s\n' '{"enabled":true,"active":true,"balloon_mode":"trim-reset","balloon_mode_from":"device","windows_mode":"trim-reset","total_mib":8192,"used_mib":2048,"allowance_mib":3072,"target_mib":3072,"balloon_mib":5120,"released_mib":2765,"cache_mib":700,"compressed_mib":0,"free_mib":300,"headroom_mib":1024,"floor_mib":2048,"pressure":0,"action":"hold","reason":"steady","grows":0,"shrinks":40,"host_limit_mib":0,"host_low":false,"qemu_ws_mib":3072,"self_holds":9,"error":"","need_mib":2048,"hint_total_mib":1536,"hints":true}' > "$WSMG_SYSTEM_DIR/memory.json"
 out=$(sh "$W" memory status)
 expect "memory status: trim-reset named" contains "$out" "adaptive memory: on (balloon: trim-reset, Windows freed 2.7 GB)"
 expect "memory status: QEMU's working set" contains "$out" "given back:      5.0 GB (Windows freed 2.7 GB; QEMU holds 3.0 GB on the PC)"
+expect "memory status: free-page hints" contains "$out" "free-page hints: 1.5 GB of free memory handed to Windows so far"
 sed 's/"balloon_mode_from":"device"/"balloon_mode_from":"windows"/' "$WSMG_SYSTEM_DIR/memory.json" > "$WSMG_SYSTEM_DIR/memory.json.w"
 mv "$WSMG_SYSTEM_DIR/memory.json.w" "$WSMG_SYSTEM_DIR/memory.json"
 expect "memory status: mode from Windows marked" contains "$(sh "$W" memory status)" "(balloon: trim-reset, Windows freed 2.7 GB (as Windows reports it))"
@@ -258,8 +270,11 @@ expect "memory set: value" grep -qx "headroom_mib = 2048" "$WSMG_SYSTEM_DIR/memo
 expect "memory set: other keys kept" grep -qx "floor_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
 expect "memory set: the daemon reloads" grep -q "launchctl kill HUP system/com.wsm.memd" "$MOCK_LOG"
 expect "memory set: unknown key refused" rc_is 2 sh "$W" memory set bogus 1
-sh "$W" memory set cooldown_s 120 > /dev/null
-expect "memory set: the cooldown is a setting" grep -qx "cooldown_s = 120" "$WSMG_SYSTEM_DIR/memory.conf"
+sh "$W" memory set hold_s 8 > /dev/null
+expect "memory set: the short hold is a setting" grep -qx "hold_s = 8" "$WSMG_SYSTEM_DIR/memory.conf"
+sh "$W" memory set hint_s 0 > /dev/null
+expect "memory set: free-page hints can be turned off" grep -qx "hint_s = 0" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory set: the old long waits are gone" rc_is 2 sh "$W" memory set cooldown_s 120
 sh "$W" memory set shrink_step_max_mib 2048 > /dev/null
 expect "memory set: the largest shrink step is a setting" grep -qx "shrink_step_max_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
 expect "memory set: bad value refused" rc_is 2 sh "$W" memory set floor_mib 2g
