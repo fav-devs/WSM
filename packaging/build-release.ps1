@@ -10,11 +10,14 @@
 #   bin\winui\                the WinUI Manager, when built (scripts\build-manager-winui.ps1)
 #   ui\                       the WSM library and setup wizard
 #   src\wsm-guest\...         scripts WSM copies into macOS (install, trim, shrink, first boot)
+#   guest\                    the guest payload: wsm-guest.json + wsm-guest-<ver>.zip (docs/guest-bundle.md),
+#                             installed into macOS by wsmd after each connect when it differs
 #   cache\cargo\bin\          reims-ctl.exe + reims-util.exe (runtime owner, OpenCore builder)
 #   runtime\reims-ctl\qemu\current\   QEMU with reims-vgpu, x86-64 only, debug info stripped
 #   runtime\reims-ctl\prebuilt\       the GPU option ROM and macOS GPU kexts
 #   licenses\
-param([string]$Version = "0.2.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "")
+param([string]$Version = "0.2.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "",
+      [string]$GuestPrebuilt = "")   # helpers built on a Mac (build-guest-bundle.py --prebuilt)
 
 $ErrorActionPreference = 'Stop'
 $root  = Split-Path -Parent $PSScriptRoot
@@ -57,6 +60,15 @@ if (Test-Path (Join-Path $BinDir 'winui\WsmManagerWinUI.exe')) {
 foreach ($d in 'agent', 'provision') {
     Copy-Dir (Join-Path $root "src\wsm-guest\$d") "$stage\src\wsm-guest\$d"
 }
+# The guest payload (docs/guest-bundle.md). Without it WSM still works; the Mac keeps what it has and
+# GET /api/guest/status reports "bundle": null.
+$py = Get-Command python3, python, py -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($py) {
+    $gargs = @((Join-Path $root 'scripts\build-guest-bundle.py'), '--out', "$stage\guest")
+    if ($GuestPrebuilt) { $gargs += @('--prebuilt', $GuestPrebuilt) }
+    & $py.Source @gargs
+    if ($LASTEXITCODE -ne 0) { throw "build-guest-bundle.py failed ($LASTEXITCODE)" }
+} else { Write-Warning "python not found: no guest payload in this release (no guest\ folder)" }
 
 # 2. The runtime owner.
 New-Item -ItemType Directory -Force -Path "$stage\cache\cargo\bin" | Out-Null

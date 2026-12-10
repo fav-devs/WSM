@@ -141,6 +141,22 @@ add_executable(wsm_drop_target_tests wsm_drop_target_tests.cpp)
 target_link_libraries(wsm_drop_target_tests PRIVATE wsm-compositor ole32 shell32 user32)
 add_test(NAME wsm_drop_target_tests COMMAND wsm_drop_target_tests)
 
+foreach(t mac_apps companion guest_integration clip drag progress mac_shell agent_policy mcp_server)
+    add_executable(wsm_${t}_tests wsm_${t}_tests.cpp)
+    target_include_directories(wsm_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+    add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)
+endforeach()
+
+# Guest payload updater (pure parts; the end-to-end leg needs /bin/sh, python3 and unzip, so not on Windows).
+add_executable(wsm_guest_bundle_tests wsm_guest_bundle_tests.cpp ../src/wsm-runtime/src/guest_bundle.cpp)
+target_include_directories(wsm_guest_bundle_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_guest_bundle_tests COMMAND wsm_guest_bundle_tests "${PROJECT_SOURCE_DIR}")
+
+# Host calls to guest scripts: wsmg first, the copied script as fallback (the shell leg is POSIX only).
+add_executable(wsm_guest_tool_tests wsm_guest_tool_tests.cpp)
+target_include_directories(wsm_guest_tool_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_guest_tool_tests COMMAND wsm_guest_tool_tests "${PROJECT_SOURCE_DIR}")
+
 add_executable(wsm_notify_tests wsm_notify_tests.cpp)
 target_include_directories(wsm_notify_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_notify_tests COMMAND wsm_notify_tests)

@@ -58,6 +58,22 @@ const HKS = { desktop: "Ctrl+Alt+M", "show-hide": "Ctrl+Alt+H", launcher: "Ctrl+
 const HKS_BUSY = new Set(["Ctrl+Alt+Space"]);   // pretend another program owns this one (shows the conflict message)
 const deskGet = () => ({ ...deskState(), hotkey: HK.text, hotkey_status: HK.text ? "ok" : "off" });
 const now = () => Date.now();
+const MACAPPS = {
+  protect: new Set(["com.apple.finder", "com.apple.dock"]),
+  apps: [
+    { bundle: "com.apple.Safari", name: "Safari", pid: 501, policy: "regular", hidden: false, active: true, mac_windows: 2, windows_on_host: 2, badge: "", icon: "" },
+    { bundle: "com.apple.mail", name: "Mail", pid: 502, policy: "regular", hidden: false, active: false, mac_windows: 0, windows_on_host: 0, badge: "3", icon: "" },
+    { bundle: "com.apple.finder", name: "Finder", pid: 300, policy: "regular", hidden: false, active: false, mac_windows: 0, windows_on_host: 0, badge: "", icon: "" },
+    { bundle: "com.example.menubar", name: "Menu Bar Clock", pid: 503, policy: "accessory", hidden: false, active: false, mac_windows: 0, windows_on_host: 0, badge: "", icon: "" },
+    { bundle: "com.example.sync", name: "Sync Helper", pid: 504, policy: "prohibited", hidden: false, active: false, mac_windows: 0, windows_on_host: 0, badge: "", icon: "" },
+  ],
+};
+const COMPANION = { log: [
+  { at: Date.now() - 65000, kind: "app", outcome: "allowed" },
+  { at: Date.now() - 40000, kind: "file", outcome: "file type not allowed" },
+  { at: Date.now() - 12000, kind: "url", outcome: "allowed" },
+] };
+const GUEST = { installed: "0.2.9", busy: 0, job: "", checked: Date.now() - 3600000, last: null };
 
 const S = { second: { enabled: false, monitor: -1, width: 0, height: 0 }, notify: { enabled: false, respect_focus_assist: true, show_body: true, rate_per_minute: 20, rate_per_app_per_minute: 6, apps: [] }, links: { rules: [{ match: "github.com", target: "mac" }, { match: "*.corp.example", target: "windows" }], default: "windows", mac_to_windows: false, ask_first: [] }, scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
   res: { cpus: 4, memory_mib: 5120 }, scale: "auto", password: "correct horse", failInstall: false, jobs: 0, appJob: null, update: { available: false, checking: false, checked_at: Math.floor(now() / 1000) - 7200 } };
@@ -290,6 +306,43 @@ function api(req, res, url, body) {
   if (p === "/api/files/start") { if (!macUp()) return json(res, { ok: false, error: "macOS isn't running. Start it first; WSM does not start it for this." }, 409); MAC.files = true; return json(res, filesJson()); }
   if (p === "/api/files/stop") { MAC.files = false; return json(res, filesJson()); }
   if (p === "/api/terminal/open") return json(res, { ok: true, via: MAC.terminalVia });
+  // Running Mac apps (wsm/mac_apps_model.hpp), WSM Companion (companion_model.hpp), guest payload (guest_bundle.cpp).
+  if (p === "/api/mac/apps" && m === "GET") {
+    if (!macUp()) return json(res, { known: false, updated_ms: 0, apps: [] });
+    return json(res, { known: true, updated_ms: now(), apps: MACAPPS.apps.map((a) => ({ ...a, can_quit: !MACAPPS.protect.has(a.bundle) })) });
+  }
+  { const mv = p.match(/^\/api\/mac\/apps\/(activate|hide|quit|sync)$/);
+    if (mv) {
+      if (m !== "POST") return json(res, { ok: false, error: "method" }, 405);
+      if (!macUp()) return json(res, { ok: false, error: "mac not connected" }, 503);
+      if (mv[1] === "sync") return json(res, { ok: true });
+      let b = ""; try { b = JSON.parse(body).bundle || ""; } catch { return json(res, { ok: false, error: "bad json" }, 400); }
+      if (mv[1] === "quit" && MACAPPS.protect.has(b)) return json(res, { ok: false, error: "protected" }, 400);
+      const a = MACAPPS.apps.find((x) => x.bundle === b);
+      if (!a && mv[1] !== "activate") return json(res, { ok: false, error: "not running" }, 404);
+      if (a && mv[1] === "hide") a.hidden = true;
+      if (a && mv[1] === "activate") { MACAPPS.apps.forEach((x) => (x.active = false)); a.active = true; a.hidden = false; }
+      if (a && mv[1] === "quit") MACAPPS.apps = MACAPPS.apps.filter((x) => x !== a);
+      return json(res, { ok: true });
+    }
+  }
+  if (p === "/api/companion/log") return json(res, { now_ms: Date.now(), log: COMPANION.log });
+  if (p === "/api/companion/push") { if (m !== "POST") return json(res, { ok: false }, 405); return json(res, { ok: macUp() }, macUp() ? 200 : 503); }
+  if (p === "/api/companion/snapshot") return json(res, { v: 1, host: { name: "DESKTOP-WSM" }, apps: [], windows: [], folders: {} });
+  if (p === "/api/guest/status") {
+    if (GUEST.busy && now() - GUEST.busy > 2500) { GUEST.busy = 0; GUEST.checked = Date.now(); if (GUEST.job !== "check") { GUEST.installed = "0.3.0"; GUEST.last = { ran: true, exit_code: 0, message: "installed wsm-guest 0.3.0" }; } }
+    const reachable = macUp(), same = GUEST.installed === "0.3.0";
+    const action = !reachable ? "guest_unreachable" : !GUEST.installed || !same ? "install" : "none";
+    return json(res, { host_version: "0.2.6", bundle: { version: "0.3.0", content_id: "c0ffee", min_host_version: "0.2.6" },
+      guest: reachable ? (GUEST.installed ? { reachable: true, installed: true, version: GUEST.installed, content_id: same ? "c0ffee" : "beef", previous: same ? "0.2.9" : null, built: true, agents: ["apps", "notify"] } : { reachable: true, installed: false }) : { reachable: false, installed: false },
+      action: GUEST.checked ? action : "unknown", reason: GUEST.checked ? "" : "not checked yet", last: GUEST.last, busy: !!GUEST.busy, checked_ms: GUEST.checked });
+  }
+  if (p === "/api/guest/check" || p === "/api/guest/update") {
+    if (m !== "POST") return json(res, { ok: false, error: "method" }, 405);
+    if (GUEST.busy) return json(res, { ok: false, error: "busy" }, 409);
+    GUEST.busy = now(); GUEST.job = p.endsWith("check") ? "check" : "update";
+    return json(res, { ok: true }, 202);
+  }
   if (p === "/api/dev/status") {
     const up = macUp(); if (MAC.devRefreshing && now() - MAC.devRefreshing > 1200) { MAC.devRefreshing = 0; MAC.devCheckedAt = now(); }
     if (up && !MAC.devCheckedAt && !MAC.devRefreshing) MAC.devRefreshing = now();

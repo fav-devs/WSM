@@ -2,7 +2,7 @@
 # Platform-independent tests for the guest side (Linux CI or the macOS guest itself):
 #   sh tests/guest/run-all.sh            build + run everything, exit non-zero on any failure
 # Needs: a C compiler (cc/gcc/clang), SQLite headers + library, python3 (fixtures, plist checks).
-# ShellCheck runs when installed. No macOS, no network, nothing outside a temp directory.
+# ShellCheck runs when installed; the Objective-C syntax check when clang and GNUstep's headers are. No macOS, no network, nothing outside a temp directory.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -22,7 +22,7 @@ CFLAGS="-std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -fsanitize=ad
 if ! echo 'int main(void){return 0;}' | $CC $CFLAGS -x c - -o "$TMP/probe" 2>/dev/null; then
     CFLAGS="-std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function"
 fi
-COMMON="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c $SRC/common/wsm_hostcmd.c"
+COMMON="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c $SRC/common/wsm_hostcmd.c $SRC/common/wsm_apps.c $SRC/common/wsm_clip.c $SRC/common/wsm_ui.c"
 NOTIFY="$SRC/notify/wsm_bplist.c $SRC/notify/wsm_notify_core.c $SRC/notify/wsm_notify_tap.c"
 
 step "fixtures are up to date"
@@ -39,6 +39,18 @@ run "$TMP/test_common" "$TMP"
 # shellcheck disable=SC2086
 run $CC $CFLAGS -o "$TMP/test_notify" "$HERE/test_notify.c" $COMMON $NOTIFY -lsqlite3
 run "$TMP/test_notify" "$ROOT/tests/fixtures/notifications" "$TMP"
+
+# shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/test_apps" "$HERE/test_apps.c" "$SRC/wsm_bridge.c" $COMMON
+run "$TMP/test_apps" "$TMP"
+
+# shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/test_clip" "$HERE/test_clip.c" "$SRC/wsm_bridge.c" $COMMON
+run "$TMP/test_clip" "$TMP"
+
+# shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/test_ui" "$HERE/test_ui.c" $COMMON
+run "$TMP/test_ui" "$TMP"
 
 LINK="$SRC/link_router/wsm_link.c $SRC/link_router/wsm_link_open.c"
 # shellcheck disable=SC2086
@@ -63,6 +75,7 @@ done
 step "host tools (FAT image, OpenCore csr-active-config, provisioning payload)"
 run python3 -I "$HERE/test_fat_csr.py" "$ROOT" "$TMP"
 run python3 -I "$HERE/test_provision_image.py" "$ROOT" "$TMP"
+run python3 -I "$HERE/test_guest_bundle.py" "$ROOT" "$TMP"
 
 step "property lists and JSON parse"
 run python3 -I "$HERE/check_plists.py" "$ROOT"
@@ -76,6 +89,11 @@ if command -v shellcheck >/dev/null 2>&1; then
 else
     echo "== shellcheck not installed: skipped"
 fi
+
+step "Objective-C syntax (GNUstep headers + shim)"
+rc=0
+sh "$HERE/check_objc.sh" || rc=$?
+case "$rc" in 0|77) ;; *) echo "FAILED: check_objc.sh"; fail=1 ;; esac
 
 [ "$fail" = 0 ] && echo "ALL GUEST TESTS PASSED" || echo "SOME GUEST TESTS FAILED"
 exit "$fail"

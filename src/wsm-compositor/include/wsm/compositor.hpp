@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -22,6 +23,16 @@ struct WindowSummary {
     bool visible = false;
     bool focused = false;
     uint64_t frames_presented = 0;
+};
+
+// A Windows drag-and-drop started from a Mac window (docs/drag-out.md). paths: what the drop holds (CF_HDROP;
+// the files may still be on their way). wait_ready: called once when the button is released, before the drop
+// target sees the drop; it may block until the files exist, and false cancels the drop. done: after
+// DoDragDrop, with whether something took the files.
+struct OutgoingDrag {
+    std::vector<std::wstring> paths;
+    std::function<bool()> wait_ready;
+    std::function<void(bool dropped)> done;
 };
 
 struct InputCallbacks {
@@ -50,6 +61,10 @@ struct InputCallbacks {
     // Keyboard focus left the app windows for a Windows window (Start menu, Alt+Tab, Win+Shift+S
     // ...). Keys and buttons still held go up there, so the runtime never sees them released.
     std::function<void(uint64_t window_id)> on_focus_lost;
+    // The pointer left every app window while the left button is held (a drag that started in this Mac window).
+    // Returning a drag starts a Windows drag-and-drop with it; nullopt keeps sending the moves to the runtime.
+    // Called on the window thread on each such move until a drag starts; must not block.
+    std::function<std::optional<OutgoingDrag>(uint64_t window_id)> drag_out;
 };
 
 // Translates a Windows VK code to a macOS Carbon/CGKeyCode virtual keycode
@@ -98,6 +113,15 @@ public:
     bool set_window_identity(uint64_t window_id, const std::string& app_user_model_id,
                              const std::string& icon_path, const std::string& relaunch_command = {},
                              const std::string& display_name = {});
+
+    // A small badge over the window's taskbar button (the Mac app's Dock badge, docs/mac-apps-mirroring.md):
+    // `text` up to 3 characters (macapps::badge_overlay_text), "" removes it; `description` is read by screen
+    // readers. Any thread; kept and put back when Explorer recreates the button.
+    void set_window_badge(uint64_t window_id, const std::string& text, const std::string& description);
+    // A progress bar on the window's taskbar button (Mac downloads, docs/taskbar-progress.md): state 0 none,
+    // 1 indeterminate, 2 normal with permille 0..1000. Any thread; kept and put back when Explorer
+    // recreates the button.
+    void set_window_progress(uint64_t window_id, int state, int permille);
 
     // Size of macOS windows on Windows: runtime points x scale = Windows pixels (1.0 to 3.0).
     // Without it a 150 % / 200 % Windows display showed Mac apps at their 100 % size, with text

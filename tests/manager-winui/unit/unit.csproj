@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The WinUI Manager's pure parts (no WinUI), run on any OS by tests/manager-winui/check.sh. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <WinUiSrc Condition="'$(WinUiSrc)' == ''">$(MSBuildThisFileDirectory)../../../src/wsm-manager-winui</WinUiSrc>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(WinUiSrc)/MacApps.cs;$(WinUiSrc)/Api.cs;$(WinUiSrc)/Agents.cs" />
+  </ItemGroup>
+</Project>

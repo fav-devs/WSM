@@ -1,5 +1,5 @@
 """The host's window reporter (JXA inside window_streamer.cpp) runs `wsm-guest-agent pump` and
-passes its N/U lines on. Checks that the hook is there and, when node is installed, that the
+passes its N/U/A/M/L lines on. Checks that the hook is there and, when node is installed, that the
 script still parses as JavaScript.
     python3 -I check_reporter.py <repo root> <tmp dir>"""
 import os
@@ -17,7 +17,7 @@ if not m:
 else:
     js = m.group(1)
     for needle in ('["pump"]', "/bin/wsm-guest-agent", "Library/Caches/WSM/host-commands",
-                   "Library/Application Support/WSM/outbox", "/^[NU] [A-Za-z0-9+\\/=]+$/"):
+                   "Library/Application Support/WSM/outbox", "/^[NUAMLBDP] [A-Za-z0-9+\\/=]{4,}$/"):
         if needle not in js:
             problems.append("reporter hook: missing " + needle)
     node = shutil.which("node")

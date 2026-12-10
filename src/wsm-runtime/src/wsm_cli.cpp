@@ -23,6 +23,8 @@
 #include <vector>
 #include "wsm_cli_extra.hpp"
 #include "wsm_config_cli.hpp"
+#include "agent_cli.hpp"
+#include "wsm/mac_apps_model.hpp"
 
 static void print_usage() {
     std::cout << "WSM — Windows Subsystem for macOS (CLI v0.1.0)\n"
@@ -38,6 +40,7 @@ static void print_usage() {
               << "  wsm open-url <url> [--mac]   Open a link on the Mac;  wsm links ...  Which links go to the Mac\n"
               << "  wsm config validate|show|diff|apply [--dry-run]|export|init|rollback [file]   wsm.toml: all settings in one file\n"
               << "  wsm usb list|attach <n>|detach <n>   Hand a USB device (iPhone, Bluetooth, webcam) to the Mac (experimental)\n"
+              << "  wsm mac-app list [--json]|activate|hide|quit <bundle id>|sync   The apps running on the Mac\n"
               << "  wsm register-shell      Register .dmg, .pkg, .app double-click handlers in Windows\n"
               << "  wsm desktop [options]   Show the whole macOS desktop in one Windows window (toggle with Ctrl+Alt+M)\n"
               << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"
@@ -54,7 +57,8 @@ static void print_usage() {
               << "                          Native dev disk the Mac mounts as a local APFS volume (experimental; docs/native-storage.md)\n"
               << "  wsm bench               Measure real DirectComposition full-frame & dirty-rect latency\n"
               << "  wsm compositor-verify   Verify hardware DirectComposition rootless surface\n"
-              << "  wsm audio-verify        Verify WASAPI low-latency audio endpoint\n";
+              << "  wsm audio-verify        Verify WASAPI low-latency audio endpoint\n"
+              << wsm::agentcli::usage_text();
 }
 
 
@@ -293,6 +297,12 @@ static int storage_command(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     { int vk_rc = 0; if (wsm::core::run_vulkan_probe_child(argc, argv, vk_rc)) return vk_rc; }
+    // No verb opens a macOS shell, like wsl.exe; shell/exec/path/start/stop/status/mcp/ui/... (agent_cli.cpp).
+    { int rc = 0; if (wsm::agentcli::dispatch(daemon_call, rc)) return rc; }
+    if (argc >= 2 && (std::string(argv[1]) == "help" || std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h")) {
+        print_usage();
+        return 0;
+    }
     if (argc < 2) {
         print_usage();
         return 0;
@@ -307,6 +317,10 @@ int main(int argc, char** argv) {
     if (cmd == "links") return wsm::cli_extra::links_command(argc, argv, daemon_call);
     if (cmd == "usb") return wsm::cli_extra::usb_command(argc, argv, daemon_call);
     if (cmd == "config") return wsm::config_cli::config_command(argc, argv, daemon_call);   // wsm.toml (docs/wsmfile.md)
+    if (cmd == "mac-app") {   // docs/mac-apps-mirroring.md; the "WSM Mac" jump list runs these too
+        std::vector<std::string> args(argv + 2, argv + argc);
+        return wsm::runtime::macapps::cli_command(args, daemon_call, std::cout, std::cerr);
+    }
 
     if (cmd == "desktop") {
         // Talks to wsmd (http://127.0.0.1:17421/api/desktop, see docs/desktop-mode.md).

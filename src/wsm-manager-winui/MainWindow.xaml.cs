@@ -12,7 +12,7 @@ public sealed partial class MainWindow : Window
     public static readonly (string Tag, string Title, Type Page)[] PageList =
     {
         ("Library", "Apps", typeof(LibraryPage)), ("Settings", "General", typeof(SettingsPage)),
-        ("Desktop", "Desktop", typeof(DesktopPage)), ("Files", "Files", typeof(FilesPage)), ("Network", "Network", typeof(NetworkPage)),
+        ("Running", "Running on the Mac", typeof(RunningPage)), ("Desktop", "Desktop", typeof(DesktopPage)), ("Files", "Files", typeof(FilesPage)), ("Network", "Network", typeof(NetworkPage)),
         ("Snapshots", "Snapshots", typeof(SnapshotsPage)), ("Performance", "Performance", typeof(PerformancePage)),
         ("Notifications", "Notifications", typeof(NotificationsPage)), ("Links", "Links", typeof(LinksPage)), ("Devices", "Devices", typeof(DevicesPage)),
         ("Developer", "Developer", typeof(DeveloperPage)), ("Configuration", "Configuration", typeof(ConfigurationPage)),
@@ -37,6 +37,8 @@ public sealed partial class MainWindow : Window
         ("Notification preview", "Notifications"), ("Test notification", "Notifications"), ("Per-app notification rules", "Notifications"),
         ("Open links in Windows", "Links"), ("Default browser", "Links"), ("Link rules", "Links"),
         ("Second Mac display", "Devices"), ("USB devices", "Devices"), ("Camera", "Devices"), ("Clipboard", "Files"), ("Drag and drop", "Files"), ("Full session", "Desktop"), ("Check for updates", "Settings"), ("Install updates automatically", "Settings"),
+        ("Mac apps", "Running"), ("Quit a Mac app", "Running"), ("Hide a Mac app", "Running"), ("Menu-bar apps", "Running"),
+        ("WSM Companion", "Running"), ("Recent requests from the Mac", "Running"), ("WSM tools in macOS", "Settings"),
         ("Runtime password", "Settings"), ("Save logs", "Settings"), ("Bug report details", "Settings"), ("Repair the runtime", "Settings"),
     };
 
@@ -60,7 +62,7 @@ public sealed partial class MainWindow : Window
 
         runtimeTimer.Tick += async (_, _) => await PollRuntime();
         hostTimer.Tick += async (_, _) => await Wsm.RefreshHostAsync();
-        appsTimer.Tick += async (_, _) => await Wsm.RefreshAppsAsync();
+        appsTimer.Tick += async (_, _) => { await Wsm.RefreshAppsAsync(); await RefreshRunningCount(); };
         toastTimer.Tick += (_, _) => { toastTimer.Stop(); ToastBar.IsOpen = false; };
         Wsm.Changed += RenderRuntime;
         Wsm.AppsChanged += RenderRuntime;
@@ -124,7 +126,7 @@ public sealed partial class MainWindow : Window
         UpdateDragRegions();
         Navigate(tag);
         runtimeTimer.Start(); hostTimer.Start(); appsTimer.Start();
-        _ = PollRuntime(); _ = Wsm.RefreshHostAsync(); _ = Wsm.RefreshAppsAsync();
+        _ = PollRuntime(); _ = Wsm.RefreshHostAsync(); _ = Wsm.RefreshAppsAsync(); _ = RefreshRunningCount();
         AppActions.Watch();
     }
 
@@ -139,6 +141,19 @@ public sealed partial class MainWindow : Window
             await Profiles.RefreshAsync();
         }
         finally { polling = false; }
+    }
+
+    // ---------- Running on the Mac: the count beside the item (the page sets it itself while shown) ----------
+    async Task RefreshRunningCount()
+    {
+        if (CurrentTag == "Running") return;
+        var r = await Api.Get("/api/mac/apps");
+        if (!r.Offline) SetRunningCount(MacApps.Count(r.Json));
+    }
+    public void SetRunningCount(int n)
+    {
+        RunningCount.Value = n;
+        RunningCount.Visibility = n > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // ---------- navigation ----------

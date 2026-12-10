@@ -11,25 +11,31 @@ public sealed partial class SettingsPage : Page
     JsonNode? gpu, update;
     readonly DispatcherTimer updatePoll = new() { Interval = TimeSpan.FromMilliseconds(1500) };
     readonly DispatcherTimer passwordHide = new() { Interval = TimeSpan.FromSeconds(60) };
+    readonly DispatcherTimer guestPoll = new() { Interval = TimeSpan.FromMilliseconds(1500) };
+    bool shown;   // a refresh that ends after the page was left must not start the guest poll again
 
     public SettingsPage()
     {
         InitializeComponent();
         updatePoll.Tick += async (_, _) => { updatePoll.Stop(); await RefreshUpdate(); };
         passwordHide.Tick += (_, _) => HidePassword();
+        guestPoll.Tick += async (_, _) => { guestPoll.Stop(); await RefreshGuest(); };
     }
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
+        shown = true;
         Wsm.Changed += RenderRuntime;
         RenderRuntime();
         // The runtime password needs wsm_manager_bridge.dll (the same code the launcher ran in-process); without it the section stays hidden.
         AccountSection.Visibility = Bridge.Available ? Visibility.Visible : Visibility.Collapsed;
-        await Task.WhenAll(RefreshAutoStart(), RefreshScale(), RefreshStorage(), RefreshGpu(), RefreshUpdate(), RefreshShortcuts(), RefreshShell());
+        await Task.WhenAll(RefreshAutoStart(), RefreshScale(), RefreshStorage(), RefreshGpu(), RefreshUpdate(), RefreshShortcuts(), RefreshShell(), RefreshGuest());
     }
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        shown = false;
         Wsm.Changed -= RenderRuntime;
         updatePoll.Stop();
+        guestPoll.Stop();
         HidePassword();
         NewPassword.Password = ConfirmPassword.Password = "";
     }
@@ -57,6 +63,40 @@ public sealed partial class SettingsPage : Page
         if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
         AutoStartSwitch.IsEnabled = true;
         await RefreshAutoStart();
+    }
+
+    // ---------- WSM tools in macOS ----------
+    async Task RefreshGuest()
+    {
+        guestPoll.Stop();
+        var r = await Api.Get("/api/guest/status");
+        if (r.Offline) return;
+        var v = MacApps.Guest(r.Json);
+        GuestCard.Visibility = v == null ? Visibility.Collapsed : Visibility.Visible;
+        if (v == null) return;
+        GuestCard.Note(v.Note);
+        GuestVersion.Text = v.Version;
+        GuestVersion.Visibility = v.Version.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        GuestCheck.IsEnabled = v.CheckEnabled;
+        GuestCheck.Content = v.CheckText;
+        GuestUpdate.Content = v.UpdateText;
+        GuestUpdate.Visibility = v.ShowUpdate ? Visibility.Visible : Visibility.Collapsed;
+        GuestReinstall.Visibility = v.ShowReinstall ? Visibility.Visible : Visibility.Collapsed;
+        if (v.Poll && shown) guestPoll.Start();
+    }
+    async Task GuestJob(string path, JsonNode? body = null)
+    {
+        GuestCheck.IsEnabled = false;
+        var r = body == null ? await Api.Post(path) : await Api.Post(path, body);
+        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : MacApps.GuestJobError(r), InfoBarSeverity.Error);
+        await RefreshGuest();
+    }
+    async void GuestCheck_Click(object s, RoutedEventArgs e) => await GuestJob("/api/guest/check");
+    async void GuestUpdate_Click(object s, RoutedEventArgs e) => await GuestJob("/api/guest/update", new JsonObject());
+    async void GuestReinstall_Click(object s, RoutedEventArgs e)
+    {
+        if (!await Ui.Confirm("Reinstall WSM's tools in macOS?", "Mac apps keep running. The tools are rebuilt in macOS, which can take a few minutes.", "Reinstall")) return;
+        await GuestJob("/api/guest/update", new JsonObject { ["force"] = true });
     }
 
     async Task RefreshScale()

@@ -1,10 +1,15 @@
-# Guest <-> host line protocol (notifications, URL handoff)
+# Guest <-> host line protocol (notifications, URL handoff, running apps, Companion)
 
 Status: both sides are written. The guest side is on `feature/guest-automation`
 (`src/wsm-guest-agent/wsm_bridge.c`, `common/wsm_outbox.c`, `common/wsm_hostcmd.c`) and unit-tested on
 Linux. The Windows side came from `feature/notify-links-misc`, merged into `feature/all`
 (`WindowStreamer::send_guest_command`, the watch loop, `notify_service.cpp`, `link_rules.hpp`).
 Neither has run against a macOS guest yet.
+
+Since `feature/guest-multicall` the same channel also carries the running Mac apps (`A`), the frontmost
+app's menu bar (`M`), the Windows snapshot for WSM Companion (`W`, host -> guest) and the Companion's
+launch requests (`L`). All of them are in the tables below. Details are in
+[mac-apps-mirroring.md](mac-apps-mirroring.md) and [companion.md](companion.md).
 
 ## Where the lines travel
 
@@ -14,8 +19,9 @@ The transport is the one the Windows side chose; this document follows it.
   `window_streamer.cpp`, run as `ssh ... osascript -l JavaScript -`). The host's watch loop parses
   them next to `S`/`W`/`K`/`A`/`C`.
 - **Host -> guest:** `send_guest_command(line)` appends the line over the host's ssh shell:
-  `printf '%s\n' '<line>' >> ~/Library/Caches/WSM/host-commands`. Only `[A-Za-z0-9+/=_.\- ]` and at most
-  4096 bytes are sent.
+  `printf '%s\n' '<line>' >> ~/Library/Caches/WSM/host-commands`. Only `[A-Za-z0-9+/=_.\- ]` is sent, at
+  most 4096 bytes by default. `send_guest_command(line, max_len)` raises the limit up to 61440 for `W`
+  (`companion::kMaxWLine`).
 
 The notification tap and the link router are separate processes that run whether or not a host is
 connected, so neither writes to a channel. They queue lines in a spool. `wsm-guest-agent pump` connects
@@ -36,7 +42,11 @@ host watch loop <── reporter stdout <── kWindowScript (runs pump, passes
 `kWindowScript` runs `~/bin/wsm-guest-agent pump` (else `/usr/local/bin/wsm-guest-agent`) with
 `NSTask`. It runs about once a second while `outbox/` holds `*.line` files or the size of
 `host-commands` changed, and every 10 s otherwise. The reporter prints only lines that match
-`^[NU] [A-Za-z0-9+/=]+$`. If the agent is not installed, the reporter behaves as it did before.
+`^[NUAMLBDP] [A-Za-z0-9+/=]{4,}$`. If the agent is not installed, the reporter behaves as it did before.
+
+**`A` is shared.** The reporter's own Setup Assistant flag is `A 0` / `A 1`, three characters long. The
+running-apps snapshot is `A <base64>`, at least six characters long. The watch loop keeps parsing `A 0` /
+`A 1` as before and passes an `A` line longer than 5 characters to `on_guest_event`.
 
 One `pump` run:
 
@@ -45,7 +55,12 @@ One `pump` run:
 3. runs the new lines of `host-commands` (below). `NOTIFY_ACK` runs inline. `OPENURL` runs in a
    detached child (new session, stdin/stdout on `/dev/null`), so the reporter never waits for an app
    to start;
-4. prints every pending, unexpired `N`/`U` line and exits.
+4. prints every pending, unexpired `N`/`U`/`A`/`M`/`L` line and exits.
+
+The running-apps commands (`ACTIVATE`, `QUIT`, `HIDE`, `APPS_SYNC`) are not run by `pump`, because an
+ssh child cannot activate apps or use the Accessibility grant. `pump` spools them to
+`<support>/apps-cmd/`, and `wsm_apps watch` (LaunchAgent `com.wsm.apps`, in the Aqua session) runs them.
+If that agent has not been alive for 15 s, `ACTIVATE` falls back to a detached `open -g -b <bundle>`.
 
 ### Reading host-commands (`common/wsm_hostcmd.c`)
 
@@ -82,7 +97,16 @@ The host does not use these today. They run the same code as `pump`.
 |------|---------|
 | `N <base64(json)>` | A Mac notification. JSON object, UTF-8: `{"id","bundle","app","title","subtitle","body","time_iso","icon_png_b64"?}` |
 | `U <base64(url)>` | Open this URL on Windows (`ShellExecuteW`, after the host's own scheme allow-list). |
+| `A <base64(json)>` | The running Mac apps: `{"v":1,"apps":[{"bundle","name","pid","policy","hidden","active","windows","badge","icon","path"}]}`. Sent on change only, and again every 5 min. [mac-apps-mirroring.md](mac-apps-mirroring.md) |
+| `M <base64(json)>` | The frontmost app's menu bar (Accessibility), or only its name without the grant. [mac-apps-mirroring.md](mac-apps-mirroring.md) |
+| `L <base64(json)>` | WSM Companion asks Windows to open something: `{"v":1,"kind":"app\|window\|file\|folder\|url","target"}`. The host's allowlist decides. [companion.md](companion.md) |
+| `B <base64(json)>` | A clipboard image or rich text offer: `{"v":1,"id","items":[{"type":"txt\|html\|rtf\|png\|dib","bytes"}]}`. The host copies `~/Library/Caches/WSM/clip/<id>.<type>`. Lives 30 s; only the newest waits. [clipboard.md](clipboard.md) |
+| `D <base64(json)>` | Files being dragged on the Mac: `{"v":1,"id","files":[{"path","bytes","dir"}]}` (up to 64, absolute NFC paths). The host takes the drag over when the pointer leaves the Mac window. Lives 30 s; only the newest waits. [drag-out.md](drag-out.md) |
+| `P <base64(json)>` | Download progress on the Mac: `{"v":1,"active":N,"permille":P,"bundle"}` (permille 0..1000, -1 when the size is unknown; active 0 = idle). Sent on a change, and every 10 s while active. Lives 10 s; only the newest waits. [taskbar-progress.md](taskbar-progress.md) |
 | `PONG` | Only as the answer to the host's `PING`. |
+
+`A` and `M` are snapshots: queueing one deletes any older pending line of the same kind, so only the
+newest one is sent. Times to live: `A` 10 min, `M` 1 min, `L` 2 min (like `U`).
 
 `N` fields: every field except `icon_png_b64` is always present (empty string when unknown).
 - `id`: token `[A-Za-z0-9._-]{1,64}`. Normally the usernoted record id (decimal). Synthetic ones start
@@ -111,6 +135,10 @@ ones open in the Mac); `N` lines are at most 512 KB.
 | `NOTIFY_ACK <id>` | Forget notification `<id>` (no re-send on the next connection). Unknown ids are ignored. |
 | `OPENURL <base64(url)>` | Open the URL in the Mac (link rules decide which app; never sent back to Windows). |
 | `PING` | Answered with `PONG` (bridge stdin only; there is no reply path from `host-commands`). |
+| `ACTIVATE <bundle>` / `HIDE <bundle>` / `QUIT <bundle>` | Bring to front, hide or quit a Mac app (`wsm_apps watch`). `QUIT` refuses the system UI (Finder, Dock, loginwindow, SystemUIServer, Control Center, ...: `wsm_bundle_quit_protected`). |
+| `APPS_SYNC` | Send `A` (and `M`) again now, even if nothing changed. The host sends it after reconnecting. |
+| `W <base64(json)>` | The Windows snapshot for WSM Companion (apps, windows, folders, host status), at most 61440 bytes. It is stored in `<support>/host-windows.json`. [companion.md](companion.md) |
+| `CLIP <base64(json)>` | Clipboard image or rich text from Windows, same document as `B`. The files are already in `~/Library/Caches/WSM/clip-in/`. Stored as `<support>/clip-in.json` for `wsm_apps watch`, which puts it on the pasteboard. [clipboard.md](clipboard.md) |
 
 Unknown commands and malformed arguments are ignored (logged to the bridge's stderr), so either side can
 be upgraded first. Commands longer than 64 KiB are dropped. All of them arrive through `host-commands`
@@ -132,5 +160,11 @@ today.
 - Treat every field as untrusted text (it comes from Mac apps). Escape for XML when building toast XML.
 - `U`: only open `http`, `https`, `mailto`, `tel` (what `link_rules.hpp::check_url` allows). Never `file:`,
   `ms-*:` handlers or other local protocol handlers without a user prompt.
+- `A`/`M`: names, titles and menu items are untrusted text from Mac apps. `bundle` is validated
+  (`macapps::bundle_valid`) before it goes into a command line, and the icon path is a guest path that is
+  only ever fetched through `copy_from_guest`.
+- `L`: a request from inside the VM. Never act on it without `companion::check_launch`. That rules out
+  command lines, paths outside the shared drives, executables, shortcuts and non-web URL schemes, and
+  allows at most 10 requests a minute ([companion.md](companion.md)).
 - `OPENURL`: the guest allows `http`, `https`, `mailto`, `tel`, `itms-apps`, `itms-beta`, `macappstore`
   and `x-apple.systempreferences`; others are refused.

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- WSM Companion, the menu-bar app (docs/companion.md). `wsmg install` writes it to
+     ~/Library/LaunchAgents/com.wsm.companion.plist (paths rewritten to the user's home) and loads it.
+     KeepAlive only after a crash: "Quit WSM Companion" exits 0 and stays quit until the next login or
+     `wsmg companion open`. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.wsm.companion</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/wsm/Applications/WSM Companion.app/Contents/MacOS/WSMCompanion</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardOutPath</key>
+    <string>/tmp/wsm-companion.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/wsm-companion.log</string>
+</dict>
+</plist>

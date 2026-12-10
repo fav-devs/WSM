@@ -20,7 +20,7 @@ run() { if [ "$DRY" = 1 ]; then echo "would run: $*"; else "$@"; fi; }
 
 APP="$OUT/WSM Link Router.app"
 # wsm_bridge.c only provides the OPENURL hook variable wsm_link_open.c refers to.
-C_SOURCES="$HERE/wsm_link.c $HERE/wsm_link_open.c $SRC/wsm_bridge.c $SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c $SRC/common/wsm_hostcmd.c"
+C_SOURCES="$HERE/wsm_link.c $HERE/wsm_link_open.c $SRC/wsm_bridge.c $SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c $SRC/common/wsm_hostcmd.c $SRC/common/wsm_apps.c $SRC/common/wsm_clip.c $SRC/common/wsm_ui.c"
 
 # Start from a clean bundle so no stale file is signed into it.
 if [ -d "$APP" ]; then run rm -rf "$APP"; fi

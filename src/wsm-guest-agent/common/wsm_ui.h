@@ -1,0 +1,118 @@
+// Seeing and using the Mac screen for agents (`wsmg ui`, docs/agents.md): guest side, the pure part (no
+// AppKit, unit-tested on Linux in tests/guest/test_ui.c).
+//
+// An ssh session can't see the screen or post events, and the TCC grants (Accessibility, Screen Recording)
+// belong to `wsm_apps watch`, which runs in the user's Aqua session. So `wsm_apps ui ...` (the client, run
+// over ssh) writes a request to <support>/ui/<id>.req and waits for <id>.resp; the watch agent takes
+// requests every 0.1 s, does them, and answers.
+//
+//   request   {"v":1,"id":"..","op":"tree|click|type|key|screenshot","app":"<bundle>"?, ...op fields}
+//   response  {"ok":true, ...}  or  {"ok":false,"error":"..","code":N}
+//
+// Requests older than WSM_UI_TTL_MS are dropped unanswered: the client has given up by then.
+#ifndef WSM_UI_H
+#define WSM_UI_H
+#include <stddef.h>
+#include <stdint.h>
+#include "wsm_json.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define WSM_UI_TTL_MS       (30LL * 1000)
+#define WSM_UI_MAX_REQ      (256u * 1024u)    // bytes of a request document
+#define WSM_UI_MAX_TEXT     20000u            // bytes of text to type
+#define WSM_UI_MAX_RESP     (64u * 1024u * 1024u)
+
+typedef enum { WSM_UI_TREE, WSM_UI_CLICK, WSM_UI_TYPE, WSM_UI_KEY, WSM_UI_SHOT, WSM_UI_NOPS } wsm_ui_op;
+
+// Exit codes of `wsm_apps ui` (and the "code" of a failed response).
+enum { WSM_UI_EXIT_FAIL = 1, WSM_UI_EXIT_USAGE = 2, WSM_UI_EXIT_NOTFOUND = 3, WSM_UI_EXIT_NOAGENT = 5, WSM_UI_EXIT_NOGRANT = 6 };
+
+typedef struct {
+    char id[65];
+    int op;
+    char app[256];          // bundle id, "" = the frontmost app (screenshot: "" = the whole screen)
+    int depth, max_nodes;   // tree: 1..30, 1..3000
+    char target[128];       // click: an element id from the tree ("0.2.5"), or ""
+    int has_xy;             // click: at x,y (screen points, top-left origin)
+    double x, y;
+    int right, dbl;         // click: right button, double click
+    char *text;             // type (malloc'ed, <= WSM_UI_MAX_TEXT bytes, UTF-8)
+    char keys[65];          // key: "cmd+shift+t"
+    int max_px;             // screenshot: the longest side of the picture, 200..4096
+} wsm_ui_req;
+
+const char *wsm_ui_op_name(int op);
+int wsm_ui_op_from_name(const char *name);   // -1 when unknown
+void wsm_ui_req_init(wsm_ui_req *r);         // defaults: depth 12, max_nodes 400, max_px 1568
+void wsm_ui_req_free(wsm_ui_req *r);
+
+// "0", "0.12.3": dot-separated child indexes, at most 32 levels. 1 when valid.
+int wsm_ui_target_valid(const char *t);
+// The request as JSON (malloc'ed), or NULL when it is not valid.
+char *wsm_ui_req_json(const wsm_ui_req *r);
+// 0 and r filled (free with wsm_ui_req_free) for a valid request; -1 otherwise.
+int wsm_ui_req_parse(const char *json, size_t len, wsm_ui_req *r);
+
+// The client's command line: argv[0] is the op ("tree", "click", ...), then its flags:
+//   tree       [--app B] [--depth N] [--max N]
+//   click      [--app B] (--id ID | --at X,Y) [--right] [--double]
+//   type       [--app B] (TEXT | --stdin)          (*wants_stdin set: the caller reads stdin into r->text)
+//   key        [--app B] COMBO
+//   screenshot [--app B] [--max PX] [--base64 | --out FILE]
+// 0 and r filled, or -1 with err set. out_mode: 0 = print the picture's path, 1 = --base64, 2 = --out.
+int wsm_ui_parse_args(int argc, const char *const *argv, wsm_ui_req *r, int *wants_stdin, int *out_mode,
+                      char *out_file, size_t out_file_len, char *err, size_t errlen);
+
+// ---- the spool
+// The client: writes <support>/ui/<id>.req atomically (r->id must be set and valid). 0 or -1.
+int wsm_ui_put(const char *support, const wsm_ui_req *r);
+// The agent: the oldest waiting request (its file is removed). 1 = r filled, 0 = none. Stale and
+// invalid requests are removed on the way.
+int wsm_ui_take(const char *support, int64_t now_ms, wsm_ui_req *r);
+// The agent: <support>/ui/<id>.resp, atomically. 0 or -1.
+int wsm_ui_respond(const char *support, const char *id, const char *json, size_t len);
+int wsm_ui_respond_error(const char *support, const char *id, int code, const char *message);
+// The client: 1 and *out (malloc'ed, NUL-terminated) once the answer is there (it is removed); 0 when there
+// is none yet. -1 when the answer is not readable.
+int wsm_ui_poll(const char *support, const char *id, char **out, size_t *len);
+// The client gave up: removes the request and any answer.
+void wsm_ui_cancel(const char *support, const char *id);
+// Removes pictures in <support>/ui older than max_age_ms (the agent, now and then). Returns how many.
+int wsm_ui_prune(const char *support, int64_t now_ms, int64_t max_age_ms);
+// <support>/ui/<id>.png. 0 or -1.
+int wsm_ui_png_path(char *out, size_t outlen, const char *support, const char *id);
+
+// ---- keys
+#define WSM_MOD_CMD   0x00100000u   // the CGEventFlags masks
+#define WSM_MOD_SHIFT 0x00020000u
+#define WSM_MOD_OPT   0x00080000u
+#define WSM_MOD_CTRL  0x00040000u
+#define WSM_MOD_FN    0x00800000u
+// "cmd+shift+t", "return", "f5", "ctrl+opt+left": exactly one key, any modifiers, case-insensitive.
+// Key codes are the US ANSI ones (kVK_*). 0 and *keycode/*flags, or -1.
+int wsm_key_parse(const char *combo, uint16_t *keycode, uint32_t *flags);
+
+// ---- the accessibility tree
+typedef struct wsm_ui_node {
+    int index;                 // its place among its parent's AXChildren (ids are built from these)
+    const char *role, *subrole, *title, *value, *desc, *ident;   // may be NULL
+    int has_frame;
+    double x, y, w, h;         // screen points, top-left origin
+    int enabled, focused, has_press;
+    size_t n;                  // children: in kids, or (kids NULL) only counted, shown as "more"
+    struct wsm_ui_node *kids;
+} wsm_ui_node;
+
+// {"app":..,"pid":..,"nodes":N,"truncated":bool,"tree":[...]} with the top-level nodes (the app's
+// children) in "tree". Each node: {"id":"0.2","role":"AXButton","title":..,"value":..,"desc":..,
+// "frame":[x,y,w,h],"enabled":false?,"focused":true?,"children":[...]}. Empty strings and default flags
+// are left out; strings are cut to 300 bytes. Stops at depth/max_nodes (truncated true). malloc'ed.
+char *wsm_ui_tree_json(const char *app, long pid, const wsm_ui_node *top, size_t n, int depth, int max_nodes);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

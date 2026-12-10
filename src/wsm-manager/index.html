@@ -24,6 +24,7 @@
         <button type="button" id="nav-apps" data-view="library"><span class="chipicon" style="--c:#2f7cf6"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-apps"/></svg></span><span class="label">Apps</span><span class="count num" id="count" hidden></span></button>
         <h2 class="nav-h">Mac</h2>
         <button type="button" data-view="desktop"><span class="chipicon" style="--c:#8a5cf0"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-desktop"/></svg></span><span class="label">Desktop</span></button>
+        <button type="button" data-view="running"><span class="chipicon" style="--c:#34a853"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-window"/></svg></span><span class="label">Running</span><span class="count num" id="running-count" hidden></span></button>
         <button type="button" data-view="files"><span class="chipicon" style="--c:#2d9cdb"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-folder"/></svg></span><span class="label">Files</span></button>
         <button type="button" data-view="developer"><span class="chipicon" style="--c:#6b7280"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-terminal"/></svg></span><span class="label">Developer</span></button>
         <button type="button" data-view="snapshots"><span class="chipicon" style="--c:#d9822b"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-camera"/></svg></span><span class="label">Snapshots</span></button>
@@ -151,6 +152,23 @@
         </div>
       </div>
 
+      <!-- Running on the Mac (docs/mac-apps-mirroring.md) and WSM Companion (docs/companion.md) -->
+      <div class="view" id="view-running" hidden aria-labelledby="running-title">
+        <header class="toolbar"><div class="tb-title"><h1 id="running-title" tabindex="-1">Running on the Mac</h1><p>Every app open in macOS, including menu-bar apps and apps with no window on Windows.</p></div>
+          <div class="tb-actions"><button class="btn" id="running-sync" type="button"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-refresh"/></svg>Refresh</button></div></header>
+        <div class="content">
+          <p class="d" id="running-note" role="status" aria-live="polite"></p>
+          <div class="group" id="running-list" aria-label="Apps running on the Mac"></div>
+          <h2 class="gh">WSM Companion</h2>
+          <div class="group">
+            <div class="row"><div><div class="t">Windows apps and folders on the Mac</div><div class="d">The WSM Companion menu in the Mac menu bar lists Windows apps, open windows and folders, and can open them on Windows. WSM sends the list every few seconds.</div></div>
+              <div class="ctl"><button class="btn sm" id="companion-push" type="button">Send now</button></div></div>
+            <div class="row stack"><div><div class="t">Recent requests from the Mac</div><div class="d">Only what was asked and whether WSM did it. File names and web addresses are not kept.</div></div>
+              <ul class="plain" id="companion-log" aria-label="Recent requests"></ul></div>
+          </div>
+        </div>
+      </div>
+
       <!-- Files -->
       <div class="view" id="view-files" hidden aria-labelledby="files-title">
         <header class="toolbar"><div class="tb-title"><h1 id="files-title" tabindex="-1">Files</h1></div></header>
@@ -178,6 +196,24 @@
           <div class="group">
             <div class="row"><div><div class="t">SSH into macOS</div><div class="path" id="ssh-cmd">ssh wsm</div></div>
               <div class="ctl"><button class="btn sm" id="ssh-copy" type="button"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-copy"/></svg>Copy command</button><button class="btn sm" id="ssh-open" type="button">Open Windows Terminal</button></div></div>
+          </div>
+          <h2 class="gh">Command line</h2>
+          <div class="group">
+            <div class="row"><div><div class="t">macOS in Windows Terminal</div><div class="d" id="term-note">Type <code>wsm</code> in any terminal for a macOS shell in the same folder, or pick macOS in Windows Terminal's new-tab menu.</div></div>
+              <div class="ctl"><button class="btn sm" id="term-toggle" type="button">Add to Windows Terminal</button></div></div>
+          </div>
+          <h2 class="gh">AI agents</h2>
+          <div class="group" id="agent-group">
+            <div class="row"><div><div class="t">Connect an agent</div><div class="d">Agents such as Claude Code use the Mac through WSM's MCP server. Run this once in a terminal:</div>
+                <div class="path" id="agent-cmd">claude mcp add wsm -- wsm mcp</div></div>
+              <div class="ctl"><button class="btn sm" id="agent-copy" type="button"><svg class="i" aria-hidden="true"><use href="/ui/icons.svg#i-copy"/></svg>Copy</button></div></div>
+            <div id="agent-perms"></div>
+          </div>
+          <h2 class="gh">What agents did</h2>
+          <div class="group">
+            <div class="row"><div><div class="t">Recent activity</div><div class="d" id="agent-log-note" role="status">Nothing yet.</div></div>
+              <div class="ctl"><button class="btn sm" id="agent-log-refresh" type="button">Refresh</button></div></div>
+            <div id="agent-log" aria-label="Agent activity"></div>
           </div>
           <h2 class="gh">Developer tools</h2>
           <div class="group" id="dev-group">
@@ -441,7 +477,7 @@
           <h2 class="gh">Clipboard and drag and drop</h2>
           <div class="group">
             <div class="row"><div><div class="t">Drop files to install</div><div class="d">Drop a .dmg, .pkg, .zip or .app on the window.</div></div><div class="ctl"><span class="tag ok" id="dnd-state">Available</span></div></div>
-            <div class="row"><div><div class="t">Shared clipboard</div><div class="d" id="clip-note">Text you copy in Windows or in a Mac app is available in the other.</div></div><div class="ctl"><span class="tag ok" id="clip-state">On</span></div></div>
+            <div class="row"><div><div class="t">Shared clipboard</div><div class="d" id="clip-note">Text, pictures and formatted text you copy in Windows or in a Mac app are available in the other.</div></div><div class="ctl"><span class="tag ok" id="clip-state">On</span></div></div>
           </div>
 
           <h2 class="gh">Notifications</h2>
@@ -486,6 +522,8 @@
           <div class="group">
             <div class="row"><div><div class="t">WSM <span id="update-current" class="num"></span></div><div class="d" id="update-note" role="status" aria-live="polite"></div></div><div class="ctl"><button class="btn sm" id="update-action" type="button">Check now</button></div></div>
             <div class="row"><div><div class="t" id="l-autoupdate">Install updates automatically</div><div class="d">Only while macOS is shut down.</div></div><div class="sw"><span class="state" id="update-auto-state" aria-hidden="true">Off</span><button class="switch" id="update-auto" type="button" role="switch" aria-checked="false" aria-labelledby="l-autoupdate"></button></div></div>
+            <div class="row"><div><div class="t">WSM tools in macOS <span id="guest-version" class="num"></span></div><div class="d" id="guest-note" role="status" aria-live="polite">Not checked yet.</div></div>
+              <div class="ctl"><button class="btn sm" id="guest-check" type="button">Check now</button><button class="btn sm" id="guest-update" type="button" hidden>Update</button><button class="btn sm" id="guest-reinstall" type="button" hidden>Reinstall</button></div></div>
           </div>
 
           <div id="macos-account-settings" hidden>

@@ -14,6 +14,11 @@ add_library(wsm-appman STATIC
     src/app_installer.cpp
     src/webdav_server.cpp
     src/updater.cpp
+    src/guest_bundle.cpp
+    src/companion_host.cpp
+    src/mac_apps_taskbar.cpp
+    src/clip_transfer.cpp
+    src/drag_out.cpp
     src/restore_manager.cpp
     src/session_secret.cpp
     src/guest_script.cpp
@@ -40,6 +45,8 @@ target_link_libraries(wsm-appman PUBLIC
     windowscodecs
     advapi32
     psapi
+    dwmapi
+    propsys
     winhttp
     bcrypt
     crypt32
@@ -54,12 +61,14 @@ add_executable(wsm-netbridge src/wsm_netbridge.cpp)
 target_include_directories(wsm-netbridge PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(wsm-netbridge PRIVATE ws2_32 iphlpapi)
 
-add_executable(wsm src/wsm_cli.cpp)
+add_executable(wsm src/wsm_cli.cpp src/agent_cli.cpp)
 target_link_libraries(wsm PRIVATE
     wsm-core
     wsm-compositor
     wsm-services
     wsm-appman
+    shell32
+    ole32
 )
 
 add_executable(wsmd src/wsmd.cpp src/runtime_password.cpp src/wsmfile_service.cpp src/app_library_service.cpp)

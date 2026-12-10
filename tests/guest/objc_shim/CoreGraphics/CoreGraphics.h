@@ -1,0 +1,145 @@
+// Syntax-check shim (tests/guest/check_objc.sh): the macOS-only C APIs the guest's Objective-C uses, with
+// the SDK's signatures, and AppKit/Foundation API newer than GNUstep's headers. Never used for a real build.
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+typedef const void *CFTypeRef;
+typedef const struct __CFString *CFStringRef;
+typedef const struct __CFArray *CFArrayRef;
+typedef const struct __CFDictionary *CFDictionaryRef;
+typedef const struct __CFNumber *CFNumberRef;
+typedef const struct __CFBoolean *CFBooleanRef;
+typedef unsigned long CFTypeID;
+typedef long CFIndex;
+typedef int CFNumberType;
+enum { kCFNumberIntType = 9 };
+void CFRelease(CFTypeRef);
+CFTypeID CFGetTypeID(CFTypeRef);
+CFTypeID CFStringGetTypeID(void); CFTypeID CFArrayGetTypeID(void); CFTypeID CFNumberGetTypeID(void); CFTypeID CFBooleanGetTypeID(void);
+bool CFNumberGetValue(CFNumberRef, CFNumberType, void *);
+bool CFBooleanGetValue(CFBooleanRef);
+typedef struct { double x, y; } CGPoint; typedef struct { double width, height; } CGSize;
+typedef struct { CGPoint origin; CGSize size; } CGRect;
+CGRect CGRectMake(double, double, double, double);
+typedef struct CGImage *CGImageRef; typedef struct CGContext *CGContextRef; typedef struct CGColorSpace *CGColorSpaceRef;
+extern const CFStringRef kCGColorSpaceSRGB;
+CGColorSpaceRef CGColorSpaceCreateWithName(CFStringRef); void CGColorSpaceRelease(CGColorSpaceRef);
+enum { kCGImageAlphaPremultipliedLast = 1, kCGBitmapByteOrder32Big = 4 << 12 };
+CGContextRef CGBitmapContextCreate(void *, size_t, size_t, size_t, size_t, CGColorSpaceRef, uint32_t);
+void *CGBitmapContextGetData(CGContextRef); size_t CGBitmapContextGetBytesPerRow(CGContextRef);
+void CGContextDrawImage(CGContextRef, CGRect, CGImageRef); void CGContextRelease(CGContextRef);
+size_t CGImageGetWidth(CGImageRef); size_t CGImageGetHeight(CGImageRef);
+typedef uint32_t CGWindowID;
+enum { kCGWindowListOptionAll = 0, kCGWindowListExcludeDesktopElements = 16, kCGNullWindowID = 0 };
+CFArrayRef CGWindowListCopyWindowInfo(uint32_t, CGWindowID);
+extern const CFStringRef kCGWindowLayer, kCGWindowBounds, kCGWindowOwnerPID;
+typedef const struct __AXUIElement *AXUIElementRef;
+typedef int AXError; enum { kAXErrorSuccess = 0 };
+AXError AXUIElementCopyAttributeValue(AXUIElementRef, CFStringRef, CFTypeRef *);
+AXError AXUIElementSetMessagingTimeout(AXUIElementRef, float);
+AXUIElementRef AXUIElementCreateApplication(int);
+AXError AXUIElementPerformAction(AXUIElementRef, CFStringRef);
+bool AXIsProcessTrusted(void);
+#define kAXTitleAttribute CFSTR("AXTitle")
+#define kAXRoleAttribute CFSTR("AXRole")
+#define kAXMenuRole CFSTR("AXMenu")
+#define kAXMenuItemCmdModifiersAttribute CFSTR("AXMenuItemCmdModifiers")
+#define kAXMenuItemCmdCharAttribute CFSTR("AXMenuItemCmdChar")
+#define kAXMenuBarAttribute CFSTR("AXMenuBar")
+#define kAXEnabledAttribute CFSTR("AXEnabled")
+#define kAXChildrenAttribute CFSTR("AXChildren")
+#define kAXPressAction CFSTR("AXPress")
+#define kAXPositionAttribute CFSTR("AXPosition")
+#define kAXSizeAttribute CFSTR("AXSize")
+#define kAXValueAttribute CFSTR("AXValue")
+#define kAXSubroleAttribute CFSTR("AXSubrole")
+#define kAXDescriptionAttribute CFSTR("AXDescription")
+#define kAXIdentifierAttribute CFSTR("AXIdentifier")
+#define kAXFocusedAttribute CFSTR("AXFocused")
+#define kAXMenuBarRole CFSTR("AXMenuBar")
+typedef const struct __AXValue *AXValueRef;
+typedef uint32_t AXValueType; enum { kAXValueCGPointType = 1, kAXValueCGSizeType = 2 };
+bool AXValueGetValue(AXValueRef, AXValueType, void *);
+AXError AXUIElementGetAttributeValueCount(AXUIElementRef, CFStringRef, CFIndex *);
+CFTypeRef CFRetain(CFTypeRef);
+typedef uint16_t UniChar; typedef unsigned long UniCharCount;
+bool CFStringIsSurrogateHighCharacter(UniChar);
+// Events.
+typedef struct __CGEvent *CGEventRef; typedef struct __CGEventSource *CGEventSourceRef;
+typedef uint32_t CGEventType; typedef uint32_t CGMouseButton; typedef uint32_t CGEventTapLocation;
+typedef uint64_t CGEventFlags; typedef uint16_t CGKeyCode; typedef uint32_t CGEventField;
+enum { kCGEventLeftMouseDown = 1, kCGEventLeftMouseUp = 2, kCGEventRightMouseDown = 3, kCGEventRightMouseUp = 4, kCGEventMouseMoved = 5 };
+enum { kCGMouseButtonLeft = 0, kCGMouseButtonRight = 1 };
+enum { kCGHIDEventTap = 0 };
+enum { kCGMouseEventClickState = 1 };
+CGEventRef CGEventCreateMouseEvent(CGEventSourceRef, CGEventType, CGPoint, CGMouseButton);
+CGEventRef CGEventCreateKeyboardEvent(CGEventSourceRef, CGKeyCode, bool);
+void CGEventPost(CGEventTapLocation, CGEventRef);
+void CGEventSetIntegerValueField(CGEventRef, CGEventField, int64_t);
+void CGEventSetFlags(CGEventRef, CGEventFlags);
+void CGEventKeyboardSetUnicodeString(CGEventRef, UniCharCount, const UniChar *);
+CGPoint CGPointMake(double, double);
+// Displays and windows.
+typedef uint32_t CGDirectDisplayID;
+CGDirectDisplayID CGMainDisplayID(void);
+CGRect CGDisplayBounds(CGDirectDisplayID);
+bool CGPreflightScreenCaptureAccess(void);
+bool CGRectMakeWithDictionaryRepresentation(CFDictionaryRef, CGRect *);
+enum { kCGWindowListOptionOnScreenOnly = 1 };
+extern const CFStringRef kCGWindowNumber;
+#define CFSTR(s) ((CFStringRef)__builtin___CFStringMakeConstantString(s))
+typedef void *dispatch_queue_t;
+dispatch_queue_t dispatch_get_main_queue(void);
+void dispatch_async(dispatch_queue_t, void (^)(void));
+// AppKit/Foundation API newer than GNUstep's headers.
+#ifdef __OBJC__
+#import <AppKit/AppKit.h>
+#define NSProgressPublishingHandler WSM_NSProgressPublishingHandler
+#define NSProgressUnpublishingHandler WSM_NSProgressUnpublishingHandler
+#undef nil
+#define nil ((void *)0)
+#undef YES
+#define YES __objc_yes
+#undef NO
+#define NO __objc_no
+typedef NSString *NSPasteboardType;
+extern NSString *const NSWorkspaceDidHideApplicationNotification, *const NSWorkspaceDidUnhideApplicationNotification, *const NSWorkspaceActiveSpaceDidChangeNotification;
+extern NSString *const NSPasteboardNameDrag, *const NSPasteboardURLReadingFileURLsOnlyKey, *const NSPasteboardTypeFileURL;
+extern NSString *const NSWorkspaceDidActivateApplicationNotification;
+enum { NSCompositingOperationCopy = 1 };
+enum { NSBitmapImageFileTypePNG = 4 };
+@interface NSPasteboard (Shim)
+- (BOOL)writeObjects:(NSArray *)objects;
+- (NSInteger)clearContents;
+- (NSArray *)readObjectsForClasses:(NSArray *)classes options:(NSDictionary *)options;
+@end
+@interface NSBitmapImageRep (Shim)
+- (instancetype)initWithCGImage:(CGImageRef)cg;
+@end
+@interface NSImage (Shim)
+- (CGImageRef)CGImageForProposedRect:(NSRect *)r context:(id)c hints:(NSDictionary *)h;
+@end
+@interface NSFileManager (Shim)
+- (NSArray<NSURL *> *)URLsForDirectory:(NSSearchPathDirectory)d inDomains:(NSSearchPathDomainMask)m;
+@end
+@interface NSWorkspaceOpenConfiguration : NSObject
++ (instancetype)configuration;
+@end
+@interface NSWorkspace (Shim)
+- (NSURL *)URLForApplicationWithBundleIdentifier:(NSString *)b;
+- (void)openApplicationAtURL:(NSURL *)u configuration:(NSWorkspaceOpenConfiguration *)c completionHandler:(void (^)(id app, NSError *e))h;
+@end
+@interface NSTask (Shim)
+@property (copy) NSURL *executableURL;
+- (BOOL)launchAndReturnError:(NSError **)e;
+@end
+typedef void (^NSProgressUnpublishingHandler)(void);
+typedef NSProgressUnpublishingHandler (^NSProgressPublishingHandler)(NSProgress *progress);
+@interface NSProgress (Shim)
+@property (readonly, getter=isFinished) BOOL finished;
+@property (readonly, getter=isCancelled) BOOL cancelled;
+@property (readonly, getter=isIndeterminate) BOOL indeterminate;
++ (id)wsm_addSubscriberForFileURL:(NSURL *)url withPublishingHandler:(NSProgressPublishingHandler)h;
+#define addSubscriberForFileURL wsm_addSubscriberForFileURL
+@end
+#endif

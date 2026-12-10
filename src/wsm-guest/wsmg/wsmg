@@ -1,0 +1,670 @@
+#!/bin/sh
+# wsmg: the WSM guest tool. One versioned payload, one entry point (docs/guest-bundle.md).
+#
+#   wsmg <command> [args...]        run a guest helper (see `wsmg help`)
+#   wsmg install [--from <dir>]     install/upgrade this payload (atomic, rolls back on failure)
+#   wsmg rollback | doctor | status | uninstall | version | agents | build
+#
+# Layout (all under one directory; WSMG_HOME overrides it for tests):
+#   ~/Library/Application Support/WSM/guest/<version>/   the payload (+ build/ with the compiled helpers)
+#   ~/Library/Application Support/WSM/guest/current      -> <version>
+#   ~/Library/Application Support/WSM/guest/previous     -> the version before (rollback target)
+#   ~/bin/wsmg                                           -> current/wsmg
+# Compiled helpers that hold TCC grants are published as real files at their old, stable paths
+# (~/bin/wsm_winshot, ~/bin/wsm_notify, ~/bin/wsm_apps, ~/bin/wsm-guest-agent, ~/Applications/*.app,
+# ~/Library/Caches/WSM/wsm_dropper): TCC keys path grants on the executable's real path, so a
+# versioned path would lose every grant on each update.
+#
+# POSIX sh on purpose: it runs before anything is compiled, over ssh, and is tested on Linux.
+set -eu
+WSMG_SELF_VERSION_FALLBACK=0.0.0
+
+# ------------------------------------------------------------------ locations
+resolve_self() {   # prints the directory of the real file behind $0 (symlinks followed)
+    p=$0
+    case "$p" in */*) ;; *) p=$(command -v -- "$p" || echo "$p") ;; esac
+    n=0
+    while [ -L "$p" ] && [ "$n" -lt 20 ]; do
+        l=$(readlink "$p")
+        case "$l" in /*) p=$l ;; *) p=$(dirname "$p")/$l ;; esac
+        n=$((n + 1))
+    done
+    cd -P "$(dirname "$p")" && pwd -P
+}
+SELF_DIR=$(resolve_self)
+ROOT=${WSMG_HOME:-$HOME/Library/Application Support/WSM/guest}
+BIN=${WSMG_BIN:-$HOME/bin}
+APPS_DIR=${WSMG_APPS_DIR:-$HOME/Applications}
+AGENTS_DIR=${WSMG_LAUNCH_AGENTS:-$HOME/Library/LaunchAgents}
+CACHES=${WSMG_CACHES:-$HOME/Library/Caches/WSM}
+SUPPORT=${WSM_SUPPORT_DIR:-$HOME/Library/Application Support/WSM}
+UID_NUM=$(id -u)
+LOG="$ROOT/install.log"
+VERSION_RE='^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*(-[0-9A-Za-z.]+)?$'
+ALL_AGENTS="notify winshot apps companion"
+DEFAULT_AGENTS="apps companion"
+
+say() { printf '%s\n' "$*"; }
+err() { printf 'wsmg: %s\n' "$*" >&2; }
+die() { err "$1"; exit "${2:-1}"; }
+log() {
+    [ -d "$ROOT" ] || return 0
+    printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG" 2>/dev/null || true
+}
+
+# ------------------------------------------------------------------ manifest
+# guest-manifest.json is written by scripts/build-guest-bundle.py in a fixed layout: top-level fields
+# one per line, then one file object per line. Only that layout is accepted (strict sed patterns),
+# which keeps a JSON parser out of the shell; the host parses the same file as real JSON.
+mf_field() {   # <manifest> <key>  -> value of a top-level string field
+    sed -n "s/^  \"$2\": \"\\([^\"]*\\)\",\\{0,1\\}\$/\\1/p" "$1" | head -n 1
+}
+mf_files() {   # <manifest>  -> "<sha256> <mode> <path>" per file
+    sed -n 's/^    {"path": "\([A-Za-z0-9._/+-]*\)", "mode": "\([0-7][0-7][0-7]\)", "size": [0-9]*, "sha256": "\([0-9a-f]\{64\}\)"},\{0,1\}$/\3 \2 \1/p' "$1"
+}
+mf_check() {   # <manifest>: well-formed? prints the reason when not
+    [ -f "$1" ] || { echo "no manifest"; return 1; }
+    v=$(mf_field "$1" version)
+    printf '%s\n' "$v" | grep -Eq "$VERSION_RE" || { echo "bad version '$v'"; return 1; }
+    [ "$(mf_field "$1" name)" = wsm-guest ] || { echo "not a wsm-guest manifest"; return 1; }
+    total=$(grep -c '^    {"path": ' "$1" || true)
+    good=$(mf_files "$1" | wc -l | tr -d ' ')
+    [ "$total" -gt 0 ] && [ "$total" = "$good" ] || { echo "malformed file list ($good of $total entries readable)"; return 1; }
+    if mf_files "$1" | awk '{print $3}' | grep -Eq '(^|/)\.\.(/|$)|^/'; then echo "unsafe path in file list"; return 1; fi
+    return 0
+}
+
+sha_tool() {
+    if command -v sha256sum >/dev/null 2>&1; then echo sha256sum
+    elif command -v shasum >/dev/null 2>&1; then echo "shasum -a 256"
+    else echo "openssl"; fi
+}
+sha_files() {   # <dir> <relative paths...> -> "<sha>  <path>" lines (cwd = dir)
+    d=$1; shift
+    t=$(sha_tool)
+    if [ "$t" = openssl ]; then
+        (cd "$d" && for f in "$@"; do printf '%s  %s\n' "$(openssl dgst -sha256 -r "$f" | cut -d' ' -f1)" "$f"; done)
+    else
+        # shellcheck disable=SC2086  # the tool name is a word list
+        (cd "$d" && $t "$@")
+    fi
+}
+sha_stdin() {
+    t=$(sha_tool)
+    if [ "$t" = openssl ]; then openssl dgst -sha256 -r | cut -d' ' -f1
+    else
+        # shellcheck disable=SC2086
+        $t | cut -d' ' -f1
+    fi
+}
+content_id() {   # <manifest>: sha256 over "<sha256> <mode> <path>\n" sorted by path (same as the builder)
+    mf_files "$1" | LC_ALL=C sort -t' ' -k3,3 | sha_stdin
+}
+verify_payload() {   # <dir>: every file of <dir>/guest-manifest.json present with the right sha256
+    m="$1/guest-manifest.json"
+    why=$(mf_check "$m") || { echo "$why"; return 1; }
+    want=$(mf_field "$m" content_id)
+    [ "$(content_id "$m")" = "$want" ] || { echo "content_id does not match the file list"; return 1; }
+    exp=$(mf_files "$m" | awk '{print $1"  "$3}' | LC_ALL=C sort)
+    # shellcheck disable=SC2046  # payload paths never contain spaces (mf_files pattern)
+    got=$(sha_files "$1" $(mf_files "$m" | awk '{print $3}') 2>/dev/null | sed 's/^\([0-9a-f]*\) [ *]/\1  /' | LC_ALL=C sort) || true
+    if [ "$exp" != "$got" ]; then
+        bad=$(printf '%s\n' "$exp" | while read -r h p; do
+            printf '%s\n' "$got" | grep -qxF "$h  $p" || printf '%s ' "$p"; done)
+        echo "files changed or missing: $bad"
+        return 1
+    fi
+    return 0
+}
+
+version_ge() {   # <a> <b>: a >= b (MAJOR.MINOR.PATCH, a release sorts after its pre-releases)
+    awk -v a="$1" -v b="$2" 'function split3(v, o,   m, p) {
+            p = index(v, "-"); o[4] = p ? substr(v, p + 1) : "~"; if (p) v = substr(v, 1, p - 1)
+            m = split(v, x, "."); o[1] = x[1] + 0; o[2] = x[2] + 0; o[3] = x[3] + 0 }
+        BEGIN { split3(a, A); split3(b, B)
+            for (i = 1; i <= 3; i++) { if (A[i] > B[i]) exit 0; if (A[i] < B[i]) exit 1 }
+            exit (A[4] >= B[4]) ? 0 : 1 }'
+}
+
+# ------------------------------------------------------------------ installed state
+cur_dir() { [ -d "$ROOT/current" ] && (cd -P "$ROOT/current" && pwd -P) || return 1; }
+cur_version() { d=$(cur_dir) || return 1; basename "$d"; }
+prev_version() { [ -d "$ROOT/previous" ] && basename "$(cd -P "$ROOT/previous" && pwd -P)" || return 1; }
+# Payload directory to dispatch from: the installed current version, else the directory wsmg runs from
+# (an extracted bundle, or the repository checkout).
+payload_dir() {
+    if [ -f "$SELF_DIR/guest-manifest.json" ] || [ -d "$SELF_DIR/src/wsm-guest-agent" ]; then echo "$SELF_DIR"; return; fi
+    up=$(cd "$SELF_DIR/../../.." 2>/dev/null && pwd -P || true)   # src/wsm-guest/wsmg in a checkout
+    if [ -n "$up" ] && [ -d "$up/src/wsm-guest-agent" ]; then echo "$up"; return; fi
+    cur_dir || echo "$SELF_DIR"
+}
+my_version() {
+    pd=$(payload_dir)
+    if [ -f "$pd/guest-manifest.json" ]; then mf_field "$pd/guest-manifest.json" version
+    elif [ -f "$pd/src/wsm-guest/wsmg/VERSION" ]; then tr -d ' \n' < "$pd/src/wsm-guest/wsmg/VERSION"
+    else echo "$WSMG_SELF_VERSION_FALLBACK"; fi
+}
+
+swap_link() {   # <target (relative)> <link path>: atomic replace of a symlink
+    tmp="$2.new.$$"
+    rm -f "$tmp"; ln -s "$1" "$tmp"
+    if [ "$(uname -s)" = Darwin ]; then mv -fh "$tmp" "$2"; else mv -fT "$tmp" "$2"; fi
+}
+
+lock() {
+    mkdir -p "$ROOT"
+    if mkdir "$ROOT/.lock" 2>/dev/null; then echo $$ > "$ROOT/.lock/pid"; return 0; fi
+    op=$(cat "$ROOT/.lock/pid" 2>/dev/null || echo 0)
+    if [ "$op" != 0 ] && kill -0 "$op" 2>/dev/null; then die "another wsmg install is running (pid $op)" 75; fi
+    rm -rf "$ROOT/.lock"; mkdir "$ROOT/.lock" && echo $$ > "$ROOT/.lock/pid"
+}
+unlock() { rm -rf "$ROOT/.lock"; }
+
+# ------------------------------------------------------------------ helpers: build, publish, agents
+# name | build output | stable path
+published_list() {
+    cat <<EOF
+wsm-guest-agent|wsm-guest-agent|$BIN/wsm-guest-agent
+wsm_notify|wsm_notify|$BIN/wsm_notify
+wsm_winshot|wsm_winshot|$BIN/wsm_winshot
+wsm_apps|wsm_apps|$BIN/wsm_apps
+wsm_dropper|wsm_dropper|$CACHES/wsm_dropper
+companion|WSM Companion.app|$APPS_DIR/WSM Companion.app
+linkrouter|WSM Link Router.app|$APPS_DIR/WSM Link Router.app
+EOF
+}
+
+do_build() {   # <payload dir> <out dir>: compiled helpers (prebuilt bin/ wins unless --rebuild)
+    pd=$1 out=$2
+    mkdir -p "$out"
+    if [ "${REBUILD:-0}" = 0 ] && [ -x "$pd/bin/wsm-guest-agent" ]; then
+        say "using prebuilt helpers from the payload"
+        cp -R "$pd/bin/." "$out/"
+        # The bundle stores "WSM Companion.app" as "WSM+Companion.app" (no spaces in payload paths).
+        for f in "$out"/*+*; do
+            [ -e "$f" ] || continue
+            n=$(basename "$f" | tr '+' ' ')
+            rm -rf "${out:?}/$n"
+            mv "$f" "$out/$n"
+        done
+        return 0
+    fi
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/wsmg-build.XXXXXX")
+    # build-all.sh needs a source path without spaces (Application Support has one)
+    cp -R "$pd/src/wsm-guest-agent" "$tmp/src"
+    rc=0
+    sh "$tmp/src/build-all.sh" --out "$tmp/out" || rc=$?
+    [ -d "$tmp/out" ] && cp -R "$tmp/out/." "$out/"
+    rm -rf "$tmp"
+    [ -x "$out/wsm-guest-agent" ] || { err "build: wsm-guest-agent was not built"; return 1; }
+    [ "$rc" = 0 ] || err "build: some helpers were not built (see above); continuing without them"
+    return 0
+}
+
+same_tree() { if [ -d "$1" ]; then diff -r "$1" "$2" >/dev/null 2>&1; else cmp -s "$1" "$2"; fi; }
+
+publish_one() {   # <source> <dest> <name>: real copy, replaced atomically (a directory: swapped by two renames)
+    src=$1 dst=$2
+    [ -e "$src" ] || return 0
+    if [ -e "$dst" ] && same_tree "$src" "$dst"; then return 0; fi
+    mkdir -p "$(dirname "$dst")"
+    rm -rf "$dst.wsmg-new" "$dst.wsmg-old"
+    cp -R "$src" "$dst.wsmg-new"
+    if [ -d "$src" ]; then
+        [ -e "$dst" ] && mv "$dst" "$dst.wsmg-old"
+        mv "$dst.wsmg-new" "$dst"
+        rm -rf "$dst.wsmg-old"
+    else
+        chmod 755 "$dst.wsmg-new"
+        mv -f "$dst.wsmg-new" "$dst"
+    fi
+    say "published $dst"
+    echo "$3" >> "$ROOT/.changed"
+}
+
+publish() {   # <version dir>
+    vd=$1 rec="$ROOT/published"
+    : > "$rec.new"
+    : > "$ROOT/.changed"
+    published_list | while IFS='|' read -r name out dst; do
+        src="$vd/build/$out"
+        [ -e "$src" ] || continue
+        # The link router changes the Mac's default browser: only update it where the user installed it.
+        if [ "$name" = linkrouter ] && [ ! -e "$dst" ]; then continue; fi
+        publish_one "$src" "$dst" "$name"
+        printf '%s|%s\n' "$name" "$dst" >> "$rec.new"
+    done
+    mv -f "$rec.new" "$rec"
+    mkdir -p "$BIN"
+    if [ "$(readlink "$BIN/wsmg" 2>/dev/null || true)" != "$ROOT/current/wsmg" ]; then
+        swap_link "$ROOT/current/wsmg" "$BIN/wsmg"
+    fi
+}
+
+agent_label() { echo "com.wsm.$1"; }
+agent_template() {   # <name> <payload dir>
+    case "$1" in
+        notify) echo "$2/src/wsm-guest-agent/notify/com.wsm.notify.plist" ;;
+        winshot) echo "$2/src/wsm-guest-agent/com.wsm.winshot.plist" ;;
+        apps) echo "$2/src/wsm-guest-agent/com.wsm.apps.plist" ;;
+        companion) echo "$2/src/wsm-guest-agent/companion/com.wsm.companion.plist" ;;
+    esac
+}
+agent_published() {
+    case "$1" in notify) echo wsm_notify ;; winshot) echo wsm_winshot ;; apps) echo wsm_apps ;; companion) echo companion ;; esac
+}
+agent_binary() {
+    case "$1" in
+        notify) echo "$BIN/wsm_notify" ;;
+        winshot) echo "$BIN/wsm_winshot" ;;
+        apps) echo "$BIN/wsm_apps" ;;
+        companion) echo "$APPS_DIR/WSM Companion.app/Contents/MacOS/WSMCompanion" ;;
+    esac
+}
+enabled_agents() {
+    if [ -f "$ROOT/agents" ]; then grep -E '^[a-z]+$' "$ROOT/agents" || true; return; fi
+    # First install: the defaults, plus whatever an older installer already set up.
+    { for a in $DEFAULT_AGENTS; do echo "$a"; done
+      for a in $ALL_AGENTS; do [ -f "$AGENTS_DIR/$(agent_label "$a").plist" ] && echo "$a"; done; } | sort -u
+}
+sed_repl() { printf '%s' "$1" | sed 's/[\\&#]/\\&/g'; }
+
+apply_agents() {   # <payload dir>: write the enabled LaunchAgents, (re)load those that changed
+    pd=$1
+    en=$(enabled_agents)
+    printf '%s\n' "$en" | grep . > "$ROOT/agents.new" || true
+    mv -f "$ROOT/agents.new" "$ROOT/agents"
+    mkdir -p "$AGENTS_DIR"
+    h=$(sed_repl "$HOME/")
+    for a in $ALL_AGENTS; do
+        label=$(agent_label "$a") plist="$AGENTS_DIR/$(agent_label "$a").plist"
+        if ! printf '%s\n' "$en" | grep -qx "$a"; then
+            if [ -f "$plist" ] && grep -q 'generated by wsmg' "$plist"; then
+                launchctl bootout "gui/$UID_NUM/$label" 2>/dev/null || true
+                rm -f "$plist"; say "agent $a: off"
+            fi
+            continue
+        fi
+        tpl=$(agent_template "$a" "$pd")
+        bin=$(agent_binary "$a")
+        if [ ! -f "$tpl" ] || [ ! -e "$bin" ]; then err "agent $a: not available in this build (skipped)"; continue; fi
+        sed -e "s#/Users/wsm/#$h#g" -e 's#^<plist version="1.0">#<!-- generated by wsmg -->\
+<plist version="1.0">#' "$tpl" > "$plist.wsmg-new"
+        changed=0
+        cmp -s "$plist.wsmg-new" "$plist" || changed=1
+        grep -qx "$(agent_published "$a")" "$ROOT/.changed" 2>/dev/null && changed=1
+        mv -f "$plist.wsmg-new" "$plist"
+        if [ "$changed" = 1 ] || ! launchctl print "gui/$UID_NUM/$label" >/dev/null 2>&1; then
+            launchctl bootout "gui/$UID_NUM/$label" 2>/dev/null || true
+            launchctl bootstrap "gui/$UID_NUM" "$plist" 2>/dev/null || err "agent $a: launchctl bootstrap failed (no GUI session?)"
+            say "agent $a: loaded"
+        fi
+    done
+    register_apps
+}
+
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+PBS=/System/Library/CoreServices/pbs
+register_apps() {   # a new app bundle: tell LaunchServices, and the Services menu (WSM Companion's "Open on Windows")
+    grep -qxE 'companion|linkrouter' "$ROOT/.changed" 2>/dev/null || return 0
+    for app in "$APPS_DIR/WSM Companion.app" "$APPS_DIR/WSM Link Router.app"; do
+        if [ -d "$app" ] && [ -x "$LSREGISTER" ]; then "$LSREGISTER" -f "$app" >/dev/null 2>&1 || true; fi
+    done
+    if [ -x "$PBS" ]; then "$PBS" -update >/dev/null 2>&1 || true; fi
+}
+
+gc() {   # keep current and previous only
+    c=$(cur_version || true) p=$(prev_version || true)
+    for d in "$ROOT"/*; do
+        [ -d "$d" ] && [ ! -L "$d" ] || continue
+        b=$(basename "$d")
+        printf '%s\n' "$b" | grep -Eq "$VERSION_RE" || continue
+        [ "$b" = "$c" ] || [ "$b" = "$p" ] || { rm -rf "$d"; say "removed old version $b"; }
+    done
+    rm -rf "$ROOT"/.stage-* "$ROOT"/.trash-*
+}
+
+# ------------------------------------------------------------------ install / rollback
+cmd_install() {
+    from="" host_ver="" expect="" nobuild=0 force=0 enable="" disable=""
+    REBUILD=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --from) from=$2; shift 2 ;;
+            --host-version) host_ver=$2; shift 2 ;;
+            --expect-content-id) expect=$2; shift 2 ;;
+            --no-build) nobuild=1; shift ;;
+            --rebuild) REBUILD=1; shift ;;
+            --force) force=1; shift ;;
+            --enable) enable=$2; shift 2 ;;
+            --disable) disable=$2; shift 2 ;;
+            *) die "install: unknown argument $1" 2 ;;
+        esac
+    done
+    [ -n "$from" ] || from=$SELF_DIR
+    from=$(cd -P "$from" && pwd -P) || die "install: no such directory" 2
+    m="$from/guest-manifest.json"
+    why=$(verify_payload "$from") || die "install: payload rejected: $why" 3
+    ver=$(mf_field "$m" version) cid=$(mf_field "$m" content_id) minh=$(mf_field "$m" min_host_version)
+    if [ -n "$expect" ] && [ "$expect" != "$cid" ]; then die "install: content_id $cid, expected $expect" 3; fi
+    if [ -n "$host_ver" ] && [ -n "$minh" ] && ! version_ge "$host_ver" "$minh"; then
+        die "install: needs WSM $minh or newer on Windows (this host: $host_ver)" 4
+    fi
+    lock
+    trap 'unlock' EXIT INT TERM
+    log "install $ver ($cid) from $from"
+    vd="$ROOT/$ver"
+    reuse=0
+    if [ "$force" = 0 ] && [ -f "$vd/guest-manifest.json" ] && [ "$(mf_field "$vd/guest-manifest.json" content_id)" = "$cid" ] &&
+       verify_payload "$vd" >/dev/null && { [ -x "$vd/build/wsm-guest-agent" ] || [ "$nobuild" = 1 ]; }; then
+        reuse=1; say "version $ver is already installed: republishing only"
+    fi
+    if [ "$reuse" = 0 ]; then
+        st="$ROOT/.stage-$ver-$$"
+        rm -rf "$st"; mkdir -p "$st"
+        mf_files "$m" | while read -r _ mode p; do
+            mkdir -p "$st/$(dirname "$p")"
+            cp "$from/$p" "$st/$p"
+            chmod "$mode" "$st/$p"
+        done
+        cp "$m" "$st/guest-manifest.json"
+        why=$(verify_payload "$st") || { rm -rf "$st"; die "install: copy check failed: $why" 5; }
+        if [ "$nobuild" = 0 ]; then
+            do_build "$st" "$st/build" || { rm -rf "$st"; die "install: build failed; nothing changed" 6; }
+        fi
+        if [ -e "$vd" ]; then mv "$vd" "$ROOT/.trash-$ver-$$"; fi
+        mv "$st" "$vd"
+    fi
+    old=$(cur_version || true)
+    if [ -n "$old" ] && [ "$old" != "$ver" ]; then swap_link "$old" "$ROOT/previous"; fi
+    swap_link "$ver" "$ROOT/current"
+    if [ -n "$enable$disable" ]; then
+        en=$(enabled_agents)
+        for a in $(printf '%s' "$enable" | tr ',' ' '); do en=$(printf '%s\n%s' "$en" "$a"); done
+        for a in $(printf '%s' "$disable" | tr ',' ' '); do en=$(printf '%s\n' "$en" | grep -vx "$a" || true); done
+        printf '%s\n' "$en" | grep -E '^(notify|winshot|apps|companion)$' | sort -u > "$ROOT/agents" || true
+    fi
+    publish "$vd"
+    apply_agents "$vd"
+    QUIET=1
+    dok=0; cmd_doctor --quick >/dev/null 2>&1 || dok=1
+    [ "${WSMG_TEST_BREAK_DOCTOR:-}" = "$ver" ] && dok=1   # tests only: simulate a failed self-check
+    QUIET=0
+    if [ "$dok" = 1 ]; then
+        if [ -n "$old" ] && [ "$old" != "$ver" ] && [ -d "$ROOT/$old" ]; then
+            err "install: $ver failed its self-check; rolling back to $old"
+            log "install $ver failed doctor; rollback to $old"
+            do_rollback_to "$old"
+            exit 7
+        fi
+        err "install: $ver installed but the self-check reports problems (wsmg doctor)"
+        log "install $ver: doctor reports problems"
+    fi
+    rm -f "$ROOT/.changed"
+    gc
+    log "installed $ver"
+    say "installed $ver"
+}
+
+do_rollback_to() {   # <version>
+    t=$1
+    [ -f "$ROOT/$t/guest-manifest.json" ] || die "rollback: version $t is not on disk" 3
+    c=$(cur_version || true)
+    swap_link "$t" "$ROOT/current"
+    if [ -n "$c" ] && [ "$c" != "$t" ]; then swap_link "$c" "$ROOT/previous"; fi
+    publish "$ROOT/$t"
+    apply_agents "$ROOT/$t"
+    log "rolled back to $t"
+    say "current is now $t"
+}
+cmd_rollback() {
+    p=$(prev_version) || die "rollback: there is no previous version" 3
+    lock
+    trap 'unlock' EXIT INT TERM
+    do_rollback_to "$p"
+}
+
+# ------------------------------------------------------------------ doctor / status
+DOC_FAIL=0 DOC_WARN=0 DOC_JSON=""
+jesc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\t' '  '; }
+check() {   # <ok|warn|fail> <name> <detail>
+    case "$1" in fail) DOC_FAIL=$((DOC_FAIL + 1)) ;; warn) DOC_WARN=$((DOC_WARN + 1)) ;; esac
+    [ "${QUIET:-0}" = 1 ] || [ "${DOC_FORMAT:-text}" = json ] || printf '%-5s %-22s %s\n' "$1" "$2" "$3"
+    DOC_JSON="$DOC_JSON${DOC_JSON:+,}{\"level\":\"$1\",\"name\":\"$(jesc "$2")\",\"detail\":\"$(jesc "$3")\"}"
+}
+cmd_doctor() {
+    quick=0 DOC_FORMAT=text
+    while [ $# -gt 0 ]; do
+        case "$1" in --quick) quick=1 ;; --json) DOC_FORMAT=json ;; *) die "doctor: unknown argument $1" 2 ;; esac
+        shift
+    done
+    DOC_FAIL=0 DOC_WARN=0 DOC_JSON=""
+    if ! vd=$(cur_dir); then
+        check fail install "not installed ($ROOT/current missing)"
+    else
+        v=$(basename "$vd")
+        mv_=$(mf_field "$vd/guest-manifest.json" version 2>/dev/null || true)
+        if [ "$mv_" = "$v" ]; then check ok version "$v"; else check fail version "directory $v holds manifest '$mv_'"; fi
+        if [ "$quick" = 1 ]; then
+            if why=$(mf_check "$vd/guest-manifest.json"); then check ok manifest "readable"; else check fail manifest "$why"; fi
+        elif why=$(verify_payload "$vd"); then check ok payload "every file matches its sha256"
+        else check fail payload "$why"; fi
+        if [ -x "$vd/build/wsm-guest-agent" ]; then check ok build "wsm-guest-agent built"
+        else check fail build "wsm-guest-agent missing in $vd/build"; fi
+        for b in wsm_notify wsm_winshot wsm_apps wsm_dropper "WSM Companion.app"; do
+            [ -e "$vd/build/$b" ] || check warn build "$b not built"
+        done
+        published_list | while IFS='|' read -r name out dst; do
+            [ -e "$vd/build/$out" ] || continue
+            if [ ! -e "$dst" ]; then
+                [ "$name" = linkrouter ] && continue
+                echo "fail|published|$dst missing"
+            elif ! same_tree "$vd/build/$out" "$dst"; then echo "warn|published|$dst differs from $v (run wsmg install --force)"
+            fi
+        done > "$ROOT/.doctor.$$" || true
+        while IFS='|' read -r lv nm dt; do check "$lv" "$nm" "$dt"; done < "$ROOT/.doctor.$$"
+        rm -f "$ROOT/.doctor.$$"
+        if [ "$(readlink "$BIN/wsmg" 2>/dev/null || true)" = "$ROOT/current/wsmg" ]; then check ok link "$BIN/wsmg"
+        else check warn link "$BIN/wsmg does not point to $ROOT/current/wsmg"; fi
+        for a in $(enabled_agents); do
+            l=$(agent_label "$a")
+            if [ ! -f "$AGENTS_DIR/$l.plist" ]; then check warn agent "$a enabled but $l.plist missing"
+            elif launchctl print "gui/$UID_NUM/$l" >/dev/null 2>&1; then check ok agent "$a loaded"
+            else check warn agent "$a not loaded"; fi
+        done
+        if [ "$quick" = 0 ] && command -v codesign >/dev/null 2>&1; then
+            for f in "$BIN/wsm_winshot" "$BIN/wsm_notify" "$BIN/wsm_apps"; do
+                [ -e "$f" ] || continue
+                if codesign -v "$f" >/dev/null 2>&1; then check ok signature "$(basename "$f")"
+                else check warn signature "$(basename "$f") is not validly signed (TCC grants will not stick)"; fi
+            done
+        fi
+    fi
+    if [ "$quick" = 0 ]; then
+        if command -v clang >/dev/null 2>&1; then check ok toolchain "clang found"
+        else check warn toolchain "no clang (Command Line Tools): updates must ship prebuilt helpers"; fi
+        if mkdir -p "$SUPPORT/outbox" 2>/dev/null && [ -w "$SUPPORT/outbox" ]; then check ok outbox "$SUPPORT/outbox"
+        else check fail outbox "$SUPPORT/outbox not writable"; fi
+    fi
+    if [ "$DOC_FORMAT" = json ]; then
+        printf '{"ok":%s,"failures":%d,"warnings":%d,"checks":[%s]}\n' \
+            "$([ "$DOC_FAIL" = 0 ] && echo true || echo false)" "$DOC_FAIL" "$DOC_WARN" "$DOC_JSON"
+    elif [ "${QUIET:-0}" != 1 ]; then
+        say "doctor: $DOC_FAIL failure(s), $DOC_WARN warning(s)"
+    fi
+    [ "$DOC_FAIL" = 0 ]
+}
+
+cmd_status() {
+    json=0; [ "${1:-}" = --json ] && json=1
+    if ! vd=$(cur_dir) || [ ! -f "$vd/guest-manifest.json" ]; then
+        if [ "$json" = 1 ]; then echo '{"installed":false}'; else say "not installed"; fi
+        return 0
+    fi
+    m="$vd/guest-manifest.json"
+    v=$(mf_field "$m" version) c=$(mf_field "$m" content_id) h=$(mf_field "$m" min_host_version)
+    p=$(prev_version || true)
+    ag=$(enabled_agents | awk 'BEGIN{ORS=""} {printf "%s\"%s\"", (NR>1?",":""), $0}')
+    built=$([ -x "$vd/build/wsm-guest-agent" ] && echo true || echo false)
+    if [ "$json" = 1 ]; then
+        printf '{"installed":true,"version":"%s","content_id":"%s","min_host_version":"%s","previous":%s,"built":%s,"agents":[%s]}\n' \
+            "$v" "$c" "$h" "$([ -n "$p" ] && printf '"%s"' "$p" || echo null)" "$built" "$ag"
+    else
+        say "version $v (content $c)"; say "previous ${p:-none}"; say "agents: $(enabled_agents | tr '\n' ' ')"
+    fi
+}
+
+cmd_uninstall() {
+    purge=0; [ "${1:-}" = --purge ] && purge=1
+    lock
+    trap 'unlock' EXIT INT TERM
+    for a in $ALL_AGENTS; do
+        plist="$AGENTS_DIR/$(agent_label "$a").plist"
+        if [ ! -f "$plist" ] || ! grep -q 'generated by wsmg' "$plist"; then continue; fi
+        launchctl bootout "gui/$UID_NUM/$(agent_label "$a")" 2>/dev/null || true
+        rm -f "$plist"; say "removed agent $a"
+    done
+    if [ -e "$APPS_DIR/WSM Link Router.app" ] && vd=$(cur_dir) && [ -f "$vd/src/wsm-guest-agent/link_router/install-link-router.sh" ]; then
+        sh "$vd/src/wsm-guest-agent/link_router/install-link-router.sh" --uninstall || err "link router: restore of the default apps failed"
+    fi
+    if [ -f "$ROOT/published" ]; then
+        while IFS='|' read -r _ dst; do [ -n "$dst" ] && [ -e "$dst" ] && rm -rf "$dst" && say "removed $dst"; done < "$ROOT/published"
+    fi
+    case "$(readlink "$BIN/wsmg" 2>/dev/null || true)" in "$ROOT"/*) rm -f "$BIN/wsmg" ;; esac
+    if [ "$purge" = 1 ]; then rm -rf "$SUPPORT/outbox" "$SUPPORT/apps-cmd" "$SUPPORT/host-windows.json"; fi
+    trap - EXIT INT TERM
+    rm -rf "$ROOT"
+    say "wsmg uninstalled"
+}
+
+cmd_agents() {
+    case "${1:-list}" in
+        list) for a in $ALL_AGENTS; do
+                  st=off; enabled_agents | grep -qx "$a" && st=on
+                  say "$a $st"; done ;;
+        enable|disable)
+            case " $ALL_AGENTS " in *" ${2:-?} "*) ;; *) die "agents: unknown agent '${2:-}'" 2 ;; esac
+            vd=$(cur_dir) || die "agents: not installed" 3
+            en=$(enabled_agents)
+            if [ "$1" = enable ]; then en=$(printf '%s\n%s' "$en" "$2"); else en=$(printf '%s\n' "$en" | grep -vx "$2" || true); fi
+            mkdir -p "$ROOT"; printf '%s\n' "$en" | grep . | sort -u > "$ROOT/agents" || : > "$ROOT/agents"
+            apply_agents "$vd" ;;
+        *) die "usage: wsmg agents [list | enable <name> | disable <name>]" 2 ;;
+    esac
+}
+
+# ------------------------------------------------------------------ dispatch
+# The helper binary: the published copy (the one TCC knows), else the current build, else the
+# payload's prebuilt one.
+helper() {   # <published path> <build name>
+    if [ -x "$1" ]; then echo "$1"; return; fi
+    pd=$(payload_dir)
+    for c in "$pd/build/$2" "$pd/bin/$2"; do [ -x "$c" ] && { echo "$c"; return; }; done
+    die "$2 is not installed (wsmg install, or wsmg doctor)" 127
+}
+script() {   # <shell> <path relative to the payload> [args...]
+    sh_=$1 rel=$2; shift 2
+    pd=$(payload_dir)
+    [ -f "$pd/$rel" ] || die "missing $rel in $pd" 127
+    exec "$sh_" "$pd/$rel" "$@"
+}
+default_from() {   # adds --from <build dir> to installer args that take one, when not given
+    case " $* " in *" --from "*) return 1 ;; esac
+    case " $* " in *" --install "*) return 0 ;; esac
+    return 1
+}
+
+usage() {
+    cat <<'EOF'
+usage: wsmg <command> [args]
+payload:   install [--from DIR] [--host-version V] [--expect-content-id ID] [--no-build|--rebuild] [--force]
+                   [--enable a,b] [--disable a,b]
+           rollback | doctor [--quick] [--json] | status [--json] | uninstall [--purge] | version [--json]
+           agents [list|enable NAME|disable NAME]     (notify winshot apps companion)
+           build [--out DIR] | commands
+helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | system-icons OUT.tar
+           app-check APP | install-app FILE ICONDIR | shrink [--leftovers-only] | sim-tune
+           fullsession-account | grants ARGS | sip ARGS | signing ARGS | sign-file FILE ID
+           firstboot | stage-firstboot ARGS | network-setup ARGS
+           notify ARGS (install-notify.sh) | notify-tap ARGS (wsm_notify) | link ARGS (install-link-router.sh)
+           pump | bridge | drain | cmd CMD [ARG] | route URL | emit-url URL
+           open-on-windows PATH | launch-on-windows app|window|file|folder|url TARGET
+           winshot ARGS | apps [--watch|--json] | menubar | session ARGS | dropper X Y FILE..
+           ui tree|click|type|key|screenshot ARGS   (agents: the screen, through the Aqua helper)
+           companion [open|quit|status]
+EOF
+}
+
+main() {
+    [ $# -gt 0 ] || { usage; exit 2; }
+    c=$1; shift
+    pd=""
+    case "$c" in
+        help|-h|--help) usage ;;
+        commands)   # the dispatch entries of main() below
+            sed -nE '/^main\(\) \{/,/^\}/s/^        ([a-z][a-z|-]*)\)([ ;].*)?$/\1/p' "$0" | tr '|' '\n' | grep -E '^[a-z]' | grep -vx 'help' | sort -u ;;
+        version) v=$(my_version)
+                 if [ "${1:-}" = --json ]; then printf '{"version":"%s"}\n' "$v"; else say "$v"; fi ;;
+        install) cmd_install "$@" ;;
+        rollback) cmd_rollback ;;
+        doctor) cmd_doctor "$@" ;;
+        status) cmd_status "$@" ;;
+        uninstall) cmd_uninstall "$@" ;;
+        agents) cmd_agents "$@" ;;
+        build) out=""
+               [ "${1:-}" = --out ] && out=$2
+               pd=$(payload_dir)
+               [ -n "$out" ] || out="$pd/build"
+               REBUILD=1 do_build "$pd" "$out" ;;
+        # --- zsh scripts (src/wsm-guest/agent)
+        trim) script zsh src/wsm-guest/agent/wsm-trim.sh "$@" ;;
+        desktop) script zsh src/wsm-guest/agent/wsm-desktop.sh "$@" ;;
+        icons) script zsh src/wsm-guest/agent/wsm-icon-masters.sh "$@" ;;
+        system-icons) script zsh src/wsm-guest/agent/wsm-system-icons.sh "$@" ;;
+        app-check) script zsh src/wsm-guest/agent/wsm-app-check.sh "$@" ;;
+        install-app) script zsh src/wsm-guest/agent/wsm-install.sh "$@" ;;
+        shrink) script zsh src/wsm-guest/agent/wsm-shrink.sh "$@" ;;
+        sim-tune) script zsh src/wsm-guest/agent/wsm-sim-tune.sh "$@" ;;
+        fullsession-account) script /bin/sh src/wsm-guest/agent/wsm-fullsession-account.sh "$@" ;;
+        # --- sh scripts
+        grants) script /bin/sh src/wsm-guest-agent/grants/wsm-grants.sh "$@" ;;
+        sip) script /bin/sh src/wsm-guest-agent/grants/wsm-sip.sh "$@" ;;
+        signing) script /bin/sh src/wsm-guest-agent/grants/wsm-signing.sh "$@" ;;
+        sign-file) script /bin/sh src/wsm-guest-agent/grants/wsm-sign-file.sh "$@" ;;
+        firstboot) script /bin/sh src/wsm-guest/firstboot/wsm-firstboot.sh "$@" ;;
+        stage-firstboot) script /bin/sh src/wsm-guest/firstboot/wsm-stage-firstboot.sh "$@" ;;
+        network-setup) script /bin/bash src/wsm-guest/provision/wsm-network-setup.sh "$@" ;;
+        notify|link)
+            rel=src/wsm-guest-agent/install-notify.sh
+            [ "$c" = link ] && rel=src/wsm-guest-agent/link_router/install-link-router.sh
+            pd=$(payload_dir)
+            if default_from "$@" && [ -d "$pd/build" ]; then set -- "$@" --from "$pd/build"; fi
+            script /bin/sh "$rel" "$@" ;;
+        # --- compiled helpers
+        pump|bridge|drain|cmd|route|emit-url|open-on-windows|launch-on-windows)
+            h=$(helper "$BIN/wsm-guest-agent" wsm-guest-agent) || exit 127; exec "$h" "$c" "$@" ;;
+        notify-tap) h=$(helper "$BIN/wsm_notify" wsm_notify) || exit 127; exec "$h" "$@" ;;
+        winshot) h=$(helper "$BIN/wsm_winshot" wsm_winshot) || exit 127; exec "$h" "$@" ;;
+        apps)
+            a=list
+            case "${1:-}" in --watch) a=watch; shift ;; --json) shift ;; esac
+            h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" "$a" "$@" ;;
+        menubar) h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" menubar "$@" ;;
+        ui) h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" ui "$@" ;;
+        apps-raw) h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" "$@" ;;
+        session) h=$(helper "$BIN/wsm_session" wsm_session) || exit 127; exec "$h" "$@" ;;
+        dropper) h=$(helper "$CACHES/wsm_dropper" wsm_dropper) || exit 127; exec "$h" "$@" ;;
+        companion)
+            app="$APPS_DIR/WSM Companion.app"
+            case "${1:-open}" in
+                open) [ -d "$app" ] || die "WSM Companion is not installed" 127; exec open "$app" ;;
+                quit) h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" quit com.wsm.companion ;;
+                status) if [ -d "$app" ]; then say "installed: $app"; else say "not installed"; fi
+                        if pgrep -f "WSM Companion.app/Contents/MacOS" >/dev/null 2>&1; then say running; else say "not running"; fi ;;
+                *) die "usage: wsmg companion [open|quit|status]" 2 ;;
+            esac ;;
+        *) usage >&2; die "unknown command: $c" 2 ;;
+    esac
+}
+
+main "$@"
