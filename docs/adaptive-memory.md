@@ -56,18 +56,27 @@ target    = used + headroom (1 GB by default)
   A fast burst, for example a linker taking 1.5 GB in a second, gets an extra step at once.
 - **Our own shrink is not a shortage.** Taking pages makes macOS compress some idle app memory (and sometimes say
   "warn") even with file cache left. For 90 s after a shrink (`cooldown_s`), as long as the use has not grown by a
-  quarter headroom since, compressing and warn are put down to the shrink: no grow. A warn also makes the next shrink
-  wait 90 s. Pages coming back and critical pressure still count. Before this, the policy flapped at idle on the clone:
+  quarter headroom since, compressing and warn are put down to the shrink: no grow. A warn also pauses the release for
+  30 s (`warn_pause_s`) and halves the step size until the target is reached. Pages coming back and critical pressure
+  still count. Before this, the policy flapped at idle on the clone:
   each shrink made macOS compress, the compression read as a shortage, and the allowance jumped back up a headroom
   (~34 grows against 61 shrinks in the first minutes).
-- **Shrink slowly.** Only after the surplus has lasted 60 s, never within 60 s of a grow or a shortage, never under
-  warn pressure, and 128 MB at a time with 3 s between steps (`shrink_step_mib`, `shrink_interval_s`): about 40 MB/s,
-  so 8 GB down to 3 GB takes about three minutes. So the next step of a build that pauses finds its memory still there.
-  A shrink aims at the highest use of the last 90 s, so pages macOS compressed because of the shrink do not pull the
-  target further down. Hysteresis: a surplus under 256 MB is ignored, but once a shrink starts it goes all the way to
-  the target.
+- **Shrink in proportion.** A step is a quarter of the slack above the target (`shrink_pct`), at least 128 MB
+  (`shrink_step_mib`) and at most 1 GB (`shrink_step_max_mib`). The steps come once a second while they are big
+  (`shrink_fast_interval_s`) and every 3 s near the target (`shrink_interval_s`). From 8 GB with 2 GB used that is 1 GB,
+  1 GB, 1 GB, 750 MB, ... 128 MB: about 3 GB within 40 s in the model.
+- **How long it waits depends on what came before.**
+  - **Clean:** no real shortage since the last release reached its target, no warn from our own shrink in the last
+    90 s, and at least a headroom more than needed. That is plain unused memory: the RAM at boot, or a build or hog
+    that grew the allowance by use alone and has ended. The release starts after 15 s (`clean_wait_s`).
+  - **Otherwise:** the surplus must last 60 s (`shrink_after_s`), not within 60 s of a grow or a shortage. A shrink
+    never goes below the highest use of the last 90 s, so a build that ran out keeps its memory for the full cooldown
+    after it ends. Small ups and downs (under a headroom) also keep the long waits, so a noisy load does not pump.
+
+  Once a release has started it goes on to the target. It never shrinks under warn pressure. Hysteresis: a surplus
+  under 256 MB is ignored.
 - **Opening a big app by mistake** raises the allowance by what that app really uses (say 700 MB), and that goes back
-  a minute after it is closed.
+  about a minute after it is closed.
 - **Limits.** Never below the floor (2 GB by default) and never above what macOS booted with. A limit set on the
   Windows side is honoured unless macOS needs more: it never gets less than used + a quarter of the headroom.
   "The PC is low on memory" (less than 1.5 GB or a tenth of its RAM available) removes the waits and shrinks 512 MB a
@@ -222,7 +231,7 @@ Part of the guest payload, built by `build-all.sh`, installed and driven by `wsm
    swap-outs, swap-ins, page-ins), `hw.memsize` and `kern.memorystatus_vm_pressure_level`;
 2. adds the PC's side from the bus header (limit, "PC is low", "off");
 3. asks the policy;
-4. moves the balloon (grow: all at once; shrink: 128 MB every 3 s at most);
+4. moves the balloon (grow: all at once; shrink: in proportion, at most 1 GB a second);
 5. writes the report for Windows and a status file.
 
 - On SIGTERM it gives everything back. A crash is covered by the kext.
@@ -253,9 +262,10 @@ wsm-memd showed trim-reset as `off`; a status that says `off` while Windows free
 wsmg memory set headroom_mib 1536
 ```
 
-Also `floor_mib`, `ceiling_mib`, `granule_mib`, `hysteresis_mib`, `shrink_step_mib` (128), `shrink_interval_s` (3),
-`shrink_after_s` (60), `cooldown_s` (90; 0 = off), `starve_rate` and `refault_rate` (pages per second, 2560 each), and
-`enabled`. Settings live in
+Also `floor_mib`, `ceiling_mib`, `granule_mib`, `hysteresis_mib`, the release pace (`shrink_step_mib` 128,
+`shrink_step_max_mib` 1024, `shrink_pct` 25, `shrink_fast_interval_s` 1, `shrink_interval_s` 3), its waits
+(`clean_wait_s` 15, `shrink_after_s` 60, `cooldown_s` 90 with 0 = off, `warn_pause_s` 30), `starve_rate` and
+`refault_rate` (pages per second, 2560 each), and `enabled`. Settings live in
 `/Library/Application Support/WSM/memory.conf` and are reloaded with SIGHUP.
 
 ```bash
@@ -358,6 +368,38 @@ The owner's Mac is never used. Dev VM and PC only.
    - kill wsm-memd with `-9` and check that the kext gives everything back after 30 s;
    - reboot the guest and check that macOS sees all of its RAM.
 4. Then the Manager page (not written yet: the numbers are in `/api/vm/status` → `adaptive_memory`).
+
+## Measured on the real Mac (trim-reset)
+
+Deployed on the owner's Mac by the PC side, with `release = trim-reset` and wsm-memd on: **works**.
+
+| What | Result |
+|---|---|
+| QEMU's working set on Windows, idle | 9.3 GB → 4.0 GB in about 5 min (128 MB every 3 s) |
+| Safari growing | allowance 4.5 → 6.5 GB in 10 s |
+| Panics, hangs | none |
+
+Next came the proportional release above. In the model, the same idle start reaches the target in about 40 s, or
+about 110 s when macOS compresses 30% of every step and warns twice. A hog that grew the allowance by use goes back
+about 35 s after it ends.
+
+**`bus_open:false` on Windows.** `wsm memory status`, `wsm memory verify` and `/api/vm/status` said `bus_open:false`
+although the guest worked. wsmd's side of the bus could stay closed for good:
+- it gave up after one failed attach, and never started the thread again;
+- it ran only when wsmd's settings asked for the bus, not when vm.toml had the device;
+- it always opened `wsm-default`, whatever `name=` vm.toml gave;
+- `Local\` names are per Windows logon session, so a QEMU started from another session (an SSH login, a scheduled
+  task) is out of its sight.
+
+Now ([`bus_connect.hpp`](../src/wsm-runtime/include/wsm/bus/bus_connect.hpp)):
+- the name comes from the running VM's vm.toml;
+- it retries for ever and reconnects when QEMU's process changes;
+- it starts when vm.toml has the device;
+- when QEMU runs in another session, it also tries that session's namespace (`Session\<n>\`; whether Windows allows
+  that across sessions is not verified).
+
+`memory_json()` has a `bus` object: the name, the object tried, the Win32 error, both session ids and the reason.
+`wsm memory status` prints the reason (`why: ...`).
 
 ## Measured on the clone (trim-reset)
 
