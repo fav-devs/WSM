@@ -113,14 +113,13 @@ add_executable(wsm_storage_disk_tests wsm_storage_disk_tests.cpp)
 target_include_directories(wsm_storage_disk_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_storage_disk_tests COMMAND wsm_storage_disk_tests)
 
-<<<<<<< HEAD
 add_executable(wsm_virtiofs_tests wsm_virtiofs_tests.cpp)
 target_link_libraries(wsm_virtiofs_tests PRIVATE wsm-virtiofs)
 add_test(NAME wsm_virtiofs_tests COMMAND wsm_virtiofs_tests)
 
 add_executable(wsm_virtiofs_bench wsm_virtiofs_bench.cpp)
 target_link_libraries(wsm_virtiofs_bench PRIVATE wsm-virtiofs)
-=======
+
 foreach(t tray_menu hotkeys host_resources thumbnail shell_frame guest_drop audio_input dev_tools)
     add_executable(wsm_${t}_tests wsm_${t}_tests.cpp)
     target_include_directories(wsm_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include" "${PROJECT_SOURCE_DIR}/src/wsm-compositor/include")
@@ -160,4 +159,3 @@ add_test(NAME wsm_second_display_tests COMMAND wsm_second_display_tests)
 add_executable(wsm_backup_export_tests wsm_backup_export_tests.cpp)
 target_include_directories(wsm_backup_export_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_backup_export_tests COMMAND wsm_backup_export_tests)
->>>>>>> origin/feature/ui-winui
