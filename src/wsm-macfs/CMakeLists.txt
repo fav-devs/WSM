@@ -37,6 +37,12 @@ else()
     target_compile_options(wsm-macfs-client PRIVATE -Wall -Wextra)
 endif()
 
+if(WIN32)
+    # Read-only diagnostics for the shared region (stage 2: check the QEMU device before the Mac daemon exists).
+    add_executable(wsm-macfs-probe tools/macfs_probe.cpp)
+    target_include_directories(wsm-macfs-probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${WSM_MACFS_ROOT}/src/wsm-fs-kext")
+endif()
+
 if(NOT WIN32)
     # The Mac daemon's portable core, built here for the tests (the daemon itself is built on the Mac: see
     # src/wsm-macfs-daemon/build.sh).

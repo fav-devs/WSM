@@ -67,7 +67,7 @@ of the data.
 | Stage | What | State |
 |---|---|---|
 | 1 | Protocol, ring library, Mac server core, Windows client core, tests | **done, tested on Linux** |
-| 2 | QEMU device: reverse registers, shared mapping, doorbells | pending |
+| 2 | QEMU device: reverse registers, shared mapping, doorbells | **written, compile-checked; needs your build** |
 | 3 | Kext user client + `wsm-macfsd` daemon | pending |
 | 4 | `wsm-macfs.exe` (WinFsp) | pending |
 | 5 | WinUI Files page, wsmd API, install scripts, docs | pending |
@@ -107,3 +107,58 @@ ctest --test-dir build-macfs --output-on-failure
 
 On Windows the library builds with the rest of WSM only when `-DWSM_BUILD_MACFS=ON`; the tests need POSIX and are not
 built there.
+
+### Stage 2: the QEMU device (`packaging/qemu/virtio-fs-wsm/wsm-fs-pci.c`)
+
+New device properties: `rev=on` (default off) and `rev-name=` (default `Local\WSM-MacFS`). With `rev=off`, the device
+is the same as before. The one difference is that `IRQ_STATUS` is now write-1-to-clear: the current kext writes 1, which
+clears exactly the forward bit, as before.
+
+With `rev=on`:
+- **Split BAR1.** BAR1 becomes a container:
+  - `[0, 72 MiB)` stays QEMU RAM (forward slots and the notify ring);
+  - `[72 MiB, 128 MiB)` is a view of the named file mapping `rev-name`, created with a DACL for this user, SYSTEM and
+    Administrators and a medium integrity label (so a non-elevated `wsm-macfs.exe` can open it even if QEMU is
+    elevated).
+- **Initialisation.** QEMU initialises the region's geometry at creation and at every device reset (the Mac rebooted:
+  `dev_epoch` + 1, guest fields cleared).
+- **Reuse of a surviving mapping.** A mapping that survived a previous QEMU, because the Windows client kept it open, is
+  reused with its host fields kept.
+- **Events.** `<rev-name>.ToGuest`, set by the Windows client, raises the interrupt with `IRQ_STATUS` bit 1. This happens
+  only while the guest set `RCTRL.IRQ`, so an old kext never sees it. A guest write to `RDOORBELL` sets
+  `<rev-name>.ToHost`.
+- **One QEMU per name.** The mutex `<rev-name>.Owner` ensures it; a second VM with the same name fails to start, with a
+  clear message.
+- **New registers:** `FEATURES`, `RCTRL`, `RDOORBELL`, `ROFF` and `RSIZE`.
+
+Checked here:
+- The file compiles against the exact QEMU revision of the build (reims `vendor/qemu` 4571bc5, QEMU 11.1.90), with
+  QEMU's own warning flags plus `-Werror -Wextra`, using gcc and clang. Linux was used with a stand-in for the Windows
+  API.
+- The Windows-API part compiles with the mingw-w64 headers.
+- It has not been built for Windows or run.
+
+`wsm-macfs-probe.exe` (in `src/wsm-macfs/tools`, built with `-DWSM_BUILD_MACFS=ON`) shows the region read-only. It never
+attaches. Commands: `info`, `watch [seconds]`, and `kick` (sets the doorbell once).
+
+How to test (dev VM first; the real VM's disk is never written by the dev VM):
+
+1. Copy the sources and rebuild QEMU (Git Bash):
+   `packaging/qemu/virtio-fs-wsm/copy-device-sources.sh <WSM worktree>`, then
+   `packaging/qemu/virtio-fs-wsm/rebuild-qemu-incremental.sh`.
+2. Stop the real VM. Then start the dev VM with the device and a separate name:
+   `DEVVM_QEMU=<new qemu-system-x86_64.exe> DEVVM_EXTRA="-device;wsm-fs-pci,dll=<wsmfuse.dll>,root=<folder>,rev=on,rev-name=Local\WSM-MacFS-dev,addr=0x9" pwsh -File devvm.ps1`.
+3. Regression check: inside the dev Mac, the existing Windows share (`/Volumes/Windows`) still mounts and works at the
+   same speed.
+4. `wsm-macfs-probe --name Local\WSM-MacFS-dev info`:
+   - geometry ok;
+   - the QEMU pid is "running";
+   - `dev_epoch` ≥ 1;
+   - guest fields 0 (there is no daemon yet).
+5. Reboot the dev Mac, then run `info` again: `dev_epoch` went up.
+6. Start a second QEMU with the same `rev-name`: it must refuse to start ("another VM already serves ...").
+7. `kick` must report "no" for the guest doorbell: nothing on the Mac listens yet. QEMU must not raise anything, because
+   `RCTRL.IRQ` is 0.
+
+Then the same on the real VM: add `,rev=on` to the `wsm-fs-pci` line in `vm.toml`. It changes nothing for the Mac until
+stage 3.
