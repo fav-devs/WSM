@@ -354,6 +354,13 @@ static int cmd_png(CGWindowID wid, const char *path) {
 // diffs it in place), together with the rows the system says changed (SCStreamFrameInfoDirtyRects). Older
 // unconsumed frames are dropped (latest wins), their damage merged. Every frame pokes the serve loop awake
 // through a pipe, so nothing is polled.
+// Output size of a window's stream: the window plus headroom, so that resizing it needs no reconfiguration (the window is
+// cropped out of the top-left of the output; the stream is reconfigured only when the window outgrows it).
+static BOOL g_sck_scale = NO;     // WSM_SCK_SCALE=1: the old behaviour, output = window size, scaled to fit while resizing
+static CGSize stream_headroom(CGSize s) {
+    if (g_sck_scale) return s;
+    return CGSizeMake(MIN(4096.0, MAX(128.0, ceil(s.width * 1.5 / 64) * 64)), MIN(4096.0, MAX(128.0, ceil(s.height * 1.5 / 64) * 64)));
+}
 @interface StreamCap : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
     CGWindowID wid;
@@ -370,12 +377,13 @@ static int cmd_png(CGWindowID wid, const char *path) {
     // The system draws a 66x20 sharing chip into the pixels of every window with a persistent stream (not into one-shot
     // captures). Its place relative to the window is found once; the pixels under it come from a one-shot capture.
     SCContentFilter *filter;
-    pid_t owner_pid; CGPoint win_origin;
+    pid_t owner_pid; CGPoint win_origin; CGSize win_size0;
     BOOL chip_known, chip_busy, pre_valid, repatch;
     int chip_x, chip_y, chip_w, chip_h;       // pixels, relative to the window
     uint64_t chip_search_ns;
     uint8_t pre_px[96 * 48 * 4];                // top-left 96x32 pixels of the window, captured before the stream (and its chip) existed
     BOOL idle_mode; int still, burst, retries;         // idle throttle: a window that stops changing is sampled at 4 Hz until it changes again
+    uint32_t pend_cw, pend_ch, last_cw, last_ch;   // the window's size inside the frames (crop from the top-left)
     double want_w, want_h;             // the window's size in pixels as the frames report it (content rect / content scale)
     size_t cfg_w, cfg_h;
     CGFloat scale;
@@ -411,8 +419,8 @@ static void wake_drain(void) { char b[256]; if (g_wake[0] >= 0) while (read(g_wa
     scale = filter.pointPixelScale > 0 ? filter.pointPixelScale : 1.0;
     self->filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:win];
     owner_pid = win.owningApplication.processID;
-    win_origin = win.frame.origin;
-    SCStreamConfiguration *cfg = [self configForPointSize:win.frame.size intervalMs:ms];
+    win_origin = win.frame.origin; win_size0 = win.frame.size;
+    SCStreamConfiguration *cfg = [self configForPointSize:stream_headroom(win.frame.size) intervalMs:ms];
     stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
     NSError *err = nil;
     if (![stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&err]) {
@@ -423,8 +431,8 @@ static void wake_drain(void) { char b[256]; if (g_wake[0] >= 0) while (read(g_wa
     // The system draws a sharing chip into every window it streams, over the traffic lights. A one-shot capture before the
     // stream starts has none: keep the window's top-left corner as the reference for covering the chip later.
     SCStreamConfiguration *sc = [[SCStreamConfiguration alloc] init];
-    sc.width = cfg_w; sc.height = cfg_h; sc.pixelFormat = kCVPixelFormatType_32BGRA; sc.showsCursor = NO;
-    const size_t cw = cfg_w, ch = cfg_h;
+    sc.width = (size_t)(win.frame.size.width * scale + 0.5); sc.height = (size_t)(win.frame.size.height * scale + 0.5); sc.pixelFormat = kCVPixelFormatType_32BGRA; sc.showsCursor = NO;
+    const size_t cw = (size_t)(win.frame.size.width * scale + 0.5), ch = (size_t)(win.frame.size.height * scale + 0.5);
     [SCScreenshotManager captureSampleBufferWithFilter:self->filter configuration:sc completionHandler:^(CMSampleBufferRef sb, NSError *e) {
         CVPixelBufferRef pb = sb ? CMSampleBufferGetImageBuffer(sb) : NULL;
         if (pb && CVPixelBufferGetWidth(pb) == cw && CVPixelBufferGetHeight(pb) == ch && cw >= 96 && ch >= 48) {
@@ -468,10 +476,15 @@ static void wake_drain(void) { char b[256]; if (g_wake[0] >= 0) while (read(g_wa
     cfg.width = cfg_w; cfg.height = cfg_h;
     cfg.pixelFormat = kCVPixelFormatType_32BGRA;
     cfg.showsCursor = NO;
+    if (!g_sck_scale) cfg.scalesToFit = NO;                     // the window is drawn 1:1 at the top-left of the (larger) output: a resize needs no reconfiguration
     if (!getenv("WSM_SCK_CHILDREN")) cfg.includeChildWindows = NO;      // the sharing-indicator chip is composed in as a child window
     if (use_display) cfg.sourceRect = CGRectMake(src_rect.origin.x, src_rect.origin.y, sz.width, sz.height);
     cfg.queueDepth = 5;                                          // the pump may hold up to two buffers (pending + last)
-    cfg.minimumFrameInterval = CMTimeMake(idle_mode ? 200 : MAX(8, ms * 9 / 10), 1000);   // a little under the host's interval: never the limiting factor
+    // miniv 0 = as fast as the system produces frames (any non-zero interval roughly halved the rate here)
+    static int miniv = -2, qd = 0;
+    if (miniv == -2) { miniv = getenv("WSM_SCK_MINIV") ? atoi(getenv("WSM_SCK_MINIV")) : 0; qd = getenv("WSM_SCK_QD") ? atoi(getenv("WSM_SCK_QD")) : 5; }
+    cfg.queueDepth = qd;
+    cfg.minimumFrameInterval = idle_mode ? CMTimeMake(200, 1000) : miniv == 0 ? kCMTimeZero : CMTimeMake(miniv > 0 ? miniv : MAX(8, ms * 9 / 10), 1000);   // a little under the host's interval: never the limiting factor
     return cfg;
 }
 // The window was resized: SCK scales content to the configured size, so the configuration follows the window. The
@@ -483,14 +496,23 @@ static void wake_drain(void) { char b[256]; if (g_wake[0] >= 0) while (read(g_wa
     const double ww = want_w, wh = want_h;
     [lock unlock];
     if (ww < 1 || wh < 1) return;
-    const size_t nw = (size_t)(ww + 0.5), nh = (size_t)(wh + 0.5);
-    if (nw == cfg_w && nh == cfg_h) return;
+    size_t nw = (size_t)(ww + 0.5), nh = (size_t)(wh + 0.5);
+    if (g_sck_scale) { if (nw == cfg_w && nh == cfg_h) return; }
+    else {                                   // reconfigure only when the window outgrew the output, or is far smaller than it
+        const BOOL grew = nw > cfg_w || nh > cfg_h, tiny = cfg_w > nw * 3 + 256 || cfg_h > nh * 3 + 256;
+        if (!grew && !tiny) return;
+        const CGSize hr = stream_headroom(CGSizeMake(nw / scale, nh / scale));
+        nw = (size_t)(hr.width * scale); nh = (size_t)(hr.height * scale);
+        if (nw == cfg_w && nh == cfg_h) return;
+    }
     if (nw > 8192 || nh > 8192) return;
     SCStreamConfiguration *cfg = [self configForPointSize:CGSizeMake(nw / scale, nh / scale) intervalMs:g_stream_interval_ms];
     CGWindowID w_id = wid;
     cfg_inflight = YES;
+    const uint64_t t_upd = mono_ns();
     [stream updateConfiguration:cfg completionHandler:^(NSError *e) {
         cfg_inflight = NO;
+        if (g_debug) fprintf(stderr, "dbg update %u: %zux%zu took %.0f ms\n", w_id, nw, nh, (mono_ns() - t_upd) / 1e6);
         if (e) fprintf(stderr, "stream %u: update: %s\n", w_id, e.localizedDescription.UTF8String);
         wake_poke();
     }];
@@ -589,13 +611,14 @@ static void wake_drain(void) { char b[256]; if (g_wake[0] >= 0) while (read(g_wa
         }
         hint = y0 != UINT32_MAX && y1 >= y0;
     }
-    double cw = 0, ch = 0;
+    double cw = 0, ch = 0; uint32_t crop_w = 0, crop_h = 0;
     {
         id cr = a[SCStreamFrameInfoContentRect];
         NSNumber *cs = a[SCStreamFrameInfoContentScale];
         CGRect r;
         if ([cr isKindOfClass:NSDictionary.class] && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)cr, &r) && cs.doubleValue > 0.001) {
             cw = r.size.width / cs.doubleValue; ch = r.size.height / cs.doubleValue;
+            if (fabs(cs.doubleValue - 1.0) < 0.01) { crop_w = (uint32_t)(r.size.width + 0.5); crop_h = (uint32_t)(r.size.height + 0.5); }
         }
     }
     const BOOL no_damage = [dr isKindOfClass:NSArray.class] && !hint && y0 == UINT32_MAX && [(NSArray *)dr count] > 0 && empty_rects;
@@ -607,7 +630,7 @@ static void wake_drain(void) { char b[256]; if (g_wake[0] >= 0) while (read(g_wa
         CVPixelBufferRelease(pending);
         if (pend_hint && hint) { hy0 = MIN(hy0, y0); hy1 = MAX(hy1, y1); } else pend_hint = NO;
     } else { pend_hint = hint; hy0 = y0; hy1 = y1; }
-    pending = pb;
+    pending = pb; pend_cw = crop_w; pend_ch = crop_h;
     seq++;
     [lock unlock];
     wake_poke();
@@ -657,7 +680,7 @@ static int stream_get(CGWindowID wid, BOOL need_base, Pix *px) {
         if (!c) return 0;
         c->retries = r;
     }
-    if (c->cfg_w <= 80 && c->cfg_h <= 24 && c->seq == 0 && !c->lastpb) {
+    if (c->win_size0.width <= 80 && c->win_size0.height <= 24 && c->seq == 0 && !c->lastpb) {
         [tiny addObject:@(wid)];
         [c stop];
         [g_streams removeObjectForKey:@(wid)];
@@ -666,15 +689,16 @@ static int stream_get(CGWindowID wid, BOOL need_base, Pix *px) {
     [c followWindowSize];
     [c maintainChip];
     CVPixelBufferRef pb = NULL;
-    BOOL hint = NO; uint32_t y0 = 0, y1 = 0;
+    BOOL hint = NO; uint32_t y0 = 0, y1 = 0, crop_w = 0, crop_h = 0;
     [c->lock lock];
     if (c->pending) {
         pb = c->pending; c->pending = NULL;
-        hint = c->pend_hint; y0 = c->hy0; y1 = c->hy1;
+        hint = c->pend_hint; y0 = c->hy0; y1 = c->hy1; crop_w = c->pend_cw; crop_h = c->pend_ch;
         if (c->lastpb) CVPixelBufferRelease(c->lastpb);
         c->lastpb = CVPixelBufferRetain(pb);
+        c->last_cw = c->pend_cw; c->last_ch = c->pend_ch;
     } else if ((need_base || c->repatch) && c->lastpb) {
-        pb = CVPixelBufferRetain(c->lastpb);
+        pb = CVPixelBufferRetain(c->lastpb); crop_w = c->last_cw; crop_h = c->last_ch;
     }
     c->repatch = NO;
     [c->lock unlock];
@@ -703,6 +727,7 @@ static int stream_get(CGWindowID wid, BOOL need_base, Pix *px) {
     }
     memset(px, 0, sizeof *px);
     px->pb = pb; px->p = base; px->stride = CVPixelBufferGetBytesPerRow(pb); px->w = (uint32_t)pw; px->h = (uint32_t)ph;
+    if (crop_w > 0 && crop_h > 0) { px->w = MIN(px->w, crop_w); px->h = MIN(px->h, crop_h); }       // the window inside the larger output
     // The dirty rects are only trusted when they say "nothing changed" (stream callback). As a row band they proved
     // unreliable (animated layers: changes outside the reported rows), so the whole frame is compared (about 5 ms at
     // 2190x1049) unless WSM_CAPTURE_HINTS=1.
@@ -1411,6 +1436,7 @@ int main(int argc, const char *argv[]) {
         }
         if (interval < 10) interval = 10;
         g_stream_interval_ms = interval;
+        g_sck_scale = getenv("WSM_SCK_SCALE") != NULL;
         {   // Default capture backend (no flag given): WSM_CAPTURE=legacy|cg|sck|sckstream|auto (unset = auto).
             // auto = one persistent SCStream per window, damage-driven, with a per-window fallback to CGWindowListCreateImage.
             BOOL flag = NO;
