@@ -7,7 +7,7 @@
 param([Parameter(Mandatory)][string]$Folder, [string]$Bundle = "C:\wsmq\bundle", [int]$AttrMs = 5000)
 $ErrorActionPreference = 'Stop'
 $W = "$env:LOCALAPPDATA\Programs\WSM\runtime\reims-ctl"; $Q = "$W\qemu"; $V = "$W\vms\wsm-default"
-if (-not (Test-Path $Folder -PathType Container)) { throw "folder not found: $Folder" }
+if (-not $Folder.StartsWith("*") -and -not (Test-Path $Folder -PathType Container)) { throw "folder not found: $Folder" }   # "*" = all fixed drives, "*:C,D" = those drives
 if (-not (Test-Path "$Bundle\qemu\qemu-system-x86_64.exe")) { throw "bundle not found: $Bundle" }
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 "stopping the Mac..."; try { Invoke-RestMethod -Method Post http://127.0.0.1:17421/api/vm/stop -TimeoutSec 240 | Out-Null } catch {}
