@@ -129,7 +129,7 @@ static void test_converges_and_reports(void)
     CHECK(f.last_g.flags & WSMBUS_MEMF_ACTIVE);
     CHECK_STR(f.last_g.reason, "steady");
     CHECK(f.reports == 200);
-    CHECK(log_has(&f, "shrink: macOS 8192 -> 8064 MiB"));   /* 128 MiB steps */
+    CHECK(log_has(&f, "shrink: macOS 8192 -> 7168 MiB"));   /* in proportion: a quarter of 5 GB, at most 1 GB */
     CHECK(wsm_memd_status_json(&d, js, sizeof(js)) > 0);
     CHECK(strstr(js, "\"active\":true") != NULL);
     CHECK(strstr(js, "\"allowance_mib\":3072") != NULL);

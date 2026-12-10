@@ -259,6 +259,8 @@ expect "memory set: the daemon reloads" grep -q "launchctl kill HUP system/com.w
 expect "memory set: unknown key refused" rc_is 2 sh "$W" memory set bogus 1
 sh "$W" memory set cooldown_s 120 > /dev/null
 expect "memory set: the cooldown is a setting" grep -qx "cooldown_s = 120" "$WSMG_SYSTEM_DIR/memory.conf"
+sh "$W" memory set shrink_step_max_mib 2048 > /dev/null
+expect "memory set: the largest shrink step is a setting" grep -qx "shrink_step_max_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
 expect "memory set: bad value refused" rc_is 2 sh "$W" memory set floor_mib 2g
 expect "memory sample runs the daemon" [ "$(sh "$W" memory sample)" = "wsm-memd sample" ]
 sh "$W" memory disable > /dev/null

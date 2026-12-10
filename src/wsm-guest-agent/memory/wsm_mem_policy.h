@@ -19,13 +19,21 @@
  *      - the level is warn, or macOS compresses / swaps out faster than `starve_rate` while free + inactive is below
  *        half the headroom, and neither is our own doing (below).
  *    Growing follows the use; it never jumps to the maximum.
- *  - SHRINK slowly (inflate the balloon): only after the surplus (allowance - target) has stayed above `hysteresis`
- *    for `shrink_after_ms`, not within `shrink_after_ms` of a grow or of a shortage, never under warn pressure, at most
- *    `shrink_step` at a time and one step per `shrink_interval_ms`. A shrink aims at the highest use of the last
- *    `cooldown_ms`, so pages macOS compressed because of the shrink do not pull the target further down.
+ *  - SHRINK in proportion (inflate the balloon): a step is `shrink_pct` of the slack above the target, between
+ *    `shrink_step` and `shrink_step_max` (1 GiB, 750 MiB, ... near the target 128 MiB), one per
+ *    `shrink_fast_interval_ms` while the steps are big and per `shrink_interval_ms` near the target. It starts once the
+ *    surplus has lasted, not too soon after a grow or a shortage, and never under warn pressure. How long it waits
+ *    depends on what came before: CLEAN (no real shortage since the last release finished, no warn from our own shrink
+ *    within `cooldown_ms`, and a
+ *    surplus of a headroom or more: plain unused memory, say a hog that grew the allowance by use and has ended, or the
+ *    whole RAM at boot) waits `clean_wait_ms`;
+ *    otherwise `shrink_after_ms`, and the shortage's own `shrink_after_ms`. A shrink aims at the highest use of the last
+ *    `cooldown_ms` (clean: `clean_wait_ms`), so pages macOS compressed because of the shrink do not pull the target
+ *    further down.
  *  - OUR OWN DOING: taking pages from macOS makes it compress (and briefly report warn) even with plenty of file cache
  *    left. For `cooldown_ms` after a shrink, while the use has not grown by a quarter headroom since, compressing and
- *    warn pressure are put down to the shrink: no grow; warn also makes the next shrink wait `cooldown_ms`. Pages
+ *    warn pressure are put down to the shrink: no grow; warn also makes the next shrink wait `warn_pause_ms` and halves
+ *    the step size until the target is reached. Pages
  *    coming back (refaults) and critical pressure still count. (Without this the policy flapped at idle: each shrink
  *    made macOS compress, the compression read as a shortage, and the allowance jumped back up by a headroom.)
  *  - The Windows side short of memory (host_low): no waiting, 4 steps per tick, but still not under warn pressure.
@@ -74,8 +82,15 @@ struct wsm_mem_config {
     uint64_t ceiling;           /* largest allowance, 0 = total. Clamped to total */
     uint64_t granule;           /* allowance targets are rounded up to this. Default 64 MiB */
     uint64_t hysteresis;        /* surplus that is ignored. Default 256 MiB */
-    uint64_t shrink_step;       /* most the allowance drops in one step. Default 128 MiB */
-    uint32_t shrink_interval_ms;/* at most one shrink step per this. Default 3 s (so ~40 MiB/s at most) */
+    uint64_t shrink_step;       /* smallest shrink step (near the target, and after macOS warned). Default 128 MiB */
+    uint64_t shrink_step_max;   /* largest shrink step. Default 1 GiB */
+    uint32_t shrink_pct;        /* a step is this share of the slack above the target, within the two. Default 25 */
+    uint32_t shrink_interval_ms;/* one shrink step per this near the target (steps under 2 x shrink_step). Default 3 s */
+    uint32_t shrink_fast_interval_ms; /* ... and per this while the steps are bigger. Default 1 s */
+    uint32_t clean_wait_ms;     /* the waits (surplus, after a grow, the recent peak) when clean: no real shortage and no
+                                   warn from our own shrink for a cooldown. Default 15 s */
+    uint32_t warn_pause_ms;     /* after macOS warns about one of our shrinks: no shrink for this long, then steps half
+                                   the size. Default 30 s */
     uint32_t shrink_after_ms;   /* surplus must last this long, and no grow/shortage for this long. Default 60 s */
     uint32_t cooldown_ms;       /* after a shrink, compressing / warn are put down to it for this long. Default 90 s;
                                    0 = off */
@@ -109,6 +124,12 @@ struct wsm_mem_policy {
     uint64_t last_grow_ms, last_starve_ms, last_shrink_ms;
     int ever_grew, ever_starved, ever_shrank;
     uint64_t pause_until_ms;    /* no shrink before this (warn after our own shrink) */
+    uint64_t last_self_warn_ms; /* the last warn put down to our own shrink */
+    int ever_self_warn;
+    uint64_t step_cap;          /* largest shrink step until the target is reached, 0 = none (halved on each warn) */
+    uint64_t last_step;         /* the last shrink step */
+    int dirty;                  /* a real shortage since the last release reached its target: long waits */
+    int releasing;              /* a release is under way: no more start-up waits until it reaches the target */
     uint64_t used_hi, used_hi_ms;   /* highest use of the last cooldown_ms (the shrink target) */
     uint64_t used_at_shrink;    /* use at the last shrink step */
     uint64_t grows, shrinks, self_holds;   /* statistics */
@@ -126,7 +147,9 @@ void wsm_mem_policy_step(struct wsm_mem_policy *p, const struct wsm_mem_sample *
 /* used, as defined above (saturating) */
 uint64_t wsm_mem_used(const struct wsm_mem_sample *s);
 /* Parse "key = value" lines (enabled, headroom_mib, floor_mib, ceiling_mib, granule_mib, hysteresis_mib, shrink_step_mib,
-   shrink_interval_s, shrink_after_s, cooldown_s, starve_rate, refault_rate). Unknown keys and bad lines are skipped and counted in the return value. */
+   shrink_step_max_mib, shrink_pct, shrink_interval_s, shrink_fast_interval_s, shrink_after_s, clean_wait_s, cooldown_s,
+   warn_pause_s,
+   starve_rate, refault_rate). Unknown keys and bad lines are skipped and counted in the return value. */
 int  wsm_mem_config_parse(struct wsm_mem_config *cfg, const char *text);
 
 #ifdef __cplusplus

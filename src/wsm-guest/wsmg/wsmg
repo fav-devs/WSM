@@ -817,7 +817,7 @@ cmd_fs() {
 SYS_DAEMONS=${WSMG_SYSTEM_DAEMONS:-/Library/LaunchDaemons}
 SYS_LOGS=${WSMG_SYSTEM_LOGS:-/Library/Logs/WSM}
 MEMD_LABEL=com.wsm.memd
-MEM_KEYS="enabled headroom_mib floor_mib ceiling_mib granule_mib hysteresis_mib shrink_step_mib shrink_interval_s shrink_after_s cooldown_s starve_rate refault_rate"
+MEM_KEYS="enabled headroom_mib floor_mib ceiling_mib granule_mib hysteresis_mib shrink_step_mib shrink_step_max_mib shrink_pct shrink_interval_s shrink_fast_interval_s shrink_after_s clean_wait_s cooldown_s warn_pause_s starve_rate refault_rate"
 memd_plist() { echo "$SYS_DAEMONS/$MEMD_LABEL.plist"; }
 mem_conf() { echo "$SYS_DIR/memory.conf"; }
 mem_state() { echo "$SYS_DIR/memory.json"; }

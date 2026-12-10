@@ -19,7 +19,12 @@ void wsm_mem_config_default(struct wsm_mem_config *c)
     c->granule = 64 * WSM_MEM_MIB;
     c->hysteresis = 256 * WSM_MEM_MIB;
     c->shrink_step = 128 * WSM_MEM_MIB;
+    c->shrink_step_max = GIB;
+    c->shrink_pct = 25;
     c->shrink_interval_ms = 3000;
+    c->shrink_fast_interval_ms = 1000;
+    c->clean_wait_ms = 15000;
+    c->warn_pause_ms = 30000;
     c->shrink_after_ms = 60000;
     c->cooldown_ms = 90000;
     c->starve_rate = 2560;
@@ -40,7 +45,12 @@ int wsm_mem_config_sanitize(struct wsm_mem_config *c)
     CLAMP(granule, 2 * WSM_MEM_MIB, GIB);
     if (c->hysteresis > 8 * GIB) { c->hysteresis = 8 * GIB; changed = 1; }
     CLAMP(shrink_step, 2 * WSM_MEM_MIB, 8 * GIB);
+    CLAMP(shrink_step_max, c->shrink_step, 8 * GIB);
+    CLAMP(shrink_pct, 1u, 100u);
     CLAMP(shrink_interval_ms, 1000u, 600000u);
+    CLAMP(shrink_fast_interval_ms, 1000u, c->shrink_interval_ms);
+    CLAMP(clean_wait_ms, 1000u, 3600000u);
+    CLAMP(warn_pause_ms, 1000u, 3600000u);
     CLAMP(shrink_after_ms, 5000u, 3600000u);
     if (c->cooldown_ms > 3600000u) { c->cooldown_ms = 3600000u; changed = 1; }
     CLAMP(starve_rate, 64, 1u << 24);
@@ -83,6 +93,15 @@ static uint64_t target_for(const struct wsm_mem_config *c, const struct wsm_mem_
     return max_u(min_u(t, ceiling), floor_);
 }
 
+/* A shrink step: a share of the slack above the target (big while there is a lot to give back, small near the target),
+   between shrink_step and shrink_step_max, and under `cap` (0 = none: halved each time macOS warns about a shrink). */
+static uint64_t shrink_step_for(const struct wsm_mem_config *c, uint64_t slack, uint64_t cap)
+{
+    uint64_t share = slack / 100 * c->shrink_pct;
+    uint64_t hi = cap ? min_u(cap, c->shrink_step_max) : c->shrink_step_max;
+    return max_u(c->shrink_step, min_u(hi, share));
+}
+
 void wsm_mem_policy_step(struct wsm_mem_policy *p, const struct wsm_mem_sample *s, struct wsm_mem_decision *d)
 {
     const struct wsm_mem_config *c = &p->cfg;
@@ -93,9 +112,9 @@ void wsm_mem_policy_step(struct wsm_mem_policy *p, const struct wsm_mem_sample *
     uint64_t allowance = total - balloon;
     uint64_t used = wsm_mem_used(s);
     uint64_t events = s->compressions + s->swapouts, refaults = s->decompressions + s->swapins;
-    uint64_t target, keep, surplus_thr, avail = s->free_b + s->inactive, dt = 0, back;
+    uint64_t target, keep, surplus_thr, wait, avail = s->free_b + s->inactive, dt = 0, back;
     int low = avail < c->headroom / 2;
-    int cooling, ours, self = 0, quick = s->host_low != 0, warn = s->pressure >= WSM_MEM_PRESSURE_WARN;
+    int cooling, ours, clean, self = 0, quick = s->host_low != 0, warn = s->pressure >= WSM_MEM_PRESSURE_WARN;
     const char *why = NULL;
 
     if (ceiling < floor_) ceiling = floor_;
@@ -110,12 +129,6 @@ void wsm_mem_policy_step(struct wsm_mem_policy *p, const struct wsm_mem_sample *
     p->prev_events = events;
     p->prev_refaults = refaults;
     p->prev_pageins = s->pageins;
-
-    /* ---- the highest use of the last cooldown: what a shrink aims at ---- */
-    if (used >= p->used_hi || s->t_ms - p->used_hi_ms >= c->cooldown_ms) {
-        p->used_hi = used;
-        p->used_hi_ms = s->t_ms;
-    }
 
     /* ---- shortage, or our own doing ---- */
     cooling = p->ever_shrank && s->t_ms - p->last_shrink_ms < c->cooldown_ms;
@@ -135,10 +148,32 @@ void wsm_mem_policy_step(struct wsm_mem_policy *p, const struct wsm_mem_sample *
     if (why) {
         p->last_starve_ms = s->t_ms;
         p->ever_starved = 1;
+        p->dirty = 1;   /* until a release reaches its target */
     }
     if (self) {
         p->self_holds++;
-        if (warn) p->pause_until_ms = s->t_ms + c->cooldown_ms;
+        if (warn) {
+            /* macOS felt that one: pause, then go on with steps half the size of the one that did it */
+            if (s->t_ms >= p->pause_until_ms) p->step_cap = max_u(c->shrink_step, (p->step_cap && p->step_cap < p->last_step ? p->step_cap : p->last_step) / 2);
+            p->pause_until_ms = s->t_ms + c->warn_pause_ms;
+            p->last_self_warn_ms = s->t_ms;
+            p->ever_self_warn = 1;
+        }
+    }
+
+    /* ---- clean: no real shortage and no warn from our own shrink for a cooldown. Then a surplus is plain unused memory
+       (say a hog that grew the allowance by use and has ended) and the waits are short; after compression / swap
+       pressure they stay long ---- */
+    clean = !p->dirty && !(p->ever_self_warn && s->t_ms - p->last_self_warn_ms < c->cooldown_ms);
+    /* ... and only for a big surplus (a headroom or more above what is used): small ups and downs keep the long waits,
+       or a noisy load would pump the balloon */
+    clean = clean && allowance >= used + 2 * c->headroom;
+    wait = clean ? min_u(c->clean_wait_ms, c->shrink_after_ms) : c->shrink_after_ms;
+
+    /* ---- the highest use of the last cooldown (clean: of the last clean wait): what a shrink aims at ---- */
+    if (used >= p->used_hi || s->t_ms - p->used_hi_ms >= (clean ? wait : c->cooldown_ms)) {
+        p->used_hi = used;
+        p->used_hi_ms = s->t_ms;
     }
 
     /* ---- target = used + headroom (one headroom more on a shortage), rounded, clamped ---- */
@@ -176,31 +211,44 @@ void wsm_mem_policy_step(struct wsm_mem_policy *p, const struct wsm_mem_sample *
             p->surplus = 1;
             p->surplus_since_ms = s->t_ms;
         }
-        if (!quick && s->t_ms - p->surplus_since_ms < c->shrink_after_ms) {
+        uint64_t slack = allowance > keep ? allowance - keep : 0;
+        uint64_t step = shrink_step_for(c, slack, p->step_cap);
+        uint32_t interval = step >= 2 * c->shrink_step ? c->shrink_fast_interval_ms : c->shrink_interval_ms;
+        /* the waits are for starting a release; once it runs it goes on to the target */
+        if (!quick && !p->releasing && s->t_ms - p->surplus_since_ms < wait) {
             d->reason = "surplus, waiting";
-        } else if (!quick && p->ever_grew && s->t_ms - p->last_grow_ms < c->shrink_after_ms) {
+        } else if (!quick && !p->releasing && p->ever_grew && s->t_ms - p->last_grow_ms < wait) {
             d->reason = "recently grew, waiting";
         } else if (!quick && p->ever_starved && s->t_ms - p->last_starve_ms < c->shrink_after_ms) {
             d->reason = "recent shortage, waiting";
         } else if (warn || s->t_ms < p->pause_until_ms) {
             d->reason = "macOS adjusting to our shrink, waiting";
-        } else if (!quick && p->ever_shrank && s->t_ms - p->last_shrink_ms < c->shrink_interval_ms) {
-            d->reason = self ? "macOS adjusting to our shrink" : "shrinking slowly";
+        } else if (!quick && p->ever_shrank && s->t_ms - p->last_shrink_ms < interval) {
+            d->reason = self ? "macOS adjusting to our shrink" : "shrinking";
         } else if (allowance <= keep) {
             d->reason = "used more a moment ago, waiting";
         } else {
-            uint64_t step = quick ? 4 * c->shrink_step : c->shrink_step;
+            if (quick) step = max_u(step, 4 * c->shrink_step);
             d->action = WSM_MEM_SHRINK;
-            d->new_allowance = allowance - min_u(step, allowance - keep);
+            d->new_allowance = allowance - min_u(step, slack);
             d->reason = quick ? "the PC needs memory" : "unused for a while";
+            p->releasing = 1;
+            p->last_step = min_u(step, slack);
+            if (step >= slack && keep <= target) {   /* reached the target itself: the next release starts afresh */
+                p->step_cap = 0;
+                p->dirty = 0;
+                p->releasing = 0;
+            }
         }
     }
-    if (d->action != WSM_MEM_SHRINK && !(allowance > target + surplus_thr && !why)) p->surplus = 0;
+    if (d->action != WSM_MEM_SHRINK && !(allowance > target + surplus_thr && !why)) p->surplus = p->releasing = 0;
 
     if (d->new_allowance > ceiling) d->new_allowance = ceiling;
     if (d->new_allowance < floor_) d->new_allowance = floor_;
     if (d->new_allowance == allowance) d->action = WSM_MEM_HOLD;
     if (d->action == WSM_MEM_GROW) {
+        p->step_cap = 0;
+        p->releasing = 0;
         p->grows++;
         p->last_grow_ms = s->t_ms;
         p->ever_grew = 1;
@@ -269,6 +317,11 @@ int wsm_mem_config_parse(struct wsm_mem_config *c, const char *text)
                 else if (key_is(k, ke, "hysteresis_mib")) c->hysteresis = n * WSM_MEM_MIB;
                 else if (key_is(k, ke, "shrink_step_mib")) c->shrink_step = n * WSM_MEM_MIB;
                 else if (key_is(k, ke, "shrink_interval_s")) c->shrink_interval_ms = secs_ms(n);
+                else if (key_is(k, ke, "shrink_fast_interval_s")) c->shrink_fast_interval_ms = secs_ms(n);
+                else if (key_is(k, ke, "shrink_step_max_mib")) c->shrink_step_max = n * WSM_MEM_MIB;
+                else if (key_is(k, ke, "shrink_pct")) c->shrink_pct = (uint32_t)n;
+                else if (key_is(k, ke, "clean_wait_s")) c->clean_wait_ms = secs_ms(n);
+                else if (key_is(k, ke, "warn_pause_s")) c->warn_pause_ms = secs_ms(n);
                 else if (key_is(k, ke, "shrink_after_s")) c->shrink_after_ms = secs_ms(n);
                 else if (key_is(k, ke, "cooldown_s")) c->cooldown_ms = secs_ms(n);
                 else if (key_is(k, ke, "starve_rate")) c->starve_rate = n;
