@@ -29,7 +29,7 @@ pwsh scripts/smoke-winui.ps1 -Mock ready
 | `installing` | setup running; `&p=35` pins a percent, `&speed=60` runs faster than real time |
 | `setup-failed`, `setup-done` | wizard end states |
 | `offline` | every API call drops the connection |
-| `desktop`, `profiles` | Mac desktop open; resource profiles on |
+| `desktop`, `no-desktop`, `profiles`, `session` | Mac desktop open; no desktop API; resource profiles on; full session (`&signin=auto`, `&fail=1`) |
 | `snapshots`, `snapshots-running`, `snapshots-lowspace` | Snapshots page states |
 
 Network: `&net=bridged` (LAN address chosen, Wi-Fi), `&npcap=1` (Npcap present), `&adapter=none`,

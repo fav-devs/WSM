@@ -172,7 +172,7 @@ macOS applications
 - `src/wsm-core` — host checks and runtime management.
 - `src/wsm-runtime` — background service, app management, setup and streaming.
 - `src/wsm-compositor` — Windows window composition.
-- `src/wsm-manager` — setup wizard and app library interface.
+- `src/wsm-manager-winui` — the Manager: setup wizard, app library and settings (native WinUI 3).
 - `src/wsm-guest` and `src/wsm-guest-agent` — guest-side scripts and integration.
 - `src/wsm-services` and `src/wsm-proto` — services and shared protocol definitions.
 - `tests` — core tests; `packaging` — release packaging.
@@ -205,7 +205,7 @@ The macOS runtime needs to start after a full shutdown. Opening an app while it 
 
 ## Building from source
 
-The native components use C++20, CMake, MSVC and WebView2. Extract the Microsoft.Web.WebView2 SDK into `third_party/webview2`, or configure `-DWSM_WEBVIEW2_DIR=<SDK directory>`. The Windows CI workflow documents a pinned SDK version and builds the native targets with selected headless tests. Release packaging additionally needs the prepared runtime binaries and firmware; CI does not prove that real macOS installation or app/device workflows work.
+The native components use C++20, CMake and MSVC. The Manager is a WinUI 3 app (`src/wsm-manager-winui`) and needs the .NET 9 SDK (x64): `cmake --build` publishes it self-contained to `bin\winui` (configure with `-DWSM_BUILD_WINUI_MANAGER=OFF` for a C++-only build, then `pwsh scripts\build-manager-winui.ps1`). Neither the build nor an installed WSM needs WebView2. `pwsh scripts\smoke-winui.ps1` checks that the Manager starts and every page draws. The Windows CI workflow documents a pinned SDK version and builds the native targets with selected headless tests. Release packaging additionally needs the prepared runtime binaries and firmware; CI does not prove that real macOS installation or app/device workflows work.
 
 ## Contributing, support and security
 

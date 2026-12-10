@@ -1,7 +1,7 @@
 // wsm_manager_bridge.dll: the native calls the WinUI Manager (src/wsm-manager-winui) needs and that must not go
 // through wsmd's HTTP API. wsmd answers any local page (Access-Control-Allow-Origin: *), so passwords never travel
-// over it. The WebView2 Manager (wsm_manager_launcher.cpp) runs this same code in-process; the WinUI app loads it
-// with P/Invoke (Bridge.cs). Every function is C ABI, returns 1 on success and 0 on failure, and writes
+// over it. The WinUI app loads it with P/Invoke (Bridge.cs); it is the only place these calls are made from the
+// Manager. Every function is C ABI, returns 1 on success and 0 on failure, and writes
 // NUL-terminated UTF-8 into the caller's buffers.
 #include "wsm/paths.hpp"
 #include "wsm/runtime_password.hpp"

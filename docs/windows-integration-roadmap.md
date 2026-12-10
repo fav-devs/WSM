@@ -4,6 +4,10 @@ Written after reading the code on branch `feature/per-window-capture` (base: WSM
 capture work). "Exists" means found in the source, not verified live. Size: S = days, M = 1-3 weeks, L = more.
 Risk is about macOS/TCC/Apple behaviour changes and about the VM's CPU budget.
 
+The Manager (settings, setup, app library) is the native WinUI 3 app in `src/wsm-manager-winui`, started by
+`WsmManager.exe`; the WebView2/HTML Manager is gone ([ui-winui.md](ui-winui.md)). Items below that mention Manager
+UI refer to it.
+
 Mechanisms available today that most items build on:
 - **SSH into the guest** (`WindowStreamer::guest_exec`, the persistent shell `quick()`): run any command as `wsm`.
 - **QMP/VNC** (`input-send-event`, screendump): synthetic keyboard/mouse, also used by the Setup Assistant automation.
