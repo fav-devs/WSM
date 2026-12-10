@@ -65,6 +65,7 @@ public:
         double sharpen = 0.0;             // 0..1
         std::string span;                 // "" | "all" | "0,2": one window across several monitors
         bool toolbar = true;              // fullscreen toolbar
+        bool exclusive = false;           // Mac Mode: borderless independent-flip present (tearing), bypasses DWM composition
         bool full_session = false;        // the full macOS session (docs/full-session.md): no rootless guest prep, no wsm session needed
     };
     bool desktop_open(const DesktopOptions& options, std::string& err);

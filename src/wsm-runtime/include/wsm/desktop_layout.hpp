@@ -195,4 +195,40 @@ private:
     int64_t dwell_ = 0, last_ = 0;
 };
 
+// Mac-Mode present path ("exclusive" / independent flip). Pure so it is unit-tested on Linux
+// (wsm_desktop_tests); desktop_window.cpp (Windows) sets DXGI flags from the result.
+//
+// We reach "Hardware: Independent Flip" (PresentMon's term) with a borderless-fullscreen, flip-model
+// swap chain whose back buffer matches the output exactly, presented with tearing allowed and sync
+// interval 0 -- NOT by SetFullscreenState (legacy exclusive, which is fragile on multi-monitor and
+// fights Alt-Tab). The app itself cannot observe DWM's final verdict; that is what the owner checks
+// with PresentMon. plan_present only decides the flags; present_mode_label describes the intent.
+struct PresentPlan {
+    bool flip_model = true;       // always FLIP_DISCARD here
+    bool allow_tearing = false;   // swap chain gets DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING; Present uses DXGI_PRESENT_ALLOW_TEARING
+    unsigned sync_interval = 0;   // Present() sync interval
+};
+
+// exclusive: Mac Mode was asked for. tearing_supported: the adapter reports DXGI_FEATURE_PRESENT_ALLOW_TEARING.
+// fullscreen: borderless-fullscreen (not a normal window). match_output: back buffer == monitor-native size.
+inline PresentPlan plan_present(bool exclusive, bool tearing_supported, bool fullscreen, bool match_output) {
+    PresentPlan p;
+    p.flip_model = true;
+    const bool independent = exclusive && tearing_supported && fullscreen && match_output;
+    p.allow_tearing = independent;
+    p.sync_interval = 0;   // the rootless path already presents at interval 0; independent flip just adds tearing
+    return p;
+}
+
+// Human-readable summary for `wsm desktop --status`. "candidate" because only PresentMon/DXGI frame
+// stats confirm DWM actually promoted it to an independent flip.
+inline std::string present_mode_label(bool exclusive, bool flip_model, bool allow_tearing,
+                                      bool fullscreen, bool match_output) {
+    std::string s = flip_model ? "flip-discard" : "bitblt";
+    if (!exclusive) return s + ", composed (DWM)";
+    if (allow_tearing && fullscreen && match_output) return s + ", independent-flip candidate (tearing)";
+    if (fullscreen && match_output) return s + ", flip candidate (no tearing support)";
+    return s + ", composed (preconditions unmet)";
+}
+
 } // namespace wsm::runtime::desktop
