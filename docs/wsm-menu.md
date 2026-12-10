@@ -2,13 +2,14 @@
 
 All of the Mac's WSM switches live in `wsmg` (docs/guest-bundle.md). A new Mac is set up with
 `wsmg install`, and every switch after that is one `wsmg settings` call. The same switches appear in
-three places:
+four places:
 
 | Where | How |
 |---|---|
 | Terminal | `wsmg settings` (list), `wsmg settings set ID VALUE`, `wsmg settings run ACTION`, `--json` for programs |
 | Terminal, interactive | `wsmg menu`: a numbered list. A switch flips, a choice moves to its next value, an action runs, `q` ends it |
 | Menu bar | WSM Companion > **Settings**: switches with checkmarks, choices as a submenu, actions as items |
+| Windows | The Manager's **Mac > Settings** page: switches, a list for the choice, **Run** for each action with its report |
 
 The full-session account (docs/full-session.md) gets its own small menu. Its main item is
 **Log Out and Go Back to Windows Apps**.
@@ -46,6 +47,39 @@ WSM Companion runs `~/bin/wsmg settings --json` as the signed-in user, off the m
 whenever its menu opens (at most every 2 s), so the Settings submenu is current by the time the
 pointer reaches it. It runs `~/bin/wsmg` and nothing else, and never with a shell around the
 arguments.
+
+## From Windows: `/api/guest/settings`
+
+The Manager's Mac > Settings page (`MacSettingsPage`, model `MacSettings.cs`) talks to wsmd. wsmd runs
+`~/bin/wsmg settings` in macOS over SSH, as the Mac user, on the request's own thread (the app
+library service, like `/api/guest/config`). Requests from web pages are refused.
+
+| Request | Answer |
+|---|---|
+| `GET /api/guest/settings` | `{"ok":true,"settings":[...],"actions":[...]}`, the list above |
+| `POST /api/guest/settings` `{"id":"links","value":"on"}` | Changes one setting, then answers with the fresh list and `"output"` |
+| `POST /api/guest/settings` `{"action":"doctor"}` | Runs an action; `"output"` is its report |
+
+Errors are `{"ok":false,"error":...}`:
+
+| Status | Cause |
+|---|---|
+| 400 | A bad body, or a word that is not a lowercase ID; also wsmg's own refusal (exit 2) |
+| 409 | macOS is not running (wsmd never starts it for this); no `~/bin/wsmg` yet; a payload too old for `settings`; a setting not available in this build |
+| 500 | Any other wsmg failure, or an answer that is not the expected JSON |
+| 504 | macOS did not answer |
+
+`guest_settings.hpp` (pure, tested) builds the commands and checks the answer:
+
+- IDs, values and actions must be a lowercase letter followed by lowercase letters, digits or `-`,
+  at most 32 characters. They are quoted before they reach the shell.
+- wsmd does not keep its own list of IDs, so a newer payload's settings appear without a Windows
+  update; wsmg refuses the ones it does not know.
+- The answer is rebuilt from known fields only. Entries with a bad ID or kind are dropped, and
+  texts are capped at 300 characters.
+
+The page asks before turning off WSM Companion or the app mirror. After every change it shows the list
+the Mac sends back, so the page never shows a switch the Mac did not actually change.
 
 ## The full-session account's menu
 
@@ -99,6 +133,14 @@ runs or interprets what it reads: it compares the text with `stop`.
     link (removed unread, target kept), a folder in its place;
   - the install command with no `wsmg`, an older `wsmg` and a current one, with its exit code
     passed on.
+- `tests/wsm_app_library_tests.cpp` covers `/api/guest/settings` against a fake host:
+  - the answer check: bad entries dropped, long texts capped, no list refused;
+  - every refusal, none of which reaches macOS;
+  - the wsmg exit codes and their messages;
+  - the commands run for real against a fake `~/bin/wsmg`: none, too old, and current.
+- `tests/manager-winui/unit` covers `MacSettings.cs`: parsing, the friendly choice names, the
+  confirmations, and the status badge for each error.
+- `tools/mock-wsmd` serves the endpoint, so `scripts/smoke-winui.ps1` opens the page.
 - `tests/wsm_full_session_tests.cpp` (Windows) covers the controller: a session started with the
   menu installed, a request from the Mac, then the session stopped and the console back with `wsm`.
 
@@ -111,3 +153,5 @@ runs or interprets what it reads: it compares the text with `stop`.
 - Whether macOS asks for Automation permission before WSM Companion sends the log-out event to
   `loginwindow`. Info.plist has `NSAppleEventsUsageDescription` in case it does.
 - The LaunchAgent in `/Library/LaunchAgents` starting the root-owned copy in a fresh `wsmfull` login.
+- The Manager page on Windows: it was type-checked against the real WinUI assemblies and its model
+  unit-tested, but it has never been opened. Run `scripts/smoke-winui.ps1 -Mock ready -Pages MacSettings`.
