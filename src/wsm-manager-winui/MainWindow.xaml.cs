@@ -47,7 +47,8 @@ public sealed partial class MainWindow : Window
     bool polling;
     public string CurrentTag { get; private set; } = "";
 
-    public MainWindow(bool openSettings, bool openSetup)
+    // startPage: a page tag or title (StartOptions.PageTag); null or unknown opens Apps.
+    public MainWindow(string? startPage, bool openSetup)
     {
         InitializeComponent();
         Title = "WSM";
@@ -68,14 +69,15 @@ public sealed partial class MainWindow : Window
         Desk.Changed += RenderRuntime;
         Closed += (_, _) => { runtimeTimer.Stop(); hostTimer.Stop(); appsTimer.Stop(); };
 
-        if (openSetup || !WsmRoot.RuntimeReady) _ = StartAsync(openSettings, checkSetup: !openSetup);
-        else ShowShell(openSettings ? "Settings" : "Library");
+        var tag = StartOptions.PageTag(startPage) ?? "Library";
+        if (openSetup || !WsmRoot.RuntimeReady) _ = StartAsync(tag, checkSetup: !openSetup);
+        else ShowShell(tag);
     }
 
     // Without runtime-ready.json: setup may have finished under another WSM root, so ask wsmd before showing the wizard.
-    async Task StartAsync(bool openSettings, bool checkSetup)
+    async Task StartAsync(string tag, bool checkSetup)
     {
-        if (checkSetup && (await Api.Get("/api/setup/progress")).Json.S("state") == "ready") { ShowShell(openSettings ? "Settings" : "Library"); return; }
+        if (checkSetup && (await Api.Get("/api/setup/progress")).Json.S("state") == "ready") { ShowShell(tag); return; }
         ShowSetup();
     }
 
