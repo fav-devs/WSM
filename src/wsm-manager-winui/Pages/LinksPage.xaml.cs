@@ -21,9 +21,9 @@ public sealed partial class LinksPage : Page
         if (r.Json.A("rules") is not JsonArray rules)
         {
             LinksCard.IsEnabled = DefaultCard.IsEnabled = LinkRulesCard.IsEnabled = false;
-            LinksBadge.Set(r.Offline ? "No connection" : "Not in this version", "bad");
+            if (r.Offline) LinksBadge.SetWaiting(); else LinksBadge.Set("Not in this version", "bad");
             LinksBadge.Visibility = Visibility.Visible;
-            ToolTipService.SetToolTip(LinksBadge, r.Offline ? Wsm.NoService : "This version of WSM can't route links.");
+            ToolTipService.SetToolTip(LinksBadge, r.Offline ? Wsm.Waiting : "This version of WSM can't route links.");
             return;
         }
         links = r.Json;
@@ -65,8 +65,8 @@ public sealed partial class LinksPage : Page
     }
     async Task<bool> Save(JsonObject patch)
     {
-        var r = await Api.Post("/api/settings/links", patch);
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't change the setting.", InfoBarSeverity.Error);
+        var r = await Lifecycle.Settings.Apply("/api/settings/links", patch, SettingWriter.ReadBack(p => Api.Get(p), "/api/settings/links", patch));
+        if (!r.Ok) Ui.Fail(r, r.Error ?? "Couldn't change the setting.");
         await Refresh();
         return r.Ok;
     }
@@ -85,7 +85,7 @@ public sealed partial class LinksPage : Page
         var host = Regex.Replace(LinkHost.Text.Trim().ToLowerInvariant(), "^https?://", "");
         host = Regex.Replace(host, "/.*$", "");
         if (!Regex.IsMatch(host, "^[a-z0-9.*=-]+$") || !host.Contains('.')) { Msg("Enter a site like github.com."); return; }
-        if (links == null) { Msg(Wsm.NoService); return; }
+        if (links == null) { Msg(Wsm.Waiting); return; }
         var target = (LinkTarget.SelectedItem as ComboBoxItem)?.Tag as string ?? "mac";
         var next = new JsonArray();
         foreach (var x in links.A("rules").Items()) if (x.S("match") != host) next.Add(x.DeepClone());

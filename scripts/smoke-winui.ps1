@@ -4,10 +4,14 @@
 #   pwsh scripts\smoke-winui.ps1 -Mock ready              # against tools\mock-wsmd (needs Node.js; stop the real wsmd first)
 #   pwsh scripts\smoke-winui.ps1 -Pages Desktop,Network   # only some pages
 #   pwsh scripts\smoke-winui.ps1 -BinDir C:\path\to\bin -OutDir C:\temp\shots
+#   pwsh scripts\smoke-winui.ps1 -Pages @() -States ready      # only one lifecycle state picture
 #
 # 1. Liveness: WsmManagerWinUI.exe starts and is still running after -AliveSeconds, then closes when asked.
 # 2. Pages: for each page, WsmManagerWinUI.exe --page <name> --screenshot <OutDir>\<name>.png must exit 0 within
 #    -PageTimeout seconds and leave a PNG. A crash leaves <name>.png.error.txt with the reason.
+# 3. Lifecycle states: for each -States name, the Apps page with --state <name> (the header chip and banner pinned to
+#    that state, wsmd never started) to <OutDir>\state-<name>.png: service-down, service-starting, service-busy,
+#    mac-off, mac-starting, ready, mac-attention.
 # The PNGs are for a page-by-page look against docs/webview-removal-parity.md. Exit code: 0 all passed, 1 otherwise.
 # The app is started directly (not through WsmManager.exe) so a Manager already open doesn't swallow the run.
 param(
@@ -15,6 +19,7 @@ param(
     [string]$OutDir = "",
     [string[]]$Pages = @('Setup', 'Library', 'Settings', 'Desktop', 'Files', 'Network', 'Snapshots', 'Performance', 'MacSettings',
                          'Notifications', 'Links', 'Devices', 'Developer', 'Configuration'),
+    [string[]]$States = @('service-down', 'service-starting', 'service-busy', 'mac-off', 'mac-starting', 'ready', 'mac-attention'),
     [string]$Mock = "",
     [int]$AliveSeconds = 10,
     [int]$PageTimeout = 60
@@ -38,6 +43,8 @@ if ($Mock) {
     if (Test-Daemon) { throw 'Port 17421 is in use (wsmd is running?). Quit WSM from the tray first, then run with -Mock.' }
     $node = Get-Command node -ErrorAction SilentlyContinue
     if (-not $node) { throw '-Mock needs Node.js (node on PATH).' }
+    # The Manager starts wsmd itself when nothing answers: not while the mock stands in for it.
+    $env:WSM_NO_SERVICE_AUTOSTART = '1'
     $mockProc = Start-Process $node.Source -ArgumentList @((Join-Path $root 'tools\mock-wsmd\server.mjs'), '17421') -PassThru -WindowStyle Hidden
     for ($i = 0; $i -lt 50 -and -not (Test-Daemon); $i++) { Start-Sleep -Milliseconds 100 }
     Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:17421/mock?scenario=$([Uri]::EscapeDataString($Mock))" | Out-Null
@@ -66,16 +73,20 @@ try {
         Add-Result 'starts and stays up' $titled $(if ($titled) { "window up for ${AliveSeconds}s, closed: $closed" } else { 'running but no main window' })
     }
 
-    # 2. Each page.
-    foreach ($page in $Pages) {
-        $png = Join-Path $OutDir "$page.png"
+    # 2. Each page, then 3. each lifecycle state (on the Apps page).
+    $shots = @($Pages | ForEach-Object { [pscustomobject]@{ Name = "page $_"; Page = $_; File = "$_.png"; State = $null } }) +
+             @($States | ForEach-Object { [pscustomobject]@{ Name = "state $_"; Page = 'Library'; File = "state-$_.png"; State = $_ } })
+    foreach ($shot in $shots) {
+        $page = $shot.Page
+        $png = Join-Path $OutDir $shot.File
         Remove-Item -Force -ErrorAction SilentlyContinue $png, "$png.error.txt", "$png.page.txt"
         $appArgs = @("--page", $page, "--screenshot", "`"$png`"")
+        if ($shot.State) { $appArgs += @("--state", $shot.State) }
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $pp = Start-Process $exe -ArgumentList $appArgs -WorkingDirectory (Split-Path $exe) -PassThru
         if (-not $pp.WaitForExit($PageTimeout * 1000)) {
             $pp.Kill()
-            Add-Result "page $page" $false "no picture within ${PageTimeout}s"
+            Add-Result $shot.Name $false "no picture within ${PageTimeout}s"
             continue
         }
         $code = $pp.ExitCode
@@ -86,7 +97,7 @@ try {
                   else { "exit $code, no picture" }
         # Setup opens only when asked for; any other page falls back to the wizard while macOS isn't set up.
         if ($ok -and $page -ne 'Setup' -and $shown -eq 'Setup') { $detail += ' (macOS not set up: the wizard was shown)' }
-        Add-Result "page $page" $ok $detail
+        Add-Result $shot.Name $ok $detail
     }
 } finally {
     if ($mockProc -and -not $mockProc.HasExited) { $mockProc.Kill() }

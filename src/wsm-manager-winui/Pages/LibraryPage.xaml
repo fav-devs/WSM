@@ -58,7 +58,13 @@
             </DropDownButton.Flyout>
           </DropDownButton>
           <Button x:Name="DesktopButton" Click="Desktop_Click" ToolTipService.ToolTip="Shows the whole macOS desktop in one window instead of separate app windows.">
-            <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE7F4;" FontSize="16"/><TextBlock x:Name="DesktopButtonText" Text="Open Mac desktop"/></StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Grid Width="16" Height="16">
+                <FontIcon x:Name="DesktopButtonIcon" Glyph="&#xE7F4;" FontSize="16"/>
+                <ProgressRing x:Name="DesktopButtonRing" Width="16" Height="16" MinWidth="0" MinHeight="0" IsActive="False" Visibility="Collapsed"/>
+              </Grid>
+              <TextBlock x:Name="DesktopButtonText" Text="Open Mac desktop"/>
+            </StackPanel>
           </Button>
           <Button Style="{StaticResource AccentButtonStyle}" Click="Install_Click">
             <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE710;" FontSize="16"/><TextBlock Text="Install app"/></StackPanel>
@@ -67,17 +73,13 @@
       </shell:PageShell.HeaderContent>
     <Grid RowSpacing="12">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-      <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,-12,0,0">
-        <shell:Badge x:Name="StatusBadge" Text="Checking"/>
+      <StackPanel x:Name="StatusRow" Orientation="Horizontal" Spacing="8" Margin="0,-12,0,0" Visibility="Collapsed">
+        <shell:Badge x:Name="StatusBadge" Text="0 open"/>
         <HyperlinkButton x:Name="StatusAction" Visibility="Collapsed" Padding="4,0" Click="StatusAction_Click"/>
       </StackPanel>
       <StackPanel Grid.Row="1" Spacing="8">
       <InfoBar x:Name="LibraryBar" IsOpen="False" IsClosable="False" Severity="Informational" Title="Mac apps">
         <InfoBar.Content><ProgressBar IsIndeterminate="True" Margin="0,0,0,8"/></InfoBar.Content>
-      </InfoBar>
-      <InfoBar x:Name="Unreachable" IsOpen="False" IsClosable="False" Severity="Error" Title="WSM's background service isn't responding"
-               Message="Your apps are unchanged. Close and reopen WSM.">
-        <InfoBar.ActionButton><Button Content="Try again" Click="Retry_Click"/></InfoBar.ActionButton>
       </InfoBar>
       </StackPanel>
       <!-- No apps yet: a drop target drawn with a dashed outline, a glyph and one line. -->

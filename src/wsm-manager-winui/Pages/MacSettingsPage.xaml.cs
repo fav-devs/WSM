@@ -31,7 +31,7 @@ public sealed partial class MacSettingsPage : Page
     void Show(ApiResult r)
     {
         var v = MacSettings.Parse(r.Json);
-        var st = MacSettings.StatusOf(r, v, Wsm.NoService);
+        var st = MacSettings.StatusOf(r, v, Wsm.Waiting);
         StatusBadge.Set(st.Badge, st.Tone);
         StatusNote.Text = st.Note;
         StatusNote.Visibility = st.Note.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -113,7 +113,7 @@ public sealed partial class MacSettingsPage : Page
         try { r = await Api.Post(MacSettings.Path, MacSettings.Change(s.Id, value), MacSettings.ChangeTimeoutMs); }
         finally { busy = false; }
         if (r.Ok) Ui.Toast(MacSettings.Done(s, value), InfoBarSeverity.Success);
-        else Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "The Mac didn't take that change.", InfoBarSeverity.Error);
+        else Ui.Fail(r, r.Error ?? "The Mac didn't take that change.");
         if (r.Ok && MacSettings.Parse(r.Json) != null) Show(r);   // the fresh list came with the answer
         else await Refresh();
     }
@@ -128,7 +128,7 @@ public sealed partial class MacSettingsPage : Page
         try { r = await Api.Post(MacSettings.Path, MacSettings.Run(a.Id), MacSettings.ChangeTimeoutMs); }
         finally { busy = false; }
         ReportTitle.Text = r.Ok ? a.Title : $"{a.Title}: something is wrong";
-        ReportText.Text = r.Ok ? MacSettings.Report(r.Json.S("output")) : r.Offline ? Wsm.NoService : r.Error ?? "The Mac didn't answer.";
+        ReportText.Text = r.Ok ? MacSettings.Report(r.Json.S("output")) : r.Offline ? Wsm.Waiting : r.Error ?? "The Mac didn't answer.";
         ReportBox.Visibility = Visibility.Visible;
         if (r.Ok && MacSettings.Parse(r.Json) != null) Show(r);
         else await Refresh();

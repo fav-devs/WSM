@@ -19,7 +19,7 @@ public sealed partial class FilesPage : Page
             rendering = true; ShareSwitch.IsOn = on; rendering = false;
             ShareBadge.Set(on ? "On" : "Off", on ? "good" : "neutral");
         }
-        else ShareBadge.Set(share.Offline ? "No connection" : "Unknown", share.Offline ? "bad" : "neutral");
+        else if (share.Offline) ShareBadge.SetWaiting(); else ShareBadge.Set("Unknown", "neutral");
         ShareSwitch.IsEnabled = !share.Offline;
         // Mac Files (wsmfs). GET /api/files/status {running, path, installed, mac_running, counters}; an older wsmd has no endpoint.
         var r = await Api.Get("/api/files/status");
@@ -38,7 +38,7 @@ public sealed partial class FilesPage : Page
         else ProviderBadge.Set("Stopped", "busy", "\uE71A");
         ProviderCard.Note(!live ? "For now: wsmfs mount in a terminal."
             : !installed ? "wsmfs.exe isn't installed next to WSM."
-            : running ? null : macOn ? "The folder is empty until it starts." : "Start macOS first.");
+            : running ? null : macOn ? "The folder is empty until it starts." : "It fills in when macOS starts.");
         if (live && s.S("path") is { Length: > 0 } p) path = p;
         PathText.Text = path;
         await RefreshClipboard();
@@ -48,7 +48,8 @@ public sealed partial class FilesPage : Page
     async Task RefreshClipboard()
     {
         var r = await Api.Get("/api/clipboard");
-        if (r.Offline || r.Json.Bn("shared") == null) { ClipBadge.Set(r.Offline ? "No connection" : "On", r.Offline ? "bad" : "good"); return; }
+        if (r.Offline) { ClipBadge.SetWaiting(); return; }
+        if (r.Json.Bn("shared") == null) { ClipBadge.Set("On", "good"); return; }
         bool on = r.Json.S("mac") == "running";
         ClipBadge.Set(on ? "On" : "Mac is off", on ? "good" : "neutral", on ? "" : "\uE708");
         double to = r.Json.D("to_mac_ms_ago", -1), from = r.Json.D("from_mac_ms_ago", -1);
@@ -72,12 +73,12 @@ public sealed partial class FilesPage : Page
         if (rendering) return;
         ShareSwitch.IsEnabled = false;
         var r = await Api.Post("/api/share", ShareSwitch.IsOn ? "on" : "off");
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
         await Refresh();
     }
     async void ShowInFinder_Click(object s, RoutedEventArgs e)
     {
         var r = await Api.Post("/api/fs/open", "", Api.Slow);
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't open Finder.", InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, r.Error ?? "Couldn't open Finder.");
     }
 }

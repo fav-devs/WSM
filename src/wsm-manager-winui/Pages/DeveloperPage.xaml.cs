@@ -26,20 +26,20 @@ public sealed partial class DeveloperPage : Page
         var j = r.Json;
         if (r.Offline || j.S("mac") is not { } mac)
         {
-            DevBadge.Set(r.Offline ? "No connection" : "Not in this version", r.Offline ? "bad" : "neutral");
+            if (r.Offline) DevBadge.SetWaiting(); else DevBadge.Set("Not in this version", "neutral");
             CheckButton.IsEnabled = false;
             return;
         }
         bool off = mac != "running", busy = j.B("refreshing");
         var rep = j.N("report") as JsonObject;
         var ago = MacTools.Ago(j.D("checked_ms_ago", -1));
-        CheckButton.IsEnabled = !off && !busy;
+        CheckButton.IsEnabled = !busy;                                   // off: the check starts macOS first
         CheckText.Text = busy ? "Checking" : "Check now";
         if (busy) DevBadge.Set("Checking", "busy", "\uE895");
         else if (off) DevBadge.Set(rep != null ? $"Mac is off · checked {ago}" : "Mac is off", "neutral", "\uE708");
         else if (rep != null) DevBadge.Set($"Checked {ago}", "good");
         else DevBadge.Set("Waiting for the first check", "busy", "\uE895");
-        ToolTipService.SetToolTip(CheckButton, off ? "Start macOS first. WSM doesn't start it for this." : null);
+        ToolTipService.SetToolTip(CheckButton, off ? "Starts macOS, then checks." : null);
         Render(rep, off);
         if (busy || (!off && rep == null)) poll.Start();
     }
@@ -102,8 +102,8 @@ public sealed partial class DeveloperPage : Page
         McpCopyButton.IsEnabled = TermProfileButton.IsEnabled = v != null;
         if (v == null)
         {
-            AgentBadge.Set(r.Offline ? "No connection" : "Not in this version", r.Offline ? "bad" : "neutral");
-            AgentLogNote.Text = r.Offline ? Wsm.NoService : "Not available in this version of WSM.";
+            if (r.Offline) AgentBadge.SetWaiting(); else AgentBadge.Set("Not in this version", "neutral");
+            AgentLogNote.Text = r.Offline ? Wsm.Waiting : "Not available in this version of WSM.";
             AgentLogCard.Items.Clear();
             return;
         }
@@ -132,7 +132,7 @@ public sealed partial class DeveloperPage : Page
     {
         var r = await Api.Get("/api/agent/activity?n=30");
         AgentLogCard.Items.Clear();
-        if (!r.Ok) { AgentLogNote.Text = r.Offline ? Wsm.NoService : "Couldn't read the activity log."; return; }
+        if (!r.Ok) { AgentLogNote.Text = r.Offline ? Wsm.Waiting : "Couldn't read the activity log."; return; }
         var items = Agents.Activity(r.Json, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         AgentLogNote.Text = Agents.ActivityNote(items.Count);
         foreach (var a in items)
@@ -148,8 +148,8 @@ public sealed partial class DeveloperPage : Page
     {
         if (rendering || s is not ToggleSwitch { Tag: string key } t) return;
         t.IsEnabled = false;
-        var r = await Api.Post("/api/agent/settings", Agents.Toggle(key, t.IsOn));
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "That didn't save.", InfoBarSeverity.Error);
+        var r = await Lifecycle.Settings.Apply("/api/agent/settings", Agents.Toggle(key, t.IsOn));
+        if (!r.Ok) Ui.Fail(r, r.Error ?? "That didn't save.");
         await RefreshAgents();
     }
     async void TermProfile_Click(object s, RoutedEventArgs e)
@@ -158,7 +158,7 @@ public sealed partial class DeveloperPage : Page
         var action = termAction;
         var r = await Api.Post("/api/agent/terminal", new JsonObject { ["action"] = action });
         if (r.Ok) Ui.Toast(Agents.TerminalDone(action), InfoBarSeverity.Success);
-        else Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "That didn't work.", InfoBarSeverity.Error);
+        else Ui.Fail(r, r.Error ?? "That didn't work.");
         await RefreshAgents();
     }
     void McpCopy_Click(object s, RoutedEventArgs e) => Ui.Copy(McpCommandText.Text, "Command copied. Paste it in a terminal.");

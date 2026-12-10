@@ -16,6 +16,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 
 #include "wsm/manager_window.hpp"
 #include "wsm/paths.hpp"
@@ -62,14 +63,33 @@ std::wstring exe_dir() {
     return std::filesystem::path(buf).parent_path().wstring();
 }
 
+// A wsmd.exe process exists (it may still be starting and not listen yet): don't start a second one.
+bool wsmd_process_exists() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    bool found = false;
+    for (BOOL ok = Process32FirstW(snap, &pe); ok && !found; ok = Process32NextW(snap, &pe))
+        found = _wcsicmp(pe.szExeFile, L"wsmd.exe") == 0;
+    CloseHandle(snap);
+    return found;
+}
+
 void ensure_wsmd_running() {
     if (is_wsmd_listening()) return;
+    if (wsmd_process_exists()) {                                        // starting up: give it the same time to bind
+        for (int i = 0; i < 40 && !is_wsmd_listening(); ++i) Sleep(80);
+        return;
+    }
     std::wstring wsmd_path = exe_dir() + L"\\wsmd.exe";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
+    // Above normal from its first instruction (wsmd also sets it itself): under 100 % CPU from QEMU its API and
+    // window bridge must keep answering.
     if (CreateProcessW(wsmd_path.c_str(), nullptr, nullptr, nullptr, FALSE,
-                       CREATE_NO_WINDOW, nullptr, exe_dir().c_str(), &si, &pi)) {
+                       CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS, nullptr, exe_dir().c_str(), &si, &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         for (int i = 0; i < 40; ++i) {
@@ -79,15 +99,14 @@ void ensure_wsmd_running() {
     }
 }
 
-// Watchdog: while the Manager is open, a wsmd that was up and then vanished (a crash, e.g. inside a
-// vendor graphics driver) is started again, at most 3 times per minute. The macOS runtime (QEMU) keeps
-// running without wsmd, but the windows and input bridge are wsmd's.
+// Watchdog: while the Manager is open, a wsmd that isn't there (it crashed, e.g. inside a vendor graphics driver,
+// or the first start failed) is started again, at most 3 times per minute. The macOS runtime (QEMU) keeps running
+// without wsmd, but the windows and input bridge are wsmd's. The app (src/wsm-manager-winui/LifecycleHost.cs)
+// supervises wsmd too, with backoff and a "didn't start" banner; both check for a running wsmd.exe first.
 void wsmd_watchdog_tick() {
-    static bool was_up = false;
     static ULONGLONG recent[3] = {0, 0, 0};
     static int next = 0;
-    if (is_wsmd_listening()) { was_up = true; return; }
-    if (!was_up) return;
+    if (is_wsmd_listening() || wsmd_process_exists()) return;
     const ULONGLONG now = GetTickCount64();
     if (recent[next] != 0 && now - recent[next] < 60000) return;   // 3 restarts already within a minute
     recent[next] = now; next = (next + 1) % 3;
@@ -209,7 +228,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, dir.c_str(), &si, &pi)) {
+    // The app above normal too, so it stays responsive while macOS uses every core (what it starts, like Terminal or
+    // Explorer, still gets normal priority from Windows).
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | ABOVE_NORMAL_PRIORITY_CLASS, nullptr, dir.c_str(), &si, &pi)) {
         const DWORD err = GetLastError();
         show_error(L"WSM Manager couldn't be started (Windows error " + std::to_wstring(err) + L").\n" + exe +
                    L"\n\nRun the WSM installer again and choose to update or repair it.");

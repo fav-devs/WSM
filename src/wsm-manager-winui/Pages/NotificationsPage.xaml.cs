@@ -25,9 +25,9 @@ public sealed partial class NotificationsPage : Page
         if (r.Json.Bn("enabled") is not bool enabled)
         {
             NotifyCard.IsEnabled = DndCard.IsEnabled = BodyCard.IsEnabled = NotifyAppsCard.IsEnabled = false;
-            NotifyBadge.Set(r.Offline ? "No connection" : "Not in this version", "bad");
+            if (r.Offline) NotifyBadge.SetWaiting(); else NotifyBadge.Set("Not in this version", "bad");
             NotifyBadge.Visibility = Visibility.Visible;
-            ToolTipService.SetToolTip(NotifyBadge, r.Offline ? Wsm.NoService : "This version of WSM can't show Mac notifications.");
+            ToolTipService.SetToolTip(NotifyBadge, r.Offline ? Wsm.Waiting : "This version of WSM can't show Mac notifications.");
             return;
         }
         notify = r.Json;
@@ -78,8 +78,9 @@ public sealed partial class NotificationsPage : Page
     }
     async Task Save(JsonObject patch)
     {
-        var r = await Api.Post("/api/settings/notifications", patch);
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : "Couldn't change the setting.", InfoBarSeverity.Error);
+        // Generous timeout, retried while wsmd is busy, read back afterwards (SettingWriter).
+        var r = await Lifecycle.Settings.Apply("/api/settings/notifications", patch, SettingWriter.ReadBack(p => Api.Get(p), "/api/settings/notifications", patch));
+        if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
         await Refresh();
     }
     async void Notify_Toggled(object s, RoutedEventArgs e)
@@ -92,7 +93,7 @@ public sealed partial class NotificationsPage : Page
         NotifyTest.IsEnabled = false;
         var r = await Api.Post("/api/notify/test", "{}");
         if (r.Ok) Ui.Toast("Sent. Nothing appeared? Check Focus Assist.", InfoBarSeverity.Success);
-        else Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't send it.", InfoBarSeverity.Error);
+        else Ui.Fail(r, r.Error ?? "Couldn't send it.");
         NotifyTest.IsEnabled = true;
     }
 }

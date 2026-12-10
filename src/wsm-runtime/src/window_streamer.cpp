@@ -494,8 +494,9 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
         // Xcode's first launch (also after each update) installs system components and asks for
         // an administrator password in a dialog. The runtime account has passwordless sudo, so
         // do it here first (0.2 s check; ~30 s once), and Xcode opens straight to its window.
-        cmd = "xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1 || { sudo -n xcodebuild -license accept; sudo -n xcodebuild -runFirstLaunch; } >/dev/null 2>&1; " + cmd;
-        timeout_ms = 300000;
+        // It runs detached in macOS (zsh `&!`): quick() serves every guest command over one shell (sh_mu_), so a
+        // command that waits ~30 s, or minutes under load, would hold up every other guest call meanwhile.
+        cmd = "{ xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1 || { sudo -n xcodebuild -license accept; sudo -n xcodebuild -runFirstLaunch; } >/dev/null 2>&1; " + cmd + "; } >/dev/null 2>&1 &!";
     }
     {
         // The user asked for it: its windows may show now (also when it was started hidden).
