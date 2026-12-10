@@ -47,6 +47,8 @@
 #include "wsm/version.hpp"
 #include "wsm/vm_guest_detect.hpp"
 #include "wsm/guest_integration.hpp"
+#include "wsm/agent_policy.hpp"
+#include "wsm/terminal_profile_win.hpp"
 #include "guest_bundle.hpp"
 #include "companion_host.hpp"
 #include "mac_apps_taskbar.hpp"
@@ -212,6 +214,24 @@ std::string http_response(int code, const std::string& status, const std::string
         << "Connection: close\r\n\r\n"
         << body;
     return oss.str();
+}
+
+// True unless the request carries an Origin header from a web page other than WSM's own (127.0.0.1 /
+// localhost). A browser tab on any site can reach 127.0.0.1 too; tools (wsm.exe, curl) send no Origin.
+static bool local_origin(const std::string& req) {
+    const std::string head = req.substr(0, req.find("\r\n\r\n"));
+    std::string lower = head;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const auto o = lower.find("\r\norigin:");
+    if (o == std::string::npos) return true;
+    const auto e = head.find("\r\n", o + 2);
+    std::string origin = head.substr(o + 9, e == std::string::npos ? std::string::npos : e - o - 9);
+    origin.erase(0, origin.find_first_not_of(" \t"));
+    while (!origin.empty() && (origin.back() == ' ' || origin.back() == '\t')) origin.pop_back();
+    auto host_is = [&](const std::string& scheme_host) {
+        return origin == scheme_host || origin.rfind(scheme_host + ":", 0) == 0;   // no "127.0.0.1.evil.com"
+    };
+    return origin == "null" || host_is("http://127.0.0.1") || host_is("http://localhost") || host_is("https://127.0.0.1") || host_is("http://[::1]");
 }
 
 std::string url_decode(const std::string& s) {
@@ -605,6 +625,13 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    // wsm.exe sits next to wsmd.exe. Its "macOS" profile in Windows Terminal (docs/mac-shell.md), unless removed.
+    const std::filesystem::path exe_dir = [] {
+        wchar_t buf[MAX_PATH * 4];
+        const DWORD n = GetModuleFileNameW(nullptr, buf, MAX_PATH * 4);
+        return std::filesystem::path(std::wstring(buf, n)).parent_path();
+    }();
+    wsm::runtime::terminal::ensure_installed(std::filesystem::path(wsm_root), exe_dir / L"wsm.exe");
     const std::string ui_dir = std::filesystem::exists(wsm_root + "\\src\\wsm-manager\\index.html")
         ? (wsm_root + "\\src\\wsm-manager")
         : (wsm_root + "\\ui");
@@ -2136,6 +2163,67 @@ int main(int argc, char** argv) {
                 resp = http_response(200, "OK", "{\"ok\":true}");
             } else {
                 resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_text(herr) + "\"}");
+            }
+        } else if (path.rfind("/api/agent/", 0) == 0) {
+            // AI agents (docs/agents.md): what `wsm mcp` may do, what agents did, and the Terminal profile.
+            // Local pages only, GET included: the log holds command lines, and the switches decide what agents may do.
+            namespace ag = wsm::runtime::agent;
+            namespace term = wsm::runtime::terminal;
+            const std::filesystem::path root_p(wsm_root);
+            const auto pol_file = root_p / "runtime" / "config" / "agent.json";
+            const auto log_file = root_p / "runtime" / "logs" / "agent-activity.jsonl";
+            const auto wsm_exe = exe_dir / L"wsm.exe";
+            auto settings_json = [&] {
+                const ag::Policy p = ag::load_policy(pol_file);
+                std::string perms;
+                for (const auto& d : ag::permissions())
+                    perms += std::string(perms.empty() ? "" : ",") + "{\"key\":" + wsm::runtime::mj::quote(d.key) + ",\"title\":" + wsm::runtime::mj::quote(d.title) +
+                             ",\"detail\":" + wsm::runtime::mj::quote(d.detail) + ",\"on\":" + (p.get(d.key) ? "true" : "false") +
+                             ",\"default\":" + (d.on_by_default ? "true" : "false") + "}";
+                std::error_code ec;
+                const std::string exe8 = term::utf8(wsm_exe.wstring());
+                return "{\"ok\":true,\"policy\":" + ag::policy_json(p) + ",\"permissions\":[" + perms + "],\"mcp_command\":" +
+                       wsm::runtime::mj::quote(ag::mcp_add_command(exe8)) + ",\"wsm_exe\":" + wsm::runtime::mj::quote(exe8) +
+                       ",\"terminal\":\"" + term::state(wsm_exe) + "\",\"terminal_off\":" +
+                       (std::filesystem::exists(term::optout_path(root_p), ec) ? "true" : "false") + "}";
+            };
+            const std::string body = extract_http_body(req);
+            if (!local_origin(req)) {
+                resp = http_response(403, "Forbidden", "{\"ok\":false,\"error\":\"Not allowed from another web page.\"}");
+            } else if (method == "GET" && path == "/api/agent/settings") {
+                resp = http_response(200, "OK", settings_json());
+            } else if (method == "POST" && path == "/api/agent/settings") {
+                ag::Policy p = ag::load_policy(pol_file);
+                if (!ag::apply_update(p, body)) resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"Send switches as {\\\"name\\\": true|false}.\"}");
+                else if (!ag::save_policy(pol_file, p)) resp = http_response(500, "Internal Server Error", "{\"ok\":false,\"error\":\"Could not save agent.json.\"}");
+                else resp = http_response(200, "OK", settings_json());
+            } else if (method == "GET" && path == "/api/agent/activity") {
+                size_t n = 50;
+                if (auto np = query.find("n="); np != std::string::npos && (np == 0 || query[np - 1] == '&'))
+                    n = static_cast<size_t>(std::clamp(std::atoi(query.c_str() + np + 2), 1, 500));
+                resp = http_response(200, "OK", "{\"ok\":true,\"items\":" + ag::activity_json(ag::recent_activity(log_file, n)) + "}");
+            } else if (method == "POST" && path == "/api/agent/terminal") {
+                const std::string action = body.find("\"remove\"") != std::string::npos ? "remove" : body.find("\"install\"") != std::string::npos ? "install" : "";
+                std::string e;
+                std::error_code ec;
+                bool ok = false;
+                if (action == "install") {
+                    ok = term::install(wsm_exe, e);
+                    if (ok) std::filesystem::remove(term::optout_path(root_p), ec);
+                } else if (action == "remove") {
+                    ok = term::remove(e);
+                    if (ok) {
+                        std::filesystem::create_directories(term::optout_path(root_p).parent_path(), ec);
+                        std::ofstream(term::optout_path(root_p)) << "removed from the Manager\n";
+                    }
+                } else {
+                    e = "action is install or remove";
+                }
+                resp = ok ? http_response(200, "OK", settings_json())
+                          : http_response(action.empty() ? 400 : 500, action.empty() ? "Bad Request" : "Internal Server Error",
+                                          "{\"ok\":false,\"error\":" + wsm::runtime::mj::quote(e) + "}");
+            } else {
+                resp = http_response(404, "Not Found", "{\"ok\":false,\"error\":\"Unknown agent request.\"}");
             }
         } else if (path == "/api/snapshots" || path.rfind("/api/snapshots/", 0) == 0 || path == "/api/vms" ||
                    path == "/api/vm/clone" || path == "/api/vm/activate") {
