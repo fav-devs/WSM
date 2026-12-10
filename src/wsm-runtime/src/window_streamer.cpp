@@ -1875,12 +1875,12 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
         }
     };
     cb.on_closed = [this] { std::thread([this] { desktop_close(); }).detach(); };   // called on the window thread
-    cb.on_log = [this](const std::string& t) { std::ofstream(root_ + "\logs\window-stream.log", std::ios::app) << "desktop mode: " << t << "\n"; };
+    cb.on_log = [this](const std::string& t) { std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: " << t << "\n"; };
     cb.on_open_settings = [] {                                                       // toolbar "Settings": the Manager (Desktop page)
         wchar_t self[MAX_PATH]{};
         GetModuleFileNameW(nullptr, self, MAX_PATH);
         std::wstring dir(self);
-        dir.erase(dir.find_last_of(L"\/") + 1);
+        dir.erase(dir.find_last_of(L"\\/") + 1);
         ShellExecuteW(nullptr, L"open", (dir + L"WsmManager.exe").c_str(), nullptr, dir.c_str(), SW_SHOWNORMAL);
     };
     auto win = std::make_unique<DesktopWindow>(cb);
@@ -2854,7 +2854,7 @@ namespace wsm::runtime {
 
 void WindowStreamer::set_full_session(bool on) {
     if (full_session_.exchange(on) == on) return;
-    std::ofstream(root_ + "\logs\window-stream.log", std::ios::app) << "full session: rootless machinery " << (on ? "stopped" : "restored") << "\n";
+    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "full session: rootless machinery " << (on ? "stopped" : "restored") << "\n";
     if (on) {
         if (auto wp = watch_proc_) TerminateProcess(static_cast<HANDLE>(wp), 0);     // the JXA window reporter
         if (winshot_) { winshot_->set_windows({}); winshot_->stop(); }              // no tunnel, no helper traffic
