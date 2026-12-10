@@ -270,3 +270,33 @@ csrutil: enabled; boot-args: keepsyms=1 tlbto_us=0 vti=9
 QEMU: reims-graphics-pci,id=gfx,...,displays=4,connected=1 ; -vnc 127.0.0.1:15,display=gfx ; -display none
 Host: NVIDIA RTX 3060 drives the monitors; AMD RX 5700 hosts the vGPU
 ```
+
+## 8. Measured (2026-12-10, live Mac, experiment #1)
+
+Setup: test app `anim` (AppKit, 2000x1000 window, 40 moving rectangles redrawn every CADisplayLink tick, logs its own
+draws per second). Mac guest on a 2560x1440 display, load average about 10 before the test (Spotlight indexers and
+`kernel_task` were busy; numbers are noisy). Each case is about 25-30 s of `top` samples over SSH. Case B stopped the
+`com.wsm.winshot` LaunchAgent (`launchctl bootout`), so no ScreenCaptureKit stream existed; the host then used its
+existing VNC crop path for the same window. Winshot was restored afterwards (ax=granted).
+
+| Case | anim's own fps | WindowServer CPU | replayd / winshot CPU | fps delivered to Windows |
+| --- | --- | --- | --- | --- |
+| A: winshot (SCK) stream on | 33 (30-38) | 79-91% | replayd 11-14%, wsm_winshot 16-20% | 6-11 fps (`window-stats`; capture 16-21 ms) |
+| B: no SCK stream, window cropped from VNC | 44 (30-53) | 37-45% | replayd not in top, no winshot | 15-21 fps (existing crop path, host `window-stats`) |
+| C: `wsm desktop --windowed` (whole display via VNC, no SCK) | 48 (40-53) | 51-60% | none | about 23 frames rendered/s (`frames_rendered` 800 to 1383 in about 25 s) |
+
+Raw VNC (head 0, `127.0.0.1:5915`, a plain Python RFB client, raw encoding): 12-13 updates/s, each about 2.0 Mpixel
+(the animated window), interval p50 72-76 ms, p95 115-120 ms. This is a slow client; it only shows the QEMU VNC server
+delivers at least that much.
+
+Reading: the SCK stream roughly doubles WindowServer's CPU (about 85% to about 40%) and costs the animation about a quarter
+of its frame rate (33 to 44-48 fps). The window's delivered rate in A (6-11 fps) is lower than the animation's own rate, so
+capture and pipeline, not the animation, are the limit there. Dropping SCK for a clean, frontmost window about doubled the
+delivered rate (to 15-21 fps). The display-framebuffer viewer reached about 23 fps for the whole display. Section 4's
+"VNC measured 54 fps" was not reproduced for this 2.0 Mpixel animation.
+
+Caveats: single runs, a busy guest, no latency measurement (VNC interval figures above are the only timing), host CPU
+for the desktop viewer was about 0.2 core in `wsmd` while `qemu-system-x86_64` used about 1.9 cores in total (VM included;
+no idle baseline). The anim draws on the CPU into a layer-backed view, so the load is WindowServer compositing of a
+large CPU-backed layer, not a Metal workload. Window-stats in B were taken while the host fell back to the crop path
+automatically ("bus session ended without HELLO"), which is the same code as the hybrid step A would use.
