@@ -195,6 +195,68 @@ static class Tests
         var bad = MacSettings.StatusOf(new ApiResult { Status = 500, Json = J("""{"ok":false,"error":"the Mac's answer is not JSON"}""") }, null, "x");
         Check(bad.Tone == "bad" && bad.Note == "the Mac's answer is not JSON", "other errors shown as they are");
 
+        // ---- Memory (Mac > Memory, /api/settings/memory and /api/vm/status adaptive_memory)
+        var mset = Memory.ParseSettings(J("""{"ok":true,"adaptive":true,"limit_mib":0,"release":"auto","state":{}}"""))!;
+        Check(mset.Adaptive && mset.LimitMib == 0 && mset.Release == "auto" && mset.OffReason == "", "memory settings");
+        Check(Memory.ParseSettings(J("""{"ok":false,"error":"x"}""")) == null, "no settings from an error");
+        var working = Memory.ParseLive(J("""
+            {"bus_open":true,"bus":{"problem":""},"reported":true,"stale":false,"active":true,"total_mib":16384,"used_mib":3072,
+             "allowance_mib":4096,"balloon_mib":12288,"headroom_mib":1024,"reason":"idle","qemu_ws_mib":4300,
+             "release":"trim-reset","started_release":"trim-reset"}
+            """));
+        Eq(working.BalloonMib, 12288); Eq(working.QemuWsMib, 4300); Eq(working.Effective, "trim-reset");
+        var st0 = Memory.StatusOf(mset, working, "ready", false, "no service");
+        Eq(st0.Badge, "Working"); Eq(st0.Tone, "good");
+        Check(st0.Line.Contains("macOS uses 3.0 GB, may use 4.0 GB; 12.0 GB given back"), st0.Line);
+        Eq(Memory.StatusOf(mset, working, "ready", true, "no service").Line, "no service");
+        Eq(Memory.StatusOf(null, working, "ready", false, "x").Badge, "Not in this version");
+        Eq(Memory.StatusOf(mset with { Adaptive = false }, working, "ready", false, "x").Badge, "Off");
+        var offWhy = Memory.StatusOf(mset with { Release = "off", OffReason = "The WSM bus did not open in 5 minutes" }, working, "ready", false, "x");
+        Check(offWhy.Badge == "Off" && offWhy.Tone == "bad" && offWhy.Line.StartsWith("Off because the WSM bus did not open in 5 minutes. Choose Auto"), offWhy.Line);
+        Eq(Memory.StatusOf(mset, Memory.Live.None, "stopped", false, "x").Badge, "Mac is off");
+        Eq(Memory.StatusOf(mset, working with { Started = "off" }, "ready", false, "x").Badge, "Waiting for restart");
+        var notConn = Memory.StatusOf(mset, Memory.Live.None with { BusProblem = "QEMU runs in Windows session 1" }, "ready", false, "x");
+        Check(notConn.Badge == "Not connected" && notConn.Line.EndsWith("QEMU runs in Windows session 1."), notConn.Line);
+        Eq(Memory.StatusOf(mset, Memory.Live.None, "starting", false, "x").Badge, "Waiting for macOS");
+        Eq(Memory.StatusOf(mset, working with { Reported = false }, "ready", false, "x").Badge, "Waiting for macOS");
+        Eq(Memory.StatusOf(mset, working with { Active = false, Reason = "safety: pressure stayed critical" }, "ready", false, "x").Badge, "Gave it all back");
+        Eq(Memory.StatusOf(mset, working with { Active = false, Reason = "disabled" }, "ready", false, "x").Badge, "Not steering");
+        Eq(Memory.StatusOf(mset with { Release = "off" }, working with { Effective = "off", Started = "off" }, "ready", false, "x").Badge, "Partly on");
+        Eq(Memory.StatusOf(mset, working with { Stale = true }, "ready", false, "x").Badge, "Not updating");
+        // the release list: Auto, Trim, Off (and trim-reset when it is the setting)
+        Eq(string.Join(",", Memory.ReleaseChoices("auto")), "auto,trim,off");
+        Eq(string.Join(",", Memory.ReleaseChoices("trim-reset")), "auto,trim,trim-reset,off");
+        Eq(Memory.ReleaseTitle("trim-reset"), "Trim and reset");
+        // the ceiling slider: right end = no limit, 512 MB steps, never under 2 GB
+        Eq(Memory.SliderMax(16384), 16384); Eq(Memory.SliderMax(10000), 9728); Eq(Memory.SliderMax(0), 2560);
+        Eq(Memory.LimitToSlider(0, 16384), 16384); Eq(Memory.LimitToSlider(1024, 16384), 2048); Eq(Memory.LimitToSlider(8192, 16384), 8192);
+        Eq(Memory.SliderToLimit(16384, 16384), 0); Eq(Memory.SliderToLimit(8000, 16384), 8192); Eq(Memory.SliderToLimit(100, 16384), 2048);
+        Eq(Memory.LimitText(0), "No limit"); Eq(Memory.LimitText(6144), "At most 6.0 GB");
+        Eq(Api.Text(Memory.Limit(6144)), "{\"limit_mib\":6144}"); Eq(Api.Text(Memory.Release("auto")), "{\"release\":\"auto\"}");
+        Eq(Api.Text(Memory.Adaptive(false)), "{\"adaptive\":false}");
+        Check(Memory.NeedsRestart(J("""{"ok":true,"note":"release applies at the next start of macOS"}""")), "restart note");
+        Check(!Memory.NeedsRestart(J("""{"ok":true}""")), "no restart note");
+        // Check now: the release check in words
+        var chk = Memory.CheckOf(J("""{"bus_open":true,"verify":{"verdict":"returned","given_mib":7066,"baseline_age_s":120,"qemu_ws_drop_mib":4500,"ratio_pct":64,"qemu_ws_mib":4000,"pc_avail_gain_mib":4400}}"""));
+        Check(chk.Title == "Windows got the memory back" && chk.Tone == "good" && chk.Text.Contains("fell by 4.4 GB (64%)"), chk.Text);
+        Eq(Memory.CheckOf(J("""{"bus_open":true,"verify":{"verdict":"kept"}}""")).Tone, "bad");
+        Eq(Memory.CheckOf(J("""{"bus_open":false}""")).Title, "Nothing to check");
+        Eq(Memory.CheckOf(J("""{"bus_open":true}""")).Title, "No check yet");
+        Eq(Memory.AdvancedTitle("memory-shrink", "fast"), "Fast (2 GB a step)");
+        // the history: 10 minutes, one sample per refresh, none without a report; points right-aligned to now
+        var hist = new Memory.History();
+        hist.Add(0, Memory.Live.None);
+        Eq(hist.Samples.Count, 0);
+        for (int t = 0; t <= 700; t += 5) hist.Add(t, working);
+        hist.Add(700, working);
+        Check(hist.Samples.Count == 121 && hist.Samples[0].T == 100, $"kept {hist.Samples.Count} from {hist.Samples[0].T}");
+        Eq(hist.Max, 4300);
+        var line = hist.Line(s => s.Used, 600, 100, 700, 4096);
+        Check(line.Count == 121 && Math.Abs(line[^1].X - 600) < 1e-9 && Math.Abs(line[0].X) < 1e-9, "x from 0 to w");
+        Check(Math.Abs(line[^1].Y - (100 - 1 - 98 * 0.75)) < 1e-9, "y scaled to top");
+        Eq(hist.Line(s => s.Used, 0, 100, 700, 4096).Count, 0);
+        Eq(new Memory.History().Max, 0);
+
         Console.WriteLine($"winui unit tests: {checks} checks, {failures} failures");
         return failures == 0 ? 0 : 1;
     }

@@ -13,7 +13,7 @@ public sealed partial class MainWindow : Window
     {
         ("Library", "Apps", typeof(LibraryPage)), ("Settings", "General", typeof(SettingsPage)),
         ("Running", "Running on the Mac", typeof(RunningPage)), ("Desktop", "Desktop", typeof(DesktopPage)), ("Files", "Files", typeof(FilesPage)), ("Network", "Network", typeof(NetworkPage)),
-        ("Snapshots", "Snapshots", typeof(SnapshotsPage)), ("Performance", "Performance", typeof(PerformancePage)),
+        ("Snapshots", "Snapshots", typeof(SnapshotsPage)), ("Performance", "Performance", typeof(PerformancePage)), ("Memory", "Memory", typeof(MemoryPage)), ("Memory", "Memory", typeof(MemoryPage)),
         ("MacSettings", "Mac settings", typeof(MacSettingsPage)),
         ("Notifications", "Notifications", typeof(NotificationsPage)), ("Links", "Links", typeof(LinksPage)), ("Devices", "Devices", typeof(DevicesPage)),
         ("Developer", "Developer", typeof(DeveloperPage)), ("Configuration", "Configuration", typeof(ConfigurationPage)),
@@ -42,6 +42,10 @@ public sealed partial class MainWindow : Window
         ("Send Mac notifications to Windows", "MacSettings"), ("Notification content", "MacSettings"), ("Mac apps on the taskbar", "MacSettings"),
         ("Check WSM on the Mac", "MacSettings"), ("Restart WSM helpers", "MacSettings"), ("Log out and go back to Windows apps", "MacSettings"), ("Quit a Mac app", "Running"), ("Hide a Mac app", "Running"), ("Menu-bar apps", "Running"),
         ("WSM Companion", "Running"), ("Recent requests from the Mac", "Running"), ("WSM tools in macOS", "Settings"),
+        ("Adaptive memory", "Memory"), ("Give memory back to Windows", "Memory"), ("Most memory macOS may use", "Memory"),
+        ("Memory ceiling", "Memory"), ("Check memory release", "Memory"), ("Room to spare", "Memory"), ("Giving back speed", "Memory"),
+        ("Adaptive memory", "Memory"), ("Give memory back to Windows", "Memory"), ("Most memory macOS may use", "Memory"),
+        ("Memory ceiling", "Memory"), ("Check memory release", "Memory"), ("Room to spare", "Memory"), ("Giving back speed", "Memory"),
         ("Runtime password", "Settings"), ("Save logs", "Settings"), ("Bug report details", "Settings"), ("Repair the runtime", "Settings"),
     };
 
