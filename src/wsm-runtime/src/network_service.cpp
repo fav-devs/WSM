@@ -251,7 +251,22 @@ bool NetworkService::remove_forward(const std::string& proto, int host_port, std
 // The Mac's loopback-only listeners are invisible to QEMU's NAT forwards. The Mac pushes them (wsm_netwatch) and the daemon opens
 // `ssh -L 127.0.0.1:P:<loopback>:P` for each new one. Off when runtime\config\network-loopback-off exists.
 namespace {
+// True when something on this PC already listens on the port on ANY address (0.0.0.0, a LAN or tailnet IP, 127.0.0.1).
+// A tunnel bound to 127.0.0.1 would win over a wildcard listener for "localhost:<port>" and hide that program (found with T3 Code,
+// which listens on 0.0.0.0:3773 here and in the Mac).
+bool host_listens_on(int port) {
+    ULONG size = 0;
+    GetTcpTable(nullptr, &size, FALSE);
+    std::vector<char> buf(size + 4096);
+    auto* t = reinterpret_cast<MIB_TCPTABLE*>(buf.data());
+    size = static_cast<ULONG>(buf.size());
+    if (GetTcpTable(t, &size, FALSE) != NO_ERROR) return false;
+    for (DWORD i = 0; i < t->dwNumEntries; ++i)
+        if (t->table[i].dwState == MIB_TCP_STATE_LISTEN && ntohs(static_cast<u_short>(t->table[i].dwLocalPort)) == port) return true;
+    return false;
+}
 bool can_bind_local(int port, std::string& why) {
+    if (host_listens_on(port)) { why = "This PC already has a program listening on this port (any address), so the Mac's one is not tunnelled; it would hide it. Reach the Mac's with \"wsm net replay\" or change one port."; return false; }
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return true;
     sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(static_cast<u_short>(port)); inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
