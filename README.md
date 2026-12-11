@@ -33,7 +33,7 @@ nothing about you is sent anywhere.
 | Area | What it does | Docs |
 |---|---|---|
 | **Mac apps as Windows windows** | Each Mac window is its own Windows window: taskbar button, icon, Alt+Tab, Snap and Maximize. Captured per window, so covered windows still draw correctly. | [per-window-capture](docs/per-window-capture.md), [window-resize](docs/window-resize.md) |
-| **The whole Mac when you want it** | *Desktop mode* puts the macOS desktop in one window or full screen (Ctrl+Alt+M). A *full session* signs in to a separate macOS account, full screen, like switching to another PC. | [desktop-mode](docs/desktop-mode.md), [full-session](docs/full-session.md) |
+| **The whole Mac when you want it** | *Desktop mode* puts the macOS desktop in one window or full screen (Ctrl+Alt+M). A *full session* signs in to a separate macOS account, full screen, like switching to another PC. | [desktop-mode](docs/desktop-mode.md), [multi-display](docs/multi-display.md), [full-session](docs/full-session.md) |
 | **App library** | Install from the Manager, from a `.dmg`/`.pkg`/`.app` in Explorer ("Add to WSM"), or with Homebrew. A **Mac Apps** folder in the Start menu stays in sync. Apps can update themselves on a schedule you set, with rollback. | [app-library](docs/app-library.md) |
 | **Native Manager** | A WinUI 3 app (.NET 9, Windows App SDK) for setup, apps, settings, snapshots, networking and devices. It does not need WebView2. | [ui-winui](docs/ui-winui.md) |
 | **One config file** | `wsm.toml` describes the whole setup: VM size, apps, links, shortcuts, network, guest provisioning. `wsm config validate / diff / apply / export / rollback`. | [wsmfile](docs/wsmfile.md) |

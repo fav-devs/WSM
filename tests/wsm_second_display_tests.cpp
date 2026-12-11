@@ -35,10 +35,10 @@ int main() {
     // ---- monitors -> heads (the owner's three monitors)
     std::vector<Rect> three = {{0, 0, 2560, 1440, true}, {2560, 0, 1920, 1080, false}, {4480, 0, 1920, 1080, false}};
     t = Settings{}; t.mode = Mode::On; t.count = 2;
-    auto a = assign(three, -1, t); CHECK(a.main == 0 && a.monitors == std::vector<int>({1, 2}));     // the default: monitor 0 = head 0, 1 -> head 2, 2 -> head 3
-    a = assign(three, 1, t); CHECK(a.main == 0);                                                      // main_monitor 0 wins over where Desktop mode opened
-    t.main_monitor = -1; a = assign(three, 1, t); CHECK(a.main == 1 && a.monitors == std::vector<int>({0, 2}));               // opened on monitor 1: the others follow in order
-    t.main_monitor = 2; a = assign(three, 1, t); CHECK(a.main == 2 && a.monitors == std::vector<int>({0, 1}));
+    auto a = assign(three, -1, t); CHECK(a.main == 0 && a.monitors == std::vector<int>({1, 2}));     // the default: the primary monitor (0 here) = head 0, then 1 -> head 2, 2 -> head 3
+    a = assign(three, 1, t); CHECK(a.main == 1 && a.monitors == std::vector<int>({0, 2}));            // the request named monitor 1: the others follow in order
+    t.main_monitor = 2; a = assign(three, -1, t); CHECK(a.main == 2 && a.monitors == std::vector<int>({0, 1}));
+    a = assign(three, 1, t); CHECK(a.main == 1);                                                      // an explicit request wins over the setting
     t.main_monitor = -1; t.extra[0].monitor = 2; a = assign(three, 0, t); CHECK(a.monitors == std::vector<int>({2, 1}));   // explicit first, auto takes the rest
     t.extra[0].monitor = 0; a = assign(three, 0, t); CHECK(a.monitors == std::vector<int>({1, 2}));       // head 0's monitor is never reused
     t.extra[0].monitor = 9; a = assign(three, 0, t); CHECK(a.monitors == std::vector<int>({1, 2}));       // invalid index: automatic
@@ -48,7 +48,14 @@ int main() {
     a = assign(one, -1, t); CHECK(a.main == 0 && a.monitors.empty());
     CHECK(assign({}, -1, t).main == -1);
     std::vector<Rect> prim = {{0, 0, 1920, 1080, false}, {1920, 0, 1920, 1080, true}};
-    Settings ps; ps.main_monitor = -1; a = assign(prim, -1, ps); CHECK(a.main == 1 && a.monitors == std::vector<int>({0}));
+    Settings ps; a = assign(prim, -1, ps); CHECK(a.main == 1 && a.monitors == std::vector<int>({0}));
+
+    // The owner's PC enumerates its monitors as right 1080p, left 1080p, primary 1440p: head 0 is the primary, the others follow by index.
+    std::vector<Rect> owner = {{2560, 360, 1920, 1080, false}, {-1920, -173, 1920, 1080, false}, {0, 0, 2560, 1440, true}};
+    t = Settings{}; t.mode = Mode::On; t.count = 2; a = assign(owner, -1, t);
+    CHECK(a.main == 2 && a.monitors == std::vector<int>({0, 1}));
+    auto op = arrange(owner, a, {2560, 1440}, {{1920, 1080}, {1920, 1080}});          // head 3 (left monitor), head 0, head 2 (right monitor)
+    CHECK(op.size() == 3 && op[0].head == 3 && op[0].x == -1920 && op[0].y == -173 + 0 && op[1].head == 0 && op[1].x == 0 && op[2].head == 2 && op[2].x == 2560 && op[2].y == 360);
 
     // ---- sizes
     std::vector<gd::Monitor> gm = {{2560, 1440, 1.0f, true}, {1920, 1080, 1.0f, false}, {3840, 2160, 1.5f, false}};

@@ -507,6 +507,14 @@ static void test_protocol() {
     CHECK(parse_warp_reply("ERR unknown command: WARP").kind == WarpReply::Error);
     CHECK(parse_warp_reply("ERR unknown command: WARPX").kind == WarpReply::None);
     CHECK(parse_warp_reply("PLACED 1 2 3 4 5").kind == WarpReply::None);
+    {   // head 1 is main id + 1 wherever macOS puts it (a plugged head 2 can take the slot right of the main display)
+        Display m; m.id = 100; m.bounds = {0, 0, 2560, 1440}; m.main = true;
+        Display h1; h1.id = 101; h1.bounds = {5120, 0, 2560, 1440};
+        Display h2; h2.id = 102; h2.bounds = {2560, 0, 1920, 1080};
+        CHECK(canvas_index({m, h2, h1}) == 2 && canvas_index({m, h1, h2}) == 1);
+        h1.id = 777;                                                                  // unknown numbering: the old rule (right of main, tops aligned)
+        CHECK(canvas_index({m, h1, h2}) == 2);
+    }
     // multi display: ARRANGE
     CHECK(hello_arrange("HELLO v3 perm=granted canvas=1 winbtn=1 arrange=1") && !hello_arrange("HELLO v3 canvas=1 winbtn=1") && !hello_arrange("HELLO arrange=10"));
     CHECK(arrange_command({{836014528, 0, 0}, {836014530, 2560, -30}}) == "ARRANGE 836014528,0,0;836014530,2560,-30");

@@ -38,7 +38,7 @@ struct Size { int cpus = 0, memory_mib = 0; bool operator==(const Size&) const =
 // [vm.display.extra]: real extra Mac displays for Desktop mode (docs/multi-display.md), applied at the next macOS start.
 struct ExtraDisplays {
     Opt<std::string> mode;           // off | auto | on
-    Opt<int> count, main_monitor;    // 1..2 extra displays; Windows monitor of the main Mac display (default 0; -1 = where Desktop mode opens)
+    Opt<int> count, main_monitor;    // 1..2 extra displays; Windows monitor of the main Mac display (-1 = the primary monitor, the default)
     Opt<int> monitor[2];             // Windows monitor of extra display 1 / 2 (-1 = the next free one)
     Opt<std::string> size[2];        // "auto" (the monitor's own size) or "WxH" pixels
 };

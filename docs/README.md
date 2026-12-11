@@ -37,6 +37,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [Shell integration](shell-integration.md) | Thumbnails, window frames, DPI, drag and drop |
 | [Native shared folder](native-storage.md) | One folder for Windows and the Mac through WSM's own kext |
 | [Virtual devices](virtual-devices.md) | Speakers, microphone, camera, controllers, dedicated USB |
+| [Multi-display Desktop mode](multi-display.md) | One real Mac display per Windows monitor (heads 2 and 3 of the vGPU): head plan, settings, sizes and limits, arrangement, pointer routing (experimental, off by default) |
 | [Canvas display](canvas-display.md) | Window mode's hidden second display (Step B): settings, how it works, checks (experimental, off by default) |
 | [Camera and microphone study](camera-mic.md) | Earlier feasibility study |
 | [Performance](PERFORMANCE.md) | 0.2.6 measurements |

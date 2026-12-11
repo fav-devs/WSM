@@ -137,7 +137,10 @@ display 0.
   the placed windows and make them all fall back to ScreenCaptureKit); it returns to the canvas when a slot frees up.
 * Not handled yet (B10): Mission Control / Dock on display 1, document sheets' geometry, apps that keep reopening on display 0, the mode of
   display 1 changing at run time (the frame then does not match `DISPLAYS` and the canvas degrades).
-* The old, never finished "second Mac display" setting (`second_display.hpp`, `/api/settings/second-display`, `vm.display.second`) was removed: the canvas owns head 1.
+* Head plan: head 0 main, **head 1 the canvas**, heads 2 and 3 the extra Mac displays of Desktop mode ([multi-display.md](multi-display.md); `second_display.hpp`,
+  `/api/settings/second-display`, `[vm.display.extra]`). Desktop mode tears the canvas down, the extra displays wait for head 1 to be unplugged and unplug their
+  own heads before the canvas may plug again; both write the device's `connected` mask and are never active together. macOS reorders displays when a head is
+  plugged (measured: a plugged head 2 landed at x=5120 and head 1 moved), which is why `canvas_index` looks for the display with id main + 1 first (the position rule is the fallback).
 
 ## Checks for the PC-side tester
 

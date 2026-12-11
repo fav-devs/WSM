@@ -2287,25 +2287,10 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
         multi_set = sd::load_settings(root_);
         if (multi_set.enabled()) {
             const auto mons = gd::windows_monitors();
-            int opened_on = o.monitor;
-            if (opened_on < 0) {
-                POINT pt{};
-                GetCursorPos(&pt);
-                const HMONITOR cur = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
-                int idx = 0;
-                struct Ctx { HMONITOR want; int at = 0, found = -1; } ctx{cur};
-                EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM lp) -> BOOL {
-                    auto* c = reinterpret_cast<Ctx*>(lp);
-                    if (m == c->want) c->found = c->at;
-                    ++c->at;
-                    return TRUE;
-                }, reinterpret_cast<LPARAM>(&ctx));
-                idx = ctx.found;
-                opened_on = idx;
-            }
+            const int asked = o.monitor;   // only an explicit request names the monitor of head 0 (else the setting, else the primary monitor)
             int sw, sh;
             { std::lock_guard<std::mutex> lk(mu_); sw = screen_w_; sh = screen_h_; }
-            multi_plan = sd::plan_for(multi_set, mons, opened_on, {sw > 0 ? sw : 1920, sh > 0 ? sh : 1080});
+            multi_plan = sd::plan_for(multi_set, mons, asked, {sw > 0 ? sw : 1920, sh > 0 ? sh : 1080});
             use_multi = !multi_plan.a.monitors.empty();
             if (use_multi && multi_plan.a.main >= 0) wo.monitor = multi_plan.a.main;
         }

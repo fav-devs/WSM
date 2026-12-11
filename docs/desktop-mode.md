@@ -30,7 +30,7 @@ parser), `desktop_hotkey.hpp`, `WindowStreamer::desktop_*` (mode switching, fram
 | | |
 |---|---|
 | HTTP | `GET /api/desktop`, `POST /api/desktop` (below) on `http://127.0.0.1:17421` |
-| CLI | `wsm desktop [--monitor N] [--scale fit\|fill\|integer\|native] [--windowed] [--close] [--toggle] [--modifiers windows\|mac] [--no-capture] [--guest-cursor] [--match-resolution] [--status]` |
+| CLI | `wsm desktop [--single] [--monitor N] [--scale fit\|fill\|integer\|native] [--windowed] [--close] [--toggle] [--modifiers windows\|mac] [--no-capture] [--guest-cursor] [--match-resolution] [--status]` |
 | Hotkey | **Ctrl+Alt+M** toggles (system-wide, `RegisterHotKey`). Configure with `POST /api/settings/desktop-hotkey` (body `Ctrl+Shift+F12`; empty turns it off), the file `runtime\config\desktop-hotkey`, or the env `WSM_DESKTOP_HOTKEY`. A hotkey needs at least one modifier. Hotkey and tray open with the settings of the last explicit `open`. |
 | Tray | "Mac Desktop (toggle)" in the tray menu (same behaviour as the hotkey) |
 
@@ -206,9 +206,11 @@ bicubic 12.0 (+20 %), Lanczos 13.2 (+32 %), Lanczos+sharpen 0.35 16.5 (+65 %). S
   bounding box of the chosen monitors (the owner's three: 6400x1613; gaps in the arrangement stay black). With a 1920x1080
   guest it is stretched, i.e. only useful once the guest size matches (`set-guest-display.ps1 -Resolution 4480x1440` for the
   1440p + right 1080p pair), which needs a restart.
-- **True second Mac display** (`displays=2`): the vGPU and QEMU support it (verified on a scratch QEMU), but it is **not
-  wired**: it needs a second VNC reader on `head=1`, a second window, and pointer routing across two heads with the single
-  USB tablet (unverified how macOS maps it). Not shipped.
+- **True extra Mac displays** (one real Mac display per Windows monitor): wired on heads 2 and 3 of the vGPU, off by default, restart-bound:
+  see [multi-display.md](multi-display.md) (`wsm display on`, `[vm.display.extra]`, Manager > Devices). With it on and a Desktop open
+  without `--span`, each monitor gets its own borderless window (monitor 0..2 -> head 0, 2, 3 by index order, head 0 on the primary
+  monitor by default) and its own pointer routing. **Span all keeps working exactly as before** and wins when a span is requested;
+  `wsm desktop --single` opens one display although the feature is on.
 - `match_resolution` stays a no-op on this vGPU (one mode).
 
 New state fields: `filter`, `filter_used`, `sharpen`, `hq_filters`, `dest`, `span`, `toolbar_visible`.
@@ -252,7 +254,7 @@ mode is a 250 ms timeout (VNC) or 100 ms (screendump), not a busy loop.
 
 ## Limitations / known gaps
 
-- Single desktop window at a time; one monitor or a span across several (see above); a second Mac display is not wired.
+- One Desktop session at a time: one monitor, a span across several (see above), or one window per monitor with the extra Mac displays on ([multi-display.md](multi-display.md)).
 - No desktop icons (see above). No clipboard images/files (text only, as in rootless mode).
 - The Windows cursor, not the guest's, is shown (see above).
 - Num Lock is not synced; Caps Lock sync assumes macOS honours a 150 ms tap.

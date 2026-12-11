@@ -42,7 +42,7 @@ struct Extra {
 struct Settings {
     Mode mode = Mode::Off;
     int count = 1;              // 1..2 extra displays (more would need more heads than the device has)
-    int main_monitor = 0;       // Windows monitor for head 0 (index order: monitor 0 = head 0, then heads 2, 3 on the next ones); -1 = where Desktop mode opens
+    int main_monitor = -1;      // Windows monitor for head 0; -1 = the primary monitor. The other monitors take heads 2, 3 in index order
     Extra extra[kMaxExtra];
     bool enabled() const { return mode != Mode::Off; }
     bool operator==(const Settings&) const = default;
@@ -96,15 +96,15 @@ struct Assignment {
     int main = -1;                      // Windows monitor of head 0
     std::vector<int> monitors;          // Windows monitor of extra display 0, 1 (heads 2, 3); fewer than count when monitors run out
 };
-// head 0: the settings' main_monitor, else `opened_on` (the monitor the Desktop window opens on), else the primary one.
+// head 0: `asked` (a monitor the open request named), else the settings' main_monitor, else the primary monitor, else monitor 0.
 // Extra displays: their own monitor when valid and free, else the lowest free index. With one monitor: no extras.
-inline Assignment assign(const std::vector<Rect>& mons, int opened_on, const Settings& s) {
+inline Assignment assign(const std::vector<Rect>& mons, int asked, const Settings& s) {
     Assignment a;
     const int n = static_cast<int>(mons.size());
     if (n == 0) return a;
     auto ok = [&](int i) { return i >= 0 && i < n; };
-    a.main = ok(s.main_monitor) ? s.main_monitor : ok(opened_on) ? opened_on : 0;
-    if (!ok(s.main_monitor) && !ok(opened_on))
+    a.main = ok(asked) ? asked : ok(s.main_monitor) ? s.main_monitor : 0;
+    if (!ok(asked) && !ok(s.main_monitor))
         for (int i = 0; i < n; ++i) if (mons[static_cast<size_t>(i)].primary) { a.main = i; break; }
     std::vector<bool> used(static_cast<size_t>(n), false);
     used[static_cast<size_t>(a.main)] = true;

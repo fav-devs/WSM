@@ -70,6 +70,10 @@ inline int main_index(const std::vector<Display>& ds) {
 inline int canvas_index(const std::vector<Display>& ds) {
     const int m = main_index(ds);
     if (m < 0 || ds.size() < 2) return -1;
+    // Reims displays are numbered main id + head (836014528 + N, measured): head 1 is the canvas wherever macOS put it. Another
+    // head plugged by the multi-display Desktop mode can sit right of the main display instead (docs/multi-display.md).
+    for (size_t i = 0; i < ds.size(); ++i)
+        if (static_cast<int>(i) != m && ds[i].id == ds[static_cast<size_t>(m)].id + 1) return static_cast<int>(i);
     const Rect& mb = ds[static_cast<size_t>(m)].bounds;
     for (size_t i = 0; i < ds.size(); ++i)
         if (static_cast<int>(i) != m && ds[i].bounds.x == mb.right() && ds[i].bounds.y == mb.y) return static_cast<int>(i);

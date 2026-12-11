@@ -38,9 +38,9 @@ inline std::vector<Rect> rects_of(const std::vector<gd::Monitor>& m) {
 
 // The plan the settings give on these monitors: head 0's monitor, each extra display's monitor and its size.
 struct Plan { Assignment a; std::vector<Size> sizes; };
-inline Plan plan_for(const Settings& s, const std::vector<gd::Monitor>& mons, int opened_on, Size head0) {
+inline Plan plan_for(const Settings& s, const std::vector<gd::Monitor>& mons, int asked, Size head0) {
     Plan p;
-    p.a = assign(rects_of(mons), opened_on, s);
+    p.a = assign(rects_of(mons), asked, s);
     for (size_t i = 0; i < p.a.monitors.size(); ++i) p.sizes.push_back(size_for(s, static_cast<int>(i), p.a.monitors[i], mons, head0));
     return p;
 }
