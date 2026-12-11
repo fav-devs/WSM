@@ -84,7 +84,7 @@ int main(int argc, char**) {
                 size_t nl;
                 while ((nl = in.find('\n')) != std::string::npos) {
                     std::string line = in.substr(0, nl); in.erase(0, nl + 1);
-                    if (line == "PROTO 2") got_proto = true;
+                    if (line == "PROTO 2" || line == "PROTO 3") got_proto = true;   // PROTO 3 since the LZ4 frames
                     // PING: the helper "gets" Accessibility (a new HELLO). PLACE: 146 is clamped by the app,
                     // 200 is not found, 300 never answers.
                     if (line == "PING") send_all(c, control("HELLO v2 perm=granted backend=cg ax=granted"), 7);

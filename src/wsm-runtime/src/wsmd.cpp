@@ -2108,7 +2108,7 @@ int main(int argc, char** argv) {
                 wsm::runtime::gd::handle_api(method, path, extract_http_body(req), wsm_root, toml, wsm::runtime::gd::windows_monitors(), c, j);
                 resp = http_response(c, status_text(c), j);
             } else if (path == "/api/settings/canvas-display") {
-                // Window mode's canvas display (docs/canvas-display.md), off by default. The streamer picks the file up
+                // Window mode's canvas display (docs/canvas-display.md), on (auto) by default. The streamer picks the file up
                 // within 2 s; the head-1 VNC server needs the VM started again (restart_needed).
                 int c = 0; std::string j;
                 wsm::runtime::canvas::handle_api(method, path, extract_http_body(req), wsm_root,
