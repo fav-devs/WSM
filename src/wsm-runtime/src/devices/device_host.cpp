@@ -616,6 +616,28 @@ struct DeviceHost::Impl : input::HidSink {
         return ok;
     }
 
+    static std::string started_file(const std::string& root, const std::string& vm) {
+        return root + "\runtime\config\bus-started-" + vm + ".txt";
+    }
+    static void started_file_write(const std::string& root, const std::string& vm, const std::string& release) {
+        std::ofstream f(started_file(root, vm), std::ios::binary | std::ios::trunc);
+        f << release << "\n";
+    }
+    static uint64_t filetime_ms(const FILETIME& ft) {
+        return ((static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime) / 10000;
+    }
+    // balloon= of the running QEMU from the file qemu_args() left (see bus::mem::recover_started_release).
+    std::string recover_started(HANDLE qemu) {
+        FILETIME created{}, ex{}, kern{}, user{};
+        if (!qemu || !GetProcessTimes(qemu, &created, &ex, &kern, &user)) return "";
+        const std::string path = started_file(root, vm);
+        WIN32_FILE_ATTRIBUTE_DATA fa{};
+        if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &fa)) return "";
+        std::ifstream f(path, std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        return bus::mem::recover_started_release(text, filetime_ms(fa.ftLastWriteTime), filetime_ms(created));
+    }
+
     void update_memory() {
         MEMORYSTATUSEX ms{};
         ms.dwLength = sizeof(ms);
@@ -634,6 +656,13 @@ struct DeviceHost::Impl : input::HidSink {
         {
             std::lock_guard<std::mutex> lk(mu);
             started = started_release;
+        }
+        if (started.empty() && have_qemu) {   // wsmd restarted while the VM kept running: the file says what QEMU got
+            started = recover_started(qemu_h);
+            if (!started.empty()) {
+                std::lock_guard<std::mutex> lk(mu);
+                if (started_release.empty()) started_release = started;
+            }
         }
         const auto host = bus::mem::make_host(s, ms.ullTotalPhys >> 20, ms.ullAvailPhys >> 20, ws_mib, qpc_ns(), started);
         bus::mem::write_host(transport.shm(), host);
@@ -737,6 +766,7 @@ std::string DeviceHost::qemu_args(std::vector<std::string>* skipped) {
     {
         std::lock_guard<std::mutex> lk(m.mu);
         m.started_release = args.find("wsm-bus-pci") != std::string::npos ? release : "";
+        Impl::started_file_write(m.root, m.vm, m.started_release);
     }
     return args;
 }
