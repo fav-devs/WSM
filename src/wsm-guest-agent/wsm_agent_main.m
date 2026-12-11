@@ -44,7 +44,7 @@ typedef struct {
 
 static const Mode kModes[] = {
     {"winshot", "wsm_winshot",
-     "wsm-agent winshot check [--request] | list | png <wid> <out.png> [--sck|--cg] | stream <wid>[,<wid>...] [--sck|--cg] [--interval ms] [--once]\n"
+     "wsm-agent winshot check [--request] | list | png <wid> <out.png> [--sck] | stream <wid>[,<wid>...] [--interval ms] [--once]\n"
      "                  | serve [--port 4445] [--bind-any] [--interval ms]   (the window server the host talks to)"},
     {"apps", "wsm_apps",
      "wsm-agent apps list | menubar [--pid N] | watch | check | activate|hide|unhide|quit <bundle>\n"

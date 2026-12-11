@@ -351,8 +351,6 @@ schema_version = 1
 
 # [vm.display]
 # ui_scale = "auto"            # or 100..300 in steps of 25
-# [vm.display.second]
-# enabled = false
 
 [resources]
 # host_usage = "balanced"      # balanced | low | unlimited

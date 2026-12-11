@@ -12,12 +12,6 @@ audio_input = true
 [vm.display]
 ui_scale = 150
 
-[vm.display.second]
-enabled = true
-monitor = 1
-width = 1920
-height = 1080
-
 [resources]
 host_usage = "low"
 

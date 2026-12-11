@@ -99,7 +99,7 @@ inline int num(const mj::Value& v, const char* k, int def) { return static_cast<
 // The GET requests read_live() understands, in a stable order.
 inline std::vector<std::string> live_reads() {
     return {"GET /api/vm/status", "GET /api/settings/resources", "GET /api/settings/gpu", "GET /api/settings/auto-start",
-            "GET /api/settings/idle-shutdown", "GET /api/settings/audio-input", "GET /api/settings/ui-scale", "GET /api/settings/second-display",
+            "GET /api/settings/idle-shutdown", "GET /api/settings/audio-input", "GET /api/settings/ui-scale",
             "GET /api/settings/host-usage", "GET /api/settings/resource-profiles", "GET /api/library", "GET /api/settings/links",
             "GET /api/settings/notifications", "GET /api/settings/hotkeys", "GET /api/share", "GET /api/files/status", "GET /api/net/status",
             "GET /api/settings/integration", "GET /api/settings/iconic-thumbnails", "GET /api/settings/native-resample", "GET /api/session",
@@ -118,14 +118,6 @@ inline Live read_live(const Reads& r) {
     if (ok_json(r, "GET /api/settings/idle-shutdown", v)) L.c.vm.idle_shutdown = v.boolean("enabled", false);
     if (ok_json(r, "GET /api/settings/audio-input", v)) L.c.vm.audio_input = v.boolean("enabled", false);
     if (ok_json(r, "GET /api/settings/ui-scale", v)) L.c.vm.ui_scale = v.str("setting", "auto");
-    if (ok_json(r, "GET /api/settings/second-display", v)) {
-        const mj::Value* s = v.get("settings");
-        if (s && s->is_obj()) {
-            auto& d = L.c.vm.second_display;
-            d.enabled = s->boolean("enabled", false); d.monitor = detail::num(*s, "monitor", -1);
-            d.width = detail::num(*s, "width", 0); d.height = detail::num(*s, "height", 0);
-        }
-    }
     if (ok_json(r, "GET /api/settings/canvas-display", v)) {
         const mj::Value* s = v.get("settings");
         if (s && s->is_obj()) { L.c.windows.canvas = s->str("mode", "off"); L.c.windows.canvas_source = s->str("source", "auto"); }
@@ -401,25 +393,6 @@ inline Plan diff(const Config& want, const Live& live) {
         s.call = {"POST", "/api/settings/ui-scale", *want.vm.ui_scale};
         if (have.vm.ui_scale) s.undo = {"POST", "/api/settings/ui-scale", *have.vm.ui_scale};
         p.steps.push_back(std::move(s));
-    }
-    {
-        const auto& w = want.vm.second_display; const auto& h = have.vm.second_display;
-        Patch pt;
-        if (differs(w.enabled, h.enabled)) pt.add("enabled", yesno(*w.enabled), yesno(h.enabled.value_or(false)), "enabled " + show(h.enabled) + " -> " + show(w.enabled));
-        if (differs(w.monitor, h.monitor)) pt.add("monitor", std::to_string(*w.monitor), std::to_string(h.monitor.value_or(-1)), "monitor " + show(h.monitor) + " -> " + show(w.monitor));
-        if (differs(w.width, h.width) || differs(w.height, h.height)) {
-            pt.add("width", std::to_string(*w.width), std::to_string(h.width.value_or(0)), "size " + show(h.width) + "x" + show(h.height) + " -> " + show(w.width) + "x" + show(w.height));
-            pt.add("height", std::to_string(*w.height), std::to_string(h.height.value_or(0)), "");
-            pt.changed.pop_back();
-        }
-        if (pt.any()) {
-            Step s; s.key = "vm.display.second";
-            for (auto& c : pt.changed) s.summary += (s.summary.empty() ? "vm.display.second: " : ", ") + c;
-            s.call = {"POST", "/api/settings/second-display", "{" + pt.fwd + "}"};
-            if (live.readable("GET /api/settings/second-display")) s.undo = {"POST", "/api/settings/second-display", "{" + pt.back + "}"};
-            s.restart_needed = true;
-            p.steps.push_back(std::move(s));
-        }
     }
 
     // [resources]
@@ -813,12 +786,6 @@ inline std::string to_toml(const Live& L) {
     if (c.vm.ui_scale) {
         o += "\n[vm.display]\n";
         if (*c.vm.ui_scale == "auto") line("ui_scale", "\"auto\""); else line("ui_scale", *c.vm.ui_scale);
-    }
-    if (c.vm.second_display.enabled) {
-        const auto& d = c.vm.second_display;
-        o += "\n[vm.display.second]\n";
-        b("enabled", d.enabled); i("monitor", d.monitor);
-        if (d.width && d.height && *d.width > 0 && *d.height > 0) { i("width", d.width); i("height", d.height); }
     }
 
     if (c.resources.host_usage || c.resources.profiles_enabled) {

@@ -204,3 +204,12 @@ delete the loser.
   drawing renders cleanly in Safari; click behaviour on Windows (hover glyphs, grey unfocused lights, taskbar restore) is still to be exercised by hand.
 - **One Mac program:** all TCC-holding helpers are modes of `wsm-agent` (`036dec69`), so permissions are granted once for `/Users/wsm/bin/wsm-agent`.
 - **Still to do from the plan:** steps 4 (delete the obsolete capture code) and 5/6 (resize measurement, bus transport).
+- **Step 4 (cleanup), done.** Removed: the separate "second Mac display" feature (`second_display.hpp`, `docs/second-display.md`,
+  `GET|POST /api/settings/second-display`, `vm.display.second` in wsm.toml and its schema, the Manager's Devices-page card, mock-wsmd route,
+  tests); in `wsm_winshot.m` the `bench`/`hwprobe`/`scprobe` probes, the `WSM_CAPTURE` modes and `--cg`/`--sck`/`--sckstream` switches, the
+  `BACKEND` command (the host never sent it) and the hover-glyph refresh (`refreshHoverPatch`, `WSM_NO_HOVER_PATCH`: the host draws the
+  lights and their glyphs). The colour scan and `min_x/zoom_x` were already gone with step 1.
+  **Kept, with reasons:** the SCStream backend and its per-window `CGWindowListCreateImage` fallback (a stream that fails or stays silent
+  needs something; fallback windows and old hosts still use it); the static chip patch (`maintainChip`, `fillPatch`, `pre_px`,
+  `WSM_NO_CHIP_PATCH`): a fallback window streamed by SCK still has the 66x20 sharing chip over its title bar, and the host-drawn
+  discs do not cover it; `png [--sck]` (one-shot diagnostic); `WSM_CAPTURE_HINTS`, `WSM_SCK_*` tuning knobs (small, still meaningful).

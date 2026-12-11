@@ -259,7 +259,7 @@ Tests:
 
 ## 5. Measured on the live Mac: why it was 3-5 fps, and the capture backend (macOS 26.7, vGPU)
 
-Measured with `wsm_winshot bench`, a standalone probe and `wsm window-stats` on the running VM (2190x1049 Safari window,
+Measured with `wsm_winshot bench` (since removed), a standalone probe and `wsm window-stats` on the running VM (2190x1049 Safari window,
 a test app animating and resizing its own window at 60 Hz):
 
 | What | Cost |
@@ -275,7 +275,7 @@ a test app animating and resizing its own window at 60 Hz):
 doing: 8-10 windows x 50-60 ms = 0.4-0.6 s per pass, so every window, the animated one included, got 2-4 fps. Resize
 round trips looked slow for the same reason (capture time, not the ssh/bus transport).
 
-**Change** (`wsm_winshot.m`, default `WSM_CAPTURE=auto`; `legacy`, `sck`, `sckstream` select the old paths, `--cg` forces legacy):
+**Change** (`wsm_winshot.m`; the `WSM_CAPTURE` modes and `--cg`/`--sck` switches that selected the old polled paths were removed afterwards):
 
 - One persistent `SCStream` per window. Frames arrive when the window changed; the newest is kept as the retained
   IOSurface pixel buffer (latest wins, no copy), diffed in place against the last sent frame and sent as before

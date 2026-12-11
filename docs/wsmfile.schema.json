@@ -83,35 +83,6 @@
                   "multipleOf": 25
                 }
               ]
-            },
-            "second": {
-              "type": "object",
-              "description": "A second Mac display on another monitor (next macOS start). POST /api/settings/second-display.",
-              "additionalProperties": false,
-              "properties": {
-                "enabled": {
-                  "type": "boolean",
-                  "description": "Turn the second display on."
-                },
-                "monitor": {
-                  "type": "integer",
-                  "minimum": -1,
-                  "maximum": 15,
-                  "description": "Windows monitor index, -1 = automatic."
-                },
-                "width": {
-                  "type": "integer",
-                  "minimum": 640,
-                  "maximum": 8192,
-                  "description": "Width in pixels (with height); leave both out for the main display's size."
-                },
-                "height": {
-                  "type": "integer",
-                  "minimum": 640,
-                  "maximum": 8192,
-                  "description": "Height in pixels (with width)."
-                }
-              }
             }
           }
         }

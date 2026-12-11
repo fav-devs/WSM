@@ -37,8 +37,7 @@ while nothing is plugged).
   times in a row is replaced by screendumps at once. `vnc` / `screendump` force one.
 
 The VNC server for head 1 (`-vnc 127.0.0.1:16,display=gfx,head=1`) can only be added at VM start. `RuntimeHost::apply_profile` adds it to
-vm.toml's extra args when the canvas mode is not `off` and the source is not `screendump` (or when the separate "second Mac display" setting is
-on; both use the identical argument, added once). With both settings off the condition and the arguments are exactly as before.
+vm.toml's extra args when the canvas mode is not `off` and the source is not `screendump`. With the canvas off the condition and the arguments are exactly as before.
 `restart_needed` in the API answer says that the running VM does not have that server yet (auto uses screendumps meanwhile).
 
 ## How it runs (files)
@@ -55,7 +54,7 @@ on; both use the identical argument, added once). With both settings off the con
 | QMP screendump of a head | `QmpUnixClient/QmpSession::capture_screendump_ppm(path, err, head)` |
 | QEMU argument | `runtime_host.cpp`, `canvas::extra_args` |
 | wsm.toml | `wsmfile/model.hpp` (`[windows]`), `wsmfile/plan.hpp`, `docs/wsmfile.schema.json`, `docs/wsmfile.md` |
-| Tests | `tests/wsm_canvas_tests.cpp`, `tests/guest/test_canvas.c`, additions in `wsm_window_offsets_tests`, `wsm_wsmfile_tests`, `wsm_second_display_tests` |
+| Tests | `tests/wsm_canvas_tests.cpp`, `tests/guest/test_canvas.c`, additions in `wsm_window_offsets_tests`, `wsm_wsmfile_tests` |
 
 ### Helper protocol additions (`wsm_winshot`, its HELLO says ` canvas=1`)
 
@@ -136,7 +135,7 @@ display 0.
 * `screendump` of head 1 is ~10 fps: slower than Step A's crops. The canvas pays off only with VNC head 1 (L1).
 * Not handled yet (B10): Mission Control / Dock on display 1, document sheets' geometry, apps that keep reopening on display 0, the mode of
   display 1 changing at run time (the frame then does not match `DISPLAYS` and the canvas degrades).
-* The second-Mac-display feature ([second-display.md](second-display.md)) uses the same head; with both on, the canvas owns head 1.
+* The old, never finished "second Mac display" setting (`second_display.hpp`, `/api/settings/second-display`, `vm.display.second`) was removed: the canvas owns head 1.
 
 ## Checks for the PC-side tester
 
@@ -148,7 +147,7 @@ Nothing here has run. In order:
    `DISPLAYS`, `WARP 2600 200` (cursor moves to display 1 when plugged), `WINSTATE <wid>` for a Safari window (`role=AXStandardWindow`),
    `FULLSCREEN <wid> 1` then `0`.
 3. **L1 (VNC head 1 frame rate, needs one VM restart).** Set `[windows] canvas = "auto"` (or the Manager switch), restart the Mac, check vm.toml
-   has `-vnc 127.0.0.1:16,display=gfx,head=1` once (also with the second-display setting on), and that `GET /api/settings/canvas-display` shows
+   has `-vnc 127.0.0.1:16,display=gfx,head=1` once, and that `GET /api/settings/canvas-display` shows
    `vnc_head1: true` and `source.kind = "vnc"`. Measure fps of an animated canvas window (`wsm window-stats`) against display 0's VNC and against
    `source = "screendump"`. Go/no-go for the canvas rests on this number.
 4. **L2 (placement and crops).** Five apps: windows move to display 1 without overlap and their Windows windows do not jump (offset

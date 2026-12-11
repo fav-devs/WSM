@@ -5,13 +5,13 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
 namespace WsmManager.Pages;
 
-// GET/POST /api/settings/second-display, /api/settings/canvas-display; GET /api/usb/devices, POST /api/usb/attach and /api/usb/detach ("bus address product vendor").
+// GET/POST /api/settings/canvas-display; GET /api/usb/devices, POST /api/usb/attach and /api/usb/detach ("bus address product vendor").
 public sealed partial class DevicesPage : Page
 {
     bool rendering;
 
     public DevicesPage() => InitializeComponent();
-    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Task.WhenAll(RefreshSecond(), RefreshCanvas(), RefreshMic(), RefreshVirtual(), RefreshMacDisplay());   // RefreshVirtual: DevicesPage.Virtual.cs
+    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Task.WhenAll(RefreshCanvas(), RefreshMic(), RefreshVirtual(), RefreshMacDisplay());   // RefreshVirtual: DevicesPage.Virtual.cs
 
     // ---------- Mac display resolution: GET/POST /api/vm/guest-display {setting:{mode}, resolved, current, restart_required} ----------
     async Task RefreshMacDisplay()
@@ -59,25 +59,6 @@ public sealed partial class DevicesPage : Page
         else Ui.Toast(MicSwitch.IsOn ? "Microphone on. Restart macOS to use it." : "Microphone off after macOS restarts.", InfoBarSeverity.Success);
         MicSwitch.IsEnabled = true;
         await RefreshMic();
-    }
-
-    // ---------- second Mac display ----------
-    async Task RefreshSecond()
-    {
-        var r = await Api.Get("/api/settings/second-display");
-        if (r.Json.N("settings") is not JsonObject st) { SecondCard.IsEnabled = false; return; }
-        SecondCard.IsEnabled = true;
-        rendering = true; SecondSwitch.IsOn = st.B("enabled"); rendering = false;
-    }
-    async void Second_Toggled(object s, RoutedEventArgs e)
-    {
-        if (rendering) return;
-        SecondSwitch.IsEnabled = false;
-        var r = await Lifecycle.Settings.Apply("/api/settings/second-display", new JsonObject { ["enabled"] = SecondSwitch.IsOn });
-        if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
-        else SecondBadge.Visibility = Visibility.Visible;
-        SecondSwitch.IsEnabled = true;
-        await RefreshSecond();
     }
 
     // ---------- canvas display (window mode): GET/POST /api/settings/canvas-display {settings:{mode,source,gap}, restart_needed, state} ----------

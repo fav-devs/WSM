@@ -185,7 +185,6 @@ struct FakeWsmd {
     int cpus = 4, mib = 5120; std::string gpu = "";
     bool auto_start = false, idle = false, audio = false, iconic = false, native = false, shortcut = false, share = true, files_running = false;
     std::string ui_scale = "auto", host_usage = "balanced";
-    std::string second = "{\"enabled\":false,\"monitor\":-1,\"width\":0,\"height\":0}";
     std::string canvas = "{\"mode\":\"off\",\"source\":\"auto\",\"gap\":48}";
     bool rp_enabled = false; Size lean{3, 6144}, desk{5, 10240};
     std::string links = "{\"rules\":[],\"default\":\"windows\",\"mac_to_windows\":false,\"ask_first\":[]}";
@@ -238,7 +237,6 @@ struct FakeWsmd {
             else if (path == "/api/settings/idle-shutdown") out = "{\"enabled\":" + b(idle) + "}";
             else if (path == "/api/settings/audio-input") out = "{\"enabled\":" + b(audio) + "}";
             else if (path == "/api/settings/ui-scale") out = "{\"setting\":" + mj::quote(ui_scale) + "}";
-            else if (path == "/api/settings/second-display") out = "{\"ok\":true,\"settings\":" + second + "}";
             else if (path == "/api/settings/canvas-display") out = "{\"ok\":true,\"settings\":" + canvas + ",\"restart_needed\":false,\"state\":null}";
             else if (path == "/api/settings/host-usage") out = "{\"mode\":" + mj::quote(host_usage) + "}";
             else if (path == "/api/settings/resource-profiles") out = "{\"enabled\":" + b(rp_enabled) + ",\"profiles\":{\"lean\":" + detail::size_json(lean) + ",\"desktop\":" + detail::size_json(desk) + "}}";
@@ -296,7 +294,6 @@ struct FakeWsmd {
         if (path == "/api/settings/native-resample") return onoff(native);
         if (path == "/api/share") return onoff(share);
         if (path == "/api/settings/ui-scale") { ui_scale = body; out = "{\"ok\":true}"; return 200; }
-        if (path == "/api/settings/second-display") { second = merge(second, body); out = "{\"ok\":true}"; return 200; }
         if (path == "/api/settings/canvas-display") { canvas = merge(canvas, body); out = "{\"ok\":true}"; return 200; }
         if (path == "/api/settings/host-usage") { host_usage = body; out = "{\"mode\":\"" + body + "\"}"; return 200; }
         if (path == "/api/settings/resource-profiles") {

@@ -200,7 +200,6 @@ says how far it got. **Planned** is not merged, or exists only as a study.
 | WSM bus, sound, microphone, camera, input, dedicated USB | Experimental | Linux tests only; QEMU device and kext not yet compiled for the target |
 | GPU selection | Experimental | Unit tests; AMD does not work yet |
 | Adaptive memory | Planned | On the unmerged `feature/adaptive-memory` branch |
-| Second Mac display | Planned | Settings and QEMU arguments in; reader and window not written |
 | AMD Radeon GPUs | Planned | Fault is upstream in metal2vulkan; see [amd-gpu.md](docs/amd-gpu.md) |
 | File clipboard, per-app jump lists, `/Applications` in Explorer | Planned | Not written |
 | Bluetooth LE bridge, Wi-Fi | Planned | Study only |
@@ -213,7 +212,7 @@ says how far it got. **Planned** is not merged, or exists only as a study.
 2. **Publish a release of this repository** with its own installer and update channel.
 3. **Adaptive memory:** merge `feature/adaptive-memory` once it has run against a real guest.
 4. **AMD GPUs:** move to the upstream runtime that fixes the metal2vulkan fault and verify it.
-5. **Next integration work:** a second Mac display, files on the clipboard, per-app jump lists.
+5. **Next integration work:** files on the clipboard, per-app jump lists.
 
 ## FAQ
 

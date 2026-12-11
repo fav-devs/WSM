@@ -70,13 +70,16 @@ inline bool from_json(const std::string& text, const Settings& base, Settings& o
     return true;
 }
 
-inline constexpr int kVncPortHead1 = 5916;    // -vnc 127.0.0.1:16 (same port as second_display.hpp)
+inline constexpr int kVncPortHead1 = 5916;    // -vnc 127.0.0.1:16
 inline constexpr const char* kVncHead1Arg = "-vnc 127.0.0.1:16,display=gfx,head=1";
 
 // QEMU arguments the canvas wants at the next VM start (a VNC server on head 1), empty when not needed.
 inline std::string extra_args(const Settings& s) {
     return s.mode != Mode::Off && s.source != SourceKind::Screendump ? std::string(kVncHead1Arg) : std::string();
 }
+
+// vm.toml already carries the head-1 VNC server (the check runtime_host does before rewriting extra args).
+inline bool args_present(const std::string& all_extra_args) { return all_extra_args.find("head=1") != std::string::npos; }
 
 inline SourceKind choose_source(SourceKind setting, bool vnc_listening, int vnc_failures) {
     if (setting != SourceKind::Auto) return setting;

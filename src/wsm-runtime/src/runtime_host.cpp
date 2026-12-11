@@ -1,7 +1,6 @@
 #include "wsm/gpu_select.hpp"
 #include "wsm/child_processes.hpp"
 #include "wsm/runtime_host.hpp"
-#include "wsm/second_display.hpp"
 #include "wsm/canvas_state.hpp"
 #include "wsm/guest_display_api.hpp"
 #include <sstream>
@@ -383,23 +382,17 @@ void RuntimeHost::apply_profile() {
     const std::string mic = audio_args_ ? audio_args_() : std::string();
     // WSM bus / UVC camera: only devices this QEMU has (DeviceHost checks), so a stock QEMU still starts.
     const std::string dev = devices_args_ ? devices_args_() : std::string();
-    // Second Mac display (Settings, off by default; docs/second-display.md): applied here, so only at a VM start.
-    sd::Settings second;
-    { std::ifstream f(root_ + "/runtime/config/second-display.json", std::ios::binary); std::stringstream ss; ss << f.rdbuf(); sd::from_json(ss.str(), sd::Settings{}, second); }
     // Canvas display (window mode, off by default; docs/canvas-display.md) reads head 1 through the same VNC server.
-    // Both want the identical argument: it is added once when either is on, and the check below is the one it was
-    // before (head=1 present vs wanted) when the canvas is off.
     canvas::Settings canvas_set;
     { std::ifstream f(root_ + "/runtime/config/canvas-display.json", std::ios::binary); std::stringstream ss; ss << f.rdbuf(); canvas::from_json(ss.str(), canvas::Settings{}, canvas_set); }
-    const std::string sd_args = sd::extra_args(second), canvas_args = canvas::extra_args(canvas_set);
-    const std::string second_args = !sd_args.empty() ? sd_args : canvas_args;
+    const std::string canvas_args = canvas::extra_args(canvas_set);
     // The Mac's screen size (Settings > Mac display; docs/window-mode-resize.md): by default the largest Windows
     // monitor's, so window mode is 1:1 there instead of a 1920x1080 picture scaled up. Applied at a VM start.
     const gd::Choice disp = gd::resolve(gd::load(root_, all), gd::windows_monitors());
     const std::string disp_args = gd::extra_args(disp);
     if (gd::args_need_update(all, disp))
         std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "Mac display: " << (disp.width ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string("device default")) << " (" << disp.why << ")\n";
-    if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || !qmploc::has_own_qmp(all, vm_dir_) || sd::args_present(all) != !second_args.empty() || gd::args_need_update(all, disp) ||
+    if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || !qmploc::has_own_qmp(all, vm_dir_) || canvas::args_present(all) != !canvas_args.empty() || gd::args_need_update(all, disp) ||
         all.find("l2-cache-size=32M") == std::string::npos ||
         net::has_lan_card(all) != !lan.empty() ||
         audio::has_mic_card(all) != !mic.empty() ||
@@ -410,7 +403,7 @@ void RuntimeHost::apply_profile() {
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") +
               " " + qmploc::own_qmp_arg(vm_dir_) +   // WSM's own QMP: never depends on where reims-ctl puts its socket
-              (lan.empty() ? "" : " " + lan) + (second_args.empty() ? "" : " " + second_args) + (disp_args.empty() ? "" : " " + disp_args) + (mic.empty() ? "" : " " + mic) + (dev.empty() ? "" : " " + dev);
+              (lan.empty() ? "" : " " + lan) + (canvas_args.empty() ? "" : " " + canvas_args) + (disp_args.empty() ? "" : " " + disp_args) + (mic.empty() ? "" : " " + mic) + (dev.empty() ? "" : " " + dev);
         const auto existing = xargs::parse_toml_extra_args(all);
         std::vector<std::string> unsafe;
         const std::string merged = xargs::merge(wsm_args, existing, &unsafe);

@@ -1,7 +1,7 @@
 # Per-window capture (design note)
 
 Status: guest helper `src/wsm-guest-agent/wsm_winshot.m` verified in the live guest (macOS 26.7.3):
-`png --cg/--sck`, `stream`, `bench` and `serve` over an ssh tunnel work and return only the requested window's
+`png [--sck]`, `stream` and `serve` over an ssh tunnel work and return only the requested window's
 own pixels even when it is covered. Protocol v2 (changed-row frames, memcmp change detection, raw pixel access)
 and the host client (`winshot_client.cpp`, opt-in `WSM_WINSHOT=1`) are written, built and unit-tested on
 Windows (frame decoder only) but **not yet tested live**.
@@ -32,9 +32,9 @@ Where windows overlap, the pixels belong to the window on top. The code masks th
 
 `com.wsm.winshot` (`src/wsm-guest-agent/com.wsm.winshot.plist`, installed to
 `~wsm/Library/LaunchAgents/`, `RunAtLoad` + `KeepAlive`, `LimitLoadToSessionType=Aqua`) runs
-`wsm_winshot serve --port 4445 --cg` and listens on 127.0.0.1:4445 in the guest.
+`wsm_winshot serve --port 4445` and listens on 127.0.0.1:4445 in the guest.
 Protocol (details in the header comment of `wsm_winshot.m` and `winshot_protocol.hpp`): text commands in
-(`SUB <wids> [ms]`, `UNSUB`, `FULL`, `PROTO 2`, `BACKEND cg|sck`, `PING`; also `TYPE`, `DISPLAY`/`MODES` and
+(`SUB <wids> [ms]`, `UNSUB`, `FULL`, `PROTO 2`, `PING`; also `TYPE`, `DISPLAY`/`MODES` and
 `PLACE <wid> <x> <y> <w> <h>`, which sets a window's frame through Accessibility, see
 [window-resize.md](window-resize.md)), and the traffic-light pair `CHROME <wid>` (the three buttons' AX rects and whether the window is active) / `WINBTN <wid> close|min|zoom|restore` (AXPress, or AXMinimized off), announced by `winbtn=1` in HELLO; see [window-mode-path.md](window-mode-path.md) Q3), 32-byte-header binary BGRA frames out, plus control frames
 (`HELLO v<1|2> perm=granted|denied backend=... ax=granted|denied`, `PLACED ...`, `ERR ...`). Each window is compared (row memcmp)
@@ -111,7 +111,7 @@ Proposal: option 2 with a self-signed identity generated at provisioning. Not im
 
 - macOS 26 shows "<app> is requesting to bypass the system private window picker and directly access your
   screen and audio" for the legacy CG path (seen with a test binary; not yet confirmed for `wsm_winshot`).
-  Whether `--sck` avoids it is untested; if so make `--sck` the default (`BACKEND sck`, or the plist flag).
+  Whether `--sck` avoids it is untested; (the backend switches `--cg`, `--sck` and `BACKEND` have since been removed: serve is the persistent SCStream with a per-window CG fallback).
   The OS may also re-ask periodically.
 - Transient system windows appear in `list` (e.g. `universalAccessAuthWarn`); the JXA poller's skip list
   already filters them for the host path.
@@ -168,11 +168,9 @@ Implementation (`StreamCap` in `wsm_winshot.m`): `SCStream` + `initWithDesktopIn
 `minimumFrameInterval` from the SUB interval; the output handler keeps the newest complete frame (tight BGRA); the pump
 diffs it (same memcmp row-band detection) and sends the same v2 frames. Stream configuration follows the window size
 (checked 4 times a second from the window list; SCK would otherwise scale the content). Streams are created on first
-use, stopped when a window is unsubscribed or the client disconnects. Select with `--sckstream` or `BACKEND sckstream`.
-Measure: `wsm_winshot bench <wid> --sckstream --seconds 10` while animating the window (frames/s, frame gaps, changed
-bytes, helper CPU %); compare helper CPU with `bench ... --cg` (it now prints nothing about CPU, use `top -pid`).
-To watch replayd: `top -l 1 -pid $(pgrep -x replayd) -stats pid,command,ports,cpu` repeatedly (or
-`sudo lsmp -p $(pgrep -x replayd) | wc -l`), once with `serve --cg` and once with `serve --sckstream` and a subscribed window.
+use, stopped when a window is unsubscribed or the client disconnects. It is now the only serving backend (the `bench`, `hwprobe` and `scprobe` probes and the `--cg`/`--sck`/`--sckstream` switches were removed in the
+window-mode cleanup; their numbers are in window-mode-resize.md s5). To watch replayd: `top -l 1 -pid $(pgrep -x replayd) -stats pid,command,ports,cpu`
+repeatedly (or `sudo lsmp -p $(pgrep -x replayd) | wc -l`) with a subscribed window.
 **Not tested at all** (no macOS here, never compiled): window lifecycle (stream stops when the window closes, ids
 that change), `updateConfiguration` on resize, dirty rectangles (not used yet; the helper still diffs), behaviour with
 windows on other Spaces/minimised, and whether `SCStream` triggers the macOS 26 permission prompt.

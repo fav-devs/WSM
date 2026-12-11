@@ -6,7 +6,6 @@
 #include "wsm/canvas_layout.hpp"
 #include "wsm/canvas_state.hpp"
 #include "wsm/input_batches.hpp"
-#include "wsm/second_display.hpp"
 #include "wsm/winshot_protocol.hpp"
 
 extern "C" {
@@ -208,9 +207,6 @@ static void test_settings_and_args() {
     CHECK(choose_source(SourceKind::Auto, false, 0) == SourceKind::Screendump);
     CHECK(choose_source(SourceKind::Auto, true, 3) == SourceKind::Screendump);
     CHECK(choose_source(SourceKind::Vnc, false, 9) == SourceKind::Vnc);
-    // The second display's own args no longer carry the shadowed displays=2 -global (the device has displays=4).
-    sd::Settings sds; sds.enabled = true;
-    CHECK(sd::extra_args(sds) == kVncHead1Arg);
 }
 
 static void test_qmp_texts() {

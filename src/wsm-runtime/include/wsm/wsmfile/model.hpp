@@ -34,13 +34,11 @@ struct Diag {
 
 struct Size { int cpus = 0, memory_mib = 0; bool operator==(const Size&) const = default; };
 
-struct SecondDisplay { Opt<bool> enabled; Opt<int> monitor, width, height; };
 struct Vm {
     Opt<int> cpus, memory_mib;
     Opt<std::string> gpu;            // "auto" or "vendor:device" (hex, e.g. "10de:2684")
     Opt<bool> auto_start, idle_shutdown, audio_input;
     Opt<std::string> ui_scale;       // "auto" or "100".."300" in steps of 25
-    SecondDisplay second_display;
 };
 
 struct Resources {
@@ -403,16 +401,6 @@ inline void read_vm(const toml::Value& t, Config& c, std::vector<Diag>& d) {
             if (v->is_str() && v->s == "auto") c.vm.ui_scale = "auto";
             else if (v->is_int() && v->i >= 100 && v->i <= 300 && v->i % 25 == 0) c.vm.ui_scale = std::to_string(v->i);
             else dr.error(*v, "ui_scale", "must be \"auto\" or a percentage from 100 to 300 in steps of 25");
-        }
-        if (const toml::Value* sec = dr.table("second")) {
-            Reader sr(*sec, "vm.display.second", d);
-            sr.boolean("enabled", c.vm.second_display.enabled);
-            sr.integer("monitor", c.vm.second_display.monitor, -1, 15);
-            sr.integer("width", c.vm.second_display.width, 640, 8192);
-            sr.integer("height", c.vm.second_display.height, 640, 8192);
-            sr.finish();
-            if (c.vm.second_display.width.has_value() != c.vm.second_display.height.has_value())
-                d.push_back({Diag::Sev::Error, sec->pos, "vm.display.second", "give both width and height, or neither (same size as the main display)"});
         }
         dr.finish();
     }
@@ -901,7 +889,6 @@ inline std::vector<std::string> known_keys() {
     return {
         "schema_version", "include.files", "include.required",
         "vm.cpus", "vm.memory_mib", "vm.gpu", "vm.auto_start", "vm.idle_shutdown", "vm.audio_input", "vm.display.ui_scale",
-        "vm.display.second.enabled", "vm.display.second.monitor", "vm.display.second.width", "vm.display.second.height",
         "resources.host_usage", "resources.profiles.enabled", "resources.profiles.lean.cpus", "resources.profiles.lean.memory_mib",
         "resources.profiles.desktop.cpus", "resources.profiles.desktop.memory_mib",
         "apps.update_policy", "apps.update_check", "apps.update_time", "apps.start_vm_for_updates", "apps.remove_unlisted",
