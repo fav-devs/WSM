@@ -78,6 +78,7 @@ std::string b64_encode(const std::string& in) {
 }
 
 const char* const kDisconnected = "\x01";  // apply_window_list: watcher lost the runtime
+constexpr int64_t kLostGraceMs = 30000;   // how long Mac windows stay up while the reporter reconnects
 
 int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -962,6 +963,7 @@ size_t WindowStreamer::window_count() const {
 void WindowStreamer::watch_loop() {
     uint32_t recovered_updater = 0;
     while (running_.load()) {
+        if (const int64_t lost = lost_since_.load(); lost && now_ms() - lost >= kLostGraceMs) { lost_since_.store(0); apply_window_list(kDisconnected); }   // gone for good: drop windows, quit nothing
         // Never connect over SSH, run wsm-trim/prewarm_apps, or mark the guest "watching" while
         // provisioning owns the runtime; doing so competes with UserAccountUpdater on first sign-in
         // and used to trigger wsmd's idle auto-pause right in the middle of 96% setup.
@@ -1114,9 +1116,11 @@ void WindowStreamer::watch_loop() {
                     setup_detection_known_.store(true);
                     if (setup_active_.exchange(false) && !last_list.empty()) apply_window_list(last_list);
                 } else if (line.rfind("W", 0) == 0) {
+                    lost_since_.store(0);
                     last_list = line.size() > 2 ? line.substr(2) : std::string();
                     if (!setup_active_ || setup_unhandled_) apply_window_list(last_list);
                 } else if (line == "K") {
+                    lost_since_.store(0);
                     // Unchanged: apply it again so windows missing from it finish closing.
                     if (!setup_active_ || setup_unhandled_) apply_window_list(last_list);
                 }
@@ -1130,7 +1134,10 @@ void WindowStreamer::watch_loop() {
         TerminateProcess(p.process, 0);
         close_proc(p);
         // Runtime gone (paused/stopped/booting): drop its windows, retry shortly.
-        apply_window_list(kDisconnected);  // disconnected: drop windows, quit nothing
+        // Reporter lost (the Mac was too busy to answer, ssh dropped, a helper restarted): keep the windows up and reconnect. They are
+        // dropped only if the Mac stays unreachable for kLostGraceMs (stopped, paused or rebooting). Dropping at once made every
+        // window close and reopen on each hiccup.
+        if (lost_since_.load() == 0) lost_since_.store(now_ms());
         for (int i = 0; i < 30 && running_.load() && !kick_watch_.exchange(false); ++i) Sleep(100);
     }
 }

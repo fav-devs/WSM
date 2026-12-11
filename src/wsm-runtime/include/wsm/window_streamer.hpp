@@ -400,6 +400,7 @@ private:
     uint32_t held_buttons_ = 0;
     void release_held_input(bool all, const std::string& except_key = {}, int except_button = -1);
     std::atomic<bool> kick_watch_{false};
+    std::atomic<int64_t> lost_since_{0};   // when the reporter was lost; windows stay up for kLostGraceMs meanwhile (watch_loop)
     std::atomic<int64_t> stack_changed_ms_{0};   // last change of which windows are where in the stack
     std::string stack_sig_;                       // (guarded by mu_)
     std::string trim_report_;   // last output of the runtime profile script
