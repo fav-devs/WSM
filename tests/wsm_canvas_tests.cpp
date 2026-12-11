@@ -402,6 +402,29 @@ static void test_planner() {
     CHECK(!p.assigned(1));
 }
 
+// Safari opens on the canvas display while the canvas is full: it must not stay there covering the windows that fit.
+static void test_planner_full_canvas() {
+    Planner p;
+    FakeMac mac;
+    auto in = inputs();
+    mac.wins[1] = win(1, 100, {2560, 31, 723, 625});
+    mac.wins[2] = win(2, 200, {3331, 31, 1700, 1000});
+    mac.wins[3] = win(3, 300, {2560 + 100, 800, 1500, 600});       // does not fit beside the others: no slot
+    for (uint32_t w : {1u, 2u, 3u}) p.set_state(w, {false, false, false, "AXStandardWindow"});
+    int64_t t = 0;
+    run(p, mac, t, 12, in);
+    CHECK(p.assigned(1) && p.assigned(2) && !p.assigned(3));
+    CHECK(!overlaps(mac.wins[3].r, in.canvas_bounds));              // sent to display 0
+    CHECK(p.clean(1) && p.clean(2));
+    // Steady: no flapping once it is home.
+    int moves = 0; run(p, mac, t, 30, in, &moves);
+    CHECK(moves == 0);
+    // Room again (window 2 closes): it takes the free slot.
+    mac.wins.erase(2);
+    run(p, mac, t, 12, in);
+    CHECK(p.assigned(3) && contains(in.area, mac.wins[3].r));
+}
+
 static void test_planner_refusal_and_teardown() {
     Planner p;
     FakeMac mac;
@@ -609,6 +632,7 @@ int main() {
     test_qmp_texts();
     test_machine();
     test_planner();
+    test_planner_full_canvas();
     test_planner_refusal_and_teardown();
     test_pointer_tracker();
     test_protocol();

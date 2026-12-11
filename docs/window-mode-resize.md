@@ -353,3 +353,6 @@ button through the guard (`window gone`).
 the Mac window's origin while the Windows window stays under the pointer; the final Accessibility placement and the
 window offsets re-anchor them, so Mac coordinates are not the Windows coordinates. Moving the pointer over the Mac's
 own desktop is visible to the guest during a drag (the Mac cursor follows the edge).
+
+**Canvas re-measurement (Dec 2026).** Same kind of drags, window on the canvas display (see window-mode-path.md, Outcome): Windows size == Mac size in 6/6,
+resize round trip median 328 ms (frames 5-11 fps while dragging, all of it the Mac), no capture or transfer stage at all.

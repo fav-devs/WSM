@@ -133,6 +133,8 @@ display 0.
 
 * The canvas is 2560x1409 usable; larger windows stay on display 0 (existing path). A per-display resolution list is not set (L1 in the design doc).
 * `screendump` of head 1 is ~10 fps: slower than Step A's crops. The canvas pays off only with VNC head 1 (L1).
+* A window with no slot because the canvas is full, that macOS opened on the canvas display anyway, is moved to display 0 (it would cover
+  the placed windows and make them all fall back to ScreenCaptureKit); it returns to the canvas when a slot frees up.
 * Not handled yet (B10): Mission Control / Dock on display 1, document sheets' geometry, apps that keep reopening on display 0, the mode of
   display 1 changing at run time (the frame then does not match `DISPLAYS` and the canvas degrades).
 * The old, never finished "second Mac display" setting (`second_display.hpp`, `/api/settings/second-display`, `vm.display.second`) was removed: the canvas owns head 1.

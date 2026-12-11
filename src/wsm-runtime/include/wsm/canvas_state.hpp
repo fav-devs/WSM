@@ -314,6 +314,18 @@ public:
         const Layout l = layout(in.area, in.gap, items, current);
         unplaced_ = l.unplaced;
         for (uint32_t wid : l.unplaced) { mem_[wid].assigned = false; mem_[wid].settled = 0; mem_[wid].why = "canvas full"; }
+        // A window with no slot that sits on the canvas display anyway (macOS opened it there while the canvas was full) would
+        // cover the windows that have one: they could not be cropped cleanly and all fall back to ScreenCaptureKit. Send it
+        // to display 0, where it takes the fallback path (it goes back to the canvas by itself when a slot frees up).
+        for (const WinFacts& w : wins) {
+            if (std::find(l.unplaced.begin(), l.unplaced.end(), w.wid) == l.unplaced.end()) continue;
+            Mem& m = mem_[w.wid];
+            if (overlaps(in.canvas_bounds, w.r) && !w.fullscreen && !w.host_fullscreen && !in.pointer_busy &&
+                w.wid != in.busy_wid && now - m.last_ask >= 1000) {
+                m.last_ask = now; m.moving_until = now + 3000;
+                moves.push_back({Move::Home, w.wid, home_frame(m, w.r, in.home)});
+            }
+        }
         for (const WinFacts& w : wins) {
             auto s = l.slots.find(w.wid);
             if (s == l.slots.end()) continue;

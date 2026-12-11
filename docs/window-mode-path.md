@@ -213,3 +213,19 @@ delete the loser.
   needs something; fallback windows and old hosts still use it); the static chip patch (`maintainChip`, `fillPatch`, `pre_px`,
   `WSM_NO_CHIP_PATCH`): a fallback window streamed by SCK still has the 66x20 sharing chip over its title bar, and the host-drawn
   discs do not cover it; `png [--sck]` (one-shot diagnostic); `WSM_CAPTURE_HINTS`, `WSM_SCK_*` tuning knobs (small, still meaningful).
+- **Step 5 (resize feel on the canvas), measured 2026-12-11** with real mouse input (`mouse_event`, 15-40 ms steps, 8-10 s oscillating drags of a Terminal
+  window's bottom-right corner, right edge and bottom edge, amplitude 200-350 px) and `GET /api/window-stats`:
+  - final Windows size == Mac size in **6/6** drags on the canvas and 5/5 on the SCK fallback (sizes read back from the Mac with `winshot list`);
+  - resize round trip on the canvas: median of per-second averages **328 ms** (mean 387, worst per-second p95 1.3 s), 89 samples; on the SCK
+    fallback 368 ms. That is above the 300 ms target and bounded by the Mac (frames 5-11 fps while dragging: software compositing,
+    VNC head 1), not by anything on the host; transfer/capture/queue are 0 ms on the canvas, prepare 0.4 ms, present 1.0 ms;
+  - the host crop stayed aligned during a fast drag (15 ms steps, 4 cycles): screenshots every 0.8 s show the stretched preview filling exactly the
+    window rect with no strip of the neighbouring pixels, and a crisp, exact picture after release.
+  - **Defect found and fixed:** with Safari (1920x965) plus three other windows the canvas was full; Safari, which macOS had opened on the canvas
+    display, had no slot and stayed there, covering the placed windows. All of them then counted as "not clean" and fell back to SCK, so the
+    first drag series ran on the fallback. `Planner::plan` now sends a window that has no slot and sits on the canvas display to display 0
+    (tested by `test_planner_full_canvas`); after the fix all placed windows are clean and cropped.
+- **Step 6 (bus transport): dropped.** On the same drag test the transfer stage of a window on the SCK path with `via=ssh` is **1.5 ms** per frame
+  against 128 ms capture (about 1 % of frame time; the drag frames arrive every 100-500 ms), and 0 ms for windows on the canvas, which are cropped
+  on the host and never cross the tunnel. The threshold was 10 %; switching to `via=bus` could save at most 1 %. The bus window channel stays frozen,
+  and `via=ssh` stays the default.
