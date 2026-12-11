@@ -185,6 +185,7 @@ struct FakeWsmd {
     int cpus = 4, mib = 5120; std::string gpu = "";
     bool auto_start = false, idle = false, audio = false, iconic = false, native = false, shortcut = false, share = true, files_running = false;
     std::string ui_scale = "auto", host_usage = "balanced";
+    std::string second = "{\"mode\":\"off\",\"count\":1,\"main_monitor\":-1,\"displays\":[{\"monitor\":-1,\"width\":0,\"height\":0},{\"monitor\":-1,\"width\":0,\"height\":0}]}";
     std::string canvas = "{\"mode\":\"off\",\"source\":\"auto\",\"gap\":48}";
     bool rp_enabled = false; Size lean{3, 6144}, desk{5, 10240};
     std::string links = "{\"rules\":[],\"default\":\"windows\",\"mac_to_windows\":false,\"ask_first\":[]}";
@@ -237,6 +238,7 @@ struct FakeWsmd {
             else if (path == "/api/settings/idle-shutdown") out = "{\"enabled\":" + b(idle) + "}";
             else if (path == "/api/settings/audio-input") out = "{\"enabled\":" + b(audio) + "}";
             else if (path == "/api/settings/ui-scale") out = "{\"setting\":" + mj::quote(ui_scale) + "}";
+            else if (path == "/api/settings/second-display") out = "{\"ok\":true,\"settings\":" + second + ",\"restart_needed\":false,\"state\":null}";
             else if (path == "/api/settings/canvas-display") out = "{\"ok\":true,\"settings\":" + canvas + ",\"restart_needed\":false,\"state\":null}";
             else if (path == "/api/settings/host-usage") out = "{\"mode\":" + mj::quote(host_usage) + "}";
             else if (path == "/api/settings/resource-profiles") out = "{\"enabled\":" + b(rp_enabled) + ",\"profiles\":{\"lean\":" + detail::size_json(lean) + ",\"desktop\":" + detail::size_json(desk) + "}}";
@@ -294,6 +296,7 @@ struct FakeWsmd {
         if (path == "/api/settings/native-resample") return onoff(native);
         if (path == "/api/share") return onoff(share);
         if (path == "/api/settings/ui-scale") { ui_scale = body; out = "{\"ok\":true}"; return 200; }
+        if (path == "/api/settings/second-display") { second = merge(second, body); out = "{\"ok\":true}"; return 200; }
         if (path == "/api/settings/canvas-display") { canvas = merge(canvas, body); out = "{\"ok\":true}"; return 200; }
         if (path == "/api/settings/host-usage") { host_usage = body; out = "{\"mode\":\"" + body + "\"}"; return 200; }
         if (path == "/api/settings/resource-profiles") {
@@ -405,6 +408,8 @@ static void engine_tests(const fs::path& dir) {
         CHECK(d.net_mode == "bridged" && d.adapter == "{GUID-1}" && d.forwards.size() == 2);
         CHECK(d.iconic && d.shortcut && d.files_running);
         CHECK(d.canvas.find("\"mode\":\"auto\"") != std::string::npos && d.canvas.find("\"source\":\"screendump\"") != std::string::npos);
+        CHECK(d.second.find("\"mode\":\"auto\"") != std::string::npos && d.second.find("\"count\":2") != std::string::npos &&
+              d.second.find("\"monitor\":2,\"width\":1920,\"height\":1080") != std::string::npos && d.second.find("\"main_monitor\":0") != std::string::npos);
         CHECK(d.links.find("github.com") != std::string::npos && d.notify.find("\"show_body\":false") != std::string::npos);
         CHECK(d.snaps.find("\"max_auto\":5") != std::string::npos && d.integration.find("\"desktop_shortcuts\":false") != std::string::npos);
         CHECK(d.apps.size() == 4);   // Safari was there; firefox, slack, coteditor installed

@@ -83,6 +83,52 @@
                   "multipleOf": 25
                 }
               ]
+            },
+            "extra": {
+              "type": "object",
+              "description": "Real extra Mac displays for Desktop mode, one per extra Windows monitor (next macOS start). POST /api/settings/second-display. See docs/multi-display.md.",
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "enum": ["off", "auto", "on"],
+                  "description": "off: one Mac display (Span all still works); auto/on: Desktop mode shows one Mac display per Windows monitor."
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2,
+                  "description": "How many extra Mac displays (heads 2 and 3 of the virtual GPU)."
+                },
+                "main_monitor": {
+                  "type": "integer",
+                  "minimum": -1,
+                  "maximum": 15,
+                  "description": "Windows monitor (EnumDisplayMonitors order) that shows the main Mac display (default 0); -1 = where Desktop mode opens."
+                },
+                "monitor_1": {
+                  "type": "integer",
+                  "minimum": -1,
+                  "maximum": 15,
+                  "description": "Windows monitor of extra display 1; -1 = the next free one in index order."
+                },
+                "monitor_2": {
+                  "type": "integer",
+                  "minimum": -1,
+                  "maximum": 15,
+                  "description": "Windows monitor of extra display 2; -1 = the next free one in index order."
+                },
+                "size_1": {
+                  "type": "string",
+                  "pattern": "^(auto|[0-9]{3,4}x[0-9]{3,4})$",
+                  "description": "\"auto\" (the monitor's own size) or WIDTHxHEIGHT in pixels, 640 to 8192."
+                },
+                "size_2": {
+                  "type": "string",
+                  "pattern": "^(auto|[0-9]{3,4}x[0-9]{3,4})$",
+                  "description": "\"auto\" (the monitor's own size) or WIDTHxHEIGHT in pixels, 640 to 8192."
+                }
+              }
             }
           }
         }

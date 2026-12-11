@@ -42,7 +42,7 @@ struct Extra {
 struct Settings {
     Mode mode = Mode::Off;
     int count = 1;              // 1..2 extra displays (more would need more heads than the device has)
-    int main_monitor = -1;      // Windows monitor for head 0; -1 = the monitor the Desktop window opens on
+    int main_monitor = 0;       // Windows monitor for head 0 (index order: monitor 0 = head 0, then heads 2, 3 on the next ones); -1 = where Desktop mode opens
     Extra extra[kMaxExtra];
     bool enabled() const { return mode != Mode::Off; }
     bool operator==(const Settings&) const = default;

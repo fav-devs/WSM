@@ -1,0 +1,4 @@
+# expect-error: 4:10 vm.display.extra.size_1: must be "auto" or "WIDTHxHEIGHT"
+schema_version = 1
+[vm.display.extra]
+size_1 = "wide"

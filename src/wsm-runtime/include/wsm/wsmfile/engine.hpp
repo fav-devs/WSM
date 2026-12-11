@@ -351,6 +351,12 @@ schema_version = 1
 
 # [vm.display]
 # ui_scale = "auto"            # or 100..300 in steps of 25
+# [vm.display.extra]           # real extra Mac displays for Desktop mode, one per extra Windows monitor (docs/multi-display.md)
+# mode = "off"                 # off | auto | on (next macOS start)
+# count = 1                    # 1 or 2 extra displays
+# main_monitor = 0             # Windows monitor of the main Mac display (-1: where Desktop mode opens)
+# monitor_1 = -1               # Windows monitor of extra display 1 (-1: the next free one)
+# size_1 = "auto"              # "auto" (the monitor's own size) or "1920x1080"
 
 [resources]
 # host_usage = "balanced"      # balanced | low | unlimited

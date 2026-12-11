@@ -99,7 +99,7 @@ inline int num(const mj::Value& v, const char* k, int def) { return static_cast<
 // The GET requests read_live() understands, in a stable order.
 inline std::vector<std::string> live_reads() {
     return {"GET /api/vm/status", "GET /api/settings/resources", "GET /api/settings/gpu", "GET /api/settings/auto-start",
-            "GET /api/settings/idle-shutdown", "GET /api/settings/audio-input", "GET /api/settings/ui-scale",
+            "GET /api/settings/idle-shutdown", "GET /api/settings/audio-input", "GET /api/settings/ui-scale", "GET /api/settings/second-display",
             "GET /api/settings/host-usage", "GET /api/settings/resource-profiles", "GET /api/library", "GET /api/settings/links",
             "GET /api/settings/notifications", "GET /api/settings/hotkeys", "GET /api/share", "GET /api/files/status", "GET /api/net/status",
             "GET /api/settings/integration", "GET /api/settings/iconic-thumbnails", "GET /api/settings/native-resample", "GET /api/session",
@@ -118,6 +118,19 @@ inline Live read_live(const Reads& r) {
     if (ok_json(r, "GET /api/settings/idle-shutdown", v)) L.c.vm.idle_shutdown = v.boolean("enabled", false);
     if (ok_json(r, "GET /api/settings/audio-input", v)) L.c.vm.audio_input = v.boolean("enabled", false);
     if (ok_json(r, "GET /api/settings/ui-scale", v)) L.c.vm.ui_scale = v.str("setting", "auto");
+    if (ok_json(r, "GET /api/settings/second-display", v)) {
+        const mj::Value* s = v.get("settings");
+        if (s && s->is_obj()) {
+            auto& e = L.c.vm.extra;
+            e.mode = s->str("mode", "off"); e.count = detail::num(*s, "count", 1); e.main_monitor = detail::num(*s, "main_monitor", -1);
+            if (const mj::Value* d = s->get("displays"); d && d->is_arr())
+                for (size_t i = 0; i < 2 && i < d->a.size(); ++i) {
+                    const int w = detail::num(d->a[i], "width", 0), h = detail::num(d->a[i], "height", 0);
+                    e.monitor[i] = detail::num(d->a[i], "monitor", -1);
+                    e.size[i] = w > 0 && h > 0 ? std::to_string(w) + "x" + std::to_string(h) : std::string("auto");
+                }
+        }
+    }
     if (ok_json(r, "GET /api/settings/canvas-display", v)) {
         const mj::Value* s = v.get("settings");
         if (s && s->is_obj()) { L.c.windows.canvas = s->str("mode", "off"); L.c.windows.canvas_source = s->str("source", "auto"); }
@@ -393,6 +406,38 @@ inline Plan diff(const Config& want, const Live& live) {
         s.call = {"POST", "/api/settings/ui-scale", *want.vm.ui_scale};
         if (have.vm.ui_scale) s.undo = {"POST", "/api/settings/ui-scale", *have.vm.ui_scale};
         p.steps.push_back(std::move(s));
+    }
+    {
+        // [vm.display.extra]: real extra Mac displays (docs/multi-display.md); the VNC servers and sizes need macOS started again.
+        const auto& w = want.vm.extra; const auto& h = have.vm.extra;
+        Patch pt;
+        if (differs(w.mode, h.mode)) pt.add("mode", mj::quote(*w.mode), mj::quote(h.mode.value_or("off")), "mode " + show(h.mode) + " -> " + show(w.mode));
+        if (differs(w.count, h.count)) pt.add("count", std::to_string(*w.count), std::to_string(h.count.value_or(1)), "count " + show(h.count) + " -> " + show(w.count));
+        if (differs(w.main_monitor, h.main_monitor))
+            pt.add("main_monitor", std::to_string(*w.main_monitor), std::to_string(h.main_monitor.value_or(-1)), "main_monitor " + show(h.main_monitor) + " -> " + show(w.main_monitor));
+        bool disp_differs = false;
+        for (int k = 0; k < 2; ++k) disp_differs |= differs(w.monitor[k], h.monitor[k]) || differs(w.size[k], h.size[k]);
+        if (disp_differs) {
+            auto entry = [](const Opt<int>& mon, const Opt<std::string>& size) {
+                int wd = 0, ht = 0;
+                if (size && *size != "auto") std::sscanf(size->c_str(), "%dx%d", &wd, &ht);
+                return "{\"monitor\":" + std::to_string(mon.value_or(-1)) + ",\"width\":" + std::to_string(wd) + ",\"height\":" + std::to_string(ht) + "}";
+            };
+            std::string f, bk;
+            for (int k = 0; k < 2; ++k) {
+                f += (k ? "," : "") + entry(w.monitor[k] ? w.monitor[k] : h.monitor[k], w.size[k] ? w.size[k] : h.size[k]);
+                bk += (k ? "," : "") + entry(h.monitor[k], h.size[k]);
+            }
+            pt.add("displays", "[" + f + "]", "[" + bk + "]", "displays");
+        }
+        if (pt.any()) {
+            Step s; s.key = "vm.display.extra";
+            for (auto& c : pt.changed) s.summary += (s.summary.empty() ? "vm.display.extra: " : ", ") + c;
+            s.call = {"POST", "/api/settings/second-display", "{" + pt.fwd + "}"};
+            if (live.readable("GET /api/settings/second-display")) s.undo = {"POST", "/api/settings/second-display", "{" + pt.back + "}"};
+            s.restart_needed = true;
+            p.steps.push_back(std::move(s));
+        }
     }
 
     // [resources]
@@ -786,6 +831,13 @@ inline std::string to_toml(const Live& L) {
     if (c.vm.ui_scale) {
         o += "\n[vm.display]\n";
         if (*c.vm.ui_scale == "auto") line("ui_scale", "\"auto\""); else line("ui_scale", *c.vm.ui_scale);
+    }
+
+    if (c.vm.extra.mode) {
+        const auto& e = c.vm.extra;
+        o += "\n[vm.display.extra]\n";
+        s("mode", e.mode); i("count", e.count); i("main_monitor", e.main_monitor);
+        i("monitor_1", e.monitor[0]); s("size_1", e.size[0]); i("monitor_2", e.monitor[1]); s("size_2", e.size[1]);
     }
 
     if (c.resources.host_usage || c.resources.profiles_enabled) {

@@ -35,8 +35,9 @@ int main() {
     // ---- monitors -> heads (the owner's three monitors)
     std::vector<Rect> three = {{0, 0, 2560, 1440, true}, {2560, 0, 1920, 1080, false}, {4480, 0, 1920, 1080, false}};
     t = Settings{}; t.mode = Mode::On; t.count = 2;
-    auto a = assign(three, -1, t); CHECK(a.main == 0 && a.monitors == std::vector<int>({1, 2}));
-    a = assign(three, 1, t); CHECK(a.main == 1 && a.monitors == std::vector<int>({0, 2}));               // opened on monitor 1: the others follow in order
+    auto a = assign(three, -1, t); CHECK(a.main == 0 && a.monitors == std::vector<int>({1, 2}));     // the default: monitor 0 = head 0, 1 -> head 2, 2 -> head 3
+    a = assign(three, 1, t); CHECK(a.main == 0);                                                      // main_monitor 0 wins over where Desktop mode opened
+    t.main_monitor = -1; a = assign(three, 1, t); CHECK(a.main == 1 && a.monitors == std::vector<int>({0, 2}));               // opened on monitor 1: the others follow in order
     t.main_monitor = 2; a = assign(three, 1, t); CHECK(a.main == 2 && a.monitors == std::vector<int>({0, 1}));
     t.main_monitor = -1; t.extra[0].monitor = 2; a = assign(three, 0, t); CHECK(a.monitors == std::vector<int>({2, 1}));   // explicit first, auto takes the rest
     t.extra[0].monitor = 0; a = assign(three, 0, t); CHECK(a.monitors == std::vector<int>({1, 2}));       // head 0's monitor is never reused
@@ -47,7 +48,7 @@ int main() {
     a = assign(one, -1, t); CHECK(a.main == 0 && a.monitors.empty());
     CHECK(assign({}, -1, t).main == -1);
     std::vector<Rect> prim = {{0, 0, 1920, 1080, false}, {1920, 0, 1920, 1080, true}};
-    a = assign(prim, -1, Settings{}); CHECK(a.main == 1 && a.monitors == std::vector<int>({0}));
+    Settings ps; ps.main_monitor = -1; a = assign(prim, -1, ps); CHECK(a.main == 1 && a.monitors == std::vector<int>({0}));
 
     // ---- sizes
     std::vector<gd::Monitor> gm = {{2560, 1440, 1.0f, true}, {1920, 1080, 1.0f, false}, {3840, 2160, 1.5f, false}};
@@ -68,7 +69,7 @@ int main() {
 
     // ---- arrangement mirrors the Windows layout
     std::vector<Size> es = {{1920, 1080}, {1920, 1080}};
-    a = assign(three, 0, t = Settings{}); t.count = 2; a = assign(three, 0, t);
+    t = Settings{}; t.count = 2; a = assign(three, 0, t);
     auto pl = arrange(three, a, {2560, 1440}, es);
     CHECK(pl.size() == 3 && pl[0].head == 0 && pl[0].x == 0 && pl[0].y == 0);
     CHECK(pl[1].head == 2 && pl[1].x == 2560 && pl[1].y == 0 && pl[2].head == 3 && pl[2].x == 4480 && pl[2].y == 0);

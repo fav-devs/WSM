@@ -12,6 +12,14 @@ audio_input = true
 [vm.display]
 ui_scale = 150
 
+[vm.display.extra]
+mode = "auto"
+count = 2
+main_monitor = 0
+monitor_1 = 2
+size_1 = "1920x1080"
+size_2 = "auto"
+
 [resources]
 host_usage = "low"
 

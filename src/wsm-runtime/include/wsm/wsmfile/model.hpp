@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <functional>
 #include <optional>
 #include <set>
@@ -34,11 +35,19 @@ struct Diag {
 
 struct Size { int cpus = 0, memory_mib = 0; bool operator==(const Size&) const = default; };
 
+// [vm.display.extra]: real extra Mac displays for Desktop mode (docs/multi-display.md), applied at the next macOS start.
+struct ExtraDisplays {
+    Opt<std::string> mode;           // off | auto | on
+    Opt<int> count, main_monitor;    // 1..2 extra displays; Windows monitor of the main Mac display (default 0; -1 = where Desktop mode opens)
+    Opt<int> monitor[2];             // Windows monitor of extra display 1 / 2 (-1 = the next free one)
+    Opt<std::string> size[2];        // "auto" (the monitor's own size) or "WxH" pixels
+};
 struct Vm {
     Opt<int> cpus, memory_mib;
     Opt<std::string> gpu;            // "auto" or "vendor:device" (hex, e.g. "10de:2684")
     Opt<bool> auto_start, idle_shutdown, audio_input;
     Opt<std::string> ui_scale;       // "auto" or "100".."300" in steps of 25
+    ExtraDisplays extra;
 };
 
 struct Resources {
@@ -401,6 +410,25 @@ inline void read_vm(const toml::Value& t, Config& c, std::vector<Diag>& d) {
             if (v->is_str() && v->s == "auto") c.vm.ui_scale = "auto";
             else if (v->is_int() && v->i >= 100 && v->i <= 300 && v->i % 25 == 0) c.vm.ui_scale = std::to_string(v->i);
             else dr.error(*v, "ui_scale", "must be \"auto\" or a percentage from 100 to 300 in steps of 25");
+        }
+        if (const toml::Value* ex = dr.table("extra")) {
+            Reader er(*ex, "vm.display.extra", d);
+            auto& e = c.vm.extra;
+            er.choice("mode", e.mode, {"off", "auto", "on"});
+            er.integer("count", e.count, 1, 2);
+            er.integer("main_monitor", e.main_monitor, -1, 15);
+            for (int i = 0; i < 2; ++i) {
+                er.integer("monitor_" + std::to_string(i + 1), e.monitor[i], -1, 15);
+                const std::string k = "size_" + std::to_string(i + 1);
+                if (auto* v = er.raw(k)) {
+                    int w = 0, h = 0; char x = 0;
+                    if (!v->is_str()) er.type_error(*v, k, "\"auto\" or \"WIDTHxHEIGHT\"");
+                    else if (v->s == "auto") e.size[i] = "auto";
+                    else if (std::sscanf(v->s.c_str(), "%d%c%d", &w, &x, &h) == 3 && x == 'x' && w >= 640 && w <= 8192 && h >= 640 && h <= 8192) e.size[i] = std::to_string(w) + "x" + std::to_string(h);
+                    else er.error(*v, k, "must be \"auto\" or \"WIDTHxHEIGHT\" in pixels, each 640 to 8192 (like \"1920x1080\")");
+                }
+            }
+            er.finish();
         }
         dr.finish();
     }
@@ -889,6 +917,8 @@ inline std::vector<std::string> known_keys() {
     return {
         "schema_version", "include.files", "include.required",
         "vm.cpus", "vm.memory_mib", "vm.gpu", "vm.auto_start", "vm.idle_shutdown", "vm.audio_input", "vm.display.ui_scale",
+        "vm.display.extra.mode", "vm.display.extra.count", "vm.display.extra.main_monitor", "vm.display.extra.monitor_1", "vm.display.extra.monitor_2",
+        "vm.display.extra.size_1", "vm.display.extra.size_2",
         "resources.host_usage", "resources.profiles.enabled", "resources.profiles.lean.cpus", "resources.profiles.lean.memory_mib",
         "resources.profiles.desktop.cpus", "resources.profiles.desktop.memory_mib",
         "apps.update_policy", "apps.update_check", "apps.update_time", "apps.start_vm_for_updates", "apps.remove_unlisted",
