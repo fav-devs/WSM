@@ -41,7 +41,7 @@ inline std::optional<SourceKind> parse_source(const std::string& s) {
 }
 
 struct Settings {
-    Mode mode = Mode::Off;
+    Mode mode = Mode::Auto;               // on by default: measured 26 fps / WindowServer 13-18 % vs 6-11 fps / 85 % for per-window SCK (docs/window-mode-path.md)
     SourceKind source = SourceKind::Auto;
     int gap = kGap;                       // points between canvas windows
     bool operator==(const Settings&) const = default;

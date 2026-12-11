@@ -1,7 +1,7 @@
 #pragma once
 // Step B "canvas display" (docs/canvas-display.md, design: docs/step-b-canvas-display.md): the Mac arranges the windows
 // WSM streams side by side on a hidden second display (head 1); the host reads head 1's framebuffer and crops each
-// window from it. Off by default ([windows] canvas = "off" / runtime/config/canvas-display.json); with it off nothing
+// window from it. On by default ("auto"; [windows] canvas = "off" / runtime/config/canvas-display.json); with it off nothing
 // here plugs, places, warps or reads anything and window mode behaves exactly as before.
 //
 // The decisions are pure and tested (canvas_layout.hpp, canvas_state.hpp); this file executes them:

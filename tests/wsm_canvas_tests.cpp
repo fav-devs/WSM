@@ -192,7 +192,7 @@ static void test_layout_random() {
 
 static void test_settings_and_args() {
     Settings s;
-    CHECK(s.mode == Mode::Off && extra_args(s).empty());
+    CHECK(s.mode == Mode::Auto && extra_args(s) == "-vnc 127.0.0.1:16,display=gfx,head=1");
     Settings t;
     CHECK(from_json("{\"mode\":\"auto\"}", s, t) && t.mode == Mode::Auto && t.source == SourceKind::Auto);
     CHECK(extra_args(t) == "-vnc 127.0.0.1:16,display=gfx,head=1");
@@ -574,9 +574,9 @@ static void test_api() {
     auto vnc = [&] { return listening; };
     auto state = [] { return std::string("{\"state\":\"off\"}"); };
     CHECK(!handle_api("GET", "/api/settings/other", "", root, vnc, state, code, json));
-    // No file: the defaults (off), nothing to restart for.
+    // No file: the default (auto); without the head-1 VNC server a restart is needed (screendumps meanwhile).
     CHECK(handle_api("GET", "/api/settings/canvas-display", "", root, vnc, state, code, json) && code == 200);
-    CHECK(json.find("\"mode\":\"off\"") != std::string::npos && json.find("\"restart_needed\":false") != std::string::npos);
+    CHECK(json.find("\"mode\":\"auto\"") != std::string::npos && json.find("\"restart_needed\":true") != std::string::npos);
     CHECK(json.find("\"state\":{\"state\":\"off\"}") != std::string::npos);
     // Auto without the head-1 VNC server: saved, restart needed (screendumps meanwhile).
     CHECK(handle_api("POST", "/api/settings/canvas-display", "{\"mode\":\"auto\"}", root, vnc, state, code, json) && code == 200);
