@@ -7,7 +7,8 @@
 #   sh test-wsmg.sh <repo root> <tmp dir>
 set -eu
 R=$1
-T=$2/wsmg-test
+mkdir -p "$2"
+T=$(cd -P "$2" && pwd -P)/wsmg-test   # physical path: macOS /tmp is a symlink and wsmg reports resolved paths
 rm -rf "$T"; mkdir -p "$T/bin"
 cp "$R/tests/guest/mock-wsmg/clang" "$R/tests/guest/mock-wsmg/launchctl" "$R/tests/guest/mock-wsmg/zsh" "$R/tests/guest/mock-wsmg/sudo" \
    "$R/tests/guest/mock-wsmg/ioreg" "$R/tests/guest/mock-wsmg/kmutil" \
@@ -17,6 +18,10 @@ H="$T/my home"
 mkdir -p "$H"
 export HOME="$H" PATH="$T/bin:$PATH" MOCK_LOG="$T/mock.log" MOCK_LAUNCHD="$T/launchd"
 unset WSMG_HOME WSMG_BIN WSM_SUPPORT_DIR 2>/dev/null || true
+# Every system folder wsmg touches stays under $T: a live Mac has the real ones (and a mocked sudo runs for real).
+export WSMG_SYSTEM_DIR="$T/sys/WSM" WSMG_SYSTEM_AGENTS="$T/sys/LaunchAgents" WSMG_REQUEST_DIR="$T/sys/Shared"
+export WSMG_SYSTEM_DAEMONS="$T/sys/LaunchDaemons" WSMG_SYSTEM_LOGS="$T/sys/Logs"
+export WSMFS_MOUNTPOINT="$T/sys/Windows" WSMG_MOUNT_WSMFS="$T/sys/no-mount_wsmfs"
 G="$H/Library/Application Support/WSM/guest"
 fail=0
 expect() { d=$1; shift; if "$@"; then echo "ok - $d"; else echo "not ok - $d"; fail=1; fi; }
@@ -212,14 +217,13 @@ expect "menu ends at end of input" rc_is 0 sh -c 'printf "" | sh "$1" menu' _ "$
 sh "$W" settings set apps on > /dev/null
 
 # The full-session account's menu: WSM Companion in a system folder, a LaunchAgent for the other accounts.
-export WSMG_SYSTEM_DIR="$T/sys/WSM" WSMG_SYSTEM_AGENTS="$T/sys/LaunchAgents" WSMG_REQUEST_DIR="$T/sys/Shared"
 expect "session menu: not installed" [ "$(sh "$W" session-menu status)" = "not installed" ]
 sh "$W" session-menu install > /dev/null
 SP="$WSMG_SYSTEM_AGENTS/com.wsm.companion-session.plist"
 expect "session menu: app copied" [ -x "$WSMG_SYSTEM_DIR/WSM Companion.app/Contents/MacOS/WSMCompanion" ]
 expect "session menu: agent for other accounts" grep -q "<string>--rootless-user</string><string>$(id -un)</string>" "$SP"
 expect "session menu: Aqua only" grep -q "<key>LimitLoadToSessionType</key><string>Aqua</string>" "$SP"
-expect "session menu: request folder open to all, sticky" [ "$(stat -c %a "$WSMG_REQUEST_DIR" 2>/dev/null || stat -f %Lp "$WSMG_REQUEST_DIR")" = 1777 ]
+expect "session menu: request folder open to all, sticky" [ "$(stat -c %a "$WSMG_REQUEST_DIR" 2>/dev/null || stat -f %Mp%Lp "$WSMG_REQUEST_DIR")" = 1777 ]
 expect "session menu: status" [ "$(sh "$W" session-menu status)" = installed ]
 echo changed > "$WSMG_SYSTEM_DIR/WSM Companion.app/Contents/MacOS/WSMCompanion"
 sh "$T/s3/wsmg" install --force > /dev/null 2>&1
@@ -229,7 +233,6 @@ expect "session menu removed" sh -c '[ ! -e "$1" ] && [ ! -e "$2/WSM Companion.a
 sh "$W" session-menu install > /dev/null
 
 # Adaptive memory: wsm-memd as a root LaunchDaemon (mocked sudo/launchctl), its settings and its status.
-export WSMG_SYSTEM_DAEMONS="$T/sys/LaunchDaemons" WSMG_SYSTEM_LOGS="$T/sys/Logs"
 expect "memory: off before enable" contains "$(sh "$W" memory status)" "adaptive memory: off"
 expect "memory: json before enable" [ "$(sh "$W" memory status --json)" = '{"running":false,"installed":false}' ]
 expect "memory: built by build-all" [ -x "$G/current/build/wsm-memd" ]

@@ -810,6 +810,7 @@ cmd_session_menu() {
 # The native Windows folder: the WsmFsClient kext (put into OpenCore by the host's install-real-mac.ps1) and
 # mount_wsmfs. wsmg only looks and (un)mounts; installing the kext stays on the host, it needs OpenCore.
 WSMFS_KEXT=com.wsm.kext.WsmFsClient
+WSMFS_HELPER=${WSMG_MOUNT_WSMFS:-/usr/local/libexec/mount_wsmfs}   # overridable so tests never see the real one
 cmd_fs() {
     mp=${WSMFS_MOUNTPOINT:-/Volumes/Windows}
     case "${1:-status}" in
@@ -818,7 +819,7 @@ cmd_fs() {
             kmutil showloaded --list-only 2>/dev/null | grep -q "$WSMFS_KEXT" && k=yes
             ioreg -c WsmFsPCI 2>/dev/null | grep -q WsmFsPCI && d=yes
             mount 2>/dev/null | grep -q " on $mp (wsmfs" && m=yes
-            [ -f /Library/LaunchDaemons/com.wsm.wsmfs.mount.plist ] && dm=yes
+            [ -f "${WSMG_SYSTEM_DAEMONS:-/Library/LaunchDaemons}/com.wsm.wsmfs.mount.plist" ] && dm=yes
             if [ "${2:-}" = --json ]; then
                 printf '{"kext_loaded":%s,"device":%s,"mounted":%s,"mount_at_boot":%s,"mountpoint":"%s"}\n' \
                     "$([ $k = yes ] && echo true || echo false)" "$([ $d = yes ] && echo true || echo false)" \
@@ -828,7 +829,7 @@ cmd_fs() {
             fi ;;
         mount)
             mount 2>/dev/null | grep -q " on $mp (wsmfs" && { say "already mounted at $mp"; return 0; }
-            [ -x /usr/local/libexec/mount_wsmfs ] || die "fs: mount_wsmfs is not installed (install-real-mac.ps1 on Windows)" 3
+            [ -x "$WSMFS_HELPER" ] || die "fs: mount_wsmfs is not installed (install-real-mac.ps1 on Windows)" 3
             pd=$(payload_dir)
             sudo -n /bin/bash "$pd/packaging/qemu/virtio-fs-wsm/real-mac/wsmfs-mount.sh" || die "fs: mount failed" 1 ;;
         unmount) mount 2>/dev/null | grep -q " on $mp (wsmfs" || { say "not mounted"; return 0; }
