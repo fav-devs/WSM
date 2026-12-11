@@ -81,7 +81,7 @@ const COMPANION = { log: [
 ] };
 const GUEST = { installed: "0.2.9", busy: 0, job: "", checked: Date.now() - 3600000, last: null };
 
-const S = { notify: { enabled: false, respect_focus_assist: true, show_body: true, rate_per_minute: 20, rate_per_app_per_minute: 6, apps: [] }, links: { rules: [{ match: "github.com", target: "mac" }, { match: "*.corp.example", target: "windows" }], default: "windows", mac_to_windows: false, ask_first: [] }, scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
+const S = { second: { mode: "off", count: 1, main_monitor: 0, displays: [{ monitor: -1, width: 0, height: 0 }, { monitor: -1, width: 0, height: 0 }] }, notify: { enabled: false, respect_focus_assist: true, show_body: true, rate_per_minute: 20, rate_per_app_per_minute: 6, apps: [] }, links: { rules: [{ match: "github.com", target: "mac" }, { match: "*.corp.example", target: "windows" }], default: "windows", mac_to_windows: false, ask_first: [] }, scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
   res: { cpus: 4, memory_mib: 5120 }, scale: "auto", password: "correct horse", failInstall: false, jobs: 0, appJob: null, update: { available: false, checking: false, checked_at: Math.floor(now() / 1000) - 7200 } };
 
 // Resource profiles (GET /api/vm/profile, /api/settings/resource-profiles; POST /api/desktop may answer 409 restart_required / 202).
@@ -526,6 +526,22 @@ function api(req, res, url, body) {
     return json(res, S.notify);
   }
   if (p === "/api/notify/test" && m === "POST") return json(res, { ok: true });
+  if (p === "/api/settings/second-display") {   // docs/multi-display.md: real extra Mac displays for Desktop mode
+    if (m === "POST") {
+      try {
+        const b = JSON.parse(body);
+        if (b.mode !== undefined && !["off", "auto", "on"].includes(b.mode)) return json(res, { ok: false, error: "mode must be off, auto or on" }, 400);
+        if (b.count !== undefined) S.second.count = Math.min(2, Math.max(1, Number(b.count) | 0));
+        if (b.mode !== undefined) S.second.mode = b.mode;
+        if (b.main_monitor !== undefined) S.second.main_monitor = Math.min(15, Math.max(-1, Number(b.main_monitor) | 0));
+        if (Array.isArray(b.displays)) b.displays.slice(0, 2).forEach((d, i) => { S.second.displays[i] = { monitor: d.monitor ?? -1, width: d.width ?? 0, height: d.height ?? 0 }; });
+      } catch { return json(res, { ok: false }, 400); }
+    }
+    const want = S.second.mode === "off" ? 0 : S.second.count;
+    return json(res, { ok: true, settings: S.second, restart_needed: want > 0 && !S.second.vnc, vnc: { head2: !!S.second.vnc, head3: false },
+      monitors: [{ x: 0, y: 0, width: 2560, height: 1440, scale: 1, primary: true }, { x: 2560, y: 0, width: 1920, height: 1080, scale: 1, primary: false }, { x: 4480, y: 0, width: 1920, height: 1080, scale: 1, primary: false }],
+      plan: { main: 0, monitors: [1, 2].slice(0, want), sizes: ["1920x1080", "1920x1080"].slice(0, want) }, state: null });
+  }
   if (p === "/api/settings/links") {
     if (m === "POST") { try { Object.assign(S.links, JSON.parse(body)); } catch { return json(res, { ok: false, error: "bad settings" }, 400); } return json(res, { ok: true, settings: S.links }); }
     return json(res, S.links);
