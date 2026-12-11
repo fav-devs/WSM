@@ -133,6 +133,17 @@ another (the mouse capture belongs to the first window).
 `DISPLAYS`), `wsm_canvas_tests` (ARRANGE protocol), `wsm_wsmfile_tests` (`[vm.display.extra]` plan, export, fixtures),
 `wsm_device_settings_tests` (the new arguments are WSM's and are regenerated, not kept as foreign).
 
-## What was verified live
+## What was verified, and what was not
 
-See the end of this page after the live test (the section is filled in by the person who ran it).
+Verified: unit tests (above); the Manager project builds; wsmd/wsm deployed and `GET/POST /api/settings/second-display` answers with the
+owner's three monitors (enumeration: right 1080p = 0, left 1080p = 1, primary 1440p = 2) and the plan head 0 -> monitor 2, head 2 -> 0,
+head 3 -> 1; a scratch QEMU accepts `resolution=2560x1440,2560x1440,1920x1080,1920x1080` with `displays=4` (a list of 7 values is refused);
+on the live Mac a hot-plugged head 2 appeared as a third 2560x1440 `Reims Display` with id main + 2 (and macOS reshuffled the x positions);
+`wsm_winshot.m` with ARRANGE passes `clang -fsyntax-only` on the Mac.
+
+**Not verified** (the Mac stopped answering ssh and the window reporter right after the deploy, QEMU idle, so the live run did not happen):
+the VM restart with `-vnc :17/:18` and the size list, frames from `:17`/`:18`, the windows on the monitors, pointer routing, ARRANGE
+(the installed helper has no `arrange=1`; the new wsm-agent was not installed), Span and the canvas after a multi-display session.
+Test plan: `wsm display on --count 2`, stop and start macOS, wait for the helper HELLO, `wsm display` (`vnc.head2/head3` true),
+`wsm desktop`, `GET /api/desktop` (`multi.state` = `ready`), screenshot the virtual screen, click on each monitor, `wsm desktop --close`
+(heads unplugged: `reims-ctl displays wsm-default`), then window mode and `wsm desktop --span all`.
