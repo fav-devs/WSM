@@ -304,3 +304,52 @@ round trips looked slow for the same reason (capture time, not the ssh/bus trans
 Not possible here: PLACE (Accessibility is not granted to `wsm_winshot` in this VM: `ax=denied` in the HELLO line), so the
 resize runs through the host's edge-drag fallback until it is granted; and the resize frame rate above 10-12 fps is limited by
 the Mac itself (software compositing, WindowServer saturated), not by capture.
+
+## 6. Live edge drag: what exists, the safety guard, and measurements (Dec 2026)
+
+**What was asked.** Map a Windows edge drag to a real drag of the Mac window's edge (press at `WM_ENTERSIZEMOVE`,
+move with the Windows edge, release at `WM_EXITSIZEMOVE`), so macOS resizes live and the app re-lays out every
+frame, instead of Accessibility `PLACE` plus a stretched preview.
+
+**Finding.** That mapping already exists and is the default: `WM_SIZING` -> `WindowStreamer::on_resize_drag`
+presses the Mac's left button 1 pt inside the matching edge or corner (phase 0), moves the pointer with the
+Windows edge (phase 1) and releases it (phase 2), then sets the exact final frame once with Accessibility when
+`ax=granted`. `WSM_LIVE_RESIZE=ax` is the opt-in alternative (PLACE per step). Nothing in the default path was
+rewritten, so there is no new on/off setting: the default stays the pointer drag, `WSM_LIVE_RESIZE=ax` selects the
+Accessibility path and `WSM_RESIZE_PREVIEW=stretch|fill|none` still picks the picture shown while the Mac catches up.
+
+**What was missing: the button was never guaranteed to be released.** If the Windows window vanished mid-drag (the
+Mac app quit or closed it) or the size loop ended without phase 2, the Mac's left button stayed down. Added
+`resize::DragGuard` (`window_resize.hpp`, unit tested) and `WindowStreamer::release_resize_drag`. It releases the
+button, clears the drag state and logs `resize drag <id>: released the Mac button (<why>)` to
+`logs\window-stream.log` when:
+
+- the window is gone from the runtime's list (`window gone`);
+- Windows' physical left button has been up for 400 ms with no drag step (`windows button already up`);
+- the drag has lasted more than 120 s (`timeout`; holding still is never a timeout);
+- keyboard focus leaves WSM (`focus lost`), or the streamer stops (`stop`).
+
+The capture loop ticks the watchdog; the normal phase 2 release is unchanged.
+
+**Measured** (live Mac, macOS 26.7, TextEdit, drags with `mouse_event` at 20-40 ms per step; `wsm window-stats`):
+
+| Case | Pointer drag (default) | `WSM_LIVE_RESIZE=ax` |
+| --- | --- | --- |
+| 880x448 window, +300 px, 2 s drag | 10-18 fps while dragging, resize round trip 115-155 ms | not measured |
+| 1475x738 window, +/-250 px, 1.5 s drag (old and new build) | 2-5 fps, round trip 210-440 ms | 2-4.6 fps, round trip 300-540 ms |
+| Final size, 14 edge/corner/small/large/fast/slow drags | Windows size == Mac size in all 14 (the Mac's screen width caps a grow) | one case ended 20 px off the Windows size |
+
+The frame rate and round trip are set by the Mac (software compositing, WindowServer busy), as in section 5: a
+bigger window drags slower. Both paths are bounded by the same capture rate, so the pointer drag is not slower than
+Accessibility and needs no permission; it sends one ask per pointer step (about 50 per drag against 11-16 for AX).
+The stretched picture only shows for about one round trip (115-450 ms behind the pointer).
+
+**Checks.** All 4 edges and 4 corners, shrink and grow, fast (12 steps, 180 ms) and slow (40 steps, 1.6 s): the Mac
+button state (`CGEventSourceButtonState`) was up after every drag. Killing the Mac app during a drag released the
+button through the guard (`window gone`).
+
+**Known problems.** The stretch is not removed: it only lasts until the Mac's next frame, and that is
+115-450 ms. `fill` would show no stretched content but was not compared visually. Dragging a top or left edge moves
+the Mac window's origin while the Windows window stays under the pointer; the final Accessibility placement and the
+window offsets re-anchor them, so Mac coordinates are not the Windows coordinates. Moving the pointer over the Mac's
+own desktop is visible to the guest during a drag (the Mac cursor follows the edge).

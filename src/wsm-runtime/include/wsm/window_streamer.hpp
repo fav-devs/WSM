@@ -321,6 +321,8 @@ private:
     // Caller holds mu_. The window's offset ({0, 0} while nothing is known for its app).
     std::pair<int, int> offset_of(const GuestWin& g);
     static bool own_offset(const GuestWin& g) { return app_layer(g.layer) && !g.toolbar_popup && !g.menubar_child; }
+    resize::DragGuard drag_guard_;                        // the pointer drag holds the Mac's button (mu_)
+    void release_resize_drag(const char* why, bool force);
     uint64_t resize_window_ = 0;                          // edge drag in progress (mu_)
     int64_t resize_end_ms_ = 0;                           // last edge drag ended (mu_)
     // Windows sized the window itself (Snap, Maximize, the window menu; #154) or it went into

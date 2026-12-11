@@ -866,6 +866,7 @@ void WindowStreamer::start() {
 
 void WindowStreamer::stop() {
     desktop_close();
+    if (running_.load()) release_resize_drag("stop", true);
     if (!running_.exchange(false)) return;
     if (canvas_) canvas_->stop();    // first: it puts the windows back on display 0 through the helper (a few s at most)
     if (winshot_) winshot_->stop();
@@ -1790,6 +1791,7 @@ void WindowStreamer::capture_loop() {
         std::vector<GuestWin> list;
         uint64_t resizing = 0;
         std::set<uint32_t> full;   // in Windows fullscreen: square corners
+        release_resize_drag("watchdog", false);
         {
             std::lock_guard<std::mutex> lk(mu_);
             for (auto& [wid, g] : wins_) list.push_back(g);
@@ -2639,6 +2641,7 @@ void WindowStreamer::release_held_input(bool all, const std::string& except_key,
 
 void WindowStreamer::on_focus_lost() {
     release_held_input(true);
+    release_resize_drag("focus lost", true);
     // A click on the menu bar strip never takes focus; anything else outside the app windows
     // ends the bar for now.
     if (now_ms() - menubar_click_ms_.load() > 1500) focused_host_id_.store(0);
@@ -2913,6 +2916,35 @@ void WindowStreamer::menubar_loop() {
     }
 }
 
+// The pointer drag holds the Mac's left button. Called from the capture loop's tick, on focus loss and at stop: if
+// the drag should be over (window gone, Windows' size loop ended without phase 2, absurdly long) the button is let go.
+void WindowStreamer::release_resize_drag(const char* why, bool force) {
+    uint64_t wid = 0;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!drag_guard_.active) return;
+        if (!force) {
+            const bool alive = wins_.count(static_cast<uint32_t>(drag_guard_.window & 0xFFFFFFFFu)) != 0;
+            const bool down = (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
+            why = [&]() -> const char* {
+                switch (drag_guard_.check(now_ms(), alive, down)) {
+                    case resize::DragRelease::WindowGone: return "window gone";
+                    case resize::DragRelease::ButtonUp: return "windows button already up";
+                    case resize::DragRelease::TooLong: return "timeout";
+                    default: return nullptr;
+                }
+            }();
+            if (!why) return;
+        }
+        wid = drag_guard_.window;
+        drag_guard_.end();
+        if (resize_window_ == wid) resize_window_ = 0;
+        resize_end_ms_ = now_ms();
+    }
+    queue_events("E{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}");
+    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "resize drag " << wid << ": released the Mac button (" << why << ")\n";
+}
+
 void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int x, int y, int w, int h) {
     // macOS resizes its own window: the pointer presses on the window's edge, follows the
     // Windows edge, and releases with it. Live, native resizing with the app's own minimum and
@@ -2973,10 +3005,15 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
         }
         queue_abs(px, py);
         queue_events("E{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}");
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            drag_guard_.begin(window_id, now_ms());   // the button is down: release_resize_drag() lets it go
+        }
         // The first Windows step usually already moved the edge.
     } else {
         std::lock_guard<std::mutex> lk(mu_);
         if (resize_window_ != window_id) return;
+        drag_guard_.touch(now_ms());
     }
     // Target rectangle in runtime coordinates (the Windows window sits at runtime + offset).
     stats_asked(g.wid, w, h);
@@ -2986,6 +3023,7 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
         queue_events("E{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}");
         {
             std::lock_guard<std::mutex> lk(mu_);
+            drag_guard_.end();
             resize_window_ = 0;
             resize_end_ms_ = now_ms();
             last_press_ms_ = now_ms();   // fast frames while the app redraws at its new size
