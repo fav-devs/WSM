@@ -639,3 +639,24 @@ screenshot polling, plus guest daemons (Spotlight, `mds`, `installd`). The exist
 
 To tell which applies, the number needs its unit: Task Manager's CPU % of the whole PC, or `top`'s % of one core
 inside macOS.
+
+## Planned: freeze and wake
+
+Status: **not built**. Idea taken from the simbox project's `vm standby` / `vm wake` (README claims about 47 ms to
+pause and about 316 ms to wake, at 0% CPU; not verified by us).
+
+When no Mac window is open for a while (and no Mac-to-Windows transfer, build or `ssh` session is running), pause the
+VM through QMP `stop`, and resume it with `cont` when a window is opened, a file is dropped on the Mac or `wsm launch`
+runs. While paused the VM uses no CPU, and the host can trim its working set (the same trim-reset path as the
+balloon), so its RAM returns to Windows.
+
+To settle before building it:
+
+- **WHPX:** confirm `stop`/`cont` keeps the guest's clock and the virtio devices in step, and that the guest does not
+  log a timer jump or drop the network connection.
+- **Guest state:** the vgpu, the wsmd bus and `wsm_winshot` must reconnect cleanly after a resume (the SCK streams may
+  need restarting).
+- **Triggers:** wsmd decides, from open windows, active guest sessions (`ssh`, builds, simulators) and the idle timer.
+  A build or simulator run must never be frozen.
+- **UI:** a Manager setting (off by default), a "paused" state next to "ready", and a wake-up cost shown in the chip.
+- **Test:** wake time, RAM returned while paused, and a long `xcodebuild` or simulator run that must survive.
