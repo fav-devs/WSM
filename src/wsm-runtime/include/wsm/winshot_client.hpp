@@ -83,6 +83,9 @@ public:
     bool displays(std::vector<winshot::DisplayInfo>& out, int timeout_ms = 1500);
     // The newest DISPLAYS seen (asked or not); `gen` counts the reports (0: none since connecting).
     std::vector<winshot::DisplayInfo> last_displays(uint64_t* gen = nullptr) const;
+    // Sets the origin of displays (ARRANGE), so macOS arranges them like the Windows monitors. The HELLO says "arrange=1".
+    bool can_arrange() const noexcept { return usable_.load() && arrange_.load(); }
+    bool arrange(const std::vector<winshot::ArrangeItem>& items, std::string* why = nullptr, int timeout_ms = 5000);
     // fullscreen / minimized / modal / AXSubrole of a window (WINSTATE). False when unknown (`why` says).
     bool winstate(uint32_t wid, winshot::WinStateReply& out, std::string* why = nullptr, int timeout_ms = 2000);
     // ---- Traffic lights (docs/window-mode-path.md Q3): the helper's HELLO says "winbtn=1" ----
@@ -151,6 +154,7 @@ private:
     bool ask(int slot, const std::string& line, std::function<bool(const std::string&)> match, std::string& reply, int timeout_ms);
     std::atomic<bool> canvas_{false};
     std::atomic<bool> winbtn_{false};
+    std::atomic<bool> arrange_{false};
     std::vector<winshot::DisplayInfo> displays_;          // mu_
     uint64_t displays_gen_ = 0;                           // mu_
     std::mutex stop_mu_;

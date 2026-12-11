@@ -286,6 +286,35 @@ inline WarpReply parse_warp_reply(const std::string& text) {
     return r;
 }
 
+// ---- Multi display (docs/multi-display.md): ARRANGE, HELLO " arrange=1" ----
+//   ARRANGE <id>,<x>,<y>;<id>,<x>,<y>...  -> "ARRANGED <n>" | "ERR arrange <reason>"   set each display's origin (global CG points)
+inline bool hello_arrange(const std::string& hello) { return hello_flag(hello, "arrange=1"); }
+struct ArrangeItem { uint32_t id = 0; int x = 0, y = 0; };
+inline std::string arrange_command(const std::vector<ArrangeItem>& items) {
+    if (items.empty() || items.size() > 8) return {};
+    std::string c = "ARRANGE ";
+    for (size_t i = 0; i < items.size(); ++i) {
+        const ArrangeItem& it = items[i];
+        if (it.id == 0 || it.x < -32000 || it.x > 32000 || it.y < -32000 || it.y > 32000) return {};
+        c += (i ? ";" : "") + std::to_string(it.id) + "," + std::to_string(it.x) + "," + std::to_string(it.y);
+    }
+    return c;
+}
+struct ArrangeReply { enum Kind { None, Arranged, Error } kind = None; int n = 0; std::string why; };
+inline ArrangeReply parse_arrange_reply(const std::string& text) {
+    ArrangeReply r;
+    if (text.rfind("ARRANGED ", 0) == 0) {
+        long n = 0;
+        size_t i = 9;
+        if (i >= text.size() || text.size() - i > 3) return {};
+        for (; i < text.size(); ++i) { if (text[i] < '0' || text[i] > '9') return {}; n = n * 10 + (text[i] - '0'); }
+        r.kind = ArrangeReply::Arranged; r.n = static_cast<int>(n);
+        return r;
+    }
+    if (text.rfind("ERR arrange", 0) == 0 || unknown_command_reply(text, "ARRANGE")) { r.kind = ArrangeReply::Error; r.why = text; }
+    return r;
+}
+
 struct DisplayInfo {
     uint32_t id = 0;
     int x = 0, y = 0, w = 0, h = 0;

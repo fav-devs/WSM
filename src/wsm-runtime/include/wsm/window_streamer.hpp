@@ -15,6 +15,7 @@
 #include "wsm/guest_tool.hpp"
 #include "wsm/desktop_input.hpp"
 #include "wsm/desktop_window.hpp"
+#include "wsm/multi_display.hpp"
 #include "wsm/protocol.hpp"
 #include "wsm/window_offsets.hpp"
 #include "wsm/window_resize.hpp"
@@ -70,6 +71,7 @@ public:
         std::string span;                 // "" | "all" | "0,2": one window across several monitors
         bool toolbar = true;              // fullscreen toolbar
         bool exclusive = false;           // Mac Mode: borderless independent-flip present (tearing), bypasses DWM composition
+        bool extra_displays = true;       // use the extra Mac displays of runtime/config/second-display.json (docs/multi-display.md); ignored with a span
         bool full_session = false;        // the full macOS session (docs/full-session.md): no rootless guest prep, no wsm session needed
     };
     bool desktop_open(const DesktopOptions& options, std::string& err);
@@ -81,6 +83,7 @@ public:
     void set_full_session(bool on);
     bool full_session() const noexcept { return full_session_.load(); }
     std::string desktop_state_json() const;
+    std::string multi_state_json() const;     // the extra displays of Desktop mode: "null" while there are none
     void debug_key(const std::string& qcode);   // diagnostics: a key press through the real input path
     bool on_window_action(const proto::WindowActionEvent& ev);
     // Why an opened app shows no window (#155): "<reason> <detail>" from wsm-app-check.sh, or empty.
@@ -288,6 +291,11 @@ private:
     void desktop_sync_guest();
     void desk_key(uint32_t vk, bool down, bool repeat);
     void desk_button(int button, bool down, int ax, int ay);
+    void desk_button_only(int button, bool down);      // the button event, the pointer was routed already (multi display)
+    bool multi_route(int head, int ax, int ay, bool urgent);
+    std::shared_ptr<MultiDisplay> multi_ptr() const;
+    mutable std::mutex multi_mu_;
+    std::shared_ptr<MultiDisplay> multi_;
     void forward_text(const std::string& utf8);
     std::string ssh_options() const;                     // everything before the host
     std::string ssh_tunnel_command(uint16_t local_port) const;   // ssh -N -L for wsm_winshot

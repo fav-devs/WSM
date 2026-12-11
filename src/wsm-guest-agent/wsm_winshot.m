@@ -53,6 +53,7 @@
 //   WARP <x> <y>             move the cursor to a global point (another display): "WARPED <x> <y>" (where it is now)
 //   DISPLAYS                 "DISPLAYS <n> <id>,<x>,<y>,<w>,<h>,<scale>,<main>;..."; after the first DISPLAYS the line is
 //                            also sent by itself whenever the arrangement changes (checked every second)
+//   ARRANGE <id>,<x>,<y>;... set each display's origin (global points, session only): "ARRANGED <n>". HELLO says "arrange=1".
 //   WINSTATE <wid>           "WINSTATE <wid> fullscreen=0|1 minimized=0|1 role=<AXSubrole> modal=0|1" (Accessibility)
 //   FULLSCREEN <wid> <0|1>   set AXFullScreen, wait for it (<= 2 s): "FULLSCREEN <wid> <0|1>" (the state then)
 //   errors: "ERR warp|winstate|fullscreen [<wid>] <reason>". WINSTATE and FULLSCREEN run on the PLACE queue.
@@ -925,7 +926,7 @@ static BOOL send_control(int fd, NSString *text) {
 static NSString *hello_text(int proto) {
     return [NSString stringWithFormat:@"HELLO v%d perm=%s backend=%s ax=%s%s", proto,
             CGPreflightScreenCaptureAccess() ? "granted" : "denied", backend_name(),
-            AXIsProcessTrusted() ? "granted" : "denied", proto >= 3 ? " lz4 canvas=1 winbtn=1" : " canvas=1 winbtn=1"];
+            AXIsProcessTrusted() ? "granted" : "denied", proto >= 3 ? " lz4 canvas=1 winbtn=1 arrange=1" : " canvas=1 winbtn=1 arrange=1"];
 }
 
 // Types UTF-8 text into the frontmost app: Unicode key events (any character, any layout), at most
@@ -1203,6 +1204,30 @@ static NSString *warp_cursor(long x, long y) {
     return [NSString stringWithFormat:@"WARPED %ld %ld", wsm_place_round(p.x), wsm_place_round(p.y)];
 }
 
+// "ARRANGE <id>,<x>,<y>;<id>,<x>,<y>...": sets the origin of each listed display (global CG points) in one display
+// configuration, for the session only (docs/multi-display.md: the Mac's arrangement mirrors the Windows monitors').
+// Needs no permission. Reply "ARRANGED <n>" or "ERR arrange <reason>".
+static NSString *arrange_displays(NSString *spec) {
+    NSArray<NSString *> *items = [spec componentsSeparatedByString:@";"];
+    if (items.count == 0 || items.count > 8) return @"ERR arrange bad arguments";
+    CGDisplayConfigRef cfg;
+    if (CGBeginDisplayConfiguration(&cfg) != kCGErrorSuccess) return @"ERR arrange cannot begin";
+    int n = 0;
+    for (NSString *it in items) {
+        NSArray<NSString *> *f = [it componentsSeparatedByString:@","];
+        if (f.count != 3) { CGCancelDisplayConfiguration(cfg); return @"ERR arrange bad arguments"; }
+        const long id_ = f[0].longLongValue, x = f[1].integerValue, y = f[2].integerValue;
+        if (id_ <= 0 || x < -32000 || x > 32000 || y < -32000 || y > 32000) { CGCancelDisplayConfiguration(cfg); return @"ERR arrange bad arguments"; }
+        if (CGConfigureDisplayOrigin(cfg, (CGDirectDisplayID)id_, (int32_t)x, (int32_t)y) != kCGErrorSuccess) {
+            CGCancelDisplayConfiguration(cfg);
+            return [NSString stringWithFormat:@"ERR arrange display %ld refused", id_];
+        }
+        n++;
+    }
+    if (CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession) != kCGErrorSuccess) return @"ERR arrange refused";
+    return [NSString stringWithFormat:@"ARRANGED %d", n];
+}
+
 static BOOL ax_bool(AXUIElementRef w, CFStringRef attr, BOOL *out) {
     CFTypeRef v = NULL;
     if (AXUIElementCopyAttributeValue(w, attr, &v) != kAXErrorSuccess || !v) return NO;
@@ -1425,6 +1450,10 @@ static BOOL serve_command(int fd, NSString *line, NSMutableArray<NSNumber *> *wi
         for (NSUInteger i = 1; i < tok.count && i <= 2; i++) argv[i - 1] = tok[i].UTF8String;
         if (tok.count != 3 || wsm_canvas_parse_warp(argv, 2, &x, &y) != 0) return send_control(fd, @"ERR warp bad arguments");
         return send_control(fd, warp_cursor(x, y));            // immediate: the host waits for it before its next pointer event
+    }
+    if ([c isEqualToString:@"ARRANGE"]) {                     // ARRANGE <id>,<x>,<y>;...: where each display sits
+        if (tok.count != 2) return send_control(fd, @"ERR arrange bad arguments");
+        return send_control(fd, arrange_displays(tok[1]));
     }
     if ([c isEqualToString:@"DISPLAYS"]) {
         NSString *t = displays_text();

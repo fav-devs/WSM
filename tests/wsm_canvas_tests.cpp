@@ -507,6 +507,13 @@ static void test_protocol() {
     CHECK(parse_warp_reply("ERR unknown command: WARP").kind == WarpReply::Error);
     CHECK(parse_warp_reply("ERR unknown command: WARPX").kind == WarpReply::None);
     CHECK(parse_warp_reply("PLACED 1 2 3 4 5").kind == WarpReply::None);
+    // multi display: ARRANGE
+    CHECK(hello_arrange("HELLO v3 perm=granted canvas=1 winbtn=1 arrange=1") && !hello_arrange("HELLO v3 canvas=1 winbtn=1") && !hello_arrange("HELLO arrange=10"));
+    CHECK(arrange_command({{836014528, 0, 0}, {836014530, 2560, -30}}) == "ARRANGE 836014528,0,0;836014530,2560,-30");
+    CHECK(arrange_command({}).empty() && arrange_command({{0, 1, 1}}).empty() && arrange_command({{5, 99999, 0}}).empty());
+    CHECK(parse_arrange_reply("ARRANGED 3").kind == ArrangeReply::Arranged && parse_arrange_reply("ARRANGED 3").n == 3);
+    CHECK(parse_arrange_reply("ARRANGED").kind == ArrangeReply::None && parse_arrange_reply("ARRANGED x").kind == ArrangeReply::None);
+    CHECK(parse_arrange_reply("ERR arrange display 5 refused").kind == ArrangeReply::Error && parse_arrange_reply("ERR unknown command: ARRANGE").kind == ArrangeReply::Error);
 
     // DISPLAYS: the guest's formatter -> the host's parser.
     wsm_canvas_display gd[2] = {{836014528ul, 0, 0, 2560, 1440, 1.0, 1}, {4294967295ul, 2560, 0, 2560, 1440, 1.0, 0}};

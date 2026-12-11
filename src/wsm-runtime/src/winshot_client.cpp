@@ -226,6 +226,20 @@ bool WinshotClient::warp(int x, int y, int timeout_ms) {
     return winshot::parse_warp_reply(reply).kind == winshot::WarpReply::Warped;
 }
 
+bool WinshotClient::arrange(const std::vector<winshot::ArrangeItem>& items, std::string* why, int timeout_ms) {
+    if (!can_arrange()) { if (why) *why = "helper without ARRANGE (HELLO has no arrange=1)"; return false; }
+    const std::string cmd = winshot::arrange_command(items);
+    if (cmd.empty()) { if (why) *why = "bad arrangement"; return false; }
+    std::string reply;
+    if (!ask(0, cmd, [](const std::string& t) { return winshot::parse_arrange_reply(t).kind != winshot::ArrangeReply::None; }, reply, timeout_ms)) {
+        if (why) *why = "no answer in time";
+        return false;
+    }
+    const auto r = winshot::parse_arrange_reply(reply);
+    if (r.kind != winshot::ArrangeReply::Arranged) { if (why) *why = r.why; return false; }
+    return true;
+}
+
 bool WinshotClient::displays(std::vector<winshot::DisplayInfo>& out, int timeout_ms) {
     if (!canvas()) return false;
     std::string reply;
@@ -384,6 +398,7 @@ bool WinshotClient::session(const std::function<int(uint8_t*, size_t)>& in) {
                 ax_.store(winshot::hello_ax(e.text));
                 canvas_.store(winshot::hello_canvas(e.text));
                 winbtn_.store(winshot::hello_winbtn(e.text));
+                arrange_.store(winshot::hello_arrange(e.text));
                 lz4_.store(e.text.find(" lz4") != std::string::npos);
                 if (granted && !was_usable) resend_subscription();
                 else if (!granted) { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }
@@ -455,6 +470,7 @@ bool WinshotClient::session(const std::function<int(uint8_t*, size_t)>& in) {
     ax_.store(false);
     canvas_.store(false);
     winbtn_.store(false);
+    arrange_.store(false);
     { std::lock_guard<std::mutex> lk(mu_); displays_.clear(); displays_gen_ = 0; }
     place_cv_.notify_all();                          // a PLACE waiting for its answer gives up now
     { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }

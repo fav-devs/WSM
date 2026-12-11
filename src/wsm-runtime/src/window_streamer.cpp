@@ -4,6 +4,8 @@
 #include "wsm/window_streamer.hpp"
 #include "wsm/winshot_client.hpp"
 #include "wsm/canvas_display.hpp"
+#include "wsm/multi_display.hpp"
+#include "wsm/guest_display_api.hpp"
 #include "wsm/window_owner.hpp"
 #include "wsm/text_input.hpp"
 #include "wsm/desktop_input.hpp"
@@ -2229,8 +2231,12 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
     mod_mode_ = mm;
     desktop_opts_ = o;
     DesktopWindow::Callbacks cb;
-    cb.on_pointer_move = [this](int ax, int ay) { queue_events(desktop::abs_event(ax, ay), false); };
-    cb.on_button = [this](int b, bool down, int ax, int ay) { desk_button(b, down, ax, ay); };
+    // Extra Mac displays (docs/multi-display.md): while they are routed, every window's pointer goes to its own Mac display.
+    cb.on_pointer_move = [this](int ax, int ay) { if (!multi_route(0, ax, ay, false)) queue_events(desktop::abs_event(ax, ay), false); };
+    cb.on_button = [this](int b, bool down, int ax, int ay) {
+        if (multi_route(0, ax, ay, true)) desk_button_only(b, down);
+        else desk_button(b, down, ax, ay);
+    };
     cb.on_wheel = [this](float dy, float dx) {
         for (const std::string& e : desk_wheel_.add(dy, dx)) queue_events(e);
     };
@@ -2273,6 +2279,37 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
     wo.exclusive = o.exclusive && o.borderless && !want_span;   // independent flip needs a single borderless-fullscreen output
     if (want_span) wo.fullscreen = true;
     wo.title = L"macOS";
+    // Real extra Mac displays: head 0 goes to the plan's main monitor, one window per extra monitor follows once they are plugged.
+    sd::Plan multi_plan;
+    sd::Settings multi_set;
+    bool use_multi = false;
+    if (!want_span && o.extra_displays && !o.full_session) {
+        multi_set = sd::load_settings(root_);
+        if (multi_set.enabled()) {
+            const auto mons = gd::windows_monitors();
+            int opened_on = o.monitor;
+            if (opened_on < 0) {
+                POINT pt{};
+                GetCursorPos(&pt);
+                const HMONITOR cur = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+                int idx = 0;
+                struct Ctx { HMONITOR want; int at = 0, found = -1; } ctx{cur};
+                EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM lp) -> BOOL {
+                    auto* c = reinterpret_cast<Ctx*>(lp);
+                    if (m == c->want) c->found = c->at;
+                    ++c->at;
+                    return TRUE;
+                }, reinterpret_cast<LPARAM>(&ctx));
+                idx = ctx.found;
+                opened_on = idx;
+            }
+            int sw, sh;
+            { std::lock_guard<std::mutex> lk(mu_); sw = screen_w_; sh = screen_h_; }
+            multi_plan = sd::plan_for(multi_set, mons, opened_on, {sw > 0 ? sw : 1920, sh > 0 ? sh : 1080});
+            use_multi = !multi_plan.a.monitors.empty();
+            if (use_multi && multi_plan.a.main >= 0) wo.monitor = multi_plan.a.main;
+        }
+    }
     if (!win->open(wo, err)) return false;
 
     desk_src_w_ = desk_src_h_ = 0;
@@ -2288,6 +2325,24 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
     }
     cap_kick_.store(true);
     cap_cv_.notify_one();
+    if (use_multi) {
+        MultiDisplay::Deps md;
+        md.root = root_;
+        md.qmp = [q = cap_qmp_](const std::string& cmd, std::string& resp) { return q->execute(cmd, resp, 2500); };
+        md.cap_qmp = cap_qmp_;
+        md.ppm_path = ppm_path_;
+        md.winshot = winshot_.get();
+        md.canvas_plugged = [this] { return canvas_ && canvas_->plugged(); };
+        md.queue_events = [this](const std::string& e, bool urgent) { queue_events(e, urgent); };
+        md.button = [this](int b, bool down) { desk_button_only(b, down); };
+        md.log = [this](const std::string& m) { std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n"; };
+        md.kick = [this] { cap_kick_.store(true); cap_cv_.notify_one(); };
+        md.shared = cb;
+        auto m = std::make_shared<MultiDisplay>(std::move(md));
+        m->start(multi_set, multi_plan, wo);
+        std::lock_guard<std::mutex> mk(multi_mu_);
+        multi_ = std::move(m);
+    }
     std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
         << "desktop mode: opened (monitor " << o.monitor << ", " << o.scale << (o.borderless ? ", fullscreen" : ", windowed") << ")\n";
     if (!o.full_session) std::thread([this, mr = o.match_resolution] { desktop_prepare_guest(true, mr); }).detach();
@@ -2295,6 +2350,13 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
 }
 
 void WindowStreamer::desktop_close() {
+    {
+        // The extra displays first: their windows close and their heads are unplugged while Desktop mode still counts as active, so the
+        // canvas (head 1) does not plug again in the middle of it (both write the device's `connected` mask).
+        std::shared_ptr<MultiDisplay> m;
+        { std::lock_guard<std::mutex> mk(multi_mu_); m = std::move(multi_); }
+        if (m) m->stop();
+    }
     std::unique_ptr<DesktopWindow> win;
     {
         std::lock_guard<std::mutex> lk(desktop_mu_);
@@ -2346,8 +2408,23 @@ std::string WindowStreamer::desktop_state_json() const {
       << ",\"frame_stats\":" << (i.frame_stats_ok ? "true" : "false")
       << ",\"present_mode\":\"" << i.present_mode << "\""
       << ",\"vnc\":" << (vnc_live_.load() ? "true" : "false")
-      << ",\"guest_resolution_changed\":" << (desk_res_changed_ ? "true" : "false") << "}";
+      << ",\"guest_resolution_changed\":" << (desk_res_changed_ ? "true" : "false") << ",\"multi\":" << multi_state_json() << "}";
     return o.str();
+}
+
+std::shared_ptr<MultiDisplay> WindowStreamer::multi_ptr() const {
+    std::lock_guard<std::mutex> lk(multi_mu_);
+    return multi_;
+}
+
+std::string WindowStreamer::multi_state_json() const {
+    const auto m = multi_ptr();
+    return m ? m->state_json() : std::string("null");
+}
+
+bool WindowStreamer::multi_route(int head, int ax, int ay, bool urgent) {
+    const auto m = multi_ptr();
+    return m && m->route(head, ax, ay, urgent);
 }
 
 // Called from the capture loop with the frame source (VNC framebuffer BGRX, or a screendump RGB).
@@ -2406,6 +2483,11 @@ void WindowStreamer::desktop_sync_guest() {
 void WindowStreamer::desk_button(int button, bool down, int ax, int ay) {
     if (!desktop::button_name(button)) return;
     queue_events(desktop::abs_event(ax, ay));
+    desk_button_only(button, down);
+}
+
+void WindowStreamer::desk_button_only(int button, bool down) {
+    if (!desktop::button_name(button)) return;
     if (button < 3) {
         const uint32_t bit = 1u << button;
         std::lock_guard<std::mutex> lk(held_mu_);
@@ -2493,7 +2575,8 @@ void WindowStreamer::input_loop() {
             if (parse_warp_item(events, wx, wy, nudge_x, nudge_y)) {
                 // Canvas display: the cursor goes to the other display first (WARP), then a value different from the
                 // last one QEMU sent (it drops a repeated one), so the movement that follows is delivered.
-                if (canvas_ && canvas_->warp(wx, wy)) {
+                const auto multi = multi_ptr();
+                if (multi && multi->routed() ? multi->warp(wx, wy) : (canvas_ && canvas_->warp(wx, wy))) {
                     std::string resp;
                     qmp.execute("{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":" +
                                     std::to_string(nudge_x) + "}},{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":" + std::to_string(nudge_y) + "}}]}}",
