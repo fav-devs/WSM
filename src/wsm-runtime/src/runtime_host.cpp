@@ -2,6 +2,7 @@
 #include "wsm/child_processes.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/canvas_state.hpp"
+#include "wsm/second_display_api.hpp"
 #include "wsm/guest_display_api.hpp"
 #include <sstream>
 #include "wsm/qmp_unix.hpp"
@@ -389,10 +390,27 @@ void RuntimeHost::apply_profile() {
     // The Mac's screen size (Settings > Mac display; docs/window-mode-resize.md): by default the largest Windows
     // monitor's, so window mode is 1:1 there instead of a 1920x1080 picture scaled up. Applied at a VM start.
     const gd::Choice disp = gd::resolve(gd::load(root_, all), gd::windows_monitors());
-    const std::string disp_args = gd::extra_args(disp);
-    if (gd::args_need_update(all, disp))
+    // Real extra Mac displays for Desktop mode (off by default; docs/multi-display.md): VNC servers for heads 2 and 3, and one
+    // resolution value for all four heads. Off: nothing here changes (the single value, no extra servers).
+    const sd::Settings multi = sd::load_settings(root_);
+    const std::string multi_args = sd::extra_args(multi);
+    std::string disp_args = gd::extra_args(disp);
+    std::string want_res = disp.width > 0 ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string();
+    if (multi.enabled()) {
+        const auto mons = gd::windows_monitors();
+        const sd::Size head0{disp.width > 0 ? disp.width : gd::kDeviceW, disp.height > 0 ? disp.height : gd::kDeviceH};
+        const sd::Plan plan = sd::plan_for(multi, mons, -1, head0);
+        sd::Size sz[sd::kMaxExtra];
+        for (int i = 0; i < sd::kMaxExtra; ++i)
+            sz[i] = i < static_cast<int>(plan.sizes.size()) ? plan.sizes[static_cast<size_t>(i)] : sd::size_for(multi, i, -1, mons, head0);
+        want_res = sd::resolution_value(disp, sz, std::clamp(multi.count, 1, sd::kMaxExtra));
+        disp_args = sd::resolution_arg(want_res);
+        std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "Extra Mac displays: " << multi.count << " (heads 2.." << (1 + multi.count) << "), resolution " << want_res << '\n';
+    }
+    const bool res_changed = sd::current_resolution(all) != want_res;
+    if (res_changed)
         std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "Mac display: " << (disp.width ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string("device default")) << " (" << disp.why << ")\n";
-    if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || !qmploc::has_own_qmp(all, vm_dir_) || canvas::args_present(all) != !canvas_args.empty() || gd::args_need_update(all, disp) ||
+    if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || !qmploc::has_own_qmp(all, vm_dir_) || canvas::args_present(all) != !canvas_args.empty() || sd::args_need_update(all, multi) || res_changed ||
         all.find("l2-cache-size=32M") == std::string::npos ||
         net::has_lan_card(all) != !lan.empty() ||
         audio::has_mic_card(all) != !mic.empty() ||
@@ -403,7 +421,7 @@ void RuntimeHost::apply_profile() {
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") +
               " " + qmploc::own_qmp_arg(vm_dir_) +   // WSM's own QMP: never depends on where reims-ctl puts its socket
-              (lan.empty() ? "" : " " + lan) + (canvas_args.empty() ? "" : " " + canvas_args) + (disp_args.empty() ? "" : " " + disp_args) + (mic.empty() ? "" : " " + mic) + (dev.empty() ? "" : " " + dev);
+              (lan.empty() ? "" : " " + lan) + (canvas_args.empty() ? "" : " " + canvas_args) + (multi_args.empty() ? "" : " " + multi_args) + (disp_args.empty() ? "" : " " + disp_args) + (mic.empty() ? "" : " " + mic) + (dev.empty() ? "" : " " + dev);
         const auto existing = xargs::parse_toml_extra_args(all);
         std::vector<std::string> unsafe;
         const std::string merged = xargs::merge(wsm_args, existing, &unsafe);

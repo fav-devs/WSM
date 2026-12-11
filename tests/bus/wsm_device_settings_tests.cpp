@@ -143,7 +143,9 @@ int main() {
         const std::vector<std::string> mine = {"-netdev", "dgram,id=lan0,local.port=1", "-device", "virtio-net-pci,netdev=lan0,id=lan0,addr=0x9",
             "-audiodev", "dsound,id=snd1", "-device", "virtio-sound-pci,id=audio1,audiodev=snd1,addr=0x8", "-drive", "if=none,id=wsmpayload,driver=vvfat",
             "-device", "usb-storage,bus=xhci.0,drive=wsmpayload", "-qmp", "unix:C:/v/wsm-in.sock,server=on,wait=off", "-device", "wsm-uvc,bus=xhci.0",
-            "-global", "reims-graphics-pci.displays=2", "-vnc", "127.0.0.1:16,display=gfx,head=1"};
+            "-global", "reims-graphics-pci.displays=2", "-vnc", "127.0.0.1:16,display=gfx,head=1",
+            "-vnc", "127.0.0.1:17,display=gfx,head=2", "-vnc", "127.0.0.1:18,display=gfx,head=3",
+            "-global", "reims-graphics-pci.resolution=2560x1440,2560x1440,1920x1080,1920x1080"};
         CHECK(xa::preserved_args(mine).empty());
         std::vector<std::string> unsafe;
         CHECK(xa::preserved_args({"-name", "a\"b"}, &unsafe).empty() && unsafe.size() == 1);
