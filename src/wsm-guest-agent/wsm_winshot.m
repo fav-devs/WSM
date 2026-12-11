@@ -111,6 +111,7 @@ typedef struct {
 #define WINSHOT_MAGIC 0x54485357u
 
 static uint64_t g_dbg_patched, g_dbg_taken, g_dbg_changed, g_dbg_hinted, g_dbg_r2;
+static uint64_t g_dbg_us_get, g_dbg_us_diff, g_dbg_us_lz4, g_dbg_us_write, g_dbg_nsent;   // WSM_WINSHOT_DEBUG: where a frame's time goes
 static BOOL g_debug = NO; static uint64_t g_debug_ns, g_pump_calls, g_pump_ns, g_pump_max;
 static BOOL g_use_sck = NO;
 static BOOL g_use_stream = NO;          // --sckstream (persistent SCStream per window)
@@ -387,6 +388,8 @@ static CGSize stream_headroom(CGSize s) {
     SCContentFilter *filter;
     pid_t owner_pid; CGPoint win_origin; CGSize win_size0;
     BOOL chip_known, chip_busy, pre_valid, repatch;
+    BOOL pre_busy, in_zone;                      // hover refresh of pre_px (below)
+    uint64_t pre_ns, org_ns; CGPoint org_pt;     // when pre_px was last refreshed; the window's current origin (points) and when it was read
     int chip_x, chip_y, chip_w, chip_h;       // pixels, relative to the window
     uint64_t chip_search_ns;
     uint8_t pre_px[96 * 48 * 4];                // top-left 96x32 pixels of the window, captured before the stream (and its chip) existed
@@ -544,6 +547,7 @@ static void wake_drain(void) { char b[256]; if (g_wake[0] >= 0) while (read(g_wa
 - (void)maintainChip {
     if (!started || dead || getenv("WSM_NO_CHIP_PATCH")) return;
     const uint64_t now = mono_ns();
+    [self refreshHoverPatch:now];
     if (!chip_known && !chip_busy && now - chip_search_ns > 1000000000ull) {
         chip_busy = YES; chip_search_ns = now;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -573,6 +577,48 @@ static void wake_drain(void) { char b[256]; if (g_wake[0] >= 0) while (read(g_wa
             [self->lock unlock];
         });
     }
+}
+// The chip covers the traffic lights with pixels from before the stream started, so their hover glyphs (x - +) would never
+// show. While the guest's pointer is over the window's top-left corner (and once more after it leaves), the reference is
+// re-taken from a small one-shot capture (it has no chip) at about 14 Hz, and the next frame is sent again with it.
+- (void)refreshHoverPatch:(uint64_t)now {
+    if (!chip_known || !pre_valid || pre_busy || getenv("WSM_NO_HOVER_PATCH")) return;
+    if (now - org_ns > 200000000ull) {
+        org_ns = now;
+        CFArrayRef one = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, wid);
+        if (one && CFArrayGetCount(one) > 0) {
+            NSDictionary *d = (__bridge NSDictionary *)CFArrayGetValueAtIndex(one, 0);
+            CGRect r;
+            if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)d[(id)kCGWindowBounds], &r)) org_pt = r.origin;
+        }
+        if (one) CFRelease(one);
+    }
+    CGEventRef ev = CGEventCreate(NULL);
+    const CGPoint pt = ev ? CGEventGetLocation(ev) : CGPointZero;
+    if (ev) CFRelease(ev);
+    const BOOL zone = pt.x >= org_pt.x - 4 && pt.x < org_pt.x + 112 && pt.y >= org_pt.y - 4 && pt.y < org_pt.y + 56;
+    if (!zone && !in_zone) return;
+    if (now - pre_ns < 70000000ull) return;
+    in_zone = zone;                                   // leaving the zone still gets one last refresh
+    pre_ns = now; pre_busy = YES;
+    SCStreamConfiguration *sc = [[SCStreamConfiguration alloc] init];
+    sc.sourceRect = CGRectMake(0, 0, 96 / scale, 48 / scale);
+    sc.width = 96; sc.height = 48; sc.pixelFormat = kCVPixelFormatType_32BGRA; sc.showsCursor = NO;
+    [SCScreenshotManager captureSampleBufferWithFilter:self->filter configuration:sc completionHandler:^(CMSampleBufferRef sb, NSError *e) {
+        CVPixelBufferRef pb = sb ? CMSampleBufferGetImageBuffer(sb) : NULL;
+        if (pb && CVPixelBufferGetWidth(pb) == 96 && CVPixelBufferGetHeight(pb) == 48) {
+            CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+            const uint8_t *base = CVPixelBufferGetBaseAddress(pb);
+            const size_t bpr = CVPixelBufferGetBytesPerRow(pb);
+            [self->lock lock];
+            for (int r = 0; r < 48; r++) memcpy(self->pre_px + (size_t)r * 96 * 4, base + (size_t)r * bpr, 96 * 4);
+            self->repatch = YES;
+            [self->lock unlock];
+            CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+            wake_poke();
+        }
+        self->pre_busy = NO;
+    }];
 }
 // Fills the patch of a frame of the given size (NO when there is no usable reference).
 - (BOOL)fillPatch:(Pix *)px {
@@ -796,7 +842,9 @@ static BOOL pump_once(int fd, NSArray<NSNumber *> *wids, PumpState *st) {
                     legacy = YES;
                 }
                 else {
+                    const uint64_t t_g0 = mono_ns();
                     int r = stream_get(wid, st->wins[n] == nil, &px);
+                    if (r == 1) g_dbg_us_get += (mono_ns() - t_g0) / 1000;
                     if (r == 2) { g_dbg_r2++; continue; }      // no new frame from the stream
                     if (r == 1) g_dbg_taken++;
                     if (r == 0 && g_auto) {                    // stream failed or never delivered: CG for this window for a while
@@ -832,7 +880,9 @@ static BOOL pump_once(int fd, NSArray<NSNumber *> *wids, PumpState *st) {
             if (px.hint) {                                    // trust the system's damage rects, but verify everything twice a second
                 if (t_cap - ws->full_scan_ns > 500000000ull) { px.hint = NO; ws->full_scan_ns = t_cap; }
             } else ws->full_scan_ns = t_cap;
+            const uint64_t t_d0 = mono_ns();
             BOOL changed = diff_update(ws, &px, &y0, &y1);
+            g_dbg_us_diff += (mono_ns() - t_d0) / 1000;
             if (g_use_stream && !legacy) [g_streams[n] noteDamage:changed];       // pixels really changed? (the system reports damage for static windows too)
             if (changed) g_dbg_changed++;
             if (px.hint) g_dbg_hinted++;
@@ -869,6 +919,7 @@ static BOOL pump_once(int fd, NSArray<NSNumber *> *wids, PumpState *st) {
                 zlen = compression_encode_buffer(st->zbuf.mutableBytes, raw - raw / 10, band, raw, st->zscratch.mutableBytes, COMPRESSION_LZ4_RAW);
             }
             const uint64_t t_sent = mono_ns();
+            g_dbg_us_lz4 += (t_sent - t_enc) / 1000; g_dbg_nsent++;
             BOOL ok;
             pthread_mutex_lock(&g_write_mu);
             if (zlen > 0) {
@@ -895,6 +946,7 @@ static BOOL pump_once(int fd, NSArray<NSNumber *> *wids, PumpState *st) {
                 ok = write_all(fd, &ch, sizeof ch) && write_all(fd, line, (size_t)n2);
             }
             pthread_mutex_unlock(&g_write_mu);
+            g_dbg_us_write += (mono_ns() - t_sent) / 1000;
             if (!ok) return NO;
         }
     }
@@ -1435,6 +1487,8 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
                 g_debug_ns = mono_ns();
                 fprintf(stderr, "dbg pump: %llu passes, avg %.1f ms, max %.1f ms\n", g_pump_calls, g_pump_calls ? g_pump_ns / 1e6 / g_pump_calls : 0.0, g_pump_max / 1e6);
                 fprintf(stderr, "dbg frames: taken %llu changed %llu hinted %llu patched %llu none %llu\n", g_dbg_taken, g_dbg_changed, g_dbg_hinted, g_dbg_patched, g_dbg_r2);
+                if (g_dbg_nsent) fprintf(stderr, "dbg per sent frame (us): get %llu diff %llu lz4 %llu write %llu (n=%llu)\n", g_dbg_us_get / g_dbg_nsent, g_dbg_us_diff / g_dbg_nsent, g_dbg_us_lz4 / g_dbg_nsent, g_dbg_us_write / g_dbg_nsent, g_dbg_nsent);
+                g_dbg_us_get = g_dbg_us_diff = g_dbg_us_lz4 = g_dbg_us_write = g_dbg_nsent = 0;
                 g_dbg_taken = g_dbg_changed = g_dbg_hinted = g_dbg_r2 = 0;
                 g_pump_calls = g_pump_ns = g_pump_max = 0;
                 for (StreamCap *sc in g_streams.allValues)
