@@ -287,14 +287,25 @@ run_as_agent() {
 
 do_verify() {
     rc=0
-    if [ -x /Users/wsm/bin/wsm_winshot ]; then
-        o=$(run_as_agent /Users/wsm/bin/wsm_winshot check || true)
-        log "wsm_winshot check: $(echo "$o" | tr '\n' ' ')"
+    # One executable holds every permission: wsm-agent <mode> (the old wsm_winshot / wsm_notify when only those exist).
+    AGENT=/Users/wsm/bin/wsm-agent
+    if [ -x "$AGENT" ]; then W="$AGENT winshot"; N="$AGENT notify"
+    else W=/Users/wsm/bin/wsm_winshot; N=/Users/wsm/bin/wsm_notify; fi
+    if [ -x "${W%% *}" ]; then
+        # shellcheck disable=SC2086  # W is "<binary> <mode>": words on purpose
+        o=$(run_as_agent $W check || true)
+        log "winshot check: $(echo "$o" | tr '\n' ' ')"
         case "$o" in *denied*|"") rc=7 ;; esac
+        if [ -x "$AGENT" ]; then
+            o=$(run_as_agent "$AGENT" self-check || true)
+            log "wsm-agent self-check: $(echo "$o" | tr '\n' ' ')"
+            case "$o" in *denied*|"") rc=7 ;; esac
+        fi
     fi
-    if [ -x /Users/wsm/bin/wsm_notify ]; then
-        o=$(run_as_agent /Users/wsm/bin/wsm_notify check || true)
-        log "wsm_notify check: $(echo "$o" | tr '\n' ' ')"
+    if [ -x "${N%% *}" ]; then
+        # shellcheck disable=SC2086
+        o=$(run_as_agent $N check || true)
+        log "notify check: $(echo "$o" | tr '\n' ' ')"
         case "$o" in *db=ok*) ;; *) rc=7 ;; esac
     fi
     if [ "$rc" = 0 ]; then log "verified"; else log "verification failed (see above)"; fi

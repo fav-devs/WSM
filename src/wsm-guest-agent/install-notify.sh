@@ -3,22 +3,25 @@
 # Idempotent; every change is reversible with --uninstall. Run as the runtime user (wsm) in the
 # guest, over ssh or in Terminal.
 #
-#   sh install-notify.sh --install [--from <dir with wsm_notify>]   copy binaries + LaunchAgent, start it
+#   sh install-notify.sh --install [--from <dir with wsm-agent>]    copy wsm-agent + LaunchAgent, start it
 #   sh install-notify.sh --on  [--content full|title|none]           switch on (keeps other options)
 #   sh install-notify.sh --off                                       switch off (tap idles, NC trimmed)
 #   sh install-notify.sh --status                                    switch, agent, database access
 #   sh install-notify.sh --uninstall                                 stop and remove everything
 #   add --dry-run to print what would change without changing anything
 #
-# Full Disk Access for ~/bin/wsm_notify is still needed to read usernoted's database: see
+# The notification tap is `wsm-agent notify` (one executable for every compiled module, docs/guest-bundle.md).
+# Full Disk Access for ~/bin/wsm-agent is still needed to read usernoted's database: see
 # docs/unattended-grants.md (grants/wsm-grants.sh) or grant it in System Settings.
-# ~/bin/wsm-guest-agent is installed too: the host's window reporter runs `wsm-guest-agent pump`
-# to collect N/U lines and run host commands (docs/guest-host-protocol.md).
+# The legacy names ~/bin/wsm_notify and ~/bin/wsm-guest-agent are forwarding scripts to it: the host's window
+# reporter runs `wsm-guest-agent pump` (= `wsm-agent guest pump`) to collect N/U lines and run host commands
+# (docs/guest-host-protocol.md).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 SUPPORT="$HOME/Library/Application Support/WSM"
 SWITCH="$SUPPORT/notifications"
-BIN="$HOME/bin/wsm_notify"
+BIN="$HOME/bin/wsm-agent"
+OLD_NOTIFY="$HOME/bin/wsm_notify"
 AGENT="$HOME/bin/wsm-guest-agent"
 ROUTER_APP="$HOME/Applications/WSM Link Router.app"
 PLIST="$HOME/Library/LaunchAgents/com.wsm.notify.plist"
@@ -64,14 +67,18 @@ nc_on() {
 
 case "$ACTION" in
 --install)
-    [ -x "$FROM/wsm_notify" ] || { echo "no $FROM/wsm_notify: run build-notify.sh first" >&2; exit 1; }
+    [ -x "$FROM/wsm-agent" ] || { echo "no $FROM/wsm-agent: run build-all.sh first" >&2; exit 1; }
     run mkdir -p "$HOME/bin" "$HOME/Library/LaunchAgents"
-    run cp "$FROM/wsm_notify" "$BIN.new"
+    run cp "$FROM/wsm-agent" "$BIN.new"
     run mv "$BIN.new" "$BIN"
-    if [ -x "$FROM/wsm-guest-agent" ]; then
-        run cp "$FROM/wsm-guest-agent" "$AGENT.new"
-        run mv "$AGENT.new" "$AGENT"
-    else
+    # legacy names: forwarding scripts to wsm-agent (built next to it)
+    for n in wsm_notify wsm-guest-agent; do
+        if [ -x "$FROM/$n" ]; then
+            run cp "$FROM/$n" "$HOME/bin/$n.new"
+            run mv "$HOME/bin/$n.new" "$HOME/bin/$n"
+        fi
+    done
+    if [ ! -x "$FROM/wsm-guest-agent" ]; then
         echo "warning: no $FROM/wsm-guest-agent: notifications are not sent until it is in ~/bin" >&2
     fi
     run cp "$HERE/notify/com.wsm.notify.plist" "$PLIST"
@@ -93,12 +100,13 @@ case "$ACTION" in
 --status)
     echo "switch: $( [ -f "$SWITCH" ] && head -n 1 "$SWITCH" || echo 'off (no file)')"
     if launchctl print "gui/$U/$LABEL" >/dev/null 2>&1; then echo "agent: loaded"; else echo "agent: not loaded"; fi
-    if [ -x "$BIN" ]; then "$BIN" check || true; else echo "database: not checked (no $BIN)"; fi
+    if [ -x "$BIN" ]; then "$BIN" notify check || true; else echo "database: not checked (no $BIN)"; fi
     if [ -x "$AGENT" ]; then echo "pump: $AGENT"; else echo "pump: missing ($AGENT): nothing reaches Windows"; fi
     ;;
 --uninstall)
     launchctl bootout "gui/$U/$LABEL" 2>/dev/null || true
-    run rm -f "$PLIST" "$BIN" "$SUPPORT/notify-state"
+    # wsm-agent itself stays: the other agents (apps, window mode) run the same executable.
+    run rm -f "$PLIST" "$OLD_NOTIFY" "$SUPPORT/notify-state"
     # The link router's U lines also go out through the pump: keep it while the router is installed.
     if [ -d "$ROUTER_APP" ]; then echo "kept $AGENT (WSM Link Router uses it)"; else run rm -f "$AGENT"; fi
     [ -f "$SWITCH" ] && write_switch off

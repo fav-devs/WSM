@@ -169,7 +169,7 @@ static int cmd_status(void)
     return 0;
 }
 
-int main(int argc, char **argv)
+int winbus_main(int argc, char **argv)
 {
     int port = 4445;
     if (argc >= 2 && strcmp(argv[1], "status") == 0) return cmd_status();
@@ -181,6 +181,6 @@ int main(int argc, char **argv)
         if (port <= 0 || port > 65535) { fprintf(stderr, "wsm-winbus: bad port\n"); return 2; }
         return cmd_run(port);
     }
-    fprintf(stderr, "usage: wsm-winbus run [--port 4445] | wsm-winbus status\n");
+    fprintf(stderr, "usage: wsm-agent winbus run [--port 4445] | wsm-agent winbus status\n");
     return 2;
 }

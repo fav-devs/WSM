@@ -15,12 +15,13 @@ $ErrorActionPreference = 'Stop'
 
 if ($DeployAgent) {
     Write-Host "==> Deploying wsm-guest-agent to guest ($GuestUser@127.0.0.1:$SshPort)..."
-    scp -P $SshPort -o StrictHostKeyChecking=no `
-        "F:\WSM\src\wsm-guest-agent\wsm_guest_agent.m" `
-        "F:\WSM\src\wsm-guest-agent\com.wsm.guestagent.plist" `
-        "F:\WSM\src\wsm-guest-agent\install-in-guest.sh" `
-        "${GuestUser}@127.0.0.1:/tmp/"
-    ssh -p $SshPort -o StrictHostKeyChecking=no "${GuestUser}@127.0.0.1" "chmod +x /tmp/install-in-guest.sh && /tmp/install-in-guest.sh"
+    # wsm-agent (its `guest` mode is the legacy wsm-guest-agent) is built from the whole source folder by build-all.sh.
+    # Preferred route: the guest payload (`wsmg install`, docs/guest-bundle.md); this is the bare-bones one.
+    ssh -p $SshPort -o StrictHostKeyChecking=no "${GuestUser}@127.0.0.1" "rm -rf /tmp/wsm-guest-agent-src"
+    scp -r -P $SshPort -o StrictHostKeyChecking=no `
+        "F:\WSM\src\wsm-guest-agent" `
+        "${GuestUser}@127.0.0.1:/tmp/wsm-guest-agent-src"
+    ssh -p $SshPort -o StrictHostKeyChecking=no "${GuestUser}@127.0.0.1" "chmod +x /tmp/wsm-guest-agent-src/install-in-guest.sh && /tmp/wsm-guest-agent-src/install-in-guest.sh"
     Write-Host "==> Guest agent deployed and running!"
     exit 0
 }

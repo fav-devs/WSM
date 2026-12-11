@@ -1807,7 +1807,7 @@ static int cmd_scprobe(CGWindowID wid) { @autoreleasepool {
         CGImageDestinationAddImage(d, keep, NULL); CGImageDestinationFinalize(d); printf("saved /tmp/scprobe.png %zux%zu\n", CGImageGetWidth(keep), CGImageGetHeight(keep)); }
     return 0; } }
 
-int main(int argc, const char *argv[]) {
+int winshot_main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 2) goto usage;
         // Gives the process a WindowServer connection (needed by ScreenCaptureKit).
@@ -1860,7 +1860,7 @@ int main(int argc, const char *argv[]) {
         }
     }
 usage:
-    fprintf(stderr, "usage: wsm_winshot check [--request] | list | png <wid> <out.png> [--sck|--cg]"
+    fprintf(stderr, "usage: wsm-agent winshot check [--request] | list | png <wid> <out.png> [--sck|--cg]"
                     " | stream <wid>[,<wid>...] [--sck|--cg] [--interval ms] [--once]\n");
     return 2;
 }
