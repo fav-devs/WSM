@@ -157,9 +157,12 @@ bool change_runtime_password_with_runner(const std::string& root, const std::str
         "printf %s '" + guest_command_base64(kc_password(password)) + "' | /usr/bin/base64 -D > \"$tmp\" || exit 13\n"
         "sudo -n /bin/cp \"$tmp\" \"$dest\" && sudo -n /bin/chmod 600 \"$dest\" && "
         "sudo -n /usr/sbin/chown root:wheel \"$dest\" || exit 13\n"
-        "sudo -n /usr/bin/dscl . -passwd /Users/wsm \"$new\" || exit 15\n"
+        // macOS 26: an account with a SecureToken refuses the root-only form (eDSAuthFailed). With the old password the change is
+        // accepted and the token stays valid; the root form remains for a saved password that no longer matches.
+        "if [ \"$old_ok\" = 1 ]; then sudo -n /usr/bin/dscl . -passwd /Users/wsm \"$old\" \"$new\" || exit 15\n"
+        "else sudo -n /usr/bin/dscl . -passwd /Users/wsm \"$new\" || exit 15; fi\n"
         "if ! sudo -n /bin/mv -f \"$dest\" /private/etc/kcpassword; then\n"
-        "  [ \"$old_ok\" = 1 ] && sudo -n /usr/bin/dscl . -passwd /Users/wsm \"$old\" && exit 14\n"
+        "  [ \"$old_ok\" = 1 ] && sudo -n /usr/bin/dscl . -passwd /Users/wsm \"$new\" \"$old\" && exit 14\n"
         "  exit 15\nfi\n"
         // Keep the login keychain unlockable with the new password (no prompt for the old one).
         "if [ \"$old_ok\" = 1 ]; then /usr/bin/security set-keychain-password -o \"$old\" -p \"$new\" "
