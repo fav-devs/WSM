@@ -33,6 +33,8 @@ public:
     bool replay_url(const std::string& url, std::string& message);
     // Loopback tunnels: JSON array of {"port","state","note"}; included in status_json as "loopback".
     std::string loopback_json();
+    // Called (from any thread, lb_mu_ held: keep it short) whenever the tunnel list changes; wsmd pushes it on /api/events.
+    void set_loopback_changed(std::function<void()> cb) { lb_changed_ = std::move(cb); }
 
     // RuntimeHost hooks
     std::string lan_args();         // extra QEMU args for this start (empty = NAT only); records what is applied
@@ -61,6 +63,7 @@ private:
     mutable std::mutex lb_mu_;
     std::atomic<unsigned> lb_gen_{0};
     std::atomic<bool> lb_active_{false};
+    std::function<void()> lb_changed_;
 
     std::string root_, cfg_path_, status_path_;
     RuntimeHost& runtime_;

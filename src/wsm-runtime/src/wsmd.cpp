@@ -1931,13 +1931,14 @@ int main(int argc, char** argv) {
     struct Kick { std::mutex mu; std::condition_variable cv; bool due = false; } kick;
     // After a change request (start, stop, a setting): look again now rather than within the second.
     auto kick_worker = [&] { { std::lock_guard<std::mutex> g(kick.mu); kick.due = true; } kick.cv.notify_one(); };
+    netsvc.set_loopback_changed(kick_worker);      // a tunnel opened or closed: push it on /api/events now
     auto publish_state = [&] {
         std::string vm_json;
         {
             std::lock_guard<std::mutex> g(vm_snap.mu);
             vm_json = "{" + vm_snap.live + (vm_snap.fixed.empty() ? "" : "," + vm_snap.fixed) + "}";
         }
-        events.publish(wsm::api_events::state_json(vm_json, provision.to_json(), windows_json()));
+        events.publish(wsm::api_events::state_json(vm_json, provision.to_json(), windows_json(), netsvc.loopback_json()));
     };
     std::thread([&] {
         for (;;) {

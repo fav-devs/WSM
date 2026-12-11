@@ -289,7 +289,9 @@ void NetworkService::stop_loopback_watch() {
     std::lock_guard<std::mutex> l(lb_mu_);
     if (nw_proc_) { TerminateProcess(static_cast<HANDLE>(nw_proc_), 0); }         // the reader thread sees EOF and ends
     for (auto& [p, t] : tunnels_) if (t.proc) { TerminateProcess(static_cast<HANDLE>(t.proc), 0); CloseHandle(static_cast<HANDLE>(t.proc)); }
+    const bool had = !tunnels_.empty();
     tunnels_.clear();
+    if (had && lb_changed_) lb_changed_();
 }
 
 // Open (or leave open) the tunnel for one loopback listener. lb_mu_ held.
@@ -305,7 +307,7 @@ void NetworkService::open_tunnel(int port, bool v6) {
     if (tunnels_.size() >= 24 || key.empty()) return;
     Tunnel t; t.v6 = v6;
     std::string why;
-    if (!can_bind_local(port, why)) { t.state = "blocked"; t.note = why; tunnels_[port] = t; return; }
+    if (!can_bind_local(port, why)) { t.state = "blocked"; t.note = why; tunnels_[port] = t; if (lb_changed_) lb_changed_(); return; }
     const std::string cmd = ssh_tool_command("ssh") + " -N -T -i \"" + key + "\" -p " + std::to_string(ssh_port()) +
         " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR"
         " -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -L 127.0.0.1:" + std::to_string(port) + ":" +
@@ -320,6 +322,7 @@ void NetworkService::open_tunnel(int port, bool v6) {
         t.note = std::string("localhost:") + std::to_string(port) + " on this PC reaches the Mac's " + (v6 ? "[::1]" : "127.0.0.1") + ":" + std::to_string(port);
     } else { t.state = "blocked"; t.note = "Couldn't start the tunnel (ssh is missing)."; }
     tunnels_[port] = t;
+    if (lb_changed_) lb_changed_();
 }
 
 void NetworkService::close_tunnel(int port) {
@@ -327,6 +330,7 @@ void NetworkService::close_tunnel(int port) {
     if (it == tunnels_.end()) return;
     if (it->second.proc) { TerminateProcess(static_cast<HANDLE>(it->second.proc), 0); CloseHandle(static_cast<HANDLE>(it->second.proc)); }
     tunnels_.erase(it);
+    if (lb_changed_) lb_changed_();
 }
 
 // Push, not poll: `sudo -n ~/bin/wsm_netwatch` (src/wsm-guest-agent/wsm_netwatch.m) runs on the Mac over one SSH connection
@@ -355,7 +359,7 @@ void NetworkService::start_loopback_watch() {
                     SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
                     const std::string cmd = ssh_tool_command("ssh") + " -T -i \"" + key + "\" -p " + std::to_string(ssh) +
                         " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR"
-                        " -o ConnectTimeout=8 -o ServerAliveInterval=15 wsm@127.0.0.1 \"sudo -n ~/bin/wsm_netwatch\"";
+                        " -o ConnectTimeout=8 -o ServerAliveInterval=15 wsm@127.0.0.1 \"~/bin/wsmg netwatch 2>/dev/null || sudo -n ~/bin/wsm_netwatch\"";
                     STARTUPINFOA si{}; si.cb = sizeof si; si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
                     si.hStdInput = in_r; si.hStdOutput = out_w; si.hStdError = out_w;
                     PROCESS_INFORMATION pi{};

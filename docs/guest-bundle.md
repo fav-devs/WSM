@@ -35,6 +35,7 @@ stable paths, and each copy is replaced atomically, and only when its bytes chan
 | `wsm-guest-agent` | `~/bin/wsm-guest-agent` | com.wsm.guestagent |
 | `wsm_notify` | `~/bin/wsm_notify` | com.wsm.notify |
 | `wsm_winshot` | `~/bin/wsm_winshot` | com.wsm.winshot |
+| `wsm_netwatch` | `~/bin/wsm_netwatch` | com.wsm.netwatch |
 | `wsm_apps` | `~/bin/wsm_apps` | com.wsm.apps |
 | `wsm_dropper` | `~/Library/Caches/WSM/wsm_dropper` | com.wsm.dropper |
 | `WSM Companion.app` | `~/Applications/WSM Companion.app` | com.wsm.companion |
@@ -222,6 +223,7 @@ In the payload, each old name is a shim, `shims/<old name>`, that runs `wsmg <su
 | `~/bin/wsm-guest-agent pump\|bridge\|drain\|cmd\|route\|emit-url` | `wsmg pump` etc. (the shim passes everything through) | the reporter keeps calling `~/bin/wsm-guest-agent pump` (published copy) |
 | `~/bin/wsm_notify` | `wsmg notify-tap ARGS` | |
 | `~/bin/wsm_winshot` | `wsmg winshot ARGS` | |
+| `~/bin/wsm_netwatch` | `wsmg netwatch` (sudo -n inside) | `sudo -n ~/bin/wsm_netwatch` -> `~/bin/wsmg netwatch` |
 | `~/bin/wsm_apps` | `wsmg apps`, `wsmg menubar` (`apps-raw` for the shim) | |
 | `wsm_session`, `~/Library/Caches/WSM/wsm_dropper` | `wsmg session ARGS`, `wsmg dropper X Y FILE..` | |
 | (new) | `wsmg open-on-windows PATH`, `wsmg launch-on-windows KIND TARGET`, `wsmg companion open\|quit\|status` | |
