@@ -1615,6 +1615,76 @@ static int cmd_bench(CGWindowID wid, int count) {
     return 0;
 }
 
+// wsm_winshot hwprobe <wid> [opts]: times SkyLight's CGSHWCaptureWindowList (hardware path, draws no sharing chip); a probe.
+typedef int (*HwMainConn)(void);
+typedef CFArrayRef (*HwCapFn)(int cid, uint32_t *wids, uint32_t n, uint32_t opts);
+static int cmd_hwprobe(CGWindowID wid, uint32_t opts) {
+    void *h = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW);
+    [NSApplication sharedApplication];   // the window server connection needs an application object
+    HwMainConn mc = h ? (HwMainConn)dlsym(h, "SLSMainConnectionID") : NULL; if (!mc && h) mc = (HwMainConn)dlsym(h, "CGSMainConnectionID");
+    HwCapFn cap = h ? (HwCapFn)dlsym(h, "SLSHWCaptureWindowList") : NULL; if (!cap && h) cap = (HwCapFn)dlsym(h, "CGSHWCaptureWindowList");
+    if (!mc || !cap) { printf("symbols missing\n"); return 2; }
+    const int cid = mc();
+    int ok = 0; const int n = 60; uint64_t t0 = mono_ns(), worst = 0; CGImageRef first = NULL;
+    for (int i = 0; i < n; i++) {
+        const uint64_t a = mono_ns();
+        CFArrayRef r = cap(cid, &wid, 1, opts);
+        if (r && CFArrayGetCount(r) > 0) {
+            ok++; CGImageRef im = (CGImageRef)CFArrayGetValueAtIndex(r, 0);
+            if (!first) { first = CGImageRetain(im); printf("image %zux%zu bpc %zu bpp %zu\n", CGImageGetWidth(im), CGImageGetHeight(im), CGImageGetBitsPerComponent(im), CGImageGetBitsPerPixel(im)); }
+            CFDataRef d = CGDataProviderCopyData(CGImageGetDataProvider(im)); if (d) CFRelease(d);
+        }
+        if (r) CFRelease(r);
+        const uint64_t e = mono_ns() - a; if (e > worst) worst = e;
+    }
+    const double ms = (mono_ns() - t0) / 1e6 / n;
+    printf("wid %u opts 0x%x: ok %d/%d avg %.2f ms (%.0f/s) worst %.1f ms\n", wid, opts, ok, n, ms, 1000 / ms, worst / 1e6);
+    if (first) {
+        CGImageDestinationRef d = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:@"/tmp/hwprobe.png"], (__bridge CFStringRef)UTTypePNG.identifier, 1, NULL);
+        if (d) { CGImageDestinationAddImage(d, first, NULL); CGImageDestinationFinalize(d); CFRelease(d); printf("saved /tmp/hwprobe.png\n"); }
+    }
+    return ok ? 0 : 4;
+}
+
+
+// wsm_winshot scprobe <wid>: times one-shot ScreenCaptureKit captures (they draw no sharing chip); a probe.
+static int cmd_scprobe(CGWindowID wid) { @autoreleasepool {
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block SCShareableContent *content = nil;
+    [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES completionHandler:^(SCShareableContent *c, NSError *e) {
+        content = c; if (e) printf("content error: %s\n", e.localizedDescription.UTF8String); dispatch_semaphore_signal(sem); }];
+    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+    SCWindow *win = nil;
+    for (SCWindow *w in content.windows) if (w.windowID == wid) win = w;
+    if (!win) { printf("window %u not found (%lu windows)\n", wid, (unsigned long)content.windows.count); return 2; }
+    SCContentFilter *f = [[SCContentFilter alloc] initWithDesktopIndependentWindow:win];
+    SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+    cfg.width = (size_t)win.frame.size.width; cfg.height = (size_t)win.frame.size.height; cfg.pixelFormat = kCVPixelFormatType_32BGRA; cfg.showsCursor = NO;
+    printf("window %u %.0fx%.0f\n", wid, win.frame.size.width, win.frame.size.height);
+    __block CGImageRef keep = NULL;
+    for (int inflight = 1; inflight <= 3; inflight += 2) {
+        const int total = 40; __block int done = 0, ok = 0; __block uint64_t worst = 0;
+        dispatch_semaphore_t all = dispatch_semaphore_create(0), slots = dispatch_semaphore_create(inflight);
+        const uint64_t t0 = mono_ns();
+        for (int i = 0; i < total; i++) {
+            dispatch_semaphore_wait(slots, DISPATCH_TIME_FOREVER);
+            const uint64_t a = mono_ns();
+            [SCScreenshotManager captureImageWithFilter:f configuration:cfg completionHandler:^(CGImageRef im, NSError *e) {
+                const uint64_t d = mono_ns() - a; if (d > worst) worst = d;
+                if (im) { ok++; if (!keep) keep = CGImageRetain(im); }
+                else if (e && ok == 0 && done == 0) printf("error: %s\n", e.localizedDescription.UTF8String);
+                if (++done == total) dispatch_semaphore_signal(all);
+                dispatch_semaphore_signal(slots);
+            }];
+        }
+        dispatch_semaphore_wait(all, DISPATCH_TIME_FOREVER);
+        const double ms = (mono_ns() - t0) / 1e6 / total;
+        printf("in flight %d: ok %d/%d avg %.1f ms per frame (%.0f fps) worst %.0f ms\n", inflight, ok, total, ms, 1000 / ms, worst / 1e6);
+    }
+    if (keep) { CGImageDestinationRef d = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:@"/tmp/scprobe.png"], (__bridge CFStringRef)UTTypePNG.identifier, 1, NULL);
+        CGImageDestinationAddImage(d, keep, NULL); CGImageDestinationFinalize(d); printf("saved /tmp/scprobe.png %zux%zu\n", CGImageGetWidth(keep), CGImageGetHeight(keep)); }
+    return 0; } }
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 2) goto usage;
@@ -1655,6 +1725,8 @@ int main(int argc, const char *argv[]) {
         const char *cmd = argv[1];
         if (!strcmp(cmd, "check")) return cmd_check(request);
         if (!strcmp(cmd, "list")) return cmd_list();
+        if (!strcmp(cmd, "hwprobe") && pos.count >= 1) return cmd_hwprobe((CGWindowID)pos[0].longLongValue, pos.count > 1 ? (uint32_t)strtoul(pos[1].UTF8String, 0, 0) : 0x800);
+        if (!strcmp(cmd, "scprobe") && pos.count >= 1) return cmd_scprobe((CGWindowID)pos[0].longLongValue);
         if (!strcmp(cmd, "png") && pos.count == 2) return cmd_png((CGWindowID)pos[0].longLongValue, pos[1].UTF8String);
         if (!strcmp(cmd, "serve")) return cmd_serve(port, any_addr, interval);
         if (!strcmp(cmd, "bench") && pos.count == 1) return cmd_bench((CGWindowID)pos[0].longLongValue, count);
