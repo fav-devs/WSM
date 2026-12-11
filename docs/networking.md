@@ -112,9 +112,9 @@ Many Mac tools listen on `127.0.0.1` or `[::1]` only and print a `localhost:PORT
 PC: `eas login`, Vite and Next.js dev servers, OAuth callbacks, the macbuild dashboard. QEMU's NAT forwards
 reach the Mac's `10.0.2.15` address, so they can never see those listeners. WSM handles it itself:
 
-* While the Mac runs, the daemon lists its loopback-only TCP listeners over SSH every ~3 seconds and opens
+* While the Mac runs, a small root helper there (`wsm_netwatch`, run by the daemon over one SSH connection) is told by the kernel's network-statistics channel (what `nettop` reads) when a TCP socket starts or stops listening, and pushes `LISTEN`/`UNLISTEN` lines to the PC. Nothing polls: a new listener is reported within ~30 ms of `listen()` and the daemon opens
   one `ssh -L` tunnel per port, so `http://localhost:PORT` on the PC reaches the Mac's listener (IPv4 or
-  IPv6 loopback). The tunnel closes when the listener goes away. `wsm net loopback` lists them.
+  IPv6 loopback). The tunnel closes when the listener goes away. `wsm net loopback` lists them. The helper is built by `src/wsm-guest-agent/build-all.sh` into `~/bin/wsm_netwatch`; without it the daemon takes one `lsof` listing per connection (retried once a minute) and says nothing more is pushed. The helper ends by itself when the SSH connection closes.
 * Only ports 1024 and up, not WSM's own, at most 24 at a time. Wildcard listeners (`*:PORT`) are left to NAT forwards.
 * **Windows reserves port ranges** (`netsh interface ipv4 show excludedportrange protocol=tcp`; Hyper-V,
   WSL and Docker take 49xxx blocks). No program on the PC can listen on a reserved port, and `eas login` picks

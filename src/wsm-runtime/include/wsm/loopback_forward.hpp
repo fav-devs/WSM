@@ -1,8 +1,8 @@
 #pragma once
 // Auto-forwarding of the Mac's loopback-only listeners to this PC (docs/networking.md, "Loopback ports").
 // Dev tools on the Mac (eas login, vite, OAuth callbacks) listen on 127.0.0.1 or [::1] only, so QEMU's
-// NAT forwards (which reach the Mac's 10.0.2.15 address) can never see them. The daemon lists them over SSH and
-// opens `ssh -L` tunnels for them. This header is the pure part: parsing and rules, no I/O.
+// NAT forwards (which reach the Mac's 10.0.2.15 address) can never see them. The Mac pushes them (wsm_netwatch) and
+// the daemon opens `ssh -L` tunnels for them. This header is the pure part: parsing and rules, no I/O.
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>

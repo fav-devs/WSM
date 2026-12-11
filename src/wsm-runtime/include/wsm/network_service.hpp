@@ -53,6 +53,9 @@ private:
     std::string bridge_status_text() const;
     void start_loopback_watch();
     void stop_loopback_watch();
+    void open_tunnel(int port, bool v6);       // lb_mu_ held
+    void close_tunnel(int port);               // lb_mu_ held
+    void* nw_proc_ = nullptr;                  // HANDLE of the ssh running wsm_netwatch
     struct Tunnel { void* proc = nullptr; bool v6 = false; std::string state, note; };   // proc: HANDLE
     std::map<int, Tunnel> tunnels_;
     mutable std::mutex lb_mu_;
