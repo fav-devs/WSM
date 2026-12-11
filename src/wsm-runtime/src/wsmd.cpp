@@ -2818,6 +2818,13 @@ int main(int argc, char** argv) {
                 }
                 resp = ok ? http_response(200, "OK", netsvc.status_json())
                           : http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(e) + "\"}");
+            } else if (method == "POST" && path == "/api/net/replay") {
+                const std::string body = extract_http_body(req);
+                std::string url, msg;
+                wsm::runtime::net::detail::str_field(body, "url", 0, body.size(), url);
+                const bool ok = netsvc.replay_url(url, msg);
+                resp = http_response(ok ? 200 : 400, ok ? "OK" : "Bad Request",
+                                     std::string("{\"ok\":") + (ok ? "true" : "false") + ",\"" + (ok ? "message" : "error") + "\":\"" + json_escape_str(msg) + "\"}");
             } else if (method == "POST" && path == "/api/net/test") {
                 resp = http_response(200, "OK", netsvc.test_json());
             } else if (method == "GET" && path == "/api/health") {

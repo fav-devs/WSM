@@ -1,4 +1,5 @@
 #include "wsm/net_config.hpp"
+#include "wsm/loopback_forward.hpp"
 #include "wsm/l2_macnat.hpp"
 #include <iostream>
 
@@ -244,7 +245,29 @@ static void test_json() {
     CHECK(g.qemu_port == 20000 && g.bridge_port == 20001);
 }
 
+static void test_loopback() {
+    const std::string lsof = "p1\nn*:22\nn127.0.0.1:4180\nn[::1]:49706\nn127.0.0.1:5000\nn[::1]:5000\nn10.0.2.15:8080\nnbad:abc\n";
+    const auto l = loopback::parse_lsof(lsof);
+    CHECK(l.size() == 3);
+    CHECK(l[0].port == 4180 && !l[0].v6);
+    CHECK(l[1].port == 5000 && !l[1].v6);          // IPv4 wins when both are bound
+    CHECK(l[2].port == 49706 && l[2].v6);
+    CHECK(loopback::port_allowed(49706, 2222) && !loopback::port_allowed(22, 2222) && !loopback::port_allowed(2222, 2222) && !loopback::port_allowed(17421, 2222));
+    loopback::CallbackUrl c; std::string e;
+    CHECK(loopback::parse_callback_url("http://10.0.2.15:49626/auth/callback?code=82a9ef85-f848&state=N-KHq_7", c, e));
+    CHECK(c.port == 49626 && c.path_query == "/auth/callback?code=82a9ef85-f848&state=N-KHq_7");
+    CHECK(loopback::parse_callback_url(" http://localhost:8080 ", c, e) && c.path_query == "/");
+    CHECK(loopback::parse_callback_url("http://[::1]:9000/x", c, e) && c.port == 9000);
+    CHECK(!loopback::parse_callback_url("https://localhost:9000/x", c, e));
+    CHECK(!loopback::parse_callback_url("http://example.com:9000/x", c, e));
+    CHECK(!loopback::parse_callback_url("http://localhost/x", c, e));
+    CHECK(!loopback::parse_callback_url("http://localhost:99999/x", c, e));
+    CHECK(!loopback::parse_callback_url("http://localhost:80/x'; rm -rf ~ #", c, e));
+    CHECK(!loopback::parse_callback_url("http://localhost:80/x\"$(id)", c, e));
+}
+
 int main() {
+    test_loopback();
     test_macnat();
     test_transparent();
     test_forwards();

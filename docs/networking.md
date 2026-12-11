@@ -105,6 +105,27 @@ wsm net forward remove 8080
 * **mDNS/Bonjour in NAT mode** is not reflected: other devices cannot discover the Mac by name behind
   NAT. LAN address mode gives real Bonjour; with NAT use the forwards and the PC's IP.
 
+
+## Loopback ports: Mac dev tools that listen on localhost
+
+Many Mac tools listen on `127.0.0.1` or `[::1]` only and print a `localhost:PORT` address you open on the
+PC: `eas login`, Vite and Next.js dev servers, OAuth callbacks, the macbuild dashboard. QEMU's NAT forwards
+reach the Mac's `10.0.2.15` address, so they can never see those listeners. WSM handles it itself:
+
+* While the Mac runs, the daemon lists its loopback-only TCP listeners over SSH every ~3 seconds and opens
+  one `ssh -L` tunnel per port, so `http://localhost:PORT` on the PC reaches the Mac's listener (IPv4 or
+  IPv6 loopback). The tunnel closes when the listener goes away. `wsm net loopback` lists them.
+* Only ports 1024 and up, not WSM's own, at most 24 at a time. Wildcard listeners (`*:PORT`) are left to NAT forwards.
+* **Windows reserves port ranges** (`netsh interface ipv4 show excludedportrange protocol=tcp`; Hyper-V,
+  WSL and Docker take 49xxx blocks). No program on the PC can listen on a reserved port, and `eas login` picks
+  random ports in that range. Those show as *blocked*. For a browser redirect that cannot reach the Mac, copy the
+  address the browser could not open and run `wsm net replay "<url>"` (`POST /api/net/replay`): the request is
+  made from inside the Mac against `[::1]` and then `127.0.0.1`. Only localhost, 127.0.0.1, [::1] and 10.0.2.15
+  addresses are accepted.
+* Everything on the Mac's loopback becomes reachable from the PC's `127.0.0.1`; a file named
+  `runtimeconfig
+etwork-loopback-off` turns the tunnels off.
+
 ## Status and testing
 
 `wsm net status` (or the Connection card) shows the mode in use, the Mac's NAT address, LAN
