@@ -199,3 +199,7 @@ foreach(t bus audio_dsp camera input usb_dedicated status device_settings meminf
     target_include_directories(wsm_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
     add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)
 endforeach()
+
+add_executable(wsm_traffic_lights_tests wsm_traffic_lights_tests.cpp)
+target_include_directories(wsm_traffic_lights_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-compositor/include" "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_traffic_lights_tests COMMAND wsm_traffic_lights_tests)

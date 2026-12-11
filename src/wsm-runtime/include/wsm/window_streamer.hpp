@@ -87,6 +87,9 @@ public:
     std::string check_app(const std::string& bundle_path);
     // Empty title-bar area (uniform pixels near the top) drags natively on Windows.
     int hit_caption(uint64_t window_id, int x, int y);
+    // A click on a host-drawn traffic light (compositor): 0 close, 1 minimise (the Mac window too), 3 restore. Queued for the
+    // traffic-light thread (docs/window-mode-path.md Q3).
+    void on_traffic_light(uint64_t window_id, int action);
 
     // Opens an app inside the runtime by bundle identifier (falls back to a path/name).
     bool launch_app(const std::string& bundle_id_or_path, std::string& err);
@@ -182,8 +185,6 @@ private:
         uint64_t last_hash = 0;
         int64_t changed_ms = 0;   // last geometry change in the runtime
         int z = 0;                // stacking order in the runtime (higher = in front)
-        int min_x = 49, min_y = 26;   // macOS minimize ("yellow") button centre, client px
-        int zoom_x = 72, zoom_y = 26; // zoom ("green") button centre
         bool created = false;
         int missing = 0;
         bool menubar_child = false;   // a menu opened from WSM's menu bar: placed under it
@@ -196,6 +197,17 @@ private:
     void watch_loop();
     void setup_assistant_loop();
     void capture_loop();
+    // Traffic lights: asks the helper (CHROME) for the AX rects of the windows marked dirty and hands them to the compositor,
+    // and runs the queued WINBTN presses. One thread, because every answer takes an AX round trip.
+    void chrome_loop();
+    void chrome_mark(uint32_t wid, int delay_ms = 0);
+    std::thread chrome_thread_;
+    std::mutex chrome_mu_;
+    std::condition_variable chrome_cv_;
+    std::map<uint32_t, int64_t> chrome_due_;               // wid -> when to ask (chrome_mu_)
+    std::map<uint32_t, int> chrome_tries_;                 // wid -> failed asks in a row
+    std::set<uint32_t> chrome_nobtn_;                      // windows already logged as "no AX buttons"
+    std::deque<std::pair<uint32_t, std::string>> press_q_; // WINBTN presses (chrome_mu_)
     void menubar_loop();
     // Screendumps on their own thread while the user interacts: the next frame is captured
     // while the current one is cropped and presented (was strictly one after the other:

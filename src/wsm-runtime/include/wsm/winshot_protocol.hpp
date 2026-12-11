@@ -407,6 +407,94 @@ inline WinStateReply parse_winstate_reply(const std::string& text) {
     return r;
 }
 
+
+// ---- Traffic lights (docs/window-mode-path.md Q3): CHROME, WINBTN ----
+//   CHROME <wid>                      -> "CHROME <wid> active=0|1 close=x,y,w,h min=x,y,w,h zoom=x,y,w,h" | "ERR chrome <wid> <reason>"
+//                                        rects in points relative to the window's corner; "-" = the window has no such button
+//   WINBTN <wid> close|min|zoom|restore -> "WINBTN <wid> <what> OK" | "ERR winbtn <wid> <what> <reason>"
+// A helper without these answers "ERR unknown command: CHROME|WINBTN"; its HELLO lacks " winbtn=1".
+inline bool hello_winbtn(const std::string& hello) { return hello_flag(hello, "winbtn=1"); }
+
+inline std::string chrome_command(uint32_t wid) {
+    if (wid == 0 || wid > 999999999u) return {};
+    return "CHROME " + std::to_string(wid);
+}
+inline std::string winbtn_command(uint32_t wid, const std::string& what) {
+    if (wid == 0 || wid > 999999999u) return {};
+    if (what != "close" && what != "min" && what != "zoom" && what != "restore") return {};
+    return "WINBTN " + std::to_string(wid) + " " + what;
+}
+
+struct ChromeReply {
+    enum Kind { None, State, Error } kind = None;
+    uint32_t wid = 0;
+    bool active = false;
+    bool present[3] = {false, false, false};       // close, min, zoom
+    int rect[3][4] = {};                           // x, y, w, h
+    std::string why;
+};
+inline ChromeReply parse_chrome_reply(const std::string& text) {
+    ChromeReply r;
+    auto split = [](const std::string& s) {
+        std::vector<std::string> v; size_t i = 0;
+        while (i < s.size()) { size_t j = s.find(' ', i); if (j == std::string::npos) j = s.size(); if (j > i) v.push_back(s.substr(i, j - i)); i = j + 1; }
+        return v;
+    };
+    auto num = [](const std::string& s, long lo, long hi, long& out) {
+        size_t i = 0; if (s.empty()) return false;
+        if (!detail::place_int(s, i, lo, hi, out)) return false;
+        return i == s.size();
+    };
+    const auto t = split(text);
+    if (t.size() >= 2 && t[0] == "CHROME") {
+        long wid = 0;
+        if (t.size() != 6 || !num(t[1], 1, 999999999, wid)) return {};
+        if (t[2] != "active=0" && t[2] != "active=1") return {};
+        r.active = t[2] == "active=1";
+        static const char* keys[3] = {"close=", "min=", "zoom="};
+        for (int k = 0; k < 3; ++k) {
+            const std::string& f = t[3 + k];
+            if (f.rfind(keys[k], 0) != 0) return {};
+            const std::string v = f.substr(std::string(keys[k]).size());
+            if (v == "-") continue;
+            long n[4]; size_t at = 0;
+            for (int q = 0; q < 4; ++q) {
+                size_t comma = v.find(',', at);
+                const std::string part = v.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+                if (!num(part, -100000, 100000, n[q])) return {};
+                if (q < 3 && comma == std::string::npos) return {};
+                at = comma == std::string::npos ? v.size() : comma + 1;
+            }
+            r.present[k] = true;
+            for (int q = 0; q < 4; ++q) r.rect[k][q] = static_cast<int>(n[q]);
+        }
+        r.kind = ChromeReply::State; r.wid = static_cast<uint32_t>(wid);
+        return r;
+    }
+    if (text.rfind("ERR chrome ", 0) == 0) {
+        size_t i = 11; long wid = 0;
+        if (!detail::place_int(text, i, 1, 999999999, wid)) return {};
+        r.kind = ChromeReply::Error; r.wid = static_cast<uint32_t>(wid); r.why = text.substr(i);
+    }
+    return r;
+}
+
+struct WinbtnReply { enum Kind { None, Done, Error } kind = None; uint32_t wid = 0; std::string what, why; };
+inline WinbtnReply parse_winbtn_reply(const std::string& text) {
+    WinbtnReply r;
+    auto pre = [&](const char* p, size_t& i) { const size_t n = std::string(p).size(); if (text.rfind(p, 0) != 0) return false; i = n; return true; };
+    size_t i = 0; long wid = 0;
+    const bool ok = pre("WINBTN ", i);
+    if (!ok && !pre("ERR winbtn ", i)) return r;
+    if (!detail::place_int(text, i, 1, 999999999, wid)) return {};
+    const size_t sp = text.find(' ', i);
+    r.wid = static_cast<uint32_t>(wid);
+    r.what = text.substr(i, sp == std::string::npos ? std::string::npos : sp - i);
+    const std::string rest = sp == std::string::npos ? "" : text.substr(sp + 1);
+    if (ok) { if (rest != "OK") return {}; r.kind = WinbtnReply::Done; }
+    else { r.kind = WinbtnReply::Error; r.why = rest; }
+    return r;
+}
 struct FullscreenReply { enum Kind { None, Done, Error } kind = None; uint32_t wid = 0; bool on = false; std::string why; };
 inline FullscreenReply parse_fullscreen_reply(const std::string& text) {
     FullscreenReply r;

@@ -64,6 +64,11 @@
 //   WINSTATE <wid>           "WINSTATE <wid> fullscreen=0|1 minimized=0|1 role=<AXSubrole> modal=0|1" (Accessibility)
 //   FULLSCREEN <wid> <0|1>   set AXFullScreen, wait for it (<= 2 s): "FULLSCREEN <wid> <0|1>" (the state then)
 //   errors: "ERR warp|winstate|fullscreen [<wid>] <reason>". WINSTATE and FULLSCREEN run on the PLACE queue.
+//   Traffic lights (docs/window-mode-path.md Q3, common/wsm_chrome.h). HELLO says "winbtn=1" when these exist:
+//   WINBTN <wid> close|min|zoom|restore  AXPress on the window's AXCloseButton/AXMinimizeButton/AXZoomButton ("restore":
+//                            AXMinimized=false): "WINBTN <wid> <what> OK" | "ERR winbtn <wid> <what> <reason>"
+//   CHROME <wid>             "CHROME <wid> active=0|1 close=x,y,w,h min=.. zoom=.." (points, relative to the window's
+//                            corner; "-" = no such button) | "ERR chrome <wid> <reason>". Both run on the PLACE queue.
 // Server -> client: the frames above, plus control frames (window_id 0, format 1, payload = text):
 // Change detection is a per-row memcmp against the last frame sent for that window, so only the
 // changed row band is copied/sent in v2. Protocol v1 (default, and `stream`): whole frames only.
@@ -102,6 +107,7 @@
 #include <stdint.h>
 #include "common/wsm_place.h"
 #include "common/wsm_canvas.h"
+#include "common/wsm_chrome.h"
 
 typedef CGImageRef (*CGWindowListCreateImageFn)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption);
 
@@ -977,7 +983,7 @@ static BOOL send_control(int fd, NSString *text) {
 static NSString *hello_text(int proto) {
     return [NSString stringWithFormat:@"HELLO v%d perm=%s backend=%s ax=%s%s", proto,
             CGPreflightScreenCaptureAccess() ? "granted" : "denied", backend_name(),
-            AXIsProcessTrusted() ? "granted" : "denied", proto >= 3 ? " lz4 canvas=1" : " canvas=1"];
+            AXIsProcessTrusted() ? "granted" : "denied", proto >= 3 ? " lz4 canvas=1 winbtn=1" : " canvas=1 winbtn=1"];
 }
 
 // Types UTF-8 text into the frontmost app: Unicode key events (any character, any layout), at most
@@ -1298,6 +1304,105 @@ static NSString *window_state(CGWindowID wid) {
     return [NSString stringWithUTF8String:buf];
 }
 
+// A button's rect relative to the window's corner, in points.
+static BOOL ax_button_rect(AXUIElementRef w, CFStringRef attr, CGPoint origin, wsm_chrome_rect *out) {
+    out->present = 0;
+    CFTypeRef b = NULL;
+    if (AXUIElementCopyAttributeValue(w, attr, &b) != kAXErrorSuccess || !b) return NO;
+    if (CFGetTypeID(b) != AXUIElementGetTypeID()) { CFRelease(b); return NO; }
+    CGPoint p = CGPointZero;
+    CGSize s = CGSizeZero;
+    CFTypeRef pv = NULL, sv = NULL;
+    BOOL ok = AXUIElementCopyAttributeValue((AXUIElementRef)b, kAXPositionAttribute, &pv) == kAXErrorSuccess && pv &&
+              AXValueGetValue((AXValueRef)pv, kAXValueTypeCGPoint, &p) &&
+              AXUIElementCopyAttributeValue((AXUIElementRef)b, kAXSizeAttribute, &sv) == kAXErrorSuccess && sv &&
+              AXValueGetValue((AXValueRef)sv, kAXValueTypeCGSize, &s);
+    if (pv) CFRelease(pv);
+    if (sv) CFRelease(sv);
+    CFRelease(b);
+    if (!ok || s.width < 1 || s.height < 1) return NO;
+    out->present = 1;
+    out->x = wsm_place_round(p.x - origin.x); out->y = wsm_place_round(p.y - origin.y);
+    out->w = wsm_place_round(s.width); out->h = wsm_place_round(s.height);
+    return YES;
+}
+
+static NSString *window_chrome(CGWindowID wid) {
+    NSString *err = nil;
+    AXUIElementRef w = canvas_window(wid, "chrome", &err);
+    if (!w) return err;
+    CGPoint origin = CGPointZero;
+    CFTypeRef pv = NULL;
+    BOOL got = AXUIElementCopyAttributeValue(w, kAXPositionAttribute, &pv) == kAXErrorSuccess && pv &&
+               AXValueGetValue((AXValueRef)pv, kAXValueTypeCGPoint, &origin);
+    if (pv) CFRelease(pv);
+    if (!got) { CFRelease(w); return [NSString stringWithFormat:@"ERR chrome %u no window position", wid]; }
+    wsm_chrome_rect r[3];
+    ax_button_rect(w, kAXCloseButtonAttribute, origin, &r[0]);
+    ax_button_rect(w, kAXMinimizeButtonAttribute, origin, &r[1]);
+    ax_button_rect(w, kAXZoomButtonAttribute, origin, &r[2]);
+    BOOL main = NO;
+    ax_bool(w, kAXMainAttribute, &main);
+    pid_t pid = 0;
+    wsm_place_rect cg;
+    if (cg_window(wid, &pid, &cg)) {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (!app.active) main = NO;
+    }
+    CFRelease(w);
+    char buf[200];
+    if (wsm_chrome_format(buf, sizeof buf, wid, main, r) < 0) return [NSString stringWithFormat:@"ERR chrome %u reply too long", wid];
+    return [NSString stringWithUTF8String:buf];
+}
+
+static NSString *window_button(CGWindowID wid, int btn) {
+    const char *what = wsm_chrome_btn_name(btn);
+    NSString *err = nil;
+    AXUIElementRef w = NULL;
+    if (btn == WSM_BTN_RESTORE && g_ax_cache) {
+        // A minimized window has no CGWindow entry any more: the element cached while it was on screen (CHROME, PLACE) still
+        // knows it. Checked by its window id (_AXUIElementGetWindow), as ax_cached does.
+        AXUIElementRef c = (AXUIElementRef)CFDictionaryGetValue(g_ax_cache, (const void *)(uintptr_t)wid);
+        static AXGetWindowFn get_window;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ get_window = (AXGetWindowFn)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow"); });
+        CGWindowID id = 0;
+        if (c && get_window && get_window(c, &id) == kAXErrorSuccess && id == wid) { CFRetain(c); w = c; AXUIElementSetMessagingTimeout(w, 0.5f); }
+    }
+    if (!w && btn == WSM_BTN_RESTORE) {                  // not cached: the owner from the full window list, then by window id
+        CFArrayRef all = CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID);
+        pid_t pid = 0;
+        for (CFIndex i = 0; all && i < CFArrayGetCount(all) && !pid; i++) {
+            NSDictionary *d = (__bridge NSDictionary *)CFArrayGetValueAtIndex(all, i);
+            if ([d[(__bridge NSString *)kCGWindowNumber] unsignedIntValue] == wid) pid = [d[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+        }
+        if (all) CFRelease(all);
+        if (pid) { wsm_place_rect none = {0, 0, 0, 0}; w = ax_window_for(pid, wid, none); }
+    }
+    if (!w) w = canvas_window(wid, "winbtn", &err);
+    if (!w) return [err stringByReplacingOccurrencesOfString:[NSString stringWithFormat:@"ERR winbtn %u ", wid]
+                                                  withString:[NSString stringWithFormat:@"ERR winbtn %u %s ", wid, what]];
+    NSString *reply = nil;
+    if (btn == WSM_BTN_RESTORE) {
+        const AXError e = AXUIElementSetAttributeValue(w, kAXMinimizedAttribute, kCFBooleanFalse);
+        reply = e == kAXErrorSuccess ? [NSString stringWithFormat:@"WINBTN %u %s OK", wid, what]
+                                     : [NSString stringWithFormat:@"ERR winbtn %u %s cannot set AXMinimized (error %d)", wid, what, (int)e];
+    } else {
+        CFStringRef attr = btn == WSM_BTN_CLOSE ? kAXCloseButtonAttribute : btn == WSM_BTN_MIN ? kAXMinimizeButtonAttribute : kAXZoomButtonAttribute;
+        CFTypeRef b = NULL;
+        if (AXUIElementCopyAttributeValue(w, attr, &b) != kAXErrorSuccess || !b || CFGetTypeID(b) != AXUIElementGetTypeID()) {
+            reply = [NSString stringWithFormat:@"ERR winbtn %u %s window has no such button", wid, what];
+        } else {
+            const AXError e = AXUIElementPerformAction((AXUIElementRef)b, kAXPressAction);
+            reply = e == kAXErrorSuccess ? [NSString stringWithFormat:@"WINBTN %u %s OK", wid, what]
+                                         : [NSString stringWithFormat:@"ERR winbtn %u %s AXPress failed (error %d)", wid, what, (int)e];
+        }
+        if (b) CFRelease(b);
+    }
+    CFRelease(w);
+    return reply;
+}
+
 static NSString *set_fullscreen(CGWindowID wid, int on) {
     NSString *err = nil;
     AXUIElementRef w = canvas_window(wid, "fullscreen", &err);
@@ -1397,6 +1502,23 @@ static BOOL serve_command(int fd, NSString *line, NSMutableArray<NSNumber *> *wi
         const CGWindowID w = (CGWindowID)wid;
         if (fs) queue_reply(fd, ^NSString *(void) { return set_fullscreen(w, on); });
         else queue_reply(fd, ^NSString *(void) { return window_state(w); });
+        return YES;
+    }
+    if ([c isEqualToString:@"CHROME"]) {                       // CHROME <wid>: the traffic lights' rects and the active state
+        const char *argv[1] = {tok.count > 1 ? tok[1].UTF8String : NULL};
+        unsigned long wid = 0;
+        if (tok.count != 2 || wsm_canvas_parse_wid(argv, 1, &wid) != 0) return send_control(fd, @"ERR chrome bad arguments");
+        const CGWindowID w = (CGWindowID)wid;
+        queue_reply(fd, ^NSString *(void) { return window_chrome(w); });
+        return YES;
+    }
+    if ([c isEqualToString:@"WINBTN"]) {                       // WINBTN <wid> close|min|zoom|restore
+        const char *argv[2] = {tok.count > 1 ? tok[1].UTF8String : NULL, tok.count > 2 ? tok[2].UTF8String : NULL};
+        unsigned long wid = 0;
+        int btn = 0;
+        if (tok.count != 3 || wsm_chrome_parse_winbtn(argv, 2, &wid, &btn) != 0) return send_control(fd, @"ERR winbtn bad arguments");
+        const CGWindowID w = (CGWindowID)wid;
+        queue_reply(fd, ^NSString *(void) { return window_button(w, btn); });
         return YES;
     }
     if ([c isEqualToString:@"BACKEND"] && tok.count >= 2) {   // BACKEND cg|sck|sckstream

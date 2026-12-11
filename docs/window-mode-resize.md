@@ -41,7 +41,7 @@ returned `HTLEFT`, `HTRIGHT` and the other edge codes, and `SC_SIZE` started the
   All of these grow with the monitor's DPI (`GetDpiForWindow`). On a tiny window the grips take at most a third
   of a side, so the middle of the window stays usable.
 - The window now has `WS_MAXIMIZEBOX`. With it, Win+Up and the window menu's Maximize work, and so does the Snap
-  Layouts flyout over the green button, which already reports `HTMAXBUTTON`. Maximized and snapped windows keep
+  Layouts flyout over the green button, which reports `HTMAXBUTTON` (the lights are drawn by the host over the AX rects, `traffic_lights.hpp`; hit-testing is local, red and yellow act through `WINBTN`, yellow also minimises the Windows window and the taskbar restore sends `WINBTN restore`; a window without AX buttons gets no host lights and its title bar is clicked as pointer input). Maximized and snapped windows keep
   their size (see `windows_placed_it`).
 - An edge drag stops at the Mac's screen size (`set_guest_screen`, fed from the `S` line). Before, a drag past
   that size was clamped by the Mac and the window jumped back.

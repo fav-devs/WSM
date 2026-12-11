@@ -36,7 +36,7 @@ Where windows overlap, the pixels belong to the window on top. The code masks th
 Protocol (details in the header comment of `wsm_winshot.m` and `winshot_protocol.hpp`): text commands in
 (`SUB <wids> [ms]`, `UNSUB`, `FULL`, `PROTO 2`, `BACKEND cg|sck`, `PING`; also `TYPE`, `DISPLAY`/`MODES` and
 `PLACE <wid> <x> <y> <w> <h>`, which sets a window's frame through Accessibility, see
-[window-resize.md](window-resize.md)), 32-byte-header binary BGRA frames out, plus control frames
+[window-resize.md](window-resize.md)), and the traffic-light pair `CHROME <wid>` (the three buttons' AX rects and whether the window is active) / `WINBTN <wid> close|min|zoom|restore` (AXPress, or AXMinimized off), announced by `winbtn=1` in HELLO; see [window-mode-path.md](window-mode-path.md) Q3), 32-byte-header binary BGRA frames out, plus control frames
 (`HELLO v<1|2> perm=granted|denied backend=... ax=granted|denied`, `PLACED ...`, `ERR ...`). Each window is compared (row memcmp)
 with the last frame sent and only sent when it changed. v1 (default) sends whole frames; after `PROTO 2` the
 server sends only the changed row band as a format-2 frame (header + `x,y,w,h` + rows). The first frame, a

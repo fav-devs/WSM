@@ -255,6 +255,34 @@ bool WinshotClient::winstate(uint32_t wid, winshot::WinStateReply& out, std::str
     return true;
 }
 
+bool WinshotClient::chrome(uint32_t wid, winshot::ChromeReply& out, std::string* why, int timeout_ms) {
+    if (!winbtn()) { if (why) *why = "helper without traffic-light commands"; return false; }
+    std::string reply;
+    auto is = [wid](const std::string& t) {
+        if (winshot::unknown_command_reply(t, "CHROME")) return true;
+        const auto r = winshot::parse_chrome_reply(t);
+        return r.kind != winshot::ChromeReply::None && r.wid == wid;
+    };
+    if (!ask(2, winshot::chrome_command(wid), is, reply, timeout_ms)) { if (why) *why = "no answer in time"; return false; }
+    out = winshot::parse_chrome_reply(reply);
+    if (out.kind != winshot::ChromeReply::State) { if (why) *why = out.why.empty() ? reply : out.why; return false; }
+    return true;
+}
+
+bool WinshotClient::press(uint32_t wid, const std::string& what, std::string* why, int timeout_ms) {
+    if (!winbtn()) { if (why) *why = "helper without traffic-light commands"; return false; }
+    std::string reply;
+    auto is = [wid, what](const std::string& t) {
+        if (winshot::unknown_command_reply(t, "WINBTN")) return true;
+        const auto r = winshot::parse_winbtn_reply(t);
+        return r.kind != winshot::WinbtnReply::None && r.wid == wid && r.what == what;
+    };
+    if (!ask(2, winshot::winbtn_command(wid, what), is, reply, timeout_ms)) { if (why) *why = "no answer in time"; return false; }
+    const auto r = winshot::parse_winbtn_reply(reply);
+    if (r.kind != winshot::WinbtnReply::Done) { if (why) *why = r.why.empty() ? reply : r.why; return false; }
+    return true;
+}
+
 bool WinshotClient::set_fullscreen(uint32_t wid, bool on, std::string* why, int timeout_ms) {
     if (!canvas() || !ax_.load()) { if (why) *why = "helper cannot (canvas commands or Accessibility missing)"; return false; }
     std::string reply;
@@ -355,6 +383,7 @@ bool WinshotClient::session(const std::function<int(uint8_t*, size_t)>& in) {
                 usable_.store(granted);
                 ax_.store(winshot::hello_ax(e.text));
                 canvas_.store(winshot::hello_canvas(e.text));
+                winbtn_.store(winshot::hello_winbtn(e.text));
                 lz4_.store(e.text.find(" lz4") != std::string::npos);
                 if (granted && !was_usable) resend_subscription();
                 else if (!granted) { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }
@@ -425,6 +454,7 @@ bool WinshotClient::session(const std::function<int(uint8_t*, size_t)>& in) {
     usable_.store(false);
     ax_.store(false);
     canvas_.store(false);
+    winbtn_.store(false);
     { std::lock_guard<std::mutex> lk(mu_); displays_.clear(); displays_gen_ = 0; }
     place_cv_.notify_all();                          // a PLACE waiting for its answer gives up now
     { std::lock_guard<std::mutex> lk(mu_); for (auto& [w, sl] : slots_) { sl.ok = false; sl.fresh = false; } }

@@ -825,6 +825,7 @@ int main(int argc, char** argv) {
     };
 
     input_cbs.hit_caption = [&](uint64_t id, int x, int y) { return streamer.hit_caption(id, x, y); };
+    input_cbs.on_traffic_light = [&](uint64_t id, int action) { streamer.on_traffic_light(id, action); };
     input_cbs.on_files_dropped = [&](uint64_t id, const std::vector<std::wstring>& paths) { streamer.open_dropped_files(id, paths); };
     input_cbs.on_files_dropped_at = [&](uint64_t id, int x, int y, const std::vector<std::wstring>& paths) { streamer.drop_files_at(id, x, y, paths); };
     input_cbs.on_text = [&](uint64_t id, const std::string& text) { streamer.on_text(id, text); };

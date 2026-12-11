@@ -859,6 +859,7 @@ void WindowStreamer::start() {
     capture_thread_ = std::thread(&WindowStreamer::capture_loop, this);
     menubar_thread_ = std::thread(&WindowStreamer::menubar_loop, this);
     dump_thread_ = std::thread(&WindowStreamer::dump_loop, this);
+    chrome_thread_ = std::thread(&WindowStreamer::chrome_loop, this);
     vnc_thread_ = std::thread(&WindowStreamer::vnc_loop, this);
     input_thread_ = std::thread(&WindowStreamer::input_loop, this);
     setup_thread_ = std::thread(&WindowStreamer::setup_assistant_loop, this);
@@ -879,6 +880,8 @@ void WindowStreamer::stop() {
     if (capture_thread_.joinable()) capture_thread_.join();
     if (menubar_thread_.joinable()) menubar_thread_.join();
     dump_cv_.notify_all();
+    chrome_cv_.notify_all();
+    if (chrome_thread_.joinable()) chrome_thread_.join();
     if (dump_thread_.joinable()) dump_thread_.join();
     if (input_thread_.joinable()) input_thread_.join();
     if (setup_thread_.joinable()) setup_thread_.join();
@@ -2117,23 +2120,8 @@ void WindowStreamer::capture_loop() {
             }
             frames_.fetch_add(1);
             if (diag_wait_.exchange(false)) diag_lat_ms_.store(now_ms() - last_input_ms_.load());
-            // Find the yellow/green title-bar buttons (BGRA) in the top-left corner.
-            if (o.full || o.y0 < 56) {
-                long yx = 0, yy = 0, yn = 0, gx = 0, gy = 0, gn = 0;
-                for (int ry = 0; ry < std::min(o.ph, 56); ++ry)
-                    for (int rx = 0; rx < std::min(o.pw, 110); ++rx) {
-                        const uint8_t* q = &o.px[(static_cast<size_t>(ry) * o.pw + rx) * 4];
-                        if (q[3] < 200) continue;
-                        if (q[2] > 220 && q[1] > 150 && q[1] < 215 && q[0] < 110) { yx += rx; yy += ry; ++yn; }
-                        else if (q[1] > 160 && q[2] < 130 && q[0] < 130) { gx += rx; gy += ry; ++gn; }
-                    }
-                std::lock_guard<std::mutex> lk2(mu_);
-                auto w = wins_.find(o.wid);
-                if (w != wins_.end()) {
-                    if (yn > 30) { w->second.min_x = static_cast<int>(yx / yn); w->second.min_y = static_cast<int>(yy / yn); }
-                    if (gn > 30) { w->second.zoom_x = static_cast<int>(gx / gn); w->second.zoom_y = static_cast<int>(gy / gn); }
-                }
-            }
+            // A new frame size (first frame, resize): the traffic lights' AX rects move with it.
+            if (o.full) chrome_mark(o.wid, 150);
             if (resizing != (kIdBase | o.wid)) {
                 // (Not while the user drags this window's edge: one full copy less per frame; the first
                 // frame after the drag, or the catch-up below, brings it up to date.)
@@ -2697,12 +2685,9 @@ int WindowStreamer::hit_caption(uint64_t window_id, int x, int y) {
         }
     }
     if (!app_layer(g.layer)) return 0;
-    // macOS's yellow button minimizes the Windows window (in the runtime it would hide the
-    // window in the Dock, which nobody can see); green toggles host fullscreen without
-    // creating a hidden macOS Space. Red goes to the app and closes its window properly.
-    auto close_to = [&](int cx, int cy) { return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= 81; };
-    if (close_to(g.min_x, g.min_y)) return 8;    // HTMINBUTTON
-    if (close_to(g.zoom_x, g.zoom_y)) return 9;  // HTMAXBUTTON: host fullscreen
+    // The traffic lights are the compositor's (AX rects from the helper, set_window_lights), hit-tested before this runs. A
+    // window without AX buttons (Electron, Catalyst, an old helper) gets none, and its own pixels are clicked as pointer input.
+
     if (y < 0 || y >= 52 || x < 80) return 0;   // title band; traffic lights excluded
     std::lock_guard<std::mutex> lk(frame_mu_);
     auto it = frames_by_win_.find(g.wid);
@@ -3041,12 +3026,92 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
     }
 }
 
+void WindowStreamer::chrome_mark(uint32_t wid, int delay_ms) {
+    if (!winshot_) return;
+    { std::lock_guard<std::mutex> lk(chrome_mu_); chrome_due_[wid] = now_ms() + delay_ms; }
+    chrome_cv_.notify_one();
+}
+
+void WindowStreamer::on_traffic_light(uint64_t window_id, int action) {
+    const uint32_t wid = static_cast<uint32_t>(window_id & 0xffffffffu);
+    const char* what = action == 0 ? "close" : action == 1 ? "min" : action == 3 ? "restore" : nullptr;
+    if (!what || !winshot_) return;
+    if (action == 0) {
+        GuestWin g;
+        if (lookup(window_id, g)) { std::lock_guard<std::mutex> lk(mu_); user_close_ms_[g.pid] = now_ms(); }   // a close the user asked for
+    }
+    { std::lock_guard<std::mutex> lk(chrome_mu_); press_q_.emplace_back(wid, what); }
+    chrome_cv_.notify_one();
+}
+
+void WindowStreamer::chrome_loop() {
+    auto log = [this](const std::string& m) { std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n"; };
+    while (running_.load()) {
+        uint32_t ask_wid = 0;
+        std::pair<uint32_t, std::string> press;
+        bool have_press = false;
+        {
+            std::unique_lock<std::mutex> lk(chrome_mu_);
+            for (;;) {
+                if (!running_.load()) return;
+                if (!press_q_.empty()) { press = press_q_.front(); press_q_.pop_front(); have_press = true; break; }
+                const int64_t now = now_ms();
+                int64_t next = 0;
+                for (const auto& [w, due] : chrome_due_) {
+                    if (due <= now) { ask_wid = w; break; }
+                    if (!next || due < next) next = due;
+                }
+                if (ask_wid) { chrome_due_.erase(ask_wid); break; }
+                if (next) chrome_cv_.wait_for(lk, std::chrono::milliseconds(std::max<int64_t>(1, next - now)));
+                else chrome_cv_.wait(lk);
+            }
+        }
+        if (!winshot_ || !winshot_->winbtn()) { if (ask_wid) chrome_tries_.erase(ask_wid); continue; }
+        if (have_press) {
+            std::string why;
+            const bool ok = winshot_->press(press.first, press.second, &why);
+            log("lights: " + press.second + " " + std::to_string(press.first) + (ok ? " ok" : " FAILED: " + why));
+            if (press.second == "restore" && ok) chrome_mark(press.first, 500);   // the window is back: its lights again
+            continue;
+        }
+        winshot::ChromeReply r;
+        std::string why;
+        const uint64_t id = kIdBase | ask_wid;
+        GuestWin g;
+        if (!lookup(id, g) || !app_layer(g.layer)) continue;
+        if (winshot_->chrome(ask_wid, r, &why)) {
+            chrome_tries_.erase(ask_wid);
+            wsm::lights::Lights l;
+            l.active = r.active;
+            bool all = true;
+            for (int i = 0; i < 3; ++i) {
+                l.r[i] = {r.rect[i][0], r.rect[i][1], r.rect[i][2], r.rect[i][3]};
+                all = all && r.present[i];
+            }
+            l.valid = all && wsm::lights::complete([&] { auto t = l; t.valid = true; return t; }());
+            if (!l.valid && chrome_nobtn_.insert(ask_wid).second)
+                log("lights: window " + std::to_string(ask_wid) + " (" + g.owner + ") has no AX traffic-light buttons: the Mac title bar is clicked as pointer input");
+            if (l.valid) chrome_nobtn_.erase(ask_wid);
+            compositor_.set_window_lights(id, l);
+        } else if (++chrome_tries_[ask_wid] < 4) {
+            chrome_mark(ask_wid, 400);   // e.g. just restored from minimised, or the app is still laying itself out
+        } else {
+            chrome_tries_.erase(ask_wid);
+            log("lights: window " + std::to_string(ask_wid) + ": " + why);
+        }
+    }
+}
+
 bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
     GuestWin g;
     if (!lookup(ev.window_id, g)) return (ev.window_id & kIdBase) != 0;
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus)) {
         release_held_input(false);
-        if (app_layer(g.layer)) focused_host_id_.store(ev.window_id);
+        if (app_layer(g.layer)) {
+            const uint64_t before = focused_host_id_.exchange(ev.window_id);
+            chrome_mark(g.wid, 200);                                                 // its lights turn coloured
+            if (before && before != ev.window_id) chrome_mark(static_cast<uint32_t>(before & 0xffffffffu), 200);   // and the old one's grey
+        }
         if (app_layer(g.layer)) { std::lock_guard<std::mutex> lk(mu_); offsets_.focus(g.wid); }   // its menus open at it
     }
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus) && app_layer(g.layer) && !g.bundle.empty()) {

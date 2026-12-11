@@ -85,6 +85,12 @@ public:
     std::vector<winshot::DisplayInfo> last_displays(uint64_t* gen = nullptr) const;
     // fullscreen / minimized / modal / AXSubrole of a window (WINSTATE). False when unknown (`why` says).
     bool winstate(uint32_t wid, winshot::WinStateReply& out, std::string* why = nullptr, int timeout_ms = 2000);
+    // ---- Traffic lights (docs/window-mode-path.md Q3): the helper's HELLO says "winbtn=1" ----
+    bool winbtn() const noexcept { return usable_.load() && ax_.load() && winbtn_.load(); }
+    // The three buttons' rects and the active state of a window (CHROME). False when unknown (why says).
+    bool chrome(uint32_t wid, winshot::ChromeReply& out, std::string* why = nullptr, int timeout_ms = 1500);
+    // AXPress on close / min / zoom, or "restore" (AXMinimized off), through WINBTN. True on OK.
+    bool press(uint32_t wid, const std::string& what, std::string* why = nullptr, int timeout_ms = 2500);
     // AXFullScreen on/off (FULLSCREEN), waits for the state; true when the window is in the asked state afterwards.
     bool set_fullscreen(uint32_t wid, bool on, std::string* why = nullptr, int timeout_ms = 3500);
 
@@ -141,9 +147,10 @@ private:
         std::string reply;                               // mu_
         bool done = false;                               // mu_
     };
-    AskSlot asks_[2];
+    AskSlot asks_[3];                                    // slot 2: CHROME / WINBTN (the traffic lights)
     bool ask(int slot, const std::string& line, std::function<bool(const std::string&)> match, std::string& reply, int timeout_ms);
     std::atomic<bool> canvas_{false};
+    std::atomic<bool> winbtn_{false};
     std::vector<winshot::DisplayInfo> displays_;          // mu_
     uint64_t displays_gen_ = 0;                           // mu_
     std::mutex stop_mu_;

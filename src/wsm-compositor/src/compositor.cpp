@@ -258,6 +258,14 @@ struct WindowEntry {
     bool native_stale = false;                // src_tex missed frames (skipped while resizing): next upload whole
     uint32_t background_rgba = 0xff000000;   // what background_surface holds
     uint32_t fill_rgba = 0xffececec;          // the frame's own background (bottom middle), for the fill preview
+    lights::Lights lights;                    // set_window_lights
+    bool lights_hover = false;                // the pointer is over one of the three (all show their glyph)
+    lights::Light lights_pressed = lights::kNone;
+    bool was_minimized = false;               // WM_SIZE saw SIZE_MINIMIZED: the next size is a restore
+    ComPtr<IDCompositionVisual> lights_visual;
+    ComPtr<IDCompositionSurface> lights_surface;
+    int lights_sw = 0, lights_sh = 0;         // lights_surface size (device px)
+    lights::Lights drawn_lights; lights::State drawn_state; int drawn_w = 0, drawn_h = 0; bool drawn_ok = false;
 };
 
 struct CreateUpdatePayload {
@@ -808,6 +816,60 @@ struct RootlessCompositor::Impl {
         e.background_rgba = bgra;
     }
 
+    // The traffic lights' visual: a small premultiplied surface at the discs' bounding box, redrawn only when the lights,
+    // the hover/pressed state or the size on screen change. Caller holds the mutex and commits.
+    void update_lights(WindowEntry& e) {
+        if (!dcomp_device || !d3d_context || !e.root_visual) return;
+        auto hide = [&] { if (e.lights_visual) e.lights_visual->SetContent(nullptr); e.drawn_ok = false; };
+        if (!lights::complete(e.lights) || e.menu || !e.surface_w || !e.surface_h) { hide(); return; }
+        RECT client{}; GetClientRect(e.hwnd, &client);
+        const auto view = frame_view(e, client.right, client.bottom);
+        const float k = drawn_scale.load();
+        const double src_w = e.fullscreen ? static_cast<double>(e.bounds.width) : std::max(1.0, std::round(static_cast<double>(view.width) / k));
+        const double sc = static_cast<double>(view.width) / std::max(1.0, src_w);   // device pixels per runtime point
+        if (sc <= 0) { hide(); return; }
+        const lights::Rect box = lights::bounds(e.lights);
+        const int w = static_cast<int>(std::ceil(box.w * sc)) + 1, h = static_cast<int>(std::ceil(box.h * sc)) + 1;
+        if (w <= 0 || h <= 0 || w > 1024 || h > 1024) { hide(); return; }
+        if (!e.lights_surface || e.lights_sw != w || e.lights_sh != h) {
+            e.lights_surface.Reset();
+            if (FAILED(dcomp_device->CreateSurface(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ALPHA_MODE_PREMULTIPLIED, &e.lights_surface))) { hide(); return; }
+            e.lights_sw = w; e.lights_sh = h; e.drawn_ok = false;
+        }
+        if (!e.lights_visual) {
+            if (FAILED(dcomp_device->CreateVisual(&e.lights_visual))) return;
+            e.root_visual->AddVisual(e.lights_visual.Get(), TRUE, nullptr);   // on top of the frame
+        }
+        lights::State st; st.group_hover = e.lights_hover; st.pressed = e.lights_pressed;
+        if (!e.drawn_ok || !(e.drawn_lights == e.lights) || e.drawn_state.group_hover != st.group_hover ||
+            e.drawn_state.pressed != st.pressed || e.drawn_w != w || e.drawn_h != h) {
+            std::vector<uint32_t> px;
+            lights::render(px, w, h, box, sc, e.lights, st);
+            ComPtr<ID3D11Texture2D> texture; POINT offset{};
+            if (SUCCEEDED(e.lights_surface->BeginDraw(nullptr, IID_PPV_ARGS(&texture), &offset))) {
+                D3D11_BOX b{static_cast<UINT>(offset.x), static_cast<UINT>(offset.y), 0, static_cast<UINT>(offset.x + w), static_cast<UINT>(offset.y + h), 1};
+                d3d_context->UpdateSubresource(texture.Get(), 0, &b, px.data(), static_cast<UINT>(w) * 4u, 0);
+                e.lights_surface->EndDraw();
+                e.drawn_lights = e.lights; e.drawn_state = st; e.drawn_w = w; e.drawn_h = h; e.drawn_ok = true;
+            }
+        }
+        e.lights_visual->SetContent(e.lights_surface.Get());
+        e.lights_visual->SetOffsetX(static_cast<float>(std::lround(view.x + box.x * sc)));
+        e.lights_visual->SetOffsetY(static_cast<float>(std::lround(view.y + box.y * sc)));
+    }
+
+    // Hover / pressed changed (window thread): redraw the lights.
+    void lights_state(uint64_t wid, bool hover, lights::Light pressed) {
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        auto it = windows.find(wid);
+        if (it == windows.end()) return;
+        auto& e = *it->second;
+        if (e.lights_hover == hover && e.lights_pressed == pressed) return;
+        e.lights_hover = hover; e.lights_pressed = pressed;
+        update_lights(e);
+        dcomp_device->Commit();
+    }
+
     void layout(WindowEntry& entry) {
         if (!entry.dcomp_visual || !entry.surface_w || !entry.surface_h) return;
         RECT client{}; GetClientRect(entry.hwnd, &client);
@@ -860,6 +922,7 @@ struct RootlessCompositor::Impl {
             else set_background(entry, 0xff000000);
             entry.background_visual->SetContent((entry.fullscreen || entry.letterbox || fill) ? entry.background_surface.Get() : nullptr);
         }
+        update_lights(entry);
         dcomp_device->Commit();
     }
 
@@ -1208,7 +1271,17 @@ struct RootlessCompositor::Impl {
                         }
                     }
                     if (!self->map_point(wid, pt.x, pt.y)) return HTCLIENT;
-                    int ht = self->callbacks.hit_caption(wid, pt.x, pt.y);
+                    {   // The Mac window's traffic lights (AX rects), drawn by the host: the buttons are Windows', not the app's.
+                        std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                        auto it = self->windows.find(wid);
+                        if (it != self->windows.end() && !it->second->menu && !IsIconic(hwnd)) {
+                            const auto light = lights::hit(it->second->lights, pt.x, pt.y);
+                            if (light == lights::kClose) return HTCLOSE;
+                            if (light == lights::kMin) return HTMINBUTTON;
+                            if (light == lights::kZoom) return HTMAXBUTTON;
+                        }
+                    }
+                    int ht =self->callbacks.hit_caption(wid, pt.x, pt.y);
                     { std::lock_guard<std::recursive_mutex> lock(self->mutex);
                       if (self->windows.at(wid)->fullscreen && ht == HTCAPTION) return HTCLIENT; }
                     return ht ? ht : HTCLIENT;
@@ -1230,9 +1303,10 @@ struct RootlessCompositor::Impl {
                 }
                 break;
             case WM_NCLBUTTONDOWN:
-                if (wParam == HTMINBUTTON) { ShowWindow(hwnd, SW_MINIMIZE); return 0; }
-                if (wParam == HTMAXBUTTON) { self->toggle_fullscreen(wid); return 0; }
-                if (wParam == HTCLOSE) return 0;
+                if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE) {
+                    self->lights_state(wid, true, wParam == HTCLOSE ? lights::kClose : wParam == HTMINBUTTON ? lights::kMin : lights::kZoom);
+                    return 0;   // acts on the release, like a button
+                }
                 if (wParam == HTLEFT || wParam == HTRIGHT || wParam == HTBOTTOM || wParam == HTBOTTOMLEFT ||
                     wParam == HTBOTTOMRIGHT || wParam == HTTOP || wParam == HTTOPLEFT || wParam == HTTOPRIGHT) {
                     // A borderless popup has no sizing frame: start Windows' size loop for that
@@ -1281,7 +1355,35 @@ struct RootlessCompositor::Impl {
                 }
                 return 0;
             case WM_NCLBUTTONUP:
-                if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE) return 0;
+                if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE) {
+                    lights::Light pressed = lights::kNone;
+                    { std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                      auto it = self->windows.find(wid);
+                      if (it != self->windows.end()) pressed = it->second->lights_pressed; }
+                    const lights::Light up = wParam == HTCLOSE ? lights::kClose : wParam == HTMINBUTTON ? lights::kMin : lights::kZoom;
+                    self->lights_state(wid, true, lights::kNone);
+                    if (pressed != up) return 0;   // pressed on another button (or elsewhere): no click
+                    if (wParam == HTCLOSE) { if (self->callbacks.on_traffic_light) self->callbacks.on_traffic_light(wid, 0); }
+                    else if (wParam == HTMINBUTTON) {
+                        if (self->callbacks.on_traffic_light) self->callbacks.on_traffic_light(wid, 1);   // the Mac window too
+                        ShowWindow(hwnd, SW_MINIMIZE);
+                    } else self->toggle_fullscreen(wid);
+                    return 0;
+                }
+                break;
+            case WM_NCMOUSEMOVE:
+                if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE) {
+                    lights::Light keep = lights::kNone;
+                    { std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                      auto it = self->windows.find(wid);
+                      if (it != self->windows.end()) keep = it->second->lights_pressed; }
+                    self->lights_state(wid, true, keep);
+                    TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE | TME_NONCLIENT, hwnd, 0};
+                    TrackMouseEvent(&tme);
+                } else self->lights_state(wid, false, lights::kNone);
+                break;
+            case WM_NCMOUSELEAVE:
+                self->lights_state(wid, false, lights::kNone);
                 break;
             case WM_NCLBUTTONDBLCLK: {
                 // As in any Windows app: a double-click on the title bar maximizes the window (to the
@@ -1385,15 +1487,18 @@ struct RootlessCompositor::Impl {
                 // to the runtime, which resizes the Mac window to match (#154). Not the
                 // runtime's own geometry, an edge drag (its own path) or fullscreen. A snap by
                 // dragging the title bar arrives while the move loop runs: WM_EXITSIZEMOVE sends it.
-                bool ask = false; int aw = 0, ah = 0;
+                bool ask = false, restored = false; int aw = 0, ah = 0;
                 { std::lock_guard<std::recursive_mutex> lock(self->mutex);
                   auto it = self->windows.find(wid);
                   if (it != self->windows.end()) {
                       self->layout(*it->second);
                       auto& e = *it->second;
+                      if (wParam == SIZE_MINIMIZED) e.was_minimized = true;
+                      else if (e.was_minimized) { e.was_minimized = false; restored = true; }
                       if (!e.applying && !e.in_move && !e.fullscreen && !e.menu && wParam != SIZE_MINIMIZED)
                           ask = self->windows_sized(e, aw, ah);
                   } }
+                if (restored && self->callbacks.on_traffic_light) self->callbacks.on_traffic_light(wid, 3);   // back from the taskbar: the Mac window too
                 if (ask) self->send_resize(wid, aw, ah);
                 break;
             }
@@ -2075,6 +2180,16 @@ void RootlessCompositor::set_window_badge(uint64_t window_id, const std::string&
     if (!impl_->control_hwnd) return;
     auto* p = new BadgePayload{window_id, utf8_to_wide(text), utf8_to_wide(description)};
     if (!PostMessageW(impl_->control_hwnd, WM_WSM_BADGE, 0, reinterpret_cast<LPARAM>(p))) delete p;
+}
+
+void RootlessCompositor::set_window_lights(uint64_t window_id, const lights::Lights& l) {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    auto it = impl_->windows.find(window_id);
+    if (it == impl_->windows.end() || it->second->lights == l) return;
+    it->second->lights = l;
+    if (!l.valid) it->second->lights_hover = false;
+    impl_->update_lights(*it->second);
+    if (impl_->dcomp_device) impl_->dcomp_device->Commit();
 }
 
 void RootlessCompositor::set_window_progress(uint64_t window_id, int state, int permille) {
