@@ -1058,8 +1058,12 @@ int main(int argc, char** argv) {
             // Open Mac windows do not block the pause once nobody has typed into them for 10 minutes, none is focused and QEMU is
             // quiet (< 1 core: a build or download keeps it above that and is never frozen).
             DWORD fg_pid_idle = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid_idle);
+            // qemu itself costs ~1-1.8 host cores with a nearly idle guest (the display timer, exits), so "quiet" is
+            // well below what every vCPU busy would be: 80 % of the VM's vCPUs (never under 1 core).
+            int vm_cpus = 4; uint64_t vm_mib = 0; runtime.resources(vm_cpus, vm_mib);
+            const double quiet_cores_limit = std::max(1.0, 0.8 * vm_cpus);
             const bool quiet_windows = streamer.window_count() > 0 && streamer.input_quiet_ms() >= 10 * 60 * 1000 &&
-                                       qemu_cores_now.load() < 1.0 && fg_pid_idle != GetCurrentProcessId();
+                                       qemu_cores_now.load() < quiet_cores_limit && fg_pid_idle != GetCurrentProcessId();
             bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running,
                         streamer.desktop_ready(), quiet_windows ? 0 : streamer.window_count(),
                         installer.busy() || provisioner.busy() || app_scan_busy.load() || streamer.launching(),
