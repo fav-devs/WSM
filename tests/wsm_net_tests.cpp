@@ -253,6 +253,8 @@ static void test_loopback() {
     CHECK(l[1].port == 5000 && !l[1].v6);          // IPv4 wins when both are bound
     CHECK(l[2].port == 49706 && l[2].v6);
     CHECK(loopback::port_allowed(49706, 2222) && !loopback::port_allowed(22, 2222) && !loopback::port_allowed(2222, 2222) && !loopback::port_allowed(17421, 2222));
+    CHECK(loopback::wildcard_allowed("T3")); CHECK(loopback::wildcard_allowed("node") && loopback::wildcard_allowed("python3"));
+    CHECK(!loopback::wildcard_allowed("ControlCenter") && !loopback::wildcard_allowed("rapportd") && !loopback::wildcard_allowed("wsm-memd") && !loopback::wildcard_allowed("?") && !loopback::wildcard_allowed(""));
     loopback::CallbackUrl c; std::string e;
     CHECK(loopback::parse_callback_url("http://10.0.2.15:49626/auth/callback?code=82a9ef85-f848&state=N-KHq_7", c, e));
     CHECK(c.port == 49626 && c.path_query == "/auth/callback?code=82a9ef85-f848&state=N-KHq_7");

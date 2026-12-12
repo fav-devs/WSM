@@ -395,8 +395,8 @@ void NetworkService::start_loopback_watch() {
                                 std::lock_guard<std::mutex> l(lb_mu_);
                                 if (lb_gen_ != gen) continue;
                                 if (verb == "LISTEN") {
-                                    int port = 0, fam = 0; std::string scope; w >> port >> fam >> scope;
-                                    if (scope == "lo" && loopback::port_allowed(port, ssh)) { open_tunnel(port, fam == 6); if (!got_ready) seen.insert(port); }
+                                    int port = 0, fam = 0, pid = 0; std::string scope, proc; w >> port >> fam >> scope >> pid >> proc;
+                                    if ((scope == "lo" || (scope == "any" && loopback::wildcard_allowed(proc))) && loopback::port_allowed(port, ssh)) { open_tunnel(port, fam == 6); if (!got_ready) seen.insert(port); }
                                 } else if (verb == "UNLISTEN") {
                                     int port = 0, fam = 0; w >> port >> fam;
                                     const auto it = tunnels_.find(port);

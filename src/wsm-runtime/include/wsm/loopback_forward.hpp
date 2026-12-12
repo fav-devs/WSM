@@ -58,6 +58,17 @@ inline bool port_allowed(int port, int ssh_port) {
     return std::find(std::begin(own), std::end(own), port) == std::end(own);
 }
 
+// A wildcard (all-address) listener the Mac helper reports as scope "any": tunnel it like a loopback one, except for
+// macOS's own network services (AirPlay, Sharing, Bonjour, Screen Sharing...), which nobody opens from the PC.
+inline bool wildcard_allowed(const std::string& proc) {
+    static const char* const system[] = {"ControlCenter", "rapportd", "sharingd", "identityservicesd", "mDNSResponder", "launchd",
+        "remotepairingd", "remoted", "netbiosd", "smbd", "screensharingd", "ARDAgent", "sshd", "sshd-session", "AirPlayXPCHelper",
+        "wsm_netwatch", "wsmg", "wsm-agent", "wsm-memd", "wsm_memd", "rpcbind", "cupsd", "apsd"};
+    if (proc.empty() || proc == "?") return false;
+    for (const char* n : system) if (proc == n) return false;
+    return proc.rfind("wsm", 0) != 0;
+}
+
 // "http://[::1]:49626/auth/callback?code=..." (also localhost, 127.0.0.1 and the Mac's NAT address 10.0.2.15,
 // which is what a browser shows when the redirect came from inside the Mac).
 struct CallbackUrl {
