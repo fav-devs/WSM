@@ -997,6 +997,7 @@ int main(int argc, char** argv) {
     // Keeps the runtime warm, like a phone keeps apps in memory: boot it in the background once
     // (so the first app opens in seconds, not minutes), and pause it (vCPUs stopped, no CPU use)
     // after a few minutes with no app window open. Opening an app resumes it instantly.
+    std::atomic<double> qemu_cores_now{0};   // the host governor's reading of QEMU's CPU use, for the idle rule below
     std::thread([&] {
         Sleep(3000);
         std::string e;
@@ -1006,9 +1007,17 @@ int main(int argc, char** argv) {
             runtime.ensure_running(e);
         int64_t idle_since = 0;
         int64_t idle_paused_at = 0;   // when the idle rule below paused the runtime
+        bool paused_with_windows = false;   // paused while Mac windows were still open (they are frozen until input wakes them)
+        int loop_n = 0;
         for (;;) {
-            Sleep(5000);
+            Sleep(1000);
             auto st = runtime.status().state;
+            if (st != wsm::runtime::RtState::Paused) paused_with_windows = false;
+            else if (paused_with_windows) {   // wake within a second of typing, clicking or a focused Mac window
+                DWORD fgp = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fgp);
+                if (fgp == GetCurrentProcessId() || streamer.input_quiet_ms() < 3000) { runtime.resume(e); paused_with_windows = false; }
+            }
+            if (++loop_n % 5) continue;   // the rules below run every 5 s
             // Settings > "Free memory when idle": a pause keeps macOS's memory reserved; on PCs
             // with little RAM the user can have WSM shut macOS down instead, 10 minutes after it
             // went idle (an app then opens with a cold start).
@@ -1040,10 +1049,15 @@ int main(int argc, char** argv) {
             int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
             // Idle = no app window, no install or setup, nothing sent to the runtime for a while
             // (a launch or install step in flight counts as activity). A file switches it off.
+            // Open Mac windows do not block the pause once nobody has typed into them for 10 minutes, none is focused and QEMU is
+            // quiet (< 1 core: a build or download keeps it above that and is never frozen).
+            DWORD fg_pid_idle = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid_idle);
+            const bool quiet_windows = streamer.window_count() > 0 && streamer.input_quiet_ms() >= 10 * 60 * 1000 &&
+                                       qemu_cores_now.load() < 1.0 && fg_pid_idle != GetCurrentProcessId();
             bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running,
-                        streamer.desktop_ready(), streamer.window_count(),
+                        streamer.desktop_ready(), quiet_windows ? 0 : streamer.window_count(),
                         installer.busy() || provisioner.busy() || app_scan_busy.load() || streamer.launching(),
-                        now - streamer.last_activity_ms()) &&
+                        quiet_windows ? INT64_MAX / 2 : now - streamer.last_activity_ms()) &&
                         std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\no-autopause") &&
@@ -1089,7 +1103,7 @@ int main(int argc, char** argv) {
                     }
                     continue;
                 }
-                if (runtime.pause(e)) idle_paused_at = static_cast<int64_t>(GetTickCount64());
+                if (runtime.pause(e)) { idle_paused_at = static_cast<int64_t>(GetTickCount64()); paused_with_windows = quiet_windows; }
             }
         }
     }).detach();
@@ -1774,10 +1788,11 @@ int main(int argc, char** argv) {
             DWORD fg_pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid);
             const bool focused = fg_pid == GetCurrentProcessId();      // the compositor's (and Mac Desktop's) windows live in this process
             const double usage = limiter.cpu_cores();
+            qemu_cores_now.store(usage);
             const double bg_cap_cores = hr::plan_for(mode, true).cap_pct_of_vcpus / 100.0 * cpus;
             // Not "focused" while the user's own Mac Desktop / window is the foreground; otherwise 90 s without input = background.
             const bool bg = mode == hr::Mode::Unlimited ? false
-                          : governor.tick(focused, usage, bg_cap_cores, streamer.full_session() ? 0 : streamer.input_quiet_ms());
+                          : governor.tick(focused, usage, bg_cap_cores, streamer.input_quiet_ms());
             const hr::Plan plan = hr::plan_for(mode, bg);
             if (!have_last || !(plan == last) || mode != last_mode) { limiter.apply(pid, plan, cpus); last = plan; last_mode = mode; have_last = true; }
             std::lock_guard<std::mutex> lk(host_usage.mu);

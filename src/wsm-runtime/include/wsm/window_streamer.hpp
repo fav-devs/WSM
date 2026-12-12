@@ -149,7 +149,7 @@ public:
     // Milliseconds since the user last typed or clicked into a Mac window; -1 when there was no input yet in this session
     // (hand to the host governor, which treats "never" as quiet).
     int64_t input_quiet_ms() const noexcept {
-        const int64_t t = last_input_ms_.load();
+        const int64_t t = last_user_ms_.load();
         const int64_t now = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
         return t == 0 ? INT64_MAX / 2 : now - t;
@@ -330,6 +330,7 @@ private:
     std::atomic<bool> setup_needs_attention_{false};
     std::atomic<uint64_t> frames_{0};
     std::atomic<int64_t> last_input_ms_{0};
+    std::atomic<int64_t> last_user_ms_{0};   // only real input from the host windows (last_input_ms_ also counts WSM's own cursor moves)
     // Last click, key or scroll: pointer moves shortly after one (menus, popovers, hover
     // highlights) get fast frames too, instead of QEMU's slowed-down idle VNC refresh.
     std::atomic<int64_t> last_press_ms_{0};

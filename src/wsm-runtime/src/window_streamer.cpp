@@ -2188,6 +2188,7 @@ void WindowStreamer::capture_loop() {
 }
 
 bool WindowStreamer::on_text(uint64_t window_id, const std::string& utf8) {
+    last_user_ms_.store(now_ms());   // real keyboard/mouse input from the PC (host governor and idle pause)
     if ((window_id & kIdBase) == 0) return false;
     forward_text(utf8);
     return true;
@@ -2625,6 +2626,7 @@ void WindowStreamer::input_loop() {
 }
 
 bool WindowStreamer::on_mouse_move(const proto::InputMouseMoveEvent& ev) {
+    last_user_ms_.store(now_ms());   // real keyboard/mouse input from the PC (host governor and idle pause)
     GuestWin g;
     if (!lookup(ev.window_id, g)) return false;
     // Hover alone stays on VNC (no screendump churn), but right after a click, key or scroll
@@ -2634,6 +2636,7 @@ bool WindowStreamer::on_mouse_move(const proto::InputMouseMoveEvent& ev) {
 }
 
 bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
+    last_user_ms_.store(now_ms());   // real keyboard/mouse input from the PC (host governor and idle pause)
     GuestWin g;
     if (!lookup(ev.window_id, g)) return false;
     if (ev.button > 2) return true;
@@ -2661,6 +2664,7 @@ bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
 }
 
 bool WindowStreamer::on_scroll(const proto::InputScrollEvent& ev) {
+    last_user_ms_.store(now_ms());   // real keyboard/mouse input from the PC (host governor and idle pause)
     GuestWin g;
     if (!lookup(ev.window_id, g)) return false;
     release_held_input(false);
@@ -2724,6 +2728,7 @@ void WindowStreamer::on_focus_lost() {
 }
 
 bool WindowStreamer::on_key(const proto::InputKeyEvent& ev) {
+    last_user_ms_.store(now_ms());   // real keyboard/mouse input from the PC (host governor and idle pause)
     if ((ev.window_id & kIdBase) == 0) return false;
     std::string q = vk_to_qcode(ev.vk_code);
     if (q.empty()) return true;
