@@ -122,15 +122,9 @@
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE708;"/></tk:SettingsCard.HeaderIcon>
         <ToggleSwitch x:Name="IdleSwitch" Toggled="Idle_Toggled"/>
       </tk:SettingsCard>
-      <tk:SettingsCard IsEnabled="False">
-        <tk:SettingsCard.Header>
-          <StackPanel Orientation="Horizontal" Spacing="8">
-            <TextBlock Text="Idle time before shutting down"/>
-            <Border Style="{StaticResource Tag}"><TextBlock Text="Coming soon" FontSize="12"/></Border>
-          </StackPanel>
-        </tk:SettingsCard.Header>
+      <tk:SettingsCard x:Name="IdleMinutesCard" Header="Idle time before shutting down" Description="Minutes a paused Mac waits, with no use, before it shuts down. Applies when Sleep when idle is on.">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE916;"/></tk:SettingsCard.HeaderIcon>
-        <ComboBox SelectedIndex="0" MinWidth="130" AutomationProperties.Name="Idle time before shutting down"><ComboBoxItem Content="Default"/></ComboBox>
+        <NumberBox x:Name="IdleMinutes" Minimum="1" Maximum="1440" SmallChange="1" LargeChange="10" SpinButtonPlacementMode="Inline" MinWidth="130" ValueChanged="IdleMinutes_Changed" AutomationProperties.Name="Idle minutes before shutting down"/>
       </tk:SettingsCard>
 
       <StackPanel x:Name="ProfilesSection" Visibility="Collapsed" Spacing="4">

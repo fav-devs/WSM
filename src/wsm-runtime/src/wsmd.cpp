@@ -228,6 +228,12 @@ std::string http_response(int code, const std::string& status, const std::string
 
 // True unless the request carries an Origin header from a web page other than WSM's own (127.0.0.1 /
 // localhost). A browser tab on any site can reach 127.0.0.1 too; tools (wsm.exe, curl) send no Origin.
+// Minutes a paused Mac idles before "Free memory when idle" shuts it down: the marker file holds "on <minutes>" (default 7).
+static int idle_shutdown_minutes(const std::string& root) {
+    std::ifstream f(root + "\\runtime\\config\\idle-shutdown"); std::string w; int m = 0;
+    return (f >> w >> m && m >= 1 && m <= 1440) ? m : 7;
+}
+
 static bool local_origin(const std::string& req) {
     const std::string head = req.substr(0, req.find("\r\n\r\n"));
     std::string lower = head;
@@ -1024,7 +1030,7 @@ int main(int argc, char** argv) {
             if (st != wsm::runtime::RtState::Paused) idle_paused_at = 0;
             else if (idle_paused_at && !streamer.full_session() && std::filesystem::exists(wsm_root + "\\runtime\\config\\idle-shutdown")) {
                 const int64_t tnow = static_cast<int64_t>(GetTickCount64());
-                if (tnow - idle_paused_at > 7 * 60 * 1000 && !installer.busy() && !provisioner.busy() &&
+                if (tnow - idle_paused_at > static_cast<int64_t>(idle_shutdown_minutes(wsm_root)) * 60 * 1000 && !installer.busy() && !provisioner.busy() &&
                     !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running")) {
                     idle_paused_at = 0;
                     runtime.resume(e);
@@ -2949,14 +2955,22 @@ int main(int argc, char** argv) {
                 GlobalMemoryStatusEx(&ms);
                 resp = http_response(200, "OK", std::string("{\"enabled\":") +
                                      (std::filesystem::exists(wsm_root + "\\runtime\\config\\idle-shutdown") ? "true" : "false") +
+                                     ",\"minutes\":" + std::to_string(idle_shutdown_minutes(wsm_root)) +
                                      ",\"host_mib\":" + std::to_string(ms.ullTotalPhys >> 20) + "}");
             } else if (method == "POST" && path == "/api/settings/idle-shutdown") {
                 const std::string value = extract_http_body(req);
                 std::error_code iec;
                 const std::string marker = wsm_root + "\\runtime\\config\\idle-shutdown";
-                if (value == "on") { std::filesystem::create_directories(wsm_root + "\\runtime\\config", iec); std::ofstream(marker) << "on\n"; }
-                else if (value == "off") std::filesystem::remove(marker, iec);
-                resp = value == "on" || value == "off" ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
+                // Body: "on", "off", "on <minutes>" or "minutes <n>" (1..1440): how long a paused Mac sits idle before it shuts down.
+                std::string word; int mins = 0;
+                { std::istringstream vs(value); vs >> word >> mins; }
+                const bool has_mins = mins >= 1 && mins <= 1440;
+                const bool ok = (word == "off") || (word == "on" && (value.find(' ') == std::string::npos || has_mins)) || (word == "minutes" && has_mins);
+                if (ok && word != "off") {
+                    std::filesystem::create_directories(wsm_root + "\\runtime\\config", iec);
+                    std::ofstream(marker) << "on " << (has_mins ? mins : idle_shutdown_minutes(wsm_root)) << "\n";
+                } else if (ok) std::filesystem::remove(marker, iec);
+                resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
             } else if (method == "GET" && path == "/api/settings/resources") {
                 int cpus = 4; uint64_t mib = 5120;
                 runtime.resources(cpus, mib);
