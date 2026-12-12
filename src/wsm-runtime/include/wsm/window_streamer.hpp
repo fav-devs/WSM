@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -145,6 +146,14 @@ public:
     bool setup_needs_attention() const noexcept { return setup_needs_attention_.load(); }
     // Monotonic ms (steady_clock) of the last command, copy or input sent to the runtime.
     int64_t last_activity_ms() const noexcept { return last_activity_ms_.load(); }
+    // Milliseconds since the user last typed or clicked into a Mac window; -1 when there was no input yet in this session
+    // (hand to the host governor, which treats "never" as quiet).
+    int64_t input_quiet_ms() const noexcept {
+        const int64_t t = last_input_ms_.load();
+        const int64_t now = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+        return t == 0 ? INT64_MAX / 2 : now - t;
+    }
     size_t window_count() const;
     // (bundle id, window id) of each Mac app window shown on Windows (the running-apps model's counts).
     std::vector<std::pair<std::string, uint32_t>> window_bundles() const;

@@ -1775,7 +1775,9 @@ int main(int argc, char** argv) {
             const bool focused = fg_pid == GetCurrentProcessId();      // the compositor's (and Mac Desktop's) windows live in this process
             const double usage = limiter.cpu_cores();
             const double bg_cap_cores = hr::plan_for(mode, true).cap_pct_of_vcpus / 100.0 * cpus;
-            const bool bg = mode == hr::Mode::Unlimited ? false : governor.tick(focused, usage, bg_cap_cores);
+            // Not "focused" while the user's own Mac Desktop / window is the foreground; otherwise 90 s without input = background.
+            const bool bg = mode == hr::Mode::Unlimited ? false
+                          : governor.tick(focused, usage, bg_cap_cores, streamer.full_session() ? 0 : streamer.input_quiet_ms());
             const hr::Plan plan = hr::plan_for(mode, bg);
             if (!have_last || !(plan == last) || mode != last_mode) { limiter.apply(pid, plan, cpus); last = plan; last_mode = mode; have_last = true; }
             std::lock_guard<std::mutex> lk(host_usage.mu);
