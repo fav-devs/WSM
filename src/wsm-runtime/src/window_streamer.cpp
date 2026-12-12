@@ -180,13 +180,19 @@ function guestPump() {
     s.split("\n").forEach(function (x) { if (/^[NUAMLBDP] [A-Za-z0-9+\/=]{4,}$/.test(x)) out(x); });
   } catch (e) {}
 }
+// gTick/scrTick/pbTick count 50 ms units, not loop passes: a slower pass (below) advances them by its length, so the
+// clipboard (300 ms), size (1 s) and guest-pump (1 s) checks keep their pace.
+var still = 0, step = 1, gPumpAt = 0, scrAt = 0, pbAt = 0;
 while (true) {
-  if (++gTick % 20 == 0 && guestPumpDue()) guestPump();
-  if (++scrTick % 20 == 0) {
+  gTick += step; scrTick += step; pbTick += step;
+  if (gTick - gPumpAt >= 20) { gPumpAt = gTick; if (guestPumpDue()) guestPump(); }
+  if (scrTick - scrAt >= 20) {
+    scrAt = scrTick;
     var z = screenSize();
     if (z && (z[0] != scrW || z[1] != scrH)) { scrW = z[0]; scrH = z[1]; out("S " + scrW + " " + scrH); }
   }
-  if (++pbTick % 6 == 0) {
+  if (pbTick - pbAt >= 6) {
+    pbAt = pbTick;
     var t = pbText(), key = t ? t.length + ":" + t.hash : "";
     if (key != pbKey) {                           // the app copied something: send it to Windows
       pbKey = key;
@@ -217,8 +223,15 @@ while (true) {
   }
   if (setup !== lastSetup) { out("A " + (setup ? "1" : "0")); lastSetup = setup; }
   var s = r.join(";");
-  if (s != last || ++n % 80 == 0) { out("W " + s); last = s; } else out("K");
-  delay(0.05);
+  var changed = s != last;
+  if (changed || ++n % 80 == 0) { out("W " + s); last = s; } else out("K");
+  // A static desktop is polled slower (50 ms while things move, 100 ms after 2 s still, 250 ms after 10 s still): the loop
+  // was ~9 % of a guest core and ~20 WindowServer queries a second all day. A change is seen at most 250 ms late after a
+  // long still period, then the loop is back at 50 ms. (JXA cannot hold an NSAutoreleasePool; the slower pass is also what keeps
+  // the reporter's memory growth in check, 1.3 GB after 10 h at 20 passes a second.)
+  still = changed ? 0 : still + 1;
+  step = still < 40 ? 1 : still < 140 ? 2 : 5;
+  delay(0.05 * step);
 }
 )JXA";
 

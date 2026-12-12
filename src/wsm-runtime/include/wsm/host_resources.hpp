@@ -31,9 +31,10 @@ struct Plan {
 inline Plan plan_for(Mode m, bool background) {
     switch (m) {
     case Mode::Unlimited: return {0, Priority::Normal, false};
-    // 30 %: an unwatched macOS idles at about 2.3 of the PC's cores (WindowServer free-runs its display timer on the virtual GPU),
-    // so a cap above that never bound. 1.5 of 5 vCPUs trims the floor and still lets a background download or build crawl on.
-    case Mode::Balanced:  return background ? Plan{30, Priority::BelowNormal, true} : Plan{0, Priority::Normal, false};
+    // No hard cap in Balanced: measured on this stack, a job hard cap below what the guest wants does not slow macOS down, it
+    // stalls it (5 vCPU threads spend the budget at once and freeze together: 0.1 core, SSH round trips of 14 s, window
+    // reporter timeouts). EcoQoS + below-normal priority give the PC's own apps first call without that risk; Low caps.
+    case Mode::Balanced:  return background ? Plan{0, Priority::BelowNormal, true} : Plan{0, Priority::Normal, false};
     case Mode::Low:       return background ? Plan{25, Priority::Idle, true}        : Plan{50, Priority::BelowNormal, false};
     }
     return {};

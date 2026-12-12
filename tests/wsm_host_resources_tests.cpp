@@ -30,7 +30,7 @@ int main() {
       CHECK(!g.tick(false, 1.9, 2.0)); }                                                                          // and not quiet, so no re-entry
     { Governor g(2); g.tick(false, 0.9, 1.0); g.tick(false, 0.1, 1.0); CHECK(!g.background()); g.tick(false, 0.1, 1.0); CHECK(g.background()); }
     // background by input: an unwatched macOS never gets under the cap-sized floor, so CPU use must not decide it
-    CHECK(plan_for(Mode::Balanced, true).cap_pct_of_vcpus == 30);
+    CHECK(plan_for(Mode::Balanced, true).cap_pct_of_vcpus == 0);                                                   // never hard-caps: that stalls the guest
     { Governor g(5);
       CHECK(!g.tick(false, 2.3, 1.5, 10 * 1000));                                                                  // typed 10 s ago
       CHECK(g.tick(false, 2.3, 1.5, 91 * 1000));                                                                   // 91 s quiet: background despite high use
