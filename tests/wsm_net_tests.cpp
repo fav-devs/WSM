@@ -1,5 +1,6 @@
 #include "wsm/net_config.hpp"
 #include "wsm/loopback_forward.hpp"
+#include "wsm/wake_proxy.hpp"
 #include "wsm/l2_macnat.hpp"
 #include <iostream>
 
@@ -253,6 +254,12 @@ static void test_loopback() {
     CHECK(l[1].port == 5000 && !l[1].v6);          // IPv4 wins when both are bound
     CHECK(l[2].port == 49706 && l[2].v6);
     CHECK(loopback::port_allowed(49706, 2222) && !loopback::port_allowed(22, 2222) && !loopback::port_allowed(2222, 2222) && !loopback::port_allowed(17421, 2222));
+    { const auto r = wsm::runtime::parse_wake_routes("# comment\n3776:3775\n 4000 : 4001 \n3776:3999\n80:81\nabc:1234\n5000:5000\n6000:6001 # x\r\n");
+      CHECK(r.size() == 3 && r[0].listen == 3776 && r[0].target == 3775 && r[1].listen == 4000 && r[2].listen == 6000 && r[2].target == 6001);
+      CHECK(wsm::runtime::parse_wake_routes("").empty());
+      { const auto q = wsm::runtime::parse_wake_routes("3776:3775 T3 Code (Beta)\n3777:3778 bad'app\n"); CHECK(q.size() == 1 && q[0].target == 3775 && q[0].app == "T3 Code (Beta)"); }
+      CHECK(wsm::runtime::looks_like_http("GET / HTTP/1.1", 14) && wsm::runtime::looks_like_http("POST /x", 7) && !wsm::runtime::looks_like_http("\x16\x03\x01", 3) && !wsm::runtime::looks_like_http("GE", 2));
+      CHECK(wsm::runtime::waking_page().find("503") != std::string::npos && wsm::runtime::waking_page().find("refresh") != std::string::npos); }
     CHECK(loopback::wildcard_allowed("T3")); CHECK(loopback::wildcard_allowed("node") && loopback::wildcard_allowed("python3"));
     CHECK(!loopback::wildcard_allowed("ControlCenter") && !loopback::wildcard_allowed("rapportd") && !loopback::wildcard_allowed("wsm-memd") && !loopback::wildcard_allowed("?") && !loopback::wildcard_allowed(""));
     loopback::CallbackUrl c; std::string e;

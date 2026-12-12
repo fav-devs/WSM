@@ -162,3 +162,12 @@ through QMP behave as the code expects (recorded replies are in the tests), the 
 Not tested: `wsm-netbridge` against a real adapter (Npcap is not installed on the development PC),
 a real Mac on a LAN address, Wi-Fi MAC translation with a real access point, the live daemon
 endpoints (the installed WSM was not replaced), `wsm-network-setup.sh` inside macOS.
+
+## Wake on connect
+
+A phone or another PC can open a port on the Mac while the Mac is frozen or off. `runtime\config\wake-ports` holds
+lines `listen:target [Mac app]`, for example `3776:3775 T3 Code (Beta)`: `wsmd` listens on 127.0.0.1:`listen` (point
+`tailscale serve` there), resumes a frozen Mac or starts a stopped one, opens the app if nothing answers behind the
+forward `target`, and then passes the connection through. A browser that arrives meanwhile gets a "Waking the Mac" page that
+reloads by itself. Any request or traffic keeps the Mac counted as in use for 10 minutes, so the idle freeze never
+cuts a boot or a connected phone short.

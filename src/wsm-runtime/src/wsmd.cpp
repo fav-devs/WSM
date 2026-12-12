@@ -67,6 +67,7 @@
 #include "drag_out.hpp"
 #include <shobjidl.h>
 
+#include "wsm/wake_proxy.hpp"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -1003,6 +1004,25 @@ int main(int argc, char** argv) {
     // Keeps the runtime warm, like a phone keeps apps in memory: boot it in the background once
     // (so the first app opens in seconds, not minutes), and pause it (vCPUs stopped, no CPU use)
     // after a few minutes with no app window open. Opening an app resumes it instantly.
+    // Wake on connect (include/wsm/wake_proxy.hpp): "listen:target" lines in runtime\config\wake-ports. A client of the listen
+    // port (tailscale serve points there) resumes a frozen Mac or boots a stopped one and is passed on to the target port.
+    static wsm::runtime::WakeProxy wake_proxy;
+    {
+        const auto routes = wsm::runtime::parse_wake_routes(read_file_text(wsm_root + "\\runtime\\config\\wake-ports"));
+        if (!routes.empty()) {
+            wsm::runtime::WakeProxy::Hooks h;
+            h.state = [&] {
+                const auto rs = runtime.status().state;
+                if (rs == wsm::runtime::RtState::Paused) return wsm::runtime::WakeState::Frozen;
+                return rs == wsm::runtime::RtState::Running ? wsm::runtime::WakeState::Ready : wsm::runtime::WakeState::Off;
+            };
+            h.resume = [&] { std::string e; runtime.resume(e); };
+            h.start = [&] { std::string e; runtime.ensure_running(e); };
+            h.guest_ready = [&] { return streamer.watching(); };
+            h.launch = [&](const std::string& app) { streamer.quick("open -a '" + app + "'", nullptr, 15000); };
+            wake_proxy.start(routes, std::move(h));
+        }
+    }
     std::atomic<double> qemu_cores_now{0};   // the host governor's reading of QEMU's CPU use, for the idle rule below
     std::thread([&] {
         Sleep(3000);
@@ -1066,7 +1086,7 @@ int main(int argc, char** argv) {
                                        qemu_cores_now.load() < quiet_cores_limit && fg_pid_idle != GetCurrentProcessId();
             bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running,
                         streamer.desktop_ready(), quiet_windows ? 0 : streamer.window_count(),
-                        installer.busy() || provisioner.busy() || app_scan_busy.load() || streamer.launching(),
+                        installer.busy() || provisioner.busy() || app_scan_busy.load() || streamer.launching() || wake_proxy.busy_within(10 * 60 * 1000),
                         quiet_windows ? INT64_MAX / 2 : now - streamer.last_activity_ms()) &&
                         std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running") &&
