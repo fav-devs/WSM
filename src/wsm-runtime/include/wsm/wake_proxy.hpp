@@ -135,8 +135,8 @@ private:
             const WakeState st = hooks_.state();
             if (st != WakeState::Ready && !decided && hooks_.decide) {       // waking the Mac needs a yes
                 const WakeDecision d = hooks_.decide(listen_port, who, app);
-                if (d == WakeDecision::Deny) { if (http) { const std::string p = refused_page(); send(c, p.data(), static_cast<int>(p.size()), 0); } return; }
-                if (d == WakeDecision::Pending) { if (http) { const std::string p = approval_page(who); send(c, p.data(), static_cast<int>(p.size()), 0); } return; }
+                if (d == WakeDecision::Deny) { if (http) reply(c, refused_page()); return; }
+                if (d == WakeDecision::Pending) { if (http) reply(c, approval_page(who)); return; }
                 decided = true;
             }
             last_data_ms_ = now_ms();      // only a caller that may use the Mac keeps it counted as in use
@@ -146,7 +146,7 @@ private:
                 if (probe(target)) break;
                 if (!app.empty() && hooks_.launch && now_ms() - last_launch_ms_.load() > 90000) { last_launch_ms_ = now_ms(); hooks_.launch(app); }
             }
-            if (http && now_ms() - t0 > 2500) { const std::string p = waking_page(); send(c, p.data(), static_cast<int>(p.size()), 0); return; }
+            if (http && now_ms() - t0 > 2500) { reply(c, waking_page()); return; }
             if (now_ms() - t0 > 180000) return;                           // a non-HTTP client waits up to 3 minutes
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
@@ -175,6 +175,16 @@ private:
         }
         DWORD z = 0; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&z), sizeof z);
         return head;
+    }
+
+    // Answers a caller that isn't passed through. The request was only peeked at: closing with it unread makes Windows
+    // reset the connection and the page can be lost, so read it out after sending and let the caller close first.
+    static void reply(SOCKET c, const std::string& page) {
+        send(c, page.data(), static_cast<int>(page.size()), 0);
+        shutdown(c, SD_SEND);
+        DWORD to = 1000; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof to);
+        char sink[4096];
+        for (const int64_t t0 = now_ms(); now_ms() - t0 < 2000;) if (recv(c, sink, sizeof sink, 0) <= 0) break;
     }
 
     void pipe(SOCKET from, SOCKET to) {
