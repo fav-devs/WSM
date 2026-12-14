@@ -20,6 +20,16 @@
           </StackPanel>
         </Border>
 
+        <!-- Who may wake a frozen or shut-down Mac (docs/networking.md, "Wake on connect"). -->
+        <TextBlock x:Name="WakeHeader" Text="Wake requests" Style="{StaticResource SectionHeader}" Visibility="Collapsed"/>
+        <tk:SettingsExpander x:Name="WakeCard" Header="Waiting for approval" IsExpanded="True" Visibility="Collapsed">
+          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE7E8;"/></tk:SettingsExpander.HeaderIcon>
+          <Button x:Name="WakeRefresh" Content="Refresh" Click="WakeRefresh_Click"/>
+        </tk:SettingsExpander>
+        <tk:SettingsExpander x:Name="RulesCard" Header="Saved rules" Visibility="Collapsed">
+          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8D7;"/></tk:SettingsExpander.HeaderIcon>
+        </tk:SettingsExpander>
+
         <TextBlock Text="Connection mode" Style="{StaticResource SectionHeader}"/>
         <tk:SettingsCard x:Name="ModeCard" Header="How macOS connects">
           <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE968;"/></tk:SettingsCard.HeaderIcon>
@@ -65,16 +75,6 @@
               <TextBlock x:Name="FwdMsg" Style="{StaticResource Note}" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
           </tk:SettingsExpander.ItemsHeader>
-        </tk:SettingsExpander>
-
-        <!-- Who may wake a frozen or shut-down Mac (docs/networking.md, "Wake on connect"). -->
-        <TextBlock x:Name="WakeHeader" Text="Wake requests" Style="{StaticResource SectionHeader}" Visibility="Collapsed"/>
-        <tk:SettingsExpander x:Name="WakeCard" Header="Waiting for approval" IsExpanded="True" Visibility="Collapsed">
-          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE7E8;"/></tk:SettingsExpander.HeaderIcon>
-          <Button x:Name="WakeRefresh" Content="Refresh" Click="WakeRefresh_Click"/>
-        </tk:SettingsExpander>
-        <tk:SettingsExpander x:Name="RulesCard" Header="Saved rules" Visibility="Collapsed">
-          <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE8D7;"/></tk:SettingsExpander.HeaderIcon>
         </tk:SettingsExpander>
 
         <TextBlock Text="Troubleshooting" Style="{StaticResource SectionHeader}"/>
