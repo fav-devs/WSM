@@ -1007,6 +1007,10 @@ int main(int argc, char** argv) {
     // Wake on connect (include/wsm/wake_proxy.hpp): "listen:target" lines in runtime\config\wake-ports. A client of the listen
     // port (tailscale serve points there) resumes a frozen Mac or boots a stopped one and is passed on to the target port.
     static wsm::runtime::WakeProxy wake_proxy;
+    static wsm::runtime::WakePolicy wake_policy;
+    const std::string wake_policy_file = wsm_root + "\\runtime\\config\\wake-policy";
+    wake_policy.load(read_file_text(wake_policy_file));
+    auto wake_now_ms = [] { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     {
         const auto routes = wsm::runtime::parse_wake_routes(read_file_text(wsm_root + "\\runtime\\config\\wake-ports"));
         if (!routes.empty()) {
@@ -1019,6 +1023,17 @@ int main(int argc, char** argv) {
             h.resume = [&] { std::string e; runtime.resume(e); };
             h.start = [&] { std::string e; runtime.ensure_running(e); };
             h.guest_ready = [&] { return streamer.watching(); };
+            h.decide = [&](int port, const std::string& who, const std::string& app) {
+                bool created = false;
+                const auto d = wake_policy.check(port, who, app, wake_now_ms(), &created);
+                if (created) {   // a new caller wants to wake the sleeping Mac: tell the user, who decides in WSM > Network
+                    wsm::runtime::ToastRequest t; t.app = "WSM"; t.title = "Wake the Mac?";
+                    t.line2 = who + " is trying to reach " + (app.empty() ? "port " + std::to_string(port) : app) + " while the Mac sleeps.";
+                    t.line3 = "Open WSM > Network to allow or deny it."; t.tag = "wsm-wake-" + std::to_string(port) + who;
+                    std::string terr; wsm::runtime::show_toast(wsm_bin_dir, t, terr);
+                }
+                return d;
+            };
             h.launch = [&](const std::string& app) { streamer.quick("open -a '" + app + "'", nullptr, 15000); };
             wake_proxy.start(routes, std::move(h));
         }
@@ -2974,6 +2989,37 @@ int main(int argc, char** argv) {
                 } else {
                     resp = http_response(400, "Bad Request", "{\"ok\":false}");
                 }
+            } else if (method == "GET" && path == "/api/wake") {
+                const int64_t wn = wake_now_ms();
+                std::string j = "{\"requests\":[";
+                const auto rq = wake_policy.requests();
+                for (size_t i = 0; i < rq.size(); ++i) {
+                    const auto& q = rq[rq.size() - 1 - i];
+                    j += std::string(i ? "," : "") + "{\"id\":" + std::to_string(q.id) + ",\"port\":" + std::to_string(q.port) + ",\"who\":\"" + json_escape_str(q.who) +
+                         "\",\"app\":\"" + json_escape_str(q.app) + "\",\"state\":\"" + q.state + "\",\"count\":" + std::to_string(q.count) +
+                         ",\"ago_s\":" + std::to_string((wn - q.last_ms) / 1000) + "}";
+                }
+                j += "],\"rules\":[";
+                const auto rl = wake_policy.rules(wn);
+                for (size_t i = 0; i < rl.size(); ++i)
+                    j += std::string(i ? "," : "") + "{\"allow\":" + (rl[i].allow ? "true" : "false") + ",\"port\":" + std::to_string(rl[i].port) + ",\"who\":\"" +
+                         json_escape_str(rl[i].who) + "\",\"once\":" + (rl[i].expires_ms ? "true" : "false") + "}";
+                j += "],\"pending\":" + std::to_string(wake_policy.pending_count()) + ",\"enabled\":" + "true" + "}";
+                resp = http_response(200, "OK", j);
+            } else if (method == "POST" && path == "/api/wake/decide") {
+                // Body: "<id> allow-once|allow|deny"
+                std::istringstream bs(extract_http_body(req)); int id = 0; std::string mode; bs >> id >> mode;
+                const bool ok = wake_policy.decide(id, mode, wake_now_ms());
+                if (ok) { std::ofstream(wake_policy_file, std::ios::trunc) << wake_policy.serialize(); }
+                resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
+            } else if (method == "POST" && path == "/api/wake/rule") {
+                // Body: "allow|deny <port> <who>" adds a rule, "remove <port> <who>" removes it.
+                std::istringstream bs(extract_http_body(req)); std::string verb, who; int port = 0; bs >> verb >> port >> who;
+                bool ok = false;
+                if (verb == "remove") ok = wake_policy.remove(port, who);
+                else if (verb == "allow" || verb == "deny") ok = wake_policy.add_rule(verb == "allow", port, who);
+                if (ok) { std::ofstream(wake_policy_file, std::ios::trunc) << wake_policy.serialize(); }
+                resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
             } else if (method == "GET" && path == "/api/settings/idle-shutdown") {
                 MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
                 GlobalMemoryStatusEx(&ms);

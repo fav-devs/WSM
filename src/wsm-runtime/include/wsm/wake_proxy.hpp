@@ -4,6 +4,7 @@
 // frozen the proxy resumes it, if it is off the proxy starts it, and the connection is passed through once the Mac
 // answers. A browser that arrives while the Mac boots gets a small "Waking the Mac" page that reloads itself.
 // A request or traffic keeps the Mac counted as in use for a while, so the idle freeze never cuts a phone off or a boot short.
+#include "wsm/wake_policy.hpp"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <atomic>
@@ -62,6 +63,17 @@ inline std::string waking_page() {
            std::to_string(body.size()) + "\r\n\r\n" + body;
 }
 
+inline std::string wake_page(const char* status, const std::string& title, const std::string& line, bool refresh) {
+    const std::string body = std::string("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>") +
+        (refresh ? "<meta http-equiv=refresh content=5>" : "") + "<title>" + title + "</title>"
+        "<body style='font:16px system-ui;background:#111;color:#eee;display:grid;place-items:center;height:100vh;margin:0'>"
+        "<div style='text-align:center'><h2>" + title + "</h2><p>" + line + "</p></div>";
+    return std::string("HTTP/1.1 ") + status + "\r\nContent-Type: text/html; charset=utf-8\r\nRetry-After: 5\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: " +
+           std::to_string(body.size()) + "\r\n\r\n" + body;
+}
+inline std::string approval_page(const std::string& who) { return wake_page("503 Service Unavailable", "Waiting for approval", "The Mac is asleep. Allow " + who + " to wake it in WSM on the PC (Network page). This page checks again by itself.", true); }
+inline std::string refused_page() { return wake_page("403 Forbidden", "Not allowed", "This device may not wake the Mac.", false); }
+
 class WakeProxy {
 public:
     struct Hooks {
@@ -69,6 +81,7 @@ public:
         std::function<void()> resume;         // unfreeze (fast)
         std::function<void()> start;          // boot it (slow; the proxy runs this on its own thread, once at a time)
         std::function<bool()> guest_ready;    // the guest answers (booted and connected)
+        std::function<WakeDecision(int listen_port, const std::string& who, const std::string& app)> decide;   // may this caller wake the Mac?
         std::function<void(const std::string&)> launch;   // open this Mac app (the route's app) when nothing answers on its port
     };
     ~WakeProxy() { stop(); }
@@ -81,7 +94,7 @@ public:
             sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(static_cast<u_short>(r.listen)); inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
             if (bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 || listen(s, 32) != 0) { closesocket(s); continue; }
             { std::lock_guard<std::mutex> l(mu_); socks_.push_back(s); }
-            threads_.emplace_back([this, s, r] { accept_loop(s, r.target, r.app); });
+            threads_.emplace_back([this, s, r] { accept_loop(s, r.listen, r.target, r.app); });
         }
     }
     void stop() {
@@ -100,26 +113,35 @@ public:
 private:
     static int64_t now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
-    void accept_loop(SOCKET ls, int target, const std::string& app) {
+    void accept_loop(SOCKET ls, int listen_port, int target, const std::string& app) {
         while (!stopping_) {
             SOCKET c = accept(ls, nullptr, nullptr);
             if (c == INVALID_SOCKET) break;
-            std::thread([this, c, target, app] { serve(c, target, app); }).detach();
+            std::thread([this, c, listen_port, target, app] { serve(c, listen_port, target, app); }).detach();
         }
     }
 
     // One client: get the Mac awake, then pipe bytes both ways.
-    void serve(SOCKET c, int target, const std::string& app) {
+    void serve(SOCKET c, int listen_port, int target, const std::string& app) {
         ++active_; last_data_ms_ = now_ms();
         struct Guard { WakeProxy* p; SOCKET c; ~Guard() { closesocket(c); --p->active_; } } guard{this, c};
-        char first[16]; int fn = 0;
+        char first[2048]; int fn = 0;
         { DWORD to = 1500; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof to);
           fn = recv(c, first, sizeof first, MSG_PEEK); DWORD z = 0; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&z), sizeof z); }
         const bool http = fn > 0 && looks_like_http(first, fn);
+        // Who is calling: `tailscale serve` adds the caller's login to proxied HTTP requests; no header means this PC itself.
+        const std::string who = http ? (tailscale_login(std::string(first, static_cast<size_t>(fn))).empty() ? std::string("local") : tailscale_login(std::string(first, static_cast<size_t>(fn)))) : std::string("local");
+        bool decided = false;
         const int64_t t0 = now_ms();
         for (;;) {
             if (stopping_) return;
             const WakeState st = hooks_.state();
+            if (st != WakeState::Ready && !decided && hooks_.decide) {       // waking the Mac needs a yes
+                const WakeDecision d = hooks_.decide(listen_port, who, app);
+                if (d == WakeDecision::Deny) { if (http) { const std::string p = refused_page(); send(c, p.data(), static_cast<int>(p.size()), 0); } return; }
+                if (d == WakeDecision::Pending) { if (http) { const std::string p = approval_page(who); send(c, p.data(), static_cast<int>(p.size()), 0); } return; }
+                decided = true;
+            }
             if (st == WakeState::Frozen) { hooks_.resume(); std::this_thread::sleep_for(std::chrono::milliseconds(300)); continue; }
             if (st == WakeState::Off) { kick_start(); }
             else if (hooks_.guest_ready()) {
