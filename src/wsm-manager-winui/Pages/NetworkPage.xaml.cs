@@ -33,7 +33,64 @@ public sealed partial class NetworkPage : Page
         Unavailable.IsOpen = false;
         Group.Visibility = Visibility.Visible;
         Render();
+        await RefreshWake();
     }
+
+    // GET /api/wake { requests, rules, pending }; POST /api/wake/decide "<id> allow-once|allow|deny",
+    // /api/wake/rule "remove <port> <who>". Hidden when the daemon has no wake gateway.
+    async Task RefreshWake()
+    {
+        var r = await Api.Get("/api/wake");
+        var show = r.Json.N("requests") != null ? Visibility.Visible : Visibility.Collapsed;
+        WakeHeader.Visibility = WakeCard.Visibility = RulesCard.Visibility = show;
+        if (show == Visibility.Collapsed) return;
+
+        WakeCard.Items.Clear();
+        var waiting = r.Json.A("requests").Items().Where(q => q.S("state") == "pending").ToList();
+        if (waiting.Count == 0) WakeCard.Items.Add(new SettingsCard { Header = "Nothing is waiting" });
+        foreach (var q in waiting)
+        {
+            int id = q.I("id"), ago = q.I("ago_s");
+            string who = q.S("who") ?? "", app = q.S("app") is { Length: > 0 } a ? a : $"port {q.I("port")}";
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            foreach (var (text, mode) in new[] { ("Allow once", "allow-once"), ("Always allow", "allow"), ("Deny", "deny") })
+            {
+                var b = new Button { Content = text };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(b, $"{text}: {who}, {app}");
+                b.Click += async (_, _) =>
+                {
+                    buttons.IsHitTestVisible = false;
+                    var res = await Api.Post("/api/wake/decide", $"{id} {mode}");
+                    if (!res.Ok) Ui.Fail(res, res.Error ?? "Couldn't save the answer.");
+                    await RefreshWake();
+                };
+                buttons.Children.Add(b);
+            }
+            var when = ago < 90 ? "just now" : ago < 5400 ? $"{ago / 60} min ago" : $"{ago / 3600} h ago";
+            WakeCard.Items.Add(new SettingsCard { Header = $"{who} wants {app}", Description = $"Last tried {when}", Content = buttons });
+        }
+
+        RulesCard.Items.Clear();
+        var rules = r.Json.A("rules").Items().ToList();
+        if (rules.Count == 0) RulesCard.Items.Add(new SettingsCard { Header = "No rules yet" });
+        foreach (var rule in rules)
+        {
+            int port = rule.I("port");
+            string who = rule.S("who") ?? "";
+            var remove = new Button { Content = "Remove" };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, $"Remove rule for {who}, port {port}");
+            remove.Click += async (_, _) =>
+            {
+                remove.IsEnabled = false;
+                var res = await Api.Post("/api/wake/rule", $"remove {port} {who}");
+                if (!res.Ok) Ui.Fail(res, res.Error ?? "Couldn't remove the rule.");
+                await RefreshWake();
+            };
+            var verdict = rule.B("allow") ? rule.B("once") ? "Allowed for a few minutes" : "Always allowed" : "Denied";
+            RulesCard.Items.Add(new SettingsCard { Header = who, Description = $"{verdict} · port {port}", Content = remove });
+        }
+    }
+    async void WakeRefresh_Click(object s, RoutedEventArgs e) => await RefreshWake();
 
     static string Kind(JsonNode a) => a.S("kind") switch { "wifi" => "Wi-Fi", "ethernet" => "Ethernet", var k => k ?? "" };
 
