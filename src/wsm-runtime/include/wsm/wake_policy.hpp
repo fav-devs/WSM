@@ -47,6 +47,23 @@ inline std::string tailscale_login(const std::string& head) {
     return v.empty() ? "" : wake_clean_who(v);
 }
 
+// Who is asking to wake the Mac, from the first bytes of a connection to the gateway. "local" (always allowed) only for a
+// complete HTTP request that no proxy forwarded. `tailscale serve` adds X-Forwarded-For to everything it proxies, but no
+// login for tagged devices or Funnel visitors. Anything that can't be told apart (not HTTP, headers cut off) is "unknown".
+inline std::string wake_caller(const std::string& head) {
+    const std::string login = tailscale_login(head);
+    if (!login.empty()) return login;
+    std::string low(head.size(), ' ');
+    std::transform(head.begin(), head.end(), low.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const size_t end = low.find("\r\n\r\n");
+    if (end == std::string::npos || low.find(" http/1.") == std::string::npos) return "unknown";
+    static const char key[] = "\nx-forwarded-for:";
+    const size_t p = low.find(key);
+    if (p == std::string::npos || p > end) return "local";
+    const size_t b = p + sizeof(key) - 1;
+    return wake_clean_who(head.substr(b, head.find('\n', b) - b));
+}
+
 class WakePolicy {
 public:
     static constexpr int64_t kOnceMs = 10 * 60 * 1000;

@@ -275,7 +275,11 @@ static void test_loopback() {
         CHECK(p.remove(5000, "*") && !p.remove(5000, "*") && !p.decide(99, "allow", 1) && !p.decide(1, "maybe", 1));
         CHECK(wake_clean_who("a b<c>\"d") == "abcd" && wake_clean_who("") == "unknown");
         CHECK(tailscale_login("GET / HTTP/1.1\r\nHost: x\r\nTailscale-User-Login: Me@Mail.com\r\nTailscale-User-Name: Me\r\n\r\n") == "Me@Mail.com");
-        CHECK(tailscale_login("GET / HTTP/1.1\r\nX-Tailscale-User-Login: spoof\r\n\r\n").empty() && tailscale_login("GET / HTTP/1.1\r\n\r\n").empty()); }
+        CHECK(tailscale_login("GET / HTTP/1.1\r\nX-Tailscale-User-Login: spoof\r\n\r\n").empty() && tailscale_login("GET / HTTP/1.1\r\n\r\n").empty());
+        using wsm::runtime::wake_caller;
+        CHECK(wake_caller("GET / HTTP/1.1\r\nHost: x\r\n\r\n") == "local" && wake_caller("GET / HTTP/1.1\r\nTailscale-User-Login: a@b\r\n\r\n") == "a@b");
+        CHECK(wake_caller("GET / HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 100.64.0.9\r\n\r\n") == "100.64.0.9");   // tagged node or Funnel: no login
+        CHECK(wake_caller("GET / HTTP/1.1\r\nCookie: cut off") == "unknown" && wake_caller("") == "unknown"); }
       { const auto q = wsm::runtime::parse_wake_routes("3776:3775 T3 Code (Beta)\n3777:3778 bad'app\n"); CHECK(q.size() == 1 && q[0].target == 3775 && q[0].app == "T3 Code (Beta)"); }
       CHECK(wsm::runtime::looks_like_http("GET / HTTP/1.1", 14) && wsm::runtime::looks_like_http("POST /x", 7) && !wsm::runtime::looks_like_http("\x16\x03\x01", 3) && !wsm::runtime::looks_like_http("GE", 2));
       CHECK(wsm::runtime::waking_page().find("503") != std::string::npos && wsm::runtime::waking_page().find("refresh") != std::string::npos); }

@@ -123,14 +123,11 @@ private:
 
     // One client: get the Mac awake, then pipe bytes both ways.
     void serve(SOCKET c, int listen_port, int target, const std::string& app) {
-        ++active_; last_data_ms_ = now_ms();
+        ++active_;
         struct Guard { WakeProxy* p; SOCKET c; ~Guard() { closesocket(c); --p->active_; } } guard{this, c};
-        char first[2048]; int fn = 0;
-        { DWORD to = 1500; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof to);
-          fn = recv(c, first, sizeof first, MSG_PEEK); DWORD z = 0; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&z), sizeof z); }
-        const bool http = fn > 0 && looks_like_http(first, fn);
-        // Who is calling: `tailscale serve` adds the caller's login to proxied HTTP requests; no header means this PC itself.
-        const std::string who = http ? (tailscale_login(std::string(first, static_cast<size_t>(fn))).empty() ? std::string("local") : tailscale_login(std::string(first, static_cast<size_t>(fn)))) : std::string("local");
+        const std::string head = peek_head(c);
+        const bool http = looks_like_http(head.data(), static_cast<int>(head.size()));
+        const std::string who = http ? wake_caller(head) : std::string("unknown");
         bool decided = false;
         const int64_t t0 = now_ms();
         for (;;) {
@@ -142,6 +139,7 @@ private:
                 if (d == WakeDecision::Pending) { if (http) { const std::string p = approval_page(who); send(c, p.data(), static_cast<int>(p.size()), 0); } return; }
                 decided = true;
             }
+            last_data_ms_ = now_ms();      // only a caller that may use the Mac keeps it counted as in use
             if (st == WakeState::Frozen) { hooks_.resume(); std::this_thread::sleep_for(std::chrono::milliseconds(300)); continue; }
             if (st == WakeState::Off) { kick_start(); }
             else if (hooks_.guest_ready()) {
@@ -161,6 +159,22 @@ private:
         shutdown(u, SD_BOTH); shutdown(c, SD_BOTH);
         back.join();
         closesocket(u);
+    }
+
+    // Looks at (without consuming) the request up to the end of its headers, waiting at most 1.5 s and 64 KiB.
+    static std::string peek_head(SOCKET c) {
+        std::vector<char> b(65536);
+        DWORD to = 1500; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof to);
+        std::string head;
+        for (const int64_t t0 = now_ms(); now_ms() - t0 < 1500;) {
+            const int n = recv(c, b.data(), static_cast<int>(b.size()), MSG_PEEK);
+            if (n <= 0) break;
+            head.assign(b.data(), static_cast<size_t>(n));
+            if (!looks_like_http(head.data(), n) || head.find("\r\n\r\n") != std::string::npos || n == static_cast<int>(b.size())) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        DWORD z = 0; setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&z), sizeof z);
+        return head;
     }
 
     void pipe(SOCKET from, SOCKET to) {
