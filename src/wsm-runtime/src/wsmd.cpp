@@ -254,7 +254,11 @@ static bool local_origin(const std::string& req) {
 std::string url_decode(const std::string& s) {
     std::string out;
     for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '%' && i + 2 < s.size()) { out.push_back(static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16))); i += 2; }
+        // Only a real "%XX" is decoded: std::stoi throws on "%zz", and an uncaught throw on a request thread ends wsmd
+        // (GET /api/apps/icon is answered without the token).
+        if (s[i] == '%' && i + 2 < s.size() && std::isxdigit(static_cast<unsigned char>(s[i + 1])) && std::isxdigit(static_cast<unsigned char>(s[i + 2]))) {
+            out.push_back(static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16))); i += 2;
+        }
         else if (s[i] == '+') out.push_back(' ');
         else out.push_back(s[i]);
     }
