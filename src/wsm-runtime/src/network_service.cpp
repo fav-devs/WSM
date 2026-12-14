@@ -354,8 +354,11 @@ void NetworkService::close_tunnel(int port) {
 // `lsof` listing per connection attempt.
 void NetworkService::start_loopback_watch() {
     if (!exec_ || fs::exists(root_ + "\\runtime\\config\\network-loopback-off")) return;
+    // after_start() and the constructor's poll can both get here for the same boot. A second watcher would orphan the first one's
+    // ssh (blocked in ReadFile, its handle no longer in nw_proc_, so stop_loopback_watch() can't end it): one watcher at a time.
+    bool idle = false;
+    if (!lb_active_.compare_exchange_strong(idle, true)) return;
     const unsigned gen = ++lb_gen_;
-    lb_active_ = true;
     static std::once_flag stale_once;
     std::call_once(stale_once, [&] { kill_stale_tunnels(root_ + "\\runtime\\config\\loopback-tunnels.txt"); Sleep(300); });
     std::thread([this, gen] {
