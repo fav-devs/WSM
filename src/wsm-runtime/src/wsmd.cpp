@@ -1112,6 +1112,12 @@ int main(int argc, char** argv) {
             if (idle_since == 0) idle_since = now;
             if (now - idle_since > 3 * 60 * 1000) {
                 idle_since = 0;
+                // No window doesn't mean nothing to do: ask once, and keep running if a build is going (or if the Mac
+                // is too busy to answer).
+                std::string working;
+                if (streamer.watching() && (streamer.quick(wsm::runtime::kGuestWorkingCommand, &working, 20000, false) != 0 ||
+                                            working.find_first_of("0123456789") != std::string::npos))
+                    continue;
                 const std::string pending = wsm_root + "\\runtime\\config\\compact-pending";
                 bool requested = wsm::runtime::compact_requested(read_file_text(pending));
                 if (requested && snaps.image_has_points()) {   // compacting would drop the restore points: never do it behind their back
