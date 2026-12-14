@@ -617,7 +617,7 @@ struct DeviceHost::Impl : input::HidSink {
     }
 
     static std::string started_file(const std::string& root, const std::string& vm) {
-        return root + "\runtime\config\bus-started-" + vm + ".txt";
+        return root + "\\runtime\\config\\bus-started-" + vm + ".txt";
     }
     static void started_file_write(const std::string& root, const std::string& vm, const std::string& release) {
         std::ofstream f(started_file(root, vm), std::ios::binary | std::ios::trunc);
