@@ -279,7 +279,13 @@ static void test_loopback() {
         using wsm::runtime::wake_caller;
         CHECK(wake_caller("GET / HTTP/1.1\r\nHost: x\r\n\r\n") == "local" && wake_caller("GET / HTTP/1.1\r\nTailscale-User-Login: a@b\r\n\r\n") == "a@b");
         CHECK(wake_caller("GET / HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 100.64.0.9\r\n\r\n") == "100.64.0.9");   // tagged node or Funnel: no login
-        CHECK(wake_caller("GET / HTTP/1.1\r\nCookie: cut off") == "unknown" && wake_caller("") == "unknown"); }
+        CHECK(wake_caller("GET / HTTP/1.1\r\nCookie: cut off") == "unknown" && wake_caller("") == "unknown");
+        // A name in the body is the caller's own text, never an identity; and no header makes a remote caller "local".
+        CHECK(wake_caller("POST / HTTP/1.1\r\nX-Forwarded-For: 1.2.3.4\r\nContent-Length: 40\r\n\r\nx\nTailscale-User-Login: owner@x.com\r\n") == "1.2.3.4");
+        CHECK(wake_caller("POST / HTTP/1.1\r\nX-Forwarded-For: 1.2.3.4\r\n\r\n\nTailscale-User-Login: local\r\n") == "1.2.3.4");
+        CHECK(wake_caller("GET / HTTP/1.1\r\nTailscale-User-Login: lo cal\r\n\r\n") == "unknown");
+        CHECK(wake_caller("GET / HTTP/1.1\r\nX-Forwarded-For: local\r\n\r\n") == "unknown");
+        CHECK(wake_caller("GET /?q=\ntailscale-user-login:x HTTP/1.1\r\nTailscale-User-Login: a@b\r\n\r\n") != "local"); }
       { const auto q = wsm::runtime::parse_wake_routes("3776:3775 T3 Code (Beta)\n3777:3778 bad'app\n"); CHECK(q.size() == 1 && q[0].target == 3775 && q[0].app == "T3 Code (Beta)"); }
       CHECK(wsm::runtime::looks_like_http("GET / HTTP/1.1", 14) && wsm::runtime::looks_like_http("POST /x", 7) && !wsm::runtime::looks_like_http("\x16\x03\x01", 3) && !wsm::runtime::looks_like_http("GE", 2));
       CHECK(wsm::runtime::waking_page().find("503") != std::string::npos && wsm::runtime::waking_page().find("refresh") != std::string::npos); }

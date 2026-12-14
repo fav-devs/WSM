@@ -32,19 +32,36 @@ inline std::string wake_clean_who(const std::string& s) {
     return o.empty() ? "unknown" : o;
 }
 
-// The Tailscale identity `tailscale serve` adds to proxied HTTP requests ("Tailscale-User-Login: a@b.c"). Empty if absent.
-inline std::string tailscale_login(const std::string& head) {
-    static const char key[] = "tailscale-user-login:";
+// The value of one request header (name lower case, with the colon), looked up only in the header block: the peeked bytes
+// can include the start of the body, and a POST body is the caller's own text. Empty if absent.
+inline std::string wake_header(const std::string& head, const char* name_colon) {
     std::string low(head.size(), ' ');
     std::transform(head.begin(), head.end(), low.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    const size_t p = low.find(key);
-    if (p == std::string::npos || (p > 0 && low[p - 1] != '\n')) return "";
-    size_t b = p + sizeof(key) - 1, e = head.find('\n', b);
-    if (e == std::string::npos) e = head.size();
-    std::string v = head.substr(b, e - b);
-    while (!v.empty() && (v.back() == '\r' || v.back() == ' ')) v.pop_back();
-    while (!v.empty() && v.front() == ' ') v.erase(0, 1);
-    return v.empty() ? "" : wake_clean_who(v);
+    const size_t end = low.find("\r\n\r\n");
+    const size_t limit = end == std::string::npos ? low.size() : end + 2;
+    const std::string key = std::string("\n") + name_colon;
+    for (size_t p = low.find(key); p != std::string::npos && p < limit; p = low.find(key, p + 1)) {
+        const size_t b = p + key.size();
+        size_t e = head.find('\n', b);
+        if (e == std::string::npos || e > limit) e = limit;
+        std::string v = head.substr(b, e - b);
+        while (!v.empty() && (v.back() == '\r' || v.back() == ' ' || v.back() == '\t')) v.pop_back();
+        while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.erase(0, 1);
+        return v;
+    }
+    return "";
+}
+
+// A remote caller's name never reads as "local" (which is always allowed), whatever the header says.
+inline std::string wake_remote_who(const std::string& v) {
+    const std::string w = wake_clean_who(v);
+    return w == "local" ? "unknown" : w;
+}
+
+// The Tailscale identity `tailscale serve` adds to proxied HTTP requests ("Tailscale-User-Login: a@b.c"). Empty if absent.
+inline std::string tailscale_login(const std::string& head) {
+    const std::string v = wake_header(head, "tailscale-user-login:");
+    return v.empty() ? "" : wake_remote_who(v);
 }
 
 // Who is asking to wake the Mac, from the first bytes of a connection to the gateway. "local" (always allowed) only for a
@@ -57,11 +74,8 @@ inline std::string wake_caller(const std::string& head) {
     std::transform(head.begin(), head.end(), low.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     const size_t end = low.find("\r\n\r\n");
     if (end == std::string::npos || low.find(" http/1.") == std::string::npos) return "unknown";
-    static const char key[] = "\nx-forwarded-for:";
-    const size_t p = low.find(key);
-    if (p == std::string::npos || p > end) return "local";
-    const size_t b = p + sizeof(key) - 1;
-    return wake_clean_who(head.substr(b, head.find('\n', b) - b));
+    if (low.find("\nx-forwarded-for:") > end) return "local";
+    return wake_remote_who(wake_header(head, "x-forwarded-for:"));
 }
 
 class WakePolicy {
