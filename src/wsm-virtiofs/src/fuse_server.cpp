@@ -560,6 +560,7 @@ struct FuseServer::Impl {
 std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
     if (len < sizeof(InHeader)) return {};
     InHeader h; std::memcpy(&h, req, sizeof h);
+    if (h.len && h.len < sizeof h) return {};                 // the guest's length: under a header it would wrap alen below
     const uint8_t* arg = req + sizeof h;
     const size_t alen = std::min<size_t>(len, h.len ? h.len : len) - sizeof h;
     uid = h.uid; gid = h.gid;
@@ -776,6 +777,7 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         std::wstring newrel; if (!node_rel(newdir, newrel)) return reply(h.unique, E_NOENT);
         if (ro_path(newrel)) return reply(h.unique, E_ROFS);
         size_t n1; const char* a = name_of(arg + skip, alen - skip, n1);
+        if (n1 >= alen - skip) return reply(h.unique, E_INVAL);   // no NUL after the first name: the second length would wrap
         size_t n2; const char* b = name_of(arg + skip + n1 + 1, alen - skip - n1 - 1, n2);
         std::wstring from = utf8_to_w(a, n1), to = utf8_to_w(b, n2);
         if (bad_name(from) || bad_name(to)) return reply(h.unique, E_INVAL);
