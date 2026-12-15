@@ -37,7 +37,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [Shell integration](shell-integration.md) | Thumbnails, window frames, DPI, drag and drop |
 | [Native shared folder](native-storage.md) | One folder for Windows and the Mac through WSM's own kext |
 | [Virtual devices](virtual-devices.md) | Speakers, microphone, camera, controllers, dedicated USB |
-| [Second display](second-display.md) | Plan and settings for a second Mac display |
+| Second display | Plan and settings for a second Mac display |
 | [Camera and microphone study](camera-mic.md) | Earlier feasibility study |
 | [Performance](PERFORMANCE.md) | 0.2.6 measurements |
 
@@ -65,6 +65,6 @@ answer most questions. Each feature page says what was tested and what was not.
 | [Branding](branding.md) | Name and logo use, repository checklist |
 | [WebView2 removal parity](webview-removal-parity.md) | Where each feature of the old web Manager went |
 | [Manager feature roadmap](feature-roadmap-ui.md), [UI design](ui-design.md) | Manager planning notes |
-| [UI redesign test report](ui-redesign-test-report.md) | Historical, for the removed web Manager |
+| UI redesign test report | Historical, for the removed web Manager |
 | [wsmfs test report](mac-files-test-report.md) | Live test of Mac files in Explorer |
 | [AMD upstream issue draft](amd-gpu-upstream-issue.md) | Draft report for the upstream GPU project |
