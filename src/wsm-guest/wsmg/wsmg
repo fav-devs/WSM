@@ -167,6 +167,7 @@ published_list() {
 wsm-guest-agent|wsm-guest-agent|$BIN/wsm-guest-agent
 wsm_notify|wsm_notify|$BIN/wsm_notify
 wsm_winshot|wsm_winshot|$BIN/wsm_winshot
+wsm_netwatch|wsm_netwatch|$BIN/wsm_netwatch
 wsm-winbus|wsm-winbus|$BIN/wsm-winbus
 wsm_apps|wsm_apps|$BIN/wsm_apps
 wsm_dropper|wsm_dropper|$CACHES/wsm_dropper
@@ -459,7 +460,7 @@ cmd_doctor() {
         else check fail payload "$why"; fi
         if [ -x "$vd/build/wsm-guest-agent" ]; then check ok build "wsm-guest-agent built"
         else check fail build "wsm-guest-agent missing in $vd/build"; fi
-        for b in wsm_notify wsm_winshot wsm-winbus wsm_apps wsm_dropper "WSM Companion.app"; do
+        for b in wsm_notify wsm_winshot wsm_netwatch wsm-winbus wsm_apps wsm_dropper "WSM Companion.app"; do
             [ -e "$vd/build/$b" ] || check warn build "$b not built"
         done
         published_list | while IFS='|' read -r name out dst; do
@@ -1303,11 +1304,12 @@ helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | s
                                                       (adaptive memory; setup checks every piece, then enables)
 menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | settings run ACTION
            menu   (numbered, in Terminal) | session-menu [install|remove|status]   (the full-session account's menu)
-           grants ARGS | signing ARGS | sign-file FILE ID
+           grants ARGS | sip ARGS | signing ARGS | sign-file FILE ID
            firstboot | stage-firstboot ARGS | network-setup ARGS
            notify ARGS (install-notify.sh) | notify-tap ARGS (wsm_notify) | link ARGS (install-link-router.sh)
            pump | bridge | drain | cmd CMD [ARG] | route URL | emit-url URL
            open-on-windows PATH | launch-on-windows app|window|file|folder|url TARGET
+           netwatch   (pushes the Mac's TCP listeners to the host: LISTEN/UNLISTEN/READY lines)
            winshot ARGS | apps [--watch|--json] | menubar | session ARGS | dropper X Y FILE..
            ui tree|click|type|key|screenshot ARGS   (agents: the screen, through the Aqua helper)
            companion [open|quit|status]
@@ -1355,6 +1357,7 @@ main() {
         session-menu) cmd_session_menu "$@" ;;
         # --- sh scripts
         grants) script /bin/sh src/wsm-guest-agent/grants/wsm-grants.sh "$@" ;;
+        sip) script /bin/sh src/wsm-guest-agent/grants/wsm-sip.sh "$@" ;;
         signing) script /bin/sh src/wsm-guest-agent/grants/wsm-signing.sh "$@" ;;
         sign-file) script /bin/sh src/wsm-guest-agent/grants/wsm-sign-file.sh "$@" ;;
         firstboot) script /bin/sh src/wsm-guest/firstboot/wsm-firstboot.sh "$@" ;;
@@ -1371,6 +1374,10 @@ main() {
             h=$(helper "$BIN/wsm-guest-agent" wsm-guest-agent) || exit 127; exec "$h" "$c" "$@" ;;
         notify-tap) h=$(helper "$BIN/wsm_notify" wsm_notify) || exit 127; exec "$h" "$@" ;;
         winshot) h=$(helper "$BIN/wsm_winshot" wsm_winshot) || exit 127; exec "$h" "$@" ;;
+        netwatch)   # the Mac pushes its TCP listeners to the host; needs root, so sudo is here and not in the host's command
+            h=$(helper "$BIN/wsm_netwatch" wsm_netwatch) || exit 127
+            if [ "$(id -u)" = 0 ]; then exec "$h" "$@"; fi
+            exec sudo -n "$h" "$@" ;;
         apps)
             a=list
             case "${1:-}" in --watch) a=watch; shift ;; --json) shift ;; esac

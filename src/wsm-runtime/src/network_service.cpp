@@ -1,4 +1,9 @@
 #include "wsm/network_service.hpp"
+#include "wsm/child_processes.hpp"
+#include "wsm/loopback_forward.hpp"
+#include "wsm/ssh_port.hpp"
+#include "wsm/ssh_private_key.hpp"
+#include "wsm/ssh_tools.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -58,6 +63,13 @@ NetworkService::NetworkService(std::string root, RuntimeHost& runtime, GuestExec
     : root_(std::move(root)), runtime_(runtime), exec_(std::move(exec)) {
     cfg_path_ = root_ + "\\runtime\\config\\network.json";
     status_path_ = root_ + "\\runtime\\config\\network-bridge-status.json";
+    // A Mac that was already running when the daemon (re)started never triggers after_start: attach to it here.
+    std::thread([this] {
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(5));
+            if (!lb_active_ && runtime_.status().state == RtState::Running) start_loopback_watch();
+        }
+    }).detach();
 }
 
 bool NetworkService::npcap_installed() {
@@ -146,10 +158,12 @@ void NetworkService::after_start() {
         }
         if (c.applied == "bridged") start_bridge(c, adapters());
         else stop_bridge();
+        start_loopback_watch();
     }).detach();
 }
 
 void NetworkService::stopped() {
+    stop_loopback_watch();
     std::lock_guard<std::mutex> l(mu_);
     stop_bridge();
     net::Config c = load();
@@ -233,6 +247,216 @@ bool NetworkService::remove_forward(const std::string& proto, int host_port, std
     return true;
 }
 
+// ---------------------------------------------------------------- loopback tunnels
+// The Mac's loopback-only listeners are invisible to QEMU's NAT forwards. The Mac pushes them (wsm_netwatch) and the daemon opens
+// `ssh -L 127.0.0.1:P:<loopback>:P` for each new one. Off when runtime\config\network-loopback-off exists.
+namespace {
+// True when something on this PC already listens on the port on ANY address (0.0.0.0, a LAN or tailnet IP, 127.0.0.1).
+// A tunnel bound to 127.0.0.1 would win over a wildcard listener for "localhost:<port>" and hide that program (found with T3 Code,
+// which listens on 0.0.0.0:3773 here and in the Mac).
+bool host_listens_on(int port) {
+    ULONG size = 0;
+    GetTcpTable(nullptr, &size, FALSE);
+    std::vector<char> buf(size + 4096);
+    auto* t = reinterpret_cast<MIB_TCPTABLE*>(buf.data());
+    size = static_cast<ULONG>(buf.size());
+    if (GetTcpTable(t, &size, FALSE) != NO_ERROR) return false;
+    for (DWORD i = 0; i < t->dwNumEntries; ++i)
+        if (t->table[i].dwState == MIB_TCP_STATE_LISTEN && ntohs(static_cast<u_short>(t->table[i].dwLocalPort)) == port) return true;
+    return false;
+}
+bool can_bind_local(int port, std::string& why) {
+    if (host_listens_on(port)) { why = "This PC already has a program listening on this port (any address), so the Mac's one is not tunnelled; it would hide it. Reach the Mac's with \"wsm net replay\" or change one port."; return false; }
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return true;
+    sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(static_cast<u_short>(port)); inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+    const bool ok = bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0;
+    const int e = ok ? 0 : WSAGetLastError();
+    closesocket(s);
+    if (ok) return true;
+    why = e == WSAEACCES ? "Windows reserves this port number (excluded port range), so nothing on this PC can listen on it. "
+                           "Use \"wsm net replay <url>\" to deliver a redirect to it from inside the Mac."
+                         : "Another program on this PC is already using this port.";
+    return false;
+}
+} // namespace
+
+// ssh tunnels outlive a killed daemon; remember their pids so the next daemon can end them before opening its own.
+static void kill_stale_tunnels(const std::string& list_path) {
+    std::ifstream in(list_path);
+    for (unsigned long pid; in >> pid;) {
+        HANDLE h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+        if (!h) continue;
+        char img[MAX_PATH]{}; DWORD n = MAX_PATH;
+        if (QueryFullProcessImageNameA(h, 0, img, &n)) {
+            std::string s(img, n);
+            for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (s.size() >= 7 && s.compare(s.size() - 7, 7, "ssh.exe") == 0) TerminateProcess(h, 0);
+        }
+        CloseHandle(h);
+    }
+    std::ofstream(list_path, std::ios::trunc);
+}
+
+void NetworkService::stop_loopback_watch() {
+    ++lb_gen_;
+    lb_active_ = false;
+    std::lock_guard<std::mutex> l(lb_mu_);
+    if (nw_proc_) { TerminateProcess(static_cast<HANDLE>(nw_proc_), 0); }         // the reader thread sees EOF and ends
+    for (auto& [p, t] : tunnels_) if (t.proc) { TerminateProcess(static_cast<HANDLE>(t.proc), 0); CloseHandle(static_cast<HANDLE>(t.proc)); }
+    const bool had = !tunnels_.empty();
+    tunnels_.clear();
+    if (had && lb_changed_) lb_changed_();
+}
+
+// Open (or leave open) the tunnel for one loopback listener. lb_mu_ held.
+void NetworkService::open_tunnel(int port, bool v6) {
+    const std::string key = ssh_private_key_path(root_);
+    auto it = tunnels_.find(port);
+    if (it != tunnels_.end()) {
+        const bool dead = it->second.proc && WaitForSingleObject(static_cast<HANDLE>(it->second.proc), 0) == WAIT_OBJECT_0;
+        if (!dead && it->second.v6 == v6) return;
+        if (it->second.proc) { TerminateProcess(static_cast<HANDLE>(it->second.proc), 0); CloseHandle(static_cast<HANDLE>(it->second.proc)); }
+        tunnels_.erase(it);
+    }
+    if (tunnels_.size() >= 24 || key.empty()) return;
+    Tunnel t; t.v6 = v6;
+    std::string why;
+    if (!can_bind_local(port, why)) { t.state = "blocked"; t.note = why; tunnels_[port] = t; if (lb_changed_) lb_changed_(); return; }
+    const std::string cmd = ssh_tool_command("ssh") + " -N -T -i \"" + key + "\" -p " + std::to_string(ssh_port()) +
+        " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR"
+        " -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 -L 127.0.0.1:" + std::to_string(port) + ":" +
+        (v6 ? "[::1]" : "127.0.0.1") + ":" + std::to_string(port) + " wsm@127.0.0.1";
+    STARTUPINFOA si{}; si.cb = sizeof si; si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    std::vector<char> line(cmd.begin(), cmd.end()); line.push_back(0);
+    if (create_owned_process_a(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        std::ofstream(root_ + "\\runtime\\config\\loopback-tunnels.txt", std::ios::app) << pi.dwProcessId << "\n";
+        t.proc = pi.hProcess; t.state = "open";
+        t.note = std::string("localhost:") + std::to_string(port) + " on this PC reaches the Mac's " + (v6 ? "[::1]" : "127.0.0.1") + ":" + std::to_string(port);
+    } else { t.state = "blocked"; t.note = "Couldn't start the tunnel (ssh is missing)."; }
+    tunnels_[port] = t;
+    if (lb_changed_) lb_changed_();
+}
+
+void NetworkService::close_tunnel(int port) {
+    auto it = tunnels_.find(port);
+    if (it == tunnels_.end()) return;
+    if (it->second.proc) { TerminateProcess(static_cast<HANDLE>(it->second.proc), 0); CloseHandle(static_cast<HANDLE>(it->second.proc)); }
+    tunnels_.erase(it);
+    if (lb_changed_) lb_changed_();
+}
+
+// Push, not poll: `sudo -n ~/bin/wsm_netwatch` (src/wsm-guest-agent/wsm_netwatch.m) runs on the Mac over one SSH connection
+// and prints LISTEN/UNLISTEN lines as the kernel reports sockets; this thread only reads that stream. When the connection
+// drops (the Mac restarted, the helper is missing) it is reopened after a pause, and a missing helper falls back to one
+// `lsof` listing per connection attempt.
+void NetworkService::start_loopback_watch() {
+    if (!exec_ || fs::exists(root_ + "\\runtime\\config\\network-loopback-off")) return;
+    // after_start() and the constructor's poll can both get here for the same boot. A second watcher would orphan the first one's
+    // ssh (blocked in ReadFile, its handle no longer in nw_proc_, so stop_loopback_watch() can't end it): one watcher at a time.
+    bool idle = false;
+    if (!lb_active_.compare_exchange_strong(idle, true)) return;
+    const unsigned gen = ++lb_gen_;
+    static std::once_flag stale_once;
+    std::call_once(stale_once, [&] { kill_stale_tunnels(root_ + "\\runtime\\config\\loopback-tunnels.txt"); Sleep(300); });
+    std::thread([this, gen] {
+        struct Done { NetworkService* s; unsigned g; ~Done() { if (s->lb_gen_ == g) s->lb_active_ = false; } } done{this, gen};
+        WSADATA wd; WSAStartup(MAKEWORD(2, 2), &wd);
+        const int ssh = ssh_port();
+        auto alive = [&] { return lb_gen_ == gen && runtime_.status().state == RtState::Running; };
+        while (alive()) {
+            const std::string key = ssh_private_key_path(root_);
+            bool got_ready = false;
+            if (!key.empty()) {
+                SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+                HANDLE in_r = nullptr, in_w = nullptr, out_r = nullptr, out_w = nullptr;
+                if (CreatePipe(&in_r, &in_w, &sa, 0) && CreatePipe(&out_r, &out_w, &sa, 0)) {
+                    SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
+                    SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+                    const std::string cmd = ssh_tool_command("ssh") + " -T -i \"" + key + "\" -p " + std::to_string(ssh) +
+                        " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR"
+                        " -o ConnectTimeout=8 -o ServerAliveInterval=15 wsm@127.0.0.1 \"~/bin/wsmg netwatch 2>/dev/null || sudo -n ~/bin/wsm_netwatch\"";
+                    STARTUPINFOA si{}; si.cb = sizeof si; si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
+                    si.hStdInput = in_r; si.hStdOutput = out_w; si.hStdError = out_w;
+                    PROCESS_INFORMATION pi{};
+                    std::vector<char> line(cmd.begin(), cmd.end()); line.push_back(0);
+                    const BOOL started = create_owned_process_a(nullptr, line.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+                    CloseHandle(in_r); in_r = nullptr; CloseHandle(out_w); out_w = nullptr;
+                    if (started) {
+                        CloseHandle(pi.hThread);
+                        { std::lock_guard<std::mutex> l(lb_mu_); nw_proc_ = pi.hProcess; }
+                        std::set<int> seen;                 // listeners reported before READY: anything else is stale after a reconnect
+                        std::string buf; char chunk[1024]; DWORD n = 0;
+                        while (ReadFile(out_r, chunk, sizeof chunk, &n, nullptr) && n) {
+                            buf.append(chunk, n);
+                            for (size_t nl; (nl = buf.find('\n')) != std::string::npos; buf.erase(0, nl + 1)) {
+                                std::string ln = buf.substr(0, nl);
+                                while (!ln.empty() && (ln.back() == '\r' || ln.back() == ' ')) ln.pop_back();
+                                std::istringstream w(ln); std::string verb; w >> verb;
+                                std::lock_guard<std::mutex> l(lb_mu_);
+                                if (lb_gen_ != gen) continue;
+                                if (verb == "LISTEN") {
+                                    int port = 0, fam = 0, pid = 0; std::string scope, proc; w >> port >> fam >> scope >> pid >> proc;
+                                    if ((scope == "lo" || (scope == "any" && loopback::wildcard_allowed(proc))) && loopback::port_allowed(port, ssh)) { open_tunnel(port, fam == 6); if (!got_ready) seen.insert(port); }
+                                } else if (verb == "UNLISTEN") {
+                                    int port = 0, fam = 0; w >> port >> fam;
+                                    const auto it = tunnels_.find(port);
+                                    if (it != tunnels_.end() && it->second.v6 == (fam == 6)) close_tunnel(port);
+                                } else if (verb == "READY") {
+                                    got_ready = true;
+                                    for (auto it = tunnels_.begin(); it != tunnels_.end();) { if (!seen.count(it->first)) { const int p = it->first; ++it; close_tunnel(p); } else ++it; }
+                                }
+                            }
+                        }
+                        { std::lock_guard<std::mutex> l(lb_mu_); nw_proc_ = nullptr; }
+                        TerminateProcess(pi.hProcess, 0); CloseHandle(pi.hProcess);
+                    }
+                }
+                for (HANDLE h : {in_r, in_w, out_r, out_w}) if (h) CloseHandle(h);
+            }
+            if (!got_ready && alive()) {
+                // The helper isn't installed on the Mac (or sudo/NetworkStatistics refused): one listing now, nothing more until we reconnect.
+                std::string text;
+                if (exec_("lsof -nP -iTCP -sTCP:LISTEN -Fn 2>/dev/null", &text, 8000) == 0) {
+                    std::lock_guard<std::mutex> l(lb_mu_);
+                    for (const auto& li : loopback::parse_lsof(text)) if (loopback::port_allowed(li.port, ssh)) open_tunnel(li.port, li.v6);
+                }
+            }
+            for (int i = 0; i < (got_ready ? 50 : 600) && alive(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));   // pause before reconnecting (a missing helper: once a minute)
+        }
+    }).detach();
+}
+
+std::string NetworkService::loopback_json() {
+    std::lock_guard<std::mutex> l(lb_mu_);
+    std::ostringstream o; o << "[";
+    bool first = true;
+    for (const auto& [port, t] : tunnels_) {
+        o << (first ? "" : ",") << "{\"port\":" << port << ",\"state\":\"" << t.state << "\",\"note\":\"" << esc(t.note) << "\"}";
+        first = false;
+    }
+    o << "]";
+    return o.str();
+}
+
+bool NetworkService::replay_url(const std::string& url, std::string& message) {
+    loopback::CallbackUrl cb;
+    if (!loopback::parse_callback_url(url, cb, message)) return false;
+    if (!exec_ || runtime_.status().state != RtState::Running) { message = "The Mac isn't running."; return false; }
+    // Same request, made from inside the Mac. Listeners bound to IPv6 or IPv4 loopback only both get a try.
+    const std::string port = std::to_string(cb.port), pq = cb.path_query;
+    const std::string cmd =
+        "res=000; for h in '[::1]' 127.0.0.1; do if [ \"$res\" = 000 ]; then res=$(curl -s -m 15 -o /dev/null -w '%{http_code}' \"http://$h:" + port + pq + "\" 2>/dev/null); fi; done; echo \"code=$res\"";
+    std::string text;
+    if (exec_(cmd, &text, 25000) != 0 && text.empty()) { message = "Couldn't reach the Mac over SSH."; return false; }
+    const std::string code = kv(text, "code");
+    if (code.empty() || code == "000") { message = "Nothing on the Mac is listening on port " + port + " any more (the sign-in may have timed out; start it again)."; return false; }
+    message = "Delivered to the Mac (it answered " + code + ").";
+    return true;
+}
+
 // ---------------------------------------------------------------- status
 std::string NetworkService::guest_info_json() {
     // en0 = the NAT card, en1 = the LAN card when the Mac started in bridged mode.
@@ -293,7 +517,7 @@ std::string NetworkService::status_json() {
         const auto& f = c.forwards[i];
         o << (i ? "," : "") << "{\"proto\":\"" << f.proto << "\",\"bind\":\"" << f.bind << "\",\"host\":" << f.host_port << ",\"guest\":" << f.guest_port << ",\"label\":\"" << esc(f.label) << "\"}";
     }
-    o << "],\"bridge\":" << bridge_status_text() << ",\"guest\":";
+    o << "],\"loopback\":" << loopback_json() << ",\"bridge\":" << bridge_status_text() << ",\"guest\":";
     { std::lock_guard<std::mutex> l(mu_); o << guest_info_json(); }
     o << "}";
     return o.str();

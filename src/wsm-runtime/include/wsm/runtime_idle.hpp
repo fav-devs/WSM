@@ -17,6 +17,11 @@ inline constexpr const char* kGuestWorkingCommand =
     "[g]it (clone|fetch|pull|push)|[c]url |[w]get |[s]oftwareupdate -|[c]affeinate'; "
     "pmset -g assertions | grep -E '[(](coreaudiod|caffeinate|storedownloadd|appstored|Safari|Google Chrome|firefox)[)]' | "
     "grep Prevent; } | head -1; true";
+// A compile is running (not just a dev server): while it is, adaptive memory is held off, so the Mac keeps all its
+// RAM instead of paying to fault back what the balloon gave to Windows.
+inline constexpr const char* kGuestBuildingCommand =
+    "pgrep -f '[x]codebuild( |$)|[e]as-cli-local-build|[e]as build|[p]od install|[g]radlew|[s]wift-build|[s]wift-frontend' "
+    "| head -1; true";
 inline bool compact_requested(std::string_view marker) {
     return marker == "asked\n" || marker == "asked\r\n" || marker == "asked";
 }

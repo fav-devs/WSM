@@ -67,6 +67,7 @@
 #include "drag_out.hpp"
 #include <shobjidl.h>
 
+#include "wsm/wake_proxy.hpp"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -1003,10 +1004,45 @@ int main(int argc, char** argv) {
 
     std::atomic<bool> app_scan_busy{false};
     std::atomic<uint64_t> foreground_requests{0};
+    std::atomic<int64_t> command_seen{0};   // a `wsm exec`/shell is attached: it says so every 30 s
 
     // Keeps the runtime warm, like a phone keeps apps in memory: boot it in the background once
     // (so the first app opens in seconds, not minutes), and pause it (vCPUs stopped, no CPU use)
     // after a few minutes with no app window open. Opening an app resumes it instantly.
+    // Wake on connect (include/wsm/wake_proxy.hpp): "listen:target" lines in runtime\config\wake-ports. A client of the listen
+    // port (tailscale serve points there) resumes a frozen Mac or boots a stopped one and is passed on to the target port.
+    static wsm::runtime::WakeProxy wake_proxy;
+    static wsm::runtime::WakePolicy wake_policy;
+    const std::string wake_policy_file = wsm_root + "\\runtime\\config\\wake-policy";
+    wake_policy.load(read_file_text(wake_policy_file));
+    auto wake_now_ms = [] { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    {
+        const auto routes = wsm::runtime::parse_wake_routes(read_file_text(wsm_root + "\\runtime\\config\\wake-ports"));
+        if (!routes.empty()) {
+            wsm::runtime::WakeProxy::Hooks h;
+            h.state = [&] {
+                const auto rs = runtime.status().state;
+                if (rs == wsm::runtime::RtState::Paused) return wsm::runtime::WakeState::Frozen;
+                return rs == wsm::runtime::RtState::Running ? wsm::runtime::WakeState::Ready : wsm::runtime::WakeState::Off;
+            };
+            h.resume = [&] { std::string e; runtime.resume(e); };
+            h.start = [&] { std::string e; runtime.ensure_running(e); };
+            h.guest_ready = [&] { return streamer.watching(); };
+            h.decide = [&](int port, const std::string& who, const std::string& app) {
+                bool created = false;
+                const auto d = wake_policy.check(port, who, app, wake_now_ms(), &created);
+                if (created) {   // a new caller wants to wake the sleeping Mac: tell the user, who decides in WSM > Network
+                    wsm::runtime::ToastRequest t; t.app = "WSM"; t.title = "Wake the Mac?";
+                    t.line2 = who + " is trying to reach " + (app.empty() ? "port " + std::to_string(port) : app) + " while the Mac sleeps.";
+                    t.line3 = "Open WSM > Network to allow or deny it."; t.tag = "wsm-wake-" + std::to_string(port) + who;
+                    std::string terr; wsm::runtime::show_toast(wsm_bin_dir, t, terr);
+                }
+                return d;
+            };
+            h.launch = [&](const std::string& app) { streamer.quick("open -a '" + app + "'", nullptr, 15000); };
+            wake_proxy.start(routes, std::move(h));
+        }
+    }
     std::atomic<double> qemu_cores_now{0};   // the host governor's reading of QEMU's CPU use, for the idle rule below
     std::thread([&] {
         Sleep(3000);
@@ -1072,7 +1108,8 @@ int main(int argc, char** argv) {
                                        qemu_cores_now.load() < quiet_cores_limit && fg_pid_idle != GetCurrentProcessId();
             bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running,
                         streamer.desktop_ready(), quiet_windows ? 0 : streamer.window_count(),
-                        installer.busy() || provisioner.busy() || app_scan_busy.load() || streamer.launching(),
+                        installer.busy() || provisioner.busy() || app_scan_busy.load() || streamer.launching() || wake_proxy.busy_within(10 * 60 * 1000) ||
+                            static_cast<int64_t>(GetTickCount64()) - command_seen.load() < 120000,
                         quiet_windows ? INT64_MAX / 2 : now - streamer.last_activity_ms()) &&
                         std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running") &&
@@ -1721,7 +1758,13 @@ int main(int argc, char** argv) {
         const std::string problem = wsm::bus::mem::merge_settings(memory_settings, read_file_text(memory_file));
         if (!problem.empty()) std::cerr << "[wsmd] memory.json ignored: " << problem << "\n";
     }
-    device_host.set_memory_settings(memory_settings);
+    std::atomic<bool> build_hold{false};
+    const auto apply_memory = [&] {   // the user's settings, minus adaptive memory while a build runs (memory_mu held)
+        wsm::bus::mem::Settings s = memory_settings;
+        if (build_hold.load()) s.adaptive = false;
+        device_host.set_memory_settings(s);
+    };
+    apply_memory();
     device_host.set_qemu_pid_provider([&runtime] { return runtime.memory_qemu_pid(); });   // the release check reads QEMU's memory
     device_host.set_bus_name_provider([&runtime] { return runtime.bus_device_name(); });  // the name= QEMU's bus really has
     runtime.set_devices_args_provider([&] {
@@ -1770,7 +1813,7 @@ int main(int argc, char** argv) {
         memory_settings.release = "off";
         memory_settings.off_reason = why;
         std::ofstream(memory_file, std::ios::trunc) << wsm::bus::mem::settings_json(memory_settings) << "\n";
-        device_host.set_memory_settings(memory_settings);
+        apply_memory();
         std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app)
             << "adaptive memory: release turned off: " << why << " (wsm memory release auto to try again)\n";
     };
@@ -1789,6 +1832,34 @@ int main(int argc, char** argv) {
             GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid);
             device_host.set_vm_focused(fg_pid == GetCurrentProcessId());
             Sleep(100);
+        }
+    }).detach();
+
+    // While a build runs, the balloon is let out; it goes back two minutes after the last compiler. Not when Windows
+    // itself is short of memory.
+    std::thread([&] {
+        int quiet = 0;
+        while (g_running.load()) {
+            Sleep(10000);
+            bool hold = build_hold.load();
+            MEMORYSTATUSEX ms{};
+            ms.dwLength = sizeof(ms);
+            const bool pc_low = GlobalMemoryStatusEx(&ms) && wsm::bus::mem::host_low(ms.ullTotalPhys >> 20, ms.ullAvailPhys >> 20);
+            if (runtime.status().state != wsm::runtime::RtState::Running || pc_low) {
+                hold = false;
+            } else if (streamer.watching()) {
+                std::string found;
+                if (streamer.quick(wsm::runtime::kGuestBuildingCommand, &found, 8000, false) == 0) {
+                    if (found.find_first_of("0123456789") != std::string::npos) { hold = true; quiet = 0; }
+                    else if (hold && ++quiet >= 12) hold = false;
+                }   // no answer (a very busy Mac): leave it as it is
+            }
+            if (hold == build_hold.load()) continue;
+            std::lock_guard<std::mutex> lk(memory_mu);
+            build_hold.store(hold);
+            apply_memory();
+            std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app)
+                << (hold ? "adaptive memory: held off while the Mac builds\n" : "adaptive memory: back after the build\n");
         }
     }).detach();
 
@@ -1971,13 +2042,14 @@ int main(int argc, char** argv) {
     struct Kick { std::mutex mu; std::condition_variable cv; bool due = false; } kick;
     // After a change request (start, stop, a setting): look again now rather than within the second.
     auto kick_worker = [&] { { std::lock_guard<std::mutex> g(kick.mu); kick.due = true; } kick.cv.notify_one(); };
+    netsvc.set_loopback_changed(kick_worker);      // a tunnel opened or closed: push it on /api/events now
     auto publish_state = [&] {
         std::string vm_json;
         {
             std::lock_guard<std::mutex> g(vm_snap.mu);
             vm_json = "{" + vm_snap.live + (vm_snap.fixed.empty() ? "" : "," + vm_snap.fixed) + "}";
         }
-        events.publish(wsm::api_events::state_json(vm_json, provision.to_json(), windows_json()));
+        events.publish(wsm::api_events::state_json(vm_json, provision.to_json(), windows_json(), netsvc.loopback_json()));
     };
     std::thread([&] {
         for (;;) {
@@ -1991,6 +2063,10 @@ int main(int argc, char** argv) {
 
     auto fast_lane = [&](const std::string& method, const std::string& path, const std::string& req) -> std::optional<std::string> {
         if (method == "GET" && path == "/api/vm/status") return http_response(200, "OK", vm_status_json());
+        if (method == "POST" && path == "/api/vm/busy") {
+            command_seen.store(static_cast<int64_t>(GetTickCount64()));
+            return http_response(200, "OK", "{\"ok\":true}");
+        }
         if (method == "GET" && path == "/api/provision/status") return http_response(200, "OK", provision.to_json());
         if (method == "GET" && path == "/api/windows") return http_response(200, "OK", windows_json());
         if (method == "POST" && path == "/api/dialog/pick-app") {
@@ -2225,7 +2301,7 @@ int main(int argc, char** argv) {
                     if (problem.empty()) {
                         memory_settings = next;
                         std::ofstream(memory_file, std::ios::trunc) << wsm::bus::mem::settings_json(memory_settings) << "\n";
-                        device_host.set_memory_settings(memory_settings);
+                        apply_memory();
                     }
                 }
                 if (!problem.empty()) {
@@ -2867,6 +2943,13 @@ int main(int argc, char** argv) {
                 }
                 resp = ok ? http_response(200, "OK", netsvc.status_json())
                           : http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(e) + "\"}");
+            } else if (method == "POST" && path == "/api/net/replay") {
+                const std::string body = extract_http_body(req);
+                std::string url, msg;
+                wsm::runtime::net::detail::str_field(body, "url", 0, body.size(), url);
+                const bool ok = netsvc.replay_url(url, msg);
+                resp = http_response(ok ? 200 : 400, ok ? "OK" : "Bad Request",
+                                     std::string("{\"ok\":") + (ok ? "true" : "false") + ",\"" + (ok ? "message" : "error") + "\":\"" + json_escape_str(msg) + "\"}");
             } else if (method == "POST" && path == "/api/net/test") {
                 resp = http_response(200, "OK", netsvc.test_json());
             } else if (method == "GET" && path == "/api/health") {
@@ -2958,6 +3041,37 @@ int main(int argc, char** argv) {
                 } else {
                     resp = http_response(400, "Bad Request", "{\"ok\":false}");
                 }
+            } else if (method == "GET" && path == "/api/wake") {
+                const int64_t wn = wake_now_ms();
+                std::string j = "{\"requests\":[";
+                const auto rq = wake_policy.requests();
+                for (size_t i = 0; i < rq.size(); ++i) {
+                    const auto& q = rq[rq.size() - 1 - i];
+                    j += std::string(i ? "," : "") + "{\"id\":" + std::to_string(q.id) + ",\"port\":" + std::to_string(q.port) + ",\"who\":\"" + json_escape_str(q.who) +
+                         "\",\"app\":\"" + json_escape_str(q.app) + "\",\"state\":\"" + q.state + "\",\"count\":" + std::to_string(q.count) +
+                         ",\"ago_s\":" + std::to_string((wn - q.last_ms) / 1000) + "}";
+                }
+                j += "],\"rules\":[";
+                const auto rl = wake_policy.rules(wn);
+                for (size_t i = 0; i < rl.size(); ++i)
+                    j += std::string(i ? "," : "") + "{\"allow\":" + (rl[i].allow ? "true" : "false") + ",\"port\":" + std::to_string(rl[i].port) + ",\"who\":\"" +
+                         json_escape_str(rl[i].who) + "\",\"once\":" + (rl[i].expires_ms ? "true" : "false") + "}";
+                j += "],\"pending\":" + std::to_string(wake_policy.pending_count()) + ",\"enabled\":" + "true" + "}";
+                resp = http_response(200, "OK", j);
+            } else if (method == "POST" && path == "/api/wake/decide") {
+                // Body: "<id> allow-once|allow|deny"
+                std::istringstream bs(extract_http_body(req)); int id = 0; std::string mode; bs >> id >> mode;
+                const bool ok = wake_policy.decide(id, mode, wake_now_ms());
+                if (ok) { std::ofstream(wake_policy_file, std::ios::trunc) << wake_policy.serialize(); }
+                resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
+            } else if (method == "POST" && path == "/api/wake/rule") {
+                // Body: "allow|deny <port> <who>" adds a rule, "remove <port> <who>" removes it.
+                std::istringstream bs(extract_http_body(req)); std::string verb, who; int port = 0; bs >> verb >> port >> who;
+                bool ok = false;
+                if (verb == "remove") ok = wake_policy.remove(port, who);
+                else if (verb == "allow" || verb == "deny") ok = wake_policy.add_rule(verb == "allow", port, who);
+                if (ok) { std::ofstream(wake_policy_file, std::ios::trunc) << wake_policy.serialize(); }
+                resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
             } else if (method == "GET" && path == "/api/settings/idle-shutdown") {
                 MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
                 GlobalMemoryStatusEx(&ms);

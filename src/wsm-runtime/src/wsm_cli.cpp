@@ -179,6 +179,21 @@ static int net_command(int argc, char** argv) {
                      "       prefix the spec with lan: to open it to your whole network, or udp/ for UDP\n";
         return 2;
     }
+    if (sub == "replay") {
+        if (argc < 4) { std::cerr << "usage: wsm net replay <url>   (deliver a browser redirect like http://localhost:49626/auth/callback?code=... to the Mac)\n"; return 2; }
+        if (!call("POST", "/api/net/replay", "{\"url\":\"" + wsm::runtime::net::json_escape(argv[3]) + "\"}")) return 1;
+        std::cout << jstr(out, "message") << "\n";
+        return 0;
+    }
+    if (sub == "loopback") {
+        if (!call("GET", "/api/net/status", "")) return 1;
+        const auto s = out.find("\"loopback\":["), e = out.find("],\"bridge\"");
+        size_t n = 0;
+        for (size_t p = out.find("{\"port\"", s); s != std::string::npos && p != std::string::npos && p < e; p = out.find("{\"port\"", p + 1), ++n)
+            std::cout << std::atoi(out.c_str() + p + 8) << "  " << jstr(out, "state", p) << "  " << jstr(out, "note", p) << "\n";
+        if (!n) std::cout << "No loopback listeners on the Mac are forwarded right now.\n";
+        return 0;
+    }
     if (sub == "test") {
         if (!call("POST", "/api/net/test", "")) return 1;
         if (json) { std::cout << out << "\n"; return 0; }
@@ -190,7 +205,7 @@ static int net_command(int argc, char** argv) {
         }
         return all ? 0 : 1;
     }
-    std::cerr << "usage: wsm net status|adapters|mode|forward|test   (docs/networking.md)\n";
+    std::cerr << "usage: wsm net status|adapters|mode|forward|loopback|replay|test   (docs/networking.md)\n";
     return 2;
 }
 
