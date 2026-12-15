@@ -75,6 +75,36 @@ int main() {
     CHECK(args_match("extra = [\"-vnc\", \"127.0.0.1:15\", \"-device\", \"wsm-bus-pci,name=wsm-default,balloon=trim\"]", "-device wsm-bus-pci,name=wsm-default,balloon=trim"));
     CHECK(!args_match("extra = [\"-vnc\", \"-device\", \"wsm-bus-pci,name=wsm-default,balloon=off\"]", "-device wsm-bus-pci,name=wsm-default,balloon=trim"));
 
+    // Bluetooth (wsm-bt): off by default; added only with its link and in a QEMU that has the device; no bus needed.
+    {
+        DeviceSettings b;
+        CHECK(b.bluetooth.mode == "off" && b.bluetooth.identity == "bcm20702");
+        CHECK(merge_json(b, R"({"bluetooth":{"mode":"virtual"}})").empty());
+        CHECK(!b.bus_needed());
+        const std::string help_bt = kHelp + "name \"wsm-bt\", bus usb-bus, desc \"WSM Bluetooth\"\n";
+        std::vector<std::string> sk;
+        CHECK(qemu_args(b, "wsm-default", kHelp, false, &sk, "off", true).empty());   // QEMU without wsm-bt
+        CHECK(sk.size() == 1 && sk[0].find("wsm-bt") == 0);
+        sk.clear();
+        CHECK(qemu_args(b, "wsm-default", help_bt, false, &sk, "off", false).empty());   // no link
+        CHECK_EQ(sk.size(), size_t{1});
+        const std::string bt = qemu_args(b, "wsm-default", help_bt, false, nullptr, "off", true);
+        CHECK(bt == "-device wsm-bt,bus=xhci.0,name=wsm-default,identity=bcm20702");
+        CHECK(!args_match("extra = [\"-vnc\"]", bt));
+        CHECK(args_match("extra = [\"-device\", \"wsm-bt,bus=xhci.0,name=wsm-default,identity=bcm20702\"]", bt));
+        CHECK(!args_match("extra = [\"-device\", \"wsm-bt,bus=xhci.0,name=wsm-default,identity=bcm20702\"]", ""));   // turned off
+        CHECK(wsm::runtime::xargs::is_owned("-device", "wsm-bt,bus=xhci.0,name=wsm-default,identity=generic"));
+        CHECK(merge_json(b, R"({"bluetooth":{"identity":"generic"}})").empty());
+        CHECK(qemu_args(b, "wsm-default", help_bt, false, nullptr, "off", true).find("identity=generic") != std::string::npos);
+        DeviceSettings back;
+        CHECK(merge_json(back, to_json(b)).empty());
+        CHECK(back.bluetooth.mode == "virtual" && back.bluetooth.identity == "generic");
+        CHECK(!merge_json(b, R"({"bluetooth":{"mode":"passthrough"}})").empty());
+        CHECK(!merge_json(b, R"({"bluetooth":{"identity":"apple"}})").empty());
+        CHECK(!merge_json(b, R"({"bluetooth":{"radio":"x"}})").empty());
+        CHECK(!merge_json(b, R"({"bluetooth":true})").empty());
+    }
+
 
     // vm.toml's extra_args is only partly WSM's: regenerating keeps every other argument (the wsm-fs-pci device above all).
     {
