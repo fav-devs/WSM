@@ -1,7 +1,7 @@
 // WinshotClient end to end against a fake wsm_winshot server on loopback (no guest, no ssh):
 // the "tunnel" is a harmless child process and the fake server listens on the port the client picked.
 // Covers: slots created on subscription, HELLO/PROTO/SUB handshake, a 4.9 MB frame delivered in small
-// TCP writes, partial frames applied to the base picture, unsubscribed ids ignored, prompt stop().
+// TCP writes, partial frames applied to the base picture, unsubscribed ids ignored, PLACE answers, prompt stop().
 #include "wsm/winshot_client.hpp"
 #include "wsm/winshot_protocol.hpp"
 
@@ -85,6 +85,14 @@ int main(int argc, char**) {
                 while ((nl = in.find('\n')) != std::string::npos) {
                     std::string line = in.substr(0, nl); in.erase(0, nl + 1);
                     if (line == "PROTO 2") got_proto = true;
+                    // PING: the helper "gets" Accessibility (a new HELLO). PLACE: 146 is clamped by the app,
+                    // 200 is not found, 300 never answers.
+                    if (line == "PING") send_all(c, control("HELLO v2 perm=granted backend=cg ax=granted"), 7);
+                    if (line == "PLACE 146 0 25 1400 900") send_all(c, control("PLACED 146 0 25 1280 775"), 3);
+                    if (line.rfind("PLACE 200 ", 0) == 0) {
+                        send_all(c, control("PLACED 999 1 2 3 4"), 9);       // someone else's answer: ignored
+                        send_all(c, control("ERR place 200 not found by accessibility"), 9);
+                    }
                     if (line.rfind("SUB ", 0) == 0 && !got_sub.load()) {
                         sub_line = line; got_sub = true;
                         // A frame for an id nobody subscribed to must be ignored, not break anything.
@@ -140,6 +148,23 @@ int main(int argc, char**) {
         CHECK(g.bgra[64] == 0xAB && g.bgra[127] == 0xAB);           // rows 2..3: the partial update
     }
 
+    // PLACE: refused while the helper has no Accessibility, then the answers above.
+    {
+        WinshotClient::Placed pl;
+        std::string why;
+        CHECK(!client.ax());
+        CHECK(!client.place(146, 0, 25, 1400, 900, pl, &why) && why.find("Accessibility") != std::string::npos);
+        CHECK(client.send_command("PING"));
+        CHECK(wait_for([&] { return client.ax(); }, 5000));
+        CHECK(client.place(146, 0, 25, 1400, 900, pl, &why));
+        CHECK(pl.x == 0 && pl.y == 25 && pl.w == 1280 && pl.h == 775);
+        CHECK(!client.place(200, 10, 40, 500, 300, pl, &why) && why == "not found by accessibility");
+        const auto p0 = std::chrono::steady_clock::now();
+        CHECK(!client.place(300, 10, 40, 500, 300, pl, &why, 300) && why == "no answer in time");
+        CHECK(std::chrono::steady_clock::now() - p0 < std::chrono::seconds(2));
+        CHECK(!client.place(0, 10, 40, 500, 300, pl, &why) && why == "frame out of range");
+    }
+
     const auto t0 = std::chrono::steady_clock::now();
     client.stop();
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(3));
@@ -148,6 +173,6 @@ int main(int argc, char**) {
     if (server.joinable()) server.join();
     WSACleanup();
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }
-    std::cout << "WinshotClient: subscription, 4.9 MB frame in small writes, partial frame, unsubscribed id and stop() verified.\n";
+    std::cout << "WinshotClient: subscription, 4.9 MB frame in small writes, partial frame, unsubscribed id, PLACE and stop() verified.\n";
     return 0;
 }

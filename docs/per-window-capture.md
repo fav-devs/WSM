@@ -34,8 +34,10 @@ Where windows overlap, the pixels belong to the window on top. The code masks th
 `~wsm/Library/LaunchAgents/`, `RunAtLoad` + `KeepAlive`, `LimitLoadToSessionType=Aqua`) runs
 `wsm_winshot serve --port 4445 --cg` and listens on 127.0.0.1:4445 in the guest.
 Protocol (details in the header comment of `wsm_winshot.m` and `winshot_protocol.hpp`): text commands in
-(`SUB <wids> [ms]`, `UNSUB`, `FULL`, `PROTO 2`, `BACKEND cg|sck`, `PING`), 32-byte-header binary BGRA frames out,
-plus control frames (`HELLO v<1|2> perm=granted|denied backend=...`). Each window is compared (row memcmp)
+(`SUB <wids> [ms]`, `UNSUB`, `FULL`, `PROTO 2`, `BACKEND cg|sck`, `PING`; also `TYPE`, `DISPLAY`/`MODES` and
+`PLACE <wid> <x> <y> <w> <h>`, which sets a window's frame through Accessibility, see
+[window-resize.md](window-resize.md)), 32-byte-header binary BGRA frames out, plus control frames
+(`HELLO v<1|2> perm=granted|denied backend=... ax=granted|denied`, `PLACED ...`, `ERR ...`). Each window is compared (row memcmp)
 with the last frame sent and only sent when it changed. v1 (default) sends whole frames; after `PROTO 2` the
 server sends only the changed row band as a format-2 frame (header + `x,y,w,h` + rows). The first frame, a
 size change and anything after `FULL` are whole frames, so the client always has a base. One client at a
@@ -72,6 +74,8 @@ and the fallback.
 
 Env: `WSM_WINSHOT=1` enable, `WSM_WINSHOT_PORT` (guest port, default 4445), `WSM_WINSHOT_INTERVAL` (ms per
 poll, default 33, clamp 10..2000). Log lines go to `logs\window-stream.log` (`winshot: ...`).
+`WSM_MATCH_MONITOR=0`: do not grow the Mac screen to the largest monitor in window mode (`DISPLAY`, see
+[window-resize.md](window-resize.md)).
 
 ### How to tell winshot from fallback (WSM_WINSHOT=1)
 

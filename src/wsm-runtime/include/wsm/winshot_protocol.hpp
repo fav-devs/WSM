@@ -100,4 +100,71 @@ private:
     std::string error_;
 };
 
+// ---- PLACE (set a Mac window's frame through Accessibility, src/wsm-guest-agent/common/wsm_place.h) ----
+
+// "ax=granted" in the helper's HELLO: it may place windows (and type text).
+inline bool hello_ax(const std::string& hello) {
+    const size_t at = hello.find(" ax=");
+    return at != std::string::npos && hello.compare(at + 4, 7, "granted") == 0 &&
+           (at + 11 == hello.size() || hello[at + 11] == ' ');
+}
+
+// The command line (no newline), or "" when the frame cannot be asked for (the helper's limits).
+inline std::string place_command(uint32_t wid, int x, int y, int w, int h) {
+    constexpr int kMax = 32000;
+    if (wid == 0 || wid > 999999999u || w < 1 || h < 1 || w > kMax || h > kMax || x < -kMax || x > kMax || y < -kMax || y > kMax) return {};
+    return "PLACE " + std::to_string(wid) + " " + std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(w) + " " +
+           std::to_string(h);
+}
+
+struct PlaceReply {
+    enum Kind { None, Placed, Error } kind = None;     // None: not a reply to PLACE (or malformed)
+    uint32_t wid = 0;
+    int x = 0, y = 0, w = 0, h = 0;                    // Placed: the frame the window really has now
+    std::string why;                                   // Error
+};
+
+namespace detail {
+inline bool place_int(const std::string& s, size_t& i, long lo, long hi, long& out) {
+    size_t j = i;
+    const bool neg = j < s.size() && s[j] == '-';
+    if (neg) ++j;
+    const size_t start = j;
+    long v = 0;
+    while (j < s.size() && s[j] >= '0' && s[j] <= '9' && j - start < 10) v = v * 10 + (s[j++] - '0');
+    if (j == start || (j < s.size() && s[j] != ' ')) return false;
+    if (neg) v = -v;
+    if (v < lo || v > hi) return false;
+    out = v;
+    i = j < s.size() ? j + 1 : j;
+    return true;
+}
+} // namespace detail
+
+// "PLACED <wid> <x> <y> <w> <h>" or "ERR place <wid> <reason>".
+inline PlaceReply parse_place_reply(const std::string& text) {
+    PlaceReply r;
+    long v[5] = {};
+    if (text.rfind("PLACED ", 0) == 0) {
+        size_t i = 7;
+        const long lo[5] = {1, -32000, -32000, 0, 0}, hi[5] = {999999999, 32000, 32000, 32000, 32000};
+        for (int k = 0; k < 5; ++k)
+            if (!detail::place_int(text, i, lo[k], hi[k], v[k])) return {};
+        if (i != text.size() || text.back() == ' ') return {};
+        r.kind = PlaceReply::Placed;
+        r.wid = static_cast<uint32_t>(v[0]);
+        r.x = static_cast<int>(v[1]); r.y = static_cast<int>(v[2]); r.w = static_cast<int>(v[3]); r.h = static_cast<int>(v[4]);
+        return r;
+    }
+    if (text.rfind("ERR place ", 0) == 0) {
+        size_t i = 10;
+        if (!detail::place_int(text, i, 1, 999999999, v[0])) return {};   // "ERR place bad arguments": no window to match
+        r.kind = PlaceReply::Error;
+        r.wid = static_cast<uint32_t>(v[0]);
+        r.why = text.substr(i);
+        return r;
+    }
+    return r;
+}
+
 } // namespace wsm::runtime::winshot
