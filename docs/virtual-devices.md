@@ -201,7 +201,7 @@ macOS bluetoothd ── USB (HCI) ── QEMU wsm-bt ── shared memory ──
   before.
 - **Layout** (`layout`): `bluetooth` (E0/01/01 at device level; the default for `bcm20702`, `intel`, `generic`),
   `broadcom` (vendor class FF/01/01 at device and interface level plus a vendor interface 2 and a DFU interface 3,
-  like real BCM20702 dongles and Apple's modules; the default for `apple`), or `composite` (class 0 at device level,
+  like real BCM20702 dongles and Apple's modules; the default for `apple`), or `composite` (class 0 at device level, which macOS 12+'s bluetoothd skips,
   E0/01/01 on the interfaces). See [when macOS does not take the dongle](#bluetooth-when-macos-does-not-take-the-dongle).
 - **Link** (`wsm_bt_link.h`): a section `Local\WSM.Bt.<vm>.shm` (a 4 KiB header plus two 64 KiB single-producer
   rings of H4 records) and two auto-reset events, `Local\WSM.Bt.<vm>.ctrl` (QEMU → wsmd) and `.dev` (wsmd → QEMU).
@@ -334,7 +334,8 @@ causes 1 or 2. The USB side has to bind first. Lilu and BlueToolFixup are not ne
    - "USB: configuration 1, 0 HCI commands": an interface driver bound but sent nothing. Run `wsmg bluetooth diag` and
      send the result.
    - "USB: not configured, 0 HCI commands, 0 refused requests": nothing matched (cause 2). Run `wsmg bluetooth diag`, then try
-     `"layout": "broadcom"`, then `"layout": "composite"`.
+     `"layout": "broadcom"`. (Not `composite`: bluetoothd skips class 0 devices, see
+     [what its lookup checks](#what-bluetoothds-lookup-checks-disassembly-macos-2673).)
    - "… refused requests (last: …)": macOS sent a request wsm-bt does not know. The setup packet is in the line.
 2. **The NVRAM keys alone**: `wsmg bluetooth nvram`, then restart the Mac. This is the cheapest
    experiment, and it touches neither OpenCore nor kexts. (`-btlfxnvramcheck` is no substitute on macOS 26: it only
@@ -446,9 +447,38 @@ Controller", keeping Broadcom's 0A5C:21E8, which BlueToolFixup's vendor patch ex
 dongle's name and says whether it is the one bluetoothd looks for. The USB map stays: the device is found by
 vendor and product id, so the map does not change with the name.
 
-If the name and the internal port are both right and bluetoothd still cannot get the ids, send `bluetoothd.txt` from
-`wsmg bluetooth diag`. The next suspect is a property the lookup also matches on. If it gets the ids and fails later,
-the HCI counters in wsmd's status line show how far it got.
+The name was needed, but it was not the whole story: see the next section.
+
+### What bluetoothd's lookup checks (disassembly, macOS 26.7.3)
+
+**What the run showed.** With the new name and the internal port, nothing changed. The diag showed the device with
+`"bDeviceClass" = 0` and an `AppleUSBHostCompositeDevice` child: the VM was still on `"layout": "composite"` from the
+first run's experiments.
+
+**What the code does.** From `llvm-objdump` of the x86_64 slice of `/usr/sbin/bluetoothd` (25G342). The copy came
+through the page cache, so it carries BlueToolFixup's in-memory patches. `IOThreadFunc` (0x1000ee16a) inlines
+`GetProductAndVendorID`, and `Found_USB_Dongle` (its class check at 0x1000e9b9d) runs the same loop first:
+1. `IOServiceGetMatchingServices(IOServiceMatching("IOUSBHostDevice"))`: every USB device, with no other match keys.
+2. For each device, `IORegistryEntryCreateCFProperties`. `idProduct`, `idVendor`, `bDeviceClass` and `locationID` must
+   all be numbers.
+3. **`bDeviceClass` must be 0xE0, 0xEF or 0xFF** (`bDeviceClass - 0xE0 <= 0x1f` and bit set in `0x80008001`).
+   Anything else is skipped **without a log line**. That is why "Found USB Device" never appeared: wsm-bt's
+   `composite` layout has class 0 at device level.
+4. 05AC:110A (Apple's USB-C headphone adapter) and 0451:3410 (a TI device) are ignored.
+5. `Found_USB_Dongle` (the external path): any other vendor (the `cmp edx, 0x0A5C` branch is BlueToolFixup's patched
+   `jmp`) goes to `FoundBluetoothInterfaces()`, which opens the device and walks its interfaces and endpoints. If one
+   passes, the dongle is external, and `gUseInternalController` is the inverse of "found an external dongle".
+6. `GetProductAndVendorID` (the internal path): a device whose `"USB Product Name"` equals
+   "Bluetooth USB Host Controller" (`CFStringCompare`) is the internal controller, and its idVendor/idProduct are
+   used. Otherwise the external dongle's are used. With neither: "Can't obtain vendorID and productID -- try again",
+   once a second for 15 seconds, then bluetoothd gives up and launchd restarts it.
+
+No port type, `UsbConnector` or IORegistry name is read here. The USB map is harmless, but this code does not need
+it. The product string matters for the internal path only.
+
+**The fix.** Use a layout with a Bluetooth class at device level: `"layout": ""` (the identity's own, `bluetooth`, E0/01/01)
+or `"broadcom"` (FF/01/01). `composite` never works on macOS 12+. `wsmg bluetooth ports` now prints the dongle's
+`bDeviceClass` and says whether bluetoothd takes it.
 
 ### Shipping BlueToolFixup, step by step
 
