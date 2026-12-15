@@ -6,6 +6,7 @@
 //   wsm mcp                                                     the MCP server (stdio)
 //   wsm ui ... | wsm screenshot ...                             the screen
 //   wsm agent log|status|allow|deny|mcp-command                 the agent switches and their log
+//   wsm dev [PROJECT] ... | wsm dev bench                       a fast JavaScript loop for Expo apps (dev_cli.inc)
 //
 // Windows only. The logic is in the tested headers (mac_shell.hpp, agent_policy.hpp, mcp_server.hpp); this
 // file is the Win32 part: processes, pipes, the console and wsmd calls.

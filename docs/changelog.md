@@ -83,6 +83,9 @@ Most of this work is **not yet released** and much of it has not run on a real W
 - `wsm` as a macOS shell in any terminal, `wsm exec`, path translation, power verbs, a Windows Terminal profile
   ([mac-shell.md](mac-shell.md)).
 - `wsm mcp`: an MCP server for AI agents, behind switches, with an activity log ([agents.md](agents.md)).
+- `wsm dev`: a JS dev loop for React Native and Expo apps (Metro on Windows or in the Mac, a synced Mac copy, the
+  dev client rebuilt only when its native fingerprint changes, keep-awake, reconnect after sleep), and `wsm dev bench`
+  to measure where Metro is faster ([wsm-dev.md](wsm-dev.md)).
 
 ### Build and quality
 

@@ -63,8 +63,17 @@ add_executable(wsm-netbridge src/wsm_netbridge.cpp)
 target_include_directories(wsm-netbridge PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(wsm-netbridge PRIVATE ws2_32 iphlpapi)
 
-add_executable(wsm src/wsm_cli.cpp src/agent_cli.cpp)
+# `wsm dev` uploads its Mac helper (src/wsm-guest/dev/wsm-dev.mjs) at the start of each session: embedded at build time.
+set(WSM_DEV_GUEST "${CMAKE_CURRENT_SOURCE_DIR}/../wsm-guest/dev/wsm-dev.mjs")
+set(WSM_DEV_GUEST_INC "${CMAKE_CURRENT_BINARY_DIR}/generated/wsm_dev_guest_script.inc")
+add_custom_command(OUTPUT "${WSM_DEV_GUEST_INC}"
+    COMMAND "${CMAKE_COMMAND}" "-DIN=${WSM_DEV_GUEST}" "-DOUT=${WSM_DEV_GUEST_INC}" -P "${CMAKE_CURRENT_SOURCE_DIR}/embed_text.cmake"
+    DEPENDS "${WSM_DEV_GUEST}" "${CMAKE_CURRENT_SOURCE_DIR}/embed_text.cmake"
+    COMMENT "Embedding the wsm dev Mac helper")
+add_executable(wsm src/wsm_cli.cpp src/agent_cli.cpp "${WSM_DEV_GUEST_INC}")
+target_include_directories(wsm PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(wsm PRIVATE
+    ws2_32      # wsm dev: Metro's /status and a free port on Windows
     wsm-core
     wsm-compositor
     wsm-services

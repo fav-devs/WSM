@@ -2,7 +2,7 @@
 # Platform-independent tests for the guest side (Linux CI or the macOS guest itself):
 #   sh tests/guest/run-all.sh            build + run everything, exit non-zero on any failure
 # Needs: a C compiler (cc/gcc/clang), SQLite headers + library, python3 (fixtures, plist checks).
-# ShellCheck runs when installed; the Objective-C syntax check when clang and GNUstep's headers are. No macOS, no network, nothing outside a temp directory.
+# Node.js 22+ runs the `wsm dev` helper tests. ShellCheck runs when installed; the Objective-C syntax check when clang and GNUstep's headers are. No macOS, no network, nothing outside a temp directory.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -64,6 +64,14 @@ LINK="$SRC/link_router/wsm_link.c $SRC/link_router/wsm_link_open.c"
 # shellcheck disable=SC2086
 run $CC $CFLAGS -o "$TMP/test_link" "$HERE/test_link.c" $COMMON "$SRC/link_router/wsm_link.c"
 run "$TMP/test_link" "$ROOT/tests/fixtures/link_router" "$SRC/link_router/link-rules.example.json" "$TMP"
+
+step "wsm dev Mac helper (node:test)"
+# Needs Node.js 22+ (the helper's own floor); skipped otherwise, like the optional checks below.
+if command -v node >/dev/null 2>&1 && node -e 'process.exit(+process.versions.node.split(".")[0] >= 22 ? 0 : 1)'; then
+    run node --test "$ROOT"/tests/dev/*.test.mjs
+else
+    echo "skipped: no Node.js 22+"
+fi
 
 step "bridge (line channel) and link routing"
 # shellcheck disable=SC2086

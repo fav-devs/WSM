@@ -31,6 +31,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [`wsm.toml`](wsmfile.md) ([schema](wsmfile.schema.json)) | The whole setup in one file; `wsm config` |
 | [The Mac's command line](mac-shell.md) | `wsm` as a macOS shell in any terminal |
 | [AI agents](agents.md) | `wsm mcp`, switches and the activity log |
+| [`wsm dev`](wsm-dev.md) | Fast JS loop for React Native and Expo apps: Metro, sync, dev-client rebuilds by fingerprint |
 | [Networking](networking.md) | NAT, port forwards, a LAN address for the Mac |
 | [Resource profiles](resource-profiles.md) | Lean and desktop sizes for the Mac |
 | [Host resources](host-resources.md) | Live CPU cap and priority for the VM |
