@@ -78,7 +78,6 @@ LEGACY = {
     "wsm-sim-tune.sh": "sim-tune",
     "wsm-fullsession-account.sh": "fullsession-account",
     "wsm-grants.sh": "grants",
-    "wsm-sip.sh": "sip",
     "wsm-signing.sh": "signing",
     "wsm-sign-file.sh": "sign-file",
     "wsm-firstboot.sh": "firstboot",

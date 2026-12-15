@@ -26,11 +26,11 @@ int main(int, char**) {
     // -qmp paths in vm.toml (TOML array form) and in a command line; ",," unescaped
     const std::string toml =
         "extra_args = [\"-vnc\", \"127.0.0.1:15,display=gfx\", \"-qmp\", \"unix:C:/v/wsm-in.sock,server=on,wait=off\", "
-        "\"-qmp\", \"unix:C:/v/wsm-cap.sock,server=on,wait=off\", \"-qmp\", \"unix:C:/Users/itztr/vms/wsm-default/qmp.sock,server=on,wait=off\", "
+        "\"-qmp\", \"unix:C:/v/wsm-cap.sock,server=on,wait=off\", \"-qmp\", \"unix:C:/Users/you/vms/wsm-default/qmp.sock,server=on,wait=off\", "
         "\"-device\", \"wsm-bus-pci,name=wsm-default,balloon=trim-reset\"]\n";
     auto ps = qmp_paths(toml);
     CHECK(ps.size() == 3);
-    CHECK(ps.size() == 3 && ps[2] == "C:/Users/itztr/vms/wsm-default/qmp.sock");
+    CHECK(ps.size() == 3 && ps[2] == "C:/Users/you/vms/wsm-default/qmp.sock");
     CHECK(qmp_paths("-qmp unix:C:/a,,b/s.sock,server=on -qmp tcp:127.0.0.1:4444").size() == 1);
     CHECK(qmp_paths("-qmp unix:C:/a,,b/s.sock,server=on")[0] == "C:/a,b/s.sock");
     CHECK(qmp_paths("-name x").empty());
@@ -50,9 +50,9 @@ int main(int, char**) {
     files.clear();
     // 4. the hand-made workaround (-qmp ...\qmp.sock in vm.toml): used; wsm-in / wsm-cap are never picked (one client each,
     //    held by input and capture)
-    files = {"C:\\v\\wsm-in.sock", "C:\\v\\wsm-cap.sock", "C:\\Users\\itztr\\vms\\wsm-default\\qmp.sock"};
+    files = {"C:\\v\\wsm-in.sock", "C:\\v\\wsm-cap.sock", "C:\\Users\\you\\vms\\wsm-default\\qmp.sock"};
     c = choose(vm, toml, exists, temp);
-    CHECK(c.from == "vm.toml" && c.path == "C:\\Users\\itztr\\vms\\wsm-default\\qmp.sock");
+    CHECK(c.from == "vm.toml" && c.path == "C:\\Users\\you\\vms\\wsm-default\\qmp.sock");
     files = {"C:\\v\\wsm-in.sock", "C:\\v\\wsm-cap.sock"};
     c = choose(vm, toml, exists, temp);
     CHECK(c.from == "reims-ctl temp");
