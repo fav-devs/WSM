@@ -19,7 +19,7 @@ Please search existing [issues](https://github.com/mxhm11cr/WSM/issues) before o
 
 https://github.com/user-attachments/assets/9007e6b3-848b-4b0f-9528-843d5ef581c4
 
-Watch the full iOS Simulator video
+[Watch the full iOS Simulator video](docs/media/ios.mp4)
 
 iOS Simulator is now a supported feature, rather than experimental. For the best experience, use a PC with **at least 16 GB RAM**, and allocate **at least 8 GB RAM and preferably 6 or more vCPUs** to the macOS runtime in WSM Settings.
 
@@ -27,16 +27,17 @@ iOS Simulator is now a supported feature, rather than experimental. For the best
 
 https://github.com/user-attachments/assets/7b23a0ef-dd69-4a2f-863e-96a033fb521e
 
-Watch the full Xcode video
+[Watch the full Xcode video](docs/media/xcode.mp4)
 
 ### GarageBand on Windows
 
 https://github.com/user-attachments/assets/bd40b507-60a3-48b9-a1b2-0593067ff6a4
 
-Watch the full GarageBand video
+[Watch the full GarageBand video](docs/media/garage.mp4)
 
 ### Logic Pro — community screenshot
 
+![Logic Pro running in WSM — screenshot contributed by a user](docs/media/logicpro.webp)
 
 Logic Pro screenshot contributed by a WSM user. Individual app results and workflows may vary.
 
@@ -65,6 +66,8 @@ https://github.com/user-attachments/assets/dc418428-faef-4d71-acfd-998a7267f0c0
 - **GPU acceleration on supported hosts** — a virtual GPU exposes Metal support; graphics-driver and hardware compatibility still apply.
 - **One installer for x64 and ARM64 PCs** — hardware virtualization on supported Intel/AMD systems, and a slower software-emulated runtime on Windows on ARM64.
 - **Desktop integration** — shortcuts, clipboard sharing, AltGr input, file drag and drop, and Windows folders in Finder.
+- **The Mac's command line in Windows** — type `wsm` in any terminal for a macOS shell in the current folder, `wsm -- make test` to run one command, or open the macOS profile in Windows Terminal, much like WSL ([docs/mac-shell.md](docs/mac-shell.md)). Not yet tested on real hardware.
+- **AI agents** — `wsm mcp` lets MCP agents such as Claude Code run commands, edit files and use apps on the Mac, behind switches in the Manager and with an activity log ([docs/agents.md](docs/agents.md)). Not yet tested on real hardware.
 - **Runtime settings and updates** — choose CPU and memory allocations, reclaim memory when idle, change the runtime password and check for WSM updates.
 
 ## Getting started
@@ -107,12 +110,21 @@ To update an existing installation, save your Mac documents, quit WSM from the s
 
 ## Screenshots
 
-| | |
-|---|---|
-| ![Safari on the Windows desktop](assets/screenshots/s1.png) | ![Mac App Store on the Windows desktop](assets/screenshots/s2.png) |
-| Safari | The Mac App Store |
+**Xcode on the Windows desktop**
 
-Videos: [Safari](assets/videos/safari.mp4) · [App library](assets/videos/library.mp4). Results vary by app.
+![Xcode on the full Windows desktop](docs/media/s4.png)
+
+**GarageBand on the Windows desktop**
+
+![GarageBand on the full Windows desktop](docs/media/s3.png)
+
+**Mac App Store on the Windows desktop**
+
+![Mac App Store on the full Windows desktop](assets/screenshots/s2.png)
+
+**Safari on the Windows desktop**
+
+![Safari on the full Windows desktop](assets/screenshots/s1.png)
 
 ## Performance
 

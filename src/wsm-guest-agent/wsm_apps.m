@@ -11,6 +11,8 @@
 //                                  that `pump` spooled in <support>/apps-cmd/
 //   wsm_apps activate|hide|unhide|quit <bundle>   one command, now
 //   wsm_apps check                 Accessibility status (menu bar items need it; app names do not)
+//   wsm_apps ui tree|click|type|key|screenshot ...   the screen, for agents (docs/agents.md): the request
+//                                  goes to `watch` through <support>/ui/, which has the TCC grants
 //
 // `watch` also carries clipboard images and rich text (docs/clipboard.md): when the pasteboard holds
 // more than plain text it writes the formats to ~/Library/Caches/WSM/clip/ and queues "B <b64>"; a
@@ -34,9 +36,13 @@
 #include "common/wsm_apps.h"
 #include "common/wsm_clip.h"
 #include "common/wsm_outbox.h"
+#include "common/wsm_ui.h"
+#include "common/wsm_b64.h"
+#include "common/wsm_json.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 static NSString *gIconDir;
 
@@ -521,9 +527,471 @@ static void progressStep(BOOL hostAway, int64_t now) {
         fprintf(stderr, "wsm_apps: progress not queued\n");
 }
 
+// ---------------------------------------------------------------- ui: seeing and using the screen (docs/agents.md)
+// Requests come from `wsm_apps ui ...` (over ssh) through <support>/ui/; this process has the Accessibility
+// and Screen Recording grants and the window server. Pure part: common/wsm_ui.c.
+
+static NSRunningApplication *uiApp(const char *bundle) {
+    if (bundle && *bundle) {
+        NSArray<NSRunningApplication *> *a = running(bundle);
+        return a.count ? a[0] : nil;
+    }
+    return [[NSWorkspace sharedWorkspace] frontmostApplication];
+}
+
+static BOOL axFrame(AXUIElementRef e, CGRect *r) {
+    CFTypeRef p = NULL, s = NULL;
+    CGPoint pt;
+    CGSize sz;
+    BOOL ok = AXUIElementCopyAttributeValue(e, kAXPositionAttribute, &p) == kAXErrorSuccess && p &&
+              AXUIElementCopyAttributeValue(e, kAXSizeAttribute, &s) == kAXErrorSuccess && s &&
+              AXValueGetValue((AXValueRef)p, kAXValueCGPointType, &pt) && AXValueGetValue((AXValueRef)s, kAXValueCGSizeType, &sz);
+    if (p) CFRelease(p);
+    if (s) CFRelease(s);
+    if (ok) *r = CGRectMake(pt.x, pt.y, sz.width, sz.height);
+    return ok;
+}
+
+static NSString *axValueText(AXUIElementRef e) {   // AXValue when it is text or a number
+    CFTypeRef v = NULL;
+    if (AXUIElementCopyAttributeValue(e, kAXValueAttribute, &v) != kAXErrorSuccess || !v) return nil;
+    NSString *s = nil;
+    if (CFGetTypeID(v) == CFStringGetTypeID()) s = [(__bridge NSString *)v copy];
+    else if (CFGetTypeID(v) == CFNumberGetTypeID()) s = [(__bridge NSNumber *)v stringValue];
+    CFRelease(v);
+    return s;
+}
+
+static const char *keepStr(NSMutableArray *keep, NSString *s) {
+    if (!s.length) return NULL;
+    [keep addObject:s];
+    return s.UTF8String;
+}
+
+// The children of parent as nodes (strings kept alive by `keep`, node arrays by `blocks`). A node below the
+// depth limit, or past the budget, is counted only (kids NULL), which the JSON shows as "more".
+static size_t fillUI(AXUIElementRef parent, int level, int depth, wsm_ui_node **out, int *budget, NSMutableArray *keep,
+                     NSMutableArray *blocks) {
+    NSArray *kids = axChildren(parent);
+    *out = NULL;
+    if (!kids.count || *budget <= 0) return 0;
+    NSMutableData *blk = [NSMutableData dataWithLength:kids.count * sizeof(wsm_ui_node)];
+    [blocks addObject:blk];
+    wsm_ui_node *nodes = blk.mutableBytes;
+    size_t n = 0;
+    for (NSUInteger i = 0; i < kids.count && *budget > 0; i++) {
+        AXUIElementRef e = (__bridge AXUIElementRef)kids[i];
+        NSString *role = axString(e, kAXRoleAttribute);
+        if (level == 0 && [role isEqualToString:(__bridge NSString *)kAXMenuBarRole]) continue;   // menus: `wsmg menubar`
+        wsm_ui_node *nd = &nodes[n++];
+        (*budget)--;
+        nd->index = (int)i;
+        nd->role = keepStr(keep, role);
+        nd->subrole = keepStr(keep, axString(e, kAXSubroleAttribute));
+        nd->title = keepStr(keep, axString(e, kAXTitleAttribute));
+        nd->value = keepStr(keep, axValueText(e));
+        nd->desc = keepStr(keep, axString(e, kAXDescriptionAttribute));
+        nd->ident = keepStr(keep, axString(e, kAXIdentifierAttribute));
+        CGRect r;
+        if (axFrame(e, &r)) {
+            nd->has_frame = 1;
+            nd->x = r.origin.x;
+            nd->y = r.origin.y;
+            nd->w = r.size.width;
+            nd->h = r.size.height;
+        }
+        nd->enabled = axBool(e, kAXEnabledAttribute, YES);
+        nd->focused = axBool(e, kAXFocusedAttribute, NO);
+        if (level + 1 < depth && *budget > 0) {
+            wsm_ui_node *sub = NULL;
+            nd->n = fillUI(e, level + 1, depth, &sub, budget, keep, blocks);
+            nd->kids = sub;
+        }
+        if (!nd->kids) {
+            CFIndex c = 0;
+            if (AXUIElementGetAttributeValueCount(e, kAXChildrenAttribute, &c) == kAXErrorSuccess && c > 0) nd->n = (size_t)c;
+        }
+    }
+    *out = nodes;
+    return n;
+}
+
+// The element at "0.2.5" (child indexes from the app), retained; NULL when the window changed since.
+static AXUIElementRef uiResolve(AXUIElementRef app, const char *target) {
+    AXUIElementRef cur = (AXUIElementRef)CFRetain(app);
+    const char *p = target;
+    while (*p) {
+        char *end;
+        long idx = strtol(p, &end, 10);
+        NSArray *kids = axChildren(cur);
+        if (end == p || idx < 0 || (NSUInteger)idx >= kids.count) { CFRelease(cur); return NULL; }
+        AXUIElementRef next = (AXUIElementRef)CFRetain((__bridge CFTypeRef)kids[(NSUInteger)idx]);
+        CFRelease(cur);
+        cur = next;
+        p = *end == '.' ? end + 1 : end;
+    }
+    return cur;
+}
+
+static void postClick(CGPoint pt, BOOL right, BOOL dbl) {
+    CGMouseButton b = right ? kCGMouseButtonRight : kCGMouseButtonLeft;
+    CGEventType down = right ? kCGEventRightMouseDown : kCGEventLeftMouseDown, up = right ? kCGEventRightMouseUp : kCGEventLeftMouseUp;
+    CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, b);
+    if (mv) { CGEventPost(kCGHIDEventTap, mv); CFRelease(mv); }
+    usleep(30000);
+    for (int i = 1; i <= (dbl ? 2 : 1); i++) {
+        CGEventRef d = CGEventCreateMouseEvent(NULL, down, pt, b), u = CGEventCreateMouseEvent(NULL, up, pt, b);
+        if (d && u) {
+            CGEventSetIntegerValueField(d, kCGMouseEventClickState, i);
+            CGEventSetIntegerValueField(u, kCGMouseEventClickState, i);
+            CGEventPost(kCGHIDEventTap, d);
+            usleep(20000);
+            CGEventPost(kCGHIDEventTap, u);
+        }
+        if (d) CFRelease(d);
+        if (u) CFRelease(u);
+        usleep(40000);
+    }
+}
+
+static void postKey(CGKeyCode code, CGEventFlags flags) {
+    CGEventRef d = CGEventCreateKeyboardEvent(NULL, code, true), u = CGEventCreateKeyboardEvent(NULL, code, false);
+    if (d && u) {
+        CGEventSetFlags(d, flags);
+        CGEventSetFlags(u, flags);
+        CGEventPost(kCGHIDEventTap, d);
+        usleep(10000);
+        CGEventPost(kCGHIDEventTap, u);
+    }
+    if (d) CFRelease(d);
+    if (u) CFRelease(u);
+    usleep(10000);
+}
+
+// Text as Unicode key events, 16 UTF-16 units at a time (never splitting a pair); newline and tab as keys.
+static void postText(NSString *s) {
+    NSUInteger i = 0, len = s.length;
+    while (i < len) {
+        unichar c = [s characterAtIndex:i];
+        if (c == '\n' || c == '\r') { postKey(36, 0); i++; continue; }
+        if (c == '\t') { postKey(48, 0); i++; continue; }
+        NSUInteger n = 0;
+        while (n < 16 && i + n < len) {
+            unichar k = [s characterAtIndex:i + n];
+            if (k == '\n' || k == '\r' || k == '\t') break;
+            n++;
+        }
+        if (i + n < len && n > 1 && CFStringIsSurrogateHighCharacter([s characterAtIndex:i + n - 1])) n--;
+        unichar buf[16];
+        [s getCharacters:buf range:NSMakeRange(i, n)];
+        CGEventRef d = CGEventCreateKeyboardEvent(NULL, 0, true), u = CGEventCreateKeyboardEvent(NULL, 0, false);
+        if (d && u) {
+            CGEventKeyboardSetUnicodeString(d, n, buf);
+            CGEventKeyboardSetUnicodeString(u, n, buf);
+            CGEventPost(kCGHIDEventTap, d);
+            CGEventPost(kCGHIDEventTap, u);
+        }
+        if (d) CFRelease(d);
+        if (u) CFRelease(u);
+        usleep(15000);
+        i += n;
+    }
+}
+
+static void bringForward(NSRunningApplication *a) {
+    if (!a || a.active) return;
+    if (a.hidden) [a unhide];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [a activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+#pragma clang diagnostic pop
+    for (int i = 0; i < 20 && !a.active; i++) usleep(25000);   // up to 0.5 s
+}
+
+static void uiOk(const char *id, wsm_buf *extra) {   // {"ok":true<extra>}
+    wsm_buf b;
+    wsm_buf_init(&b);
+    wsm_buf_puts(&b, "{\"ok\":true");
+    if (extra && extra->p) wsm_buf_append(&b, extra->p, extra->len);
+    wsm_buf_puts(&b, "}");
+    if (!b.oom) wsm_ui_respond(gSupport, id, b.p, b.len);
+    else wsm_ui_respond_error(gSupport, id, WSM_UI_EXIT_FAIL, "out of memory");
+    wsm_buf_free(&b);
+}
+
+static void putRect(wsm_buf *b, CGRect r) {
+    char t[200];
+    snprintf(t, sizeof t, ",\"x\":%.0f,\"y\":%.0f,\"width\":%.0f,\"height\":%.0f", r.origin.x, r.origin.y, r.size.width, r.size.height);
+    wsm_buf_puts(b, t);
+}
+
+static void uiScreenshot(const wsm_ui_req *r, NSRunningApplication *a) {
+    if (!CGPreflightScreenCaptureAccess()) {
+        wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOGRANT,
+                             "WSM's Mac helper (wsm_apps) has no Screen Recording permission (wsmg grants, or System Settings > Privacy & Security)");
+        return;
+    }
+    char png[1300];
+    if (wsm_ui_png_path(png, sizeof png, gSupport, r->id)) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_FAIL, "bad id"); return; }
+    NSMutableArray<NSString *> *args = [NSMutableArray arrayWithArray:@[ @"-x", @"-o", @"-t", @"png" ]];
+    CGRect area = CGDisplayBounds(CGMainDisplayID());
+    if (r->app[0]) {
+        if (!a) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOTFOUND, "that app is not running"); return; }
+        // The app's frontmost normal window (layer 0) that is on screen.
+        CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+        long wid = -1;
+        for (NSDictionary *w in (__bridge NSArray *)list) {
+            if ([w[(__bridge NSString *)kCGWindowOwnerPID] intValue] != a.processIdentifier || [w[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+            CGRect b;
+            if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &b) || b.size.width < 2) continue;
+            wid = [w[(__bridge NSString *)kCGWindowNumber] longValue];
+            area = b;
+            break;
+        }
+        if (list) CFRelease(list);
+        if (wid < 0) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOTFOUND, "that app has no window on screen"); return; }
+        [args addObjectsFromArray:@[ @"-l", [NSString stringWithFormat:@"%ld", wid] ]];
+    }
+    [args addObject:@(png)];
+    NSTask *t = [[NSTask alloc] init];
+    t.executableURL = [NSURL fileURLWithPath:@"/usr/sbin/screencapture"];
+    t.arguments = args;
+    BOOL ran = [t launchAndReturnError:nil];
+    if (ran) [t waitUntilExit];
+    NSBitmapImageRep *rep = ran && t.terminationStatus == 0 ? [NSBitmapImageRep imageRepWithContentsOfFile:@(png)] : nil;
+    if (!rep) {
+        unlink(png);
+        wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_FAIL, "screencapture failed");
+        return;
+    }
+    NSInteger pw = rep.pixelsWide, ph = rep.pixelsHigh;
+    if (pw > r->max_px || ph > r->max_px) {   // scale down in place (sips keeps the aspect ratio)
+        NSTask *s = [[NSTask alloc] init];
+        s.executableURL = [NSURL fileURLWithPath:@"/usr/bin/sips"];
+        s.arguments = @[ @"-Z", [NSString stringWithFormat:@"%d", r->max_px], @(png) ];
+        s.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+        if ([s launchAndReturnError:nil]) [s waitUntilExit];
+        NSBitmapImageRep *small = [NSBitmapImageRep imageRepWithContentsOfFile:@(png)];
+        if (small) { pw = small.pixelsWide; ph = small.pixelsHigh; }
+    }
+    wsm_buf b;
+    wsm_buf_init(&b);
+    wsm_buf_json_kv(&b, 1, "png", png);
+    putRect(&b, area);
+    char tx[120];
+    snprintf(tx, sizeof tx, ",\"pixel_width\":%ld,\"pixel_height\":%ld", (long)pw, (long)ph);
+    wsm_buf_puts(&b, tx);
+    uiOk(r->id, &b);
+    wsm_buf_free(&b);
+}
+
+static void uiHandle(const wsm_ui_req *r) {
+    if (r->op != WSM_UI_SHOT && !AXIsProcessTrusted()) {
+        wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOGRANT,
+                             "WSM's Mac helper (wsm_apps) has no Accessibility permission (wsmg grants, or System Settings > Privacy & Security)");
+        return;
+    }
+    NSRunningApplication *a = uiApp(r->app);
+    if (r->op == WSM_UI_SHOT) { uiScreenshot(r, a); return; }
+    if (r->app[0] && !a) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOTFOUND, "that app is not running"); return; }
+    if (r->op == WSM_UI_TYPE || r->op == WSM_UI_KEY || (r->op == WSM_UI_CLICK && r->has_xy && r->app[0])) bringForward(a);
+    wsm_buf b;
+    wsm_buf_init(&b);
+    if (r->op == WSM_UI_TREE) {
+        if (!a) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOTFOUND, "no app is in front"); wsm_buf_free(&b); return; }
+        AXUIElementRef app = AXUIElementCreateApplication(a.processIdentifier);
+        if (!app) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_FAIL, "accessibility failed"); wsm_buf_free(&b); return; }
+        AXUIElementSetMessagingTimeout(app, 1.0f);
+        __attribute__((objc_precise_lifetime)) NSMutableArray *keep = [NSMutableArray array];
+        __attribute__((objc_precise_lifetime)) NSMutableArray *blocks = [NSMutableArray array];
+        wsm_ui_node *top = NULL;
+        int budget = r->max_nodes;
+        size_t n = fillUI(app, 0, r->depth, &top, &budget, keep, blocks);
+        CFRelease(app);
+        char *j = wsm_ui_tree_json(a.bundleIdentifier.UTF8String ?: "", (long)a.processIdentifier, top, n, r->depth, r->max_nodes);
+        (void)keep; (void)blocks;
+        if (!j) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_FAIL, "out of memory"); wsm_buf_free(&b); return; }
+        // {"ok":true,"app":...}: the tree document with "ok" in front.
+        wsm_buf_puts(&b, ",");
+        wsm_buf_puts(&b, j + 1);
+        b.len--;   // drop the tree's closing brace: uiOk adds one
+        free(j);
+    } else if (r->op == WSM_UI_CLICK) {
+        CGPoint pt = CGPointMake(r->x, r->y);
+        if (r->target[0]) {
+            if (!a) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOTFOUND, "no app is in front"); wsm_buf_free(&b); return; }
+            AXUIElementRef app = AXUIElementCreateApplication(a.processIdentifier);
+            AXUIElementRef e = app ? uiResolve(app, r->target) : NULL;
+            if (app) CFRelease(app);
+            if (!e) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOTFOUND, "no such element (the window changed? get the tree again)"); wsm_buf_free(&b); return; }
+            NSString *role = axString(e, kAXRoleAttribute) ?: @"";
+            wsm_buf_json_kv(&b, 1, "role", role.UTF8String);
+            CGRect fr;
+            BOOL hasFrame = axFrame(e, &fr);
+            // A plain left click on something pressable: AXPress works even when the window is covered.
+            if (!r->right && !r->dbl && AXUIElementPerformAction(e, kAXPressAction) == kAXErrorSuccess) {
+                wsm_buf_puts(&b, ",\"how\":\"press\"");
+                CFRelease(e);
+                uiOk(r->id, &b);
+                wsm_buf_free(&b);
+                return;
+            }
+            CFRelease(e);
+            if (!hasFrame) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOTFOUND, "that element has no place on screen"); wsm_buf_free(&b); return; }
+            bringForward(a);
+            pt = CGPointMake(fr.origin.x + fr.size.width / 2, fr.origin.y + fr.size.height / 2);
+        }
+        postClick(pt, r->right, r->dbl);
+        char t[120];
+        snprintf(t, sizeof t, ",\"how\":\"click\",\"at\":[%.0f,%.0f]", pt.x, pt.y);
+        wsm_buf_puts(&b, t);
+    } else if (r->op == WSM_UI_TYPE) {
+        NSString *s = r->text ? @(r->text) : nil;
+        if (!s) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_USAGE, "text is not UTF-8"); wsm_buf_free(&b); return; }
+        postText(s);
+    } else if (r->op == WSM_UI_KEY) {
+        uint16_t code;
+        uint32_t flags;
+        if (wsm_key_parse(r->keys, &code, &flags)) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_USAGE, "bad keys"); wsm_buf_free(&b); return; }
+        postKey(code, flags);
+    }
+    uiOk(r->id, &b);
+    wsm_buf_free(&b);
+}
+
+static int64_t gUiPruned;
+static void uiStep(int64_t now) {
+    wsm_ui_req r;
+    for (int i = 0; i < 4 && wsm_ui_take(gSupport, now, &r) == 1; i++) {
+        @autoreleasepool { uiHandle(&r); }
+        wsm_ui_req_free(&r);
+    }
+    if (now - gUiPruned > 30000) { wsm_ui_prune(gSupport, now, 120000); gUiPruned = now; }
+}
+
+// `wsm_apps ui ...`: the client (any session, e.g. ssh). Prints the answer (JSON) on stdout.
+static int uiClient(int argc, const char **argv) {
+    wsm_ui_req r;
+    int wantsStdin = 0, outMode = 0;
+    char outFile[1024], err[240];
+    if (wsm_ui_parse_args(argc, argv, &r, &wantsStdin, &outMode, outFile, sizeof outFile, err, sizeof err)) {
+        fprintf(stderr, "wsm_apps ui: %s\n", err);
+        return WSM_UI_EXIT_USAGE;
+    }
+    if (wantsStdin) {
+        size_t cap = WSM_UI_MAX_TEXT + 2, n = 0;
+        char *t = malloc(cap);
+        if (!t) return WSM_UI_EXIT_FAIL;
+        size_t k;
+        while (n < cap - 1 && (k = fread(t + n, 1, cap - 1 - n, stdin)) > 0) n += k;
+        t[n] = 0;
+        if (n == 0 || n > WSM_UI_MAX_TEXT || strlen(t) != n) {
+            free(t);
+            fprintf(stderr, "wsm_apps ui: the text on stdin is empty, over %u bytes, or holds a NUL\n", WSM_UI_MAX_TEXT);
+            return WSM_UI_EXIT_USAGE;
+        }
+        r.text = t;
+    }
+    int64_t now = wsm_now_ms(), age = wsm_apps_agent_age_ms(gSupport, now);
+    if (age < 0 || age > 15000) {
+        wsm_ui_req_free(&r);
+        fprintf(stderr, "wsm_apps ui: WSM's helper is not running in the Mac session (is someone logged in? `wsmg agents enable apps`)\n");
+        return WSM_UI_EXIT_NOAGENT;
+    }
+    snprintf(r.id, sizeof r.id, "%lld-%ld-%u", (long long)now, (long)getpid(), arc4random() % 100000u);
+    if (wsm_ui_put(gSupport, &r)) {
+        wsm_ui_req_free(&r);
+        fprintf(stderr, "wsm_apps ui: could not write the request\n");
+        return WSM_UI_EXIT_FAIL;
+    }
+    char *resp = NULL;
+    size_t len = 0;
+    int got = 0;
+    for (int i = 0; i < 500 && !got; i++) {   // 25 s (the agent drops requests after 30)
+        got = wsm_ui_poll(gSupport, r.id, &resp, &len);
+        if (got < 0) break;
+        if (!got) usleep(50000);
+    }
+    if (got != 1) {
+        wsm_ui_cancel(gSupport, r.id);
+        wsm_ui_req_free(&r);
+        fprintf(stderr, "wsm_apps ui: WSM's helper did not answer\n");
+        return WSM_UI_EXIT_NOAGENT;
+    }
+    char jerr[80];
+    wj *v = wj_parse(resp, len, jerr, sizeof jerr);
+    const wj *ok = v ? wj_get(v, "ok") : NULL;
+    int rc = 0;
+    if (!ok || ok->t != WJ_BOOL) {
+        fprintf(stderr, "wsm_apps ui: unreadable answer\n");
+        rc = WSM_UI_EXIT_FAIL;
+    } else if (!ok->b) {
+        const wj *c = wj_get(v, "code");
+        const char *m = wj_str(wj_get(v, "error"));
+        fprintf(stderr, "wsm_apps ui: %s\n", m ? m : "failed");
+        rc = c && c->t == WJ_NUM && c->n >= 1 && c->n <= 125 ? (int)c->n : WSM_UI_EXIT_FAIL;
+    } else if (r.op == WSM_UI_SHOT && outMode != 0) {
+        const char *png = wj_str(wj_get(v, "png"));
+        char expect[1300];
+        // Only the picture this request asked for: never a path the answer names otherwise.
+        if (!png || wsm_ui_png_path(expect, sizeof expect, gSupport, r.id) || strcmp(png, expect)) {
+            fprintf(stderr, "wsm_apps ui: the answer named no picture\n");
+            rc = WSM_UI_EXIT_FAIL;
+        } else if (outMode == 2) {
+            NSError *e = nil;
+            [[NSFileManager defaultManager] removeItemAtPath:@(outFile) error:nil];
+            if (![[NSFileManager defaultManager] moveItemAtPath:@(png) toPath:@(outFile) error:&e]) {
+                fprintf(stderr, "wsm_apps ui: could not write %s\n", outFile);
+                rc = WSM_UI_EXIT_FAIL;
+            } else {
+                fputs(resp, stdout);
+                fputc('\n', stdout);
+            }
+        } else {
+            NSData *d = [NSData dataWithContentsOfFile:@(png)];
+            unlink(png);
+            char *b64 = d ? wsm_b64_encode_alloc(d.bytes, d.length) : NULL;
+            if (!b64) {
+                fprintf(stderr, "wsm_apps ui: could not read the picture\n");
+                rc = WSM_UI_EXIT_FAIL;
+            } else {
+                // The answer with "png_b64" in place of the path.
+                wsm_buf b;
+                wsm_buf_init(&b);
+                wsm_buf_puts(&b, "{\"png_b64\":\"");
+                wsm_buf_puts(&b, b64);
+                wsm_buf_puts(&b, "\"");
+                for (size_t i = 0; i < v->count; i++) {
+                    if (!strcmp(v->keys[i], "png") || !strcmp(v->keys[i], "ok") || v->items[i]->t != WJ_NUM) continue;
+                    char t[120];
+                    snprintf(t, sizeof t, ",\"%.40s\":%.10g", v->keys[i], v->items[i]->n);
+                    wsm_buf_puts(&b, t);
+                }
+                wsm_buf_puts(&b, "}\n");
+                if (!b.oom) fwrite(b.p, 1, b.len, stdout);
+                else rc = WSM_UI_EXIT_FAIL;
+                wsm_buf_free(&b);
+                free(b64);
+            }
+        }
+    } else {
+        fputs(resp, stdout);
+        fputc('\n', stdout);
+    }
+    wj_free(v);
+    free(resp);
+    wsm_ui_req_free(&r);
+    return rc;
+}
+
 @implementation Watcher
 - (void)mark:(NSNotification *)n { (void)n; self.dirty = YES; }
-- (void)dragTick:(NSTimer *)t { (void)t; @autoreleasepool { dragStep(self.hostWasAway, wsm_now_ms()); } }
+- (void)dragTick:(NSTimer *)t {
+    (void)t;
+    int64_t now = wsm_now_ms();
+    @autoreleasepool { dragStep(self.hostWasAway, now); }
+    uiStep(now);   // agents (`wsmg ui`): answered within 0.1 s
+}
 - (void)step:(NSTimer *)t {
     (void)t;
     int64_t now = wsm_now_ms();
@@ -593,6 +1061,7 @@ int main(int argc, const char **argv) {
             gDragSeen = [NSPasteboard pasteboardWithName:NSPasteboardNameDrag].changeCount;
             return watch();
         }
+        if (!strcmp(sub, "ui")) return uiClient(argc - 2, argv + 2);
         if (!strcmp(sub, "check")) {
             printf("accessibility=%s\n", AXIsProcessTrusted() ? "granted" : "denied");
             return AXIsProcessTrusted() ? 0 : 1;
@@ -608,7 +1077,8 @@ int main(int argc, const char **argv) {
                     return rc;
                 }
         }
-        fprintf(stderr, "usage: wsm_apps list | menubar [--pid N] | watch | check | activate|hide|unhide|quit <bundle>\n");
+        fprintf(stderr, "usage: wsm_apps list | menubar [--pid N] | watch | check | activate|hide|unhide|quit <bundle>\n"
+                        "       wsm_apps ui tree|click|type|key|screenshot ...   (docs/agents.md)\n");
         return 2;
     }
 }

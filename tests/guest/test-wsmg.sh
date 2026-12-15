@@ -107,6 +107,8 @@ expect "pump -> published agent" [ "$(sh "$H/bin/wsmg" pump)" = "wsm-guest-agent
 expect "apps -> wsm_apps list" [ "$(sh "$H/bin/wsmg" apps)" = "wsm_apps list" ]
 expect "apps --watch" [ "$(sh "$H/bin/wsmg" apps --watch)" = "wsm_apps watch" ]
 expect "menubar" [ "$(sh "$H/bin/wsmg" menubar)" = "wsm_apps menubar" ]
+expect "ui -> wsm_apps ui" [ "$(sh "$H/bin/wsmg" ui click --id 0.2)" = "wsm_apps ui click --id 0.2" ]
+expect "ui is listed in commands" sh -c 'sh "$1/bin/wsmg" commands | grep -qx ui' _ "$H"
 expect "open-on-windows" [ "$(sh "$H/bin/wsmg" open-on-windows /x)" = "wsm-guest-agent open-on-windows /x" ]
 expect "shim runs wsmg" [ "$(sh "$G/current/shims/wsm-trim.sh" z)" = "zsh $G/0.3.2/src/wsm-guest/agent/wsm-trim.sh z" ]
 expect "agent shim passes everything" [ "$(sh "$G/current/shims/wsm-guest-agent" drain)" = "wsm-guest-agent drain" ]

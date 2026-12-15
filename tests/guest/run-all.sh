@@ -22,7 +22,7 @@ CFLAGS="-std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -fsanitize=ad
 if ! echo 'int main(void){return 0;}' | $CC $CFLAGS -x c - -o "$TMP/probe" 2>/dev/null; then
     CFLAGS="-std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function"
 fi
-COMMON="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c $SRC/common/wsm_hostcmd.c $SRC/common/wsm_apps.c $SRC/common/wsm_clip.c"
+COMMON="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c $SRC/common/wsm_hostcmd.c $SRC/common/wsm_apps.c $SRC/common/wsm_clip.c $SRC/common/wsm_ui.c"
 NOTIFY="$SRC/notify/wsm_bplist.c $SRC/notify/wsm_notify_core.c $SRC/notify/wsm_notify_tap.c"
 
 step "fixtures are up to date"
@@ -47,6 +47,10 @@ run "$TMP/test_apps" "$TMP"
 # shellcheck disable=SC2086
 run $CC $CFLAGS -o "$TMP/test_clip" "$HERE/test_clip.c" "$SRC/wsm_bridge.c" $COMMON
 run "$TMP/test_clip" "$TMP"
+
+# shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/test_ui" "$HERE/test_ui.c" $COMMON
+run "$TMP/test_ui" "$TMP"
 
 LINK="$SRC/link_router/wsm_link.c $SRC/link_router/wsm_link_open.c"
 # shellcheck disable=SC2086
