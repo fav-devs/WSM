@@ -96,6 +96,7 @@ warns that grants will not survive updates.
 | `session-menu install\|remove\|status` | WSM Companion for the full-session account (system-wide copy + LaunchAgent); needs passwordless sudo |
 | `fs status [--json]\|mount\|unmount` | The Windows drive over wsmfs (kext, PCI device, mount, LaunchDaemon) |
 | `memory status [--json]\|setup [--json] [--force]\|doctor [--json]\|kext [status\|install]\|enable\|disable\|set KEY VALUE\|config\|sample\|dry-run` | Adaptive memory: the `com.wsm.memd` LaunchDaemon (wsm-memd) that sizes WsmBus.kext's balloon. `setup` checks every piece and enables when all are OK (run by `wsmg install`); `kext install` puts the shipped WsmBus.kext into OpenCore; `enable`/`disable` need passwordless sudo; docs/adaptive-memory.md#setup |
+| `sip status [--json]\|off [--value V]\|on` | System Integrity Protection in the VM: OpenCore's `csr-active-config` (off = 0x67), from the next start; `status --json` gives the configured and the running state. Needs passwordless sudo (it does the `sudo -n`); no OpenCore is exit 8. Also `--relax`/`--restore` for unattended grants. [sip.md](sip.md) |
 | `config`, `lib-inspect`, `lib-meta`, `lib-pkg`, `lib-update` | wsm.toml `[guest]` and the app library scripts, called by the host |
 | `version [--json]`, `commands` | |
 
@@ -243,7 +244,7 @@ In the payload, each old name is a shim, `shims/<old name>`, that runs `wsmg <su
 | `src/wsm-guest/agent/wsm-sim-tune.sh` | `wsmg sim-tune` | copy + run -> `~/bin/wsmg sim-tune` |
 | `src/wsm-guest/agent/wsm-fullsession-account.sh` | `wsmg fullsession-account` | |
 | `src/wsm-guest-agent/grants/wsm-grants.sh` | `wsmg grants ARGS` | |
-| `src/wsm-guest-agent/grants/wsm-sip.sh` | `wsmg sip ARGS` | |
+| `src/wsm-guest-agent/grants/wsm-sip.sh` | `wsmg sip ARGS` | runs as root (`sudo -n` in wsmg); [sip.md](sip.md) |
 | `src/wsm-guest-agent/grants/wsm-signing.sh` | `wsmg signing ARGS` | |
 | `src/wsm-guest-agent/grants/wsm-sign-file.sh` | `wsmg sign-file FILE ID` | |
 | `src/wsm-guest/firstboot/wsm-firstboot.sh` | `wsmg firstboot` | |
