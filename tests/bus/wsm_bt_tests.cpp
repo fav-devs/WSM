@@ -270,6 +270,105 @@ void test_uuid() {
     CHECK(!Uuid::from_wire(nus.le.data(), 4, w));
 }
 
+// ---------------------------------------------------------------------------------------------------------------- stage 2
+
+Advertisement adv(uint64_t addr, uint8_t type, int8_t rssi, Bytes data, uint8_t addr_type = 1) {
+    Advertisement a;
+    a.addr = {addr, addr_type};
+    a.adv_type = type;
+    a.rssi = rssi;
+    a.data = std::move(data);
+    return a;
+}
+
+void test_le_scan() {
+    Rig t;
+    t.enable_le_events();
+    const Bytes flags_name = {0x02, 0x01, 0x06, 0x05, 0x09, 'B', 'e', 'a', 't'};
+    // not scanning: nothing reaches macOS, Windows is not asked to scan
+    t.c.on_advertisement(adv(0xC0FFEE123456, 0, -60, flags_name), t.now);
+    CHECK(t.drain().empty());
+    CHECK(!t.be.scanning);
+    // active scan with duplicate filtering
+    CHECK_EQ(t.cc(hci::kLeSetScanParams, {1, 0x10, 0, 0x10, 0, 0, 0})[0], uint8_t{0});
+    CHECK_EQ(t.cc(hci::kLeSetScanEnable, {1, 1})[0], uint8_t{0});
+    CHECK(t.be.scanning && t.be.active);
+    CHECK(t.c.scanning());
+    CHECK_EQ(t.cc(hci::kLeSetScanParams, {0, 0x10, 0, 0x10, 0, 0, 0})[0], hci::kDisallowed);   // not while scanning
+    t.c.on_advertisement(adv(0xC0FFEE123456, 0, -60, flags_name), t.now);
+    auto evs = t.drain();
+    CHECK_EQ(evs.size(), size_t{1});
+    if (evs.size() == 1) {
+        const Bytes& e = evs[0].data;
+        // 3E len | 02 | 1 report | type | addr type | addr(6) | len | data | rssi
+        CHECK_EQ(e[0], hci::kEvLeMeta);
+        CHECK_EQ(size_t(e[1]) + 2, e.size());
+        CHECK_EQ(e[2], hci::kLeAdvertisingReport);
+        CHECK_EQ(e[3], uint8_t{1});
+        CHECK_EQ(e[4], uint8_t{0});
+        CHECK_EQ(e[5], uint8_t{1});
+        CHECK((Bytes(e.begin() + 6, e.begin() + 12) == Bytes{0x56, 0x34, 0x12, 0xEE, 0xFF, 0xC0}));
+        CHECK_EQ(e[12], uint8_t{9});
+        CHECK((Bytes(e.begin() + 13, e.begin() + 22) == flags_name));
+        CHECK_EQ(static_cast<int8_t>(e[22]), int8_t{-60});
+    }
+    t.c.on_advertisement(adv(0xC0FFEE123456, 0, -61, flags_name), t.now);   // duplicate: filtered
+    CHECK(t.drain().empty());
+    t.c.on_advertisement(adv(0xC0FFEE123456, 4, -61, {0x03, 0x03, 0x0D, 0x18}), t.now);   // its scan response: new
+    CHECK_EQ(t.drain().size(), size_t{1});
+    t.c.on_advertisement(adv(0xC0FFEE123456, 0, -61, flags_name, 0), t.now);   // same value, public address: new
+    CHECK_EQ(t.drain().size(), size_t{1});
+    t.c.on_advertisement(adv(0x1, 7, -61, flags_name), t.now);   // a type a 4.0 controller cannot report
+    CHECK(t.drain().empty());
+    // a new scan clears the duplicate filter
+    CHECK_EQ(t.cc(hci::kLeSetScanEnable, {0, 0})[0], uint8_t{0});
+    CHECK(!t.be.scanning);
+    CHECK_EQ(t.cc(hci::kLeSetScanEnable, {1, 0})[0], uint8_t{0});
+    CHECK(t.be.scanning && t.be.active);
+    for (int i = 0; i < 3; i++) t.c.on_advertisement(adv(0xC0FFEE123456, 0, -60, flags_name), t.now);
+    CHECK_EQ(t.drain().size(), size_t{3});   // no filtering asked: every advertisement
+    CHECK_EQ(t.c.stats().adv_reports, uint64_t{6});
+    // passive scan: no scan responses, and Windows scans passively too
+    CHECK_EQ(t.cc(hci::kLeSetScanEnable, {0, 0})[0], uint8_t{0});
+    CHECK_EQ(t.cc(hci::kLeSetScanParams, {0, 0x10, 0, 0x10, 0, 0, 0})[0], uint8_t{0});
+    CHECK_EQ(t.cc(hci::kLeSetScanEnable, {1, 0})[0], uint8_t{0});
+    CHECK(t.be.scanning && !t.be.active);
+    t.c.on_advertisement(adv(0xC0FFEE123456, 4, -61, {0x03, 0x03, 0x0D, 0x18}), t.now);
+    CHECK(t.drain().empty());
+    // Reset stops Windows' scan
+    t.cc(hci::kReset);
+    CHECK(!t.be.scanning);
+    CHECK(!t.c.scanning());
+}
+
+void test_adv_masks_and_truncation() {
+    Rig t;
+    // LE meta event not enabled (the default mask): scanning works but nothing is reported
+    CHECK_EQ(t.cc(hci::kLeSetScanEnable, {1, 0})[0], uint8_t{0});
+    t.c.on_advertisement(adv(0x10, 0, -50, {0x02, 0x01, 0x06}), t.now);
+    CHECK(t.drain().empty());
+    t.enable_le_events();
+    // extended-advertising-sized data from Windows: whole AD structures up to 31 bytes
+    Bytes big = {0x02, 0x01, 0x06};
+    Bytes name(1 + 1 + 20, 'x');
+    name[0] = 21;
+    name[1] = 0x09;
+    big.insert(big.end(), name.begin(), name.end());   // 3 + 22 = 25
+    big.insert(big.end(), {0x09, 0xFF, 1, 2, 3, 4, 5, 6, 7, 8});   // would make 35: dropped
+    t.c.on_advertisement(adv(0x10, 0, -50, big), t.now);
+    auto evs = t.drain();
+    CHECK_EQ(evs.size(), size_t{1});
+    if (evs.size() == 1) CHECK_EQ(evs[0].data[12], uint8_t{25});
+    // malformed data (a length running past the end) keeps what was valid before it
+    t.c.on_advertisement(adv(0x11, 0, -50, {0x02, 0x01, 0x06, 0x09, 0x09, 'a'}), t.now);
+    evs = t.drain();
+    if (evs.size() == 1) CHECK_EQ(evs[0].data[12], uint8_t{3});
+    // the LE event mask can turn the reports off
+    CHECK_EQ(t.cc(hci::kLeSetEventMask, {0x01, 0, 0, 0, 0, 0, 0, 0})[0], uint8_t{0});
+    t.c.on_advertisement(adv(0x12, 0, -50, {}), t.now);
+    CHECK(t.drain().empty());
+}
+
 void test_config() {
     auto a = bd_addr_for("wsm-default"), b = bd_addr_for("wsm-default"), c = bd_addr_for("other-vm");
     CHECK(a == b);                       // stable across starts: macOS keeps its Bluetooth address
@@ -289,6 +388,8 @@ void test_config() {
 
 int main() {
     test_config();
+    test_le_scan();
+    test_adv_masks_and_truncation();
     test_init_sequence();
     test_unknown_and_malformed();
     test_names_and_settings();

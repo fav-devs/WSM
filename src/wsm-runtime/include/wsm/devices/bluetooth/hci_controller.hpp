@@ -85,6 +85,13 @@ public:
         flush_completed();
     }
 
+    // ---- from the backend (on this thread) ----
+    // An advertisement Windows received. Reported to macOS while it scans, like a radio would.
+    void on_advertisement(const Advertisement& a, uint64_t now_ms) {
+        now_ = now_ms;
+        if (scan_on_) report(a);
+    }
+
     // ---- output ----
     std::deque<hci::Packet>& out() { return out_; }
     const ControllerStats& stats() const { return stats_; }
@@ -543,7 +550,31 @@ private:
         return false;
     }
 
-    // ---- scanning (stage 2 adds the reports) ----
+    // ---- scanning ----
+    // Legacy advertising carries at most 31 bytes; Windows can hand over more (extended advertising). Whole AD
+    // structures are kept while they fit, as a 4.0 controller could never have received the rest.
+    static std::vector<uint8_t> legacy_ad(const std::vector<uint8_t>& d) {
+        size_t i = 0;
+        while (i < d.size()) {
+            const size_t len = d[i];
+            if (len == 0 || i + 1 + len > d.size() || i + 1 + len > 31) break;
+            i += 1 + len;
+        }
+        return std::vector<uint8_t>(d.begin(), d.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+
+    void report(const Advertisement& a) {
+        if (!le_enabled(hci::kLeAdvertisingReport) || a.adv_type > 4 || a.addr.type > 1) return;
+        if (a.adv_type == 4 && !scan_active_) return;   // a passive scan sends no scan requests: no responses
+        if (scan_filter_dup_ && !seen_.insert({a.addr, a.adv_type}).second) return;
+        const auto data = legacy_ad(a.data);
+        hci::Writer w;
+        w.u8(1).u8(a.adv_type).u8(a.addr.type).u48(a.addr.value).u8(static_cast<uint8_t>(data.size())).bytes(data).i8(a.rssi);
+        le_event(hci::kLeAdvertisingReport, w.b);
+        stats_.adv_reports++;
+    }
+
+
     void set_scan(bool on, bool active, bool filter_dup) {
         scan_filter_dup_ = filter_dup;
         if (on && !scan_on_) seen_.clear();
