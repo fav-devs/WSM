@@ -18,6 +18,7 @@
 #include "wsm/bus/host_bus.hpp"
 #include "wsm/bus/win_transport.hpp"
 #include "wsm/devices/audio/wasapi.hpp"
+#include "wsm/devices/bluetooth/bt_host.hpp"
 #include "wsm/devices/camera/mf_camera.hpp"
 #include "wsm/devices/device_host.hpp"
 #include "wsm/devices/input/raw_input.hpp"
@@ -100,6 +101,7 @@ struct DeviceHost::Impl : input::HidSink {
     std::atomic<bool> th_done{false};     // the bus thread has returned (only on quit): vm_running may start a new one
     std::function<uint32_t()> qemu_pid;   // set once by wsmd before the bus thread starts
     std::unique_ptr<camera::UvcFeeder> uvc;
+    std::unique_ptr<bt::BtHost> bt;       // the Mac's emulated Bluetooth controller (wsm-bt), from qemu_args() to the stop
     // Shared: copied under `mu` and called outside it (InputHost calls back into the sink, which takes `mu`).
     std::shared_ptr<input::InputHost> input_host;
     HANDLE wake_h = nullptr;              // a duplicate of the bus doorbell event (under `mu`): wakes the bus thread
@@ -716,7 +718,7 @@ std::string DeviceHost::qemu_args(std::vector<std::string>* skipped) {
         m.ram_shared = shared;
         release = bus::mem::resolve_release(m.mem_settings.release, shared);
     }
-    if (!s.bus_needed() && s.camera.mode != "uvc" && release == "off") return {};
+    if (!s.bus_needed() && s.camera.mode != "uvc" && s.bluetooth.mode != "virtual" && release == "off") return {};
     const std::string help = qemu_device_help(m.root);
     bool uvc_ready = false;
     if (s.camera.mode == "uvc" && device_help_has(help, "wsm-uvc")) {
@@ -733,7 +735,17 @@ std::string DeviceHost::qemu_args(std::vector<std::string>* skipped) {
             break;
         }
     }
-    std::string args = devices::qemu_args(s, m.vm, help, uvc_ready, skipped, release);
+    bool bt_ready = false;
+    if (s.bluetooth.mode == "virtual" && device_help_has(help, "wsm-bt")) {
+        m.bt.reset();   // a fresh controller for this start (the old QEMU is gone)
+        auto b = std::make_unique<bt::BtHost>(m.vm, s.bluetooth.identity);
+        if (b->create() == 0) {
+            b->start();   // it must answer as soon as macOS's Bluetooth stack starts
+            m.bt = std::move(b);
+            bt_ready = true;
+        }
+    }
+    std::string args = devices::qemu_args(s, m.vm, help, uvc_ready, skipped, release, bt_ready);
     {
         std::lock_guard<std::mutex> lk(m.mu);
         m.started_release = args.find("wsm-bus-pci") != std::string::npos ? release : "";
@@ -765,6 +777,7 @@ void DeviceHost::vm_running(bool running) {
     } else {
         m.stop_all();
         if (m.uvc) m.uvc.reset();
+        m.bt.reset();
     }
 }
 
@@ -781,6 +794,7 @@ DeviceHost::Status DeviceHost::status() const {
     std::lock_guard<std::mutex> lk(m.mu);
     st.last_error = m.last_error;
     st.devices = m.chan_lines;
+    if (m.bt) st.devices.push_back(m.bt->status_line());
     if (m.uvc) st.devices.push_back("camera (uvc): " + std::to_string(m.uvc->images()) + " images, QEMU " + (m.uvc->qemu_alive() ? "reading" : "not reading"));
     if (ih)
         for (auto& d : ih->devices())

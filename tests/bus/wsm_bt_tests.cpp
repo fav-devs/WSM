@@ -7,6 +7,7 @@
 
 #include "test_util.hpp"
 #include "wsm/devices/bluetooth/ble_backend.hpp"
+#include "wsm/devices/bluetooth/bt_config.hpp"
 #include "wsm/devices/bluetooth/hci.hpp"
 #include "wsm/devices/bluetooth/hci_controller.hpp"
 
@@ -269,9 +270,25 @@ void test_uuid() {
     CHECK(!Uuid::from_wire(nus.le.data(), 4, w));
 }
 
+void test_config() {
+    auto a = bd_addr_for("wsm-default"), b = bd_addr_for("wsm-default"), c = bd_addr_for("other-vm");
+    CHECK(a == b);                       // stable across starts: macOS keeps its Bluetooth address
+    CHECK(a != c);
+    CHECK_EQ(a[5] & 0xC0, 0);
+    CHECK(!(a[5] == 0 && a[4] == 0));
+    ControllerConfig bcm = controller_config("bcm20702", "wsm-default"), gen = controller_config("generic", "wsm-default");
+    CHECK_EQ(bcm.manufacturer, uint16_t{15});
+    CHECK_EQ(gen.manufacturer, uint16_t{0xFFFF});
+    CHECK(bcm.bd_addr == a);
+    Rig t(gen);
+    Bytes addr = t.cc(hci::kReadBdAddr);
+    CHECK(Bytes(addr.begin() + 1, addr.end()) == Bytes(a.begin(), a.end()));
+}
+
 } // namespace
 
 int main() {
+    test_config();
     test_init_sequence();
     test_unknown_and_malformed();
     test_names_and_settings();
