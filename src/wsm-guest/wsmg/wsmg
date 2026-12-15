@@ -840,18 +840,18 @@ cmd_fs() {
 
 # ------------------------------------------------------------------ Bluetooth (docs/virtual-devices.md)
 # WSM's virtual Bluetooth dongle (QEMU wsm-bt): read-only diagnostics, and what macOS 12+ needs beside it to accept a
-# non-Apple controller (Lilu + BlueToolFixup in OpenCore, two NVRAM keys). The scripts are in the payload
-# (packaging/qemu/wsm-bt); the kexts only when the payload was built with them in bin/ (oc-kexts.lock).
-BT_REL=packaging/qemu/wsm-bt
+# non-Apple controller (Lilu + BlueToolFixup in OpenCore, two NVRAM keys): src/wsm-guest/agent/wsm-bt-*.sh. The kexts
+# are in the payload only when it was built with them in bin/ (packaging/qemu/wsm-bt/oc-kexts.lock).
+BT_REL=src/wsm-guest/agent
 bt_kexts() {   # the folder that holds the shipped BlueToolFixup.kext
     pd=$(payload_dir)
     if cd_=$(cur_dir); then set -- "$cd_/bin" "$pd/bin"; else set -- "$pd/bin"; fi
     for c in "$@"; do [ -f "$c/BlueToolFixup.kext/Contents/Info.plist" ] && { echo "$c"; return 0; }; done
     return 1
 }
-bt_oc() {   # oc-bluetooth.sh ARGS, as root (it edits OpenCore's config and NVRAM)
-    s="$(payload_dir)/$BT_REL/oc-bluetooth.sh"
-    [ -f "$s" ] || die "bluetooth: $BT_REL/oc-bluetooth.sh is missing from the payload (wsmg install)" 127
+bt_oc() {   # wsm-bt-opencore.sh ARGS, as root (it edits OpenCore's config and NVRAM)
+    s="$(payload_dir)/$BT_REL/wsm-bt-opencore.sh"
+    [ -f "$s" ] || die "bluetooth: $BT_REL/wsm-bt-opencore.sh is missing from the payload (wsmg install)" 127
     if [ "$(id -u)" = 0 ]; then exec /bin/bash "$s" "$@"; fi
     exec sudo -n /bin/bash "$s" "$@"
 }
@@ -859,13 +859,13 @@ cmd_bluetooth() {
     a=${1:-status}
     [ $# -gt 0 ] && shift
     case "$a" in
-        diag) script /bin/bash "$BT_REL/bt-diag.sh" "$@" ;;   # as the user: read-only, sudo -n only where it helps
+        diag) script /bin/bash "$BT_REL/wsm-bt-diag.sh" "$@" ;;   # as the user: read-only, sudo -n only where it helps
         status|nvram|remove) bt_oc "$a" ;;
         install)
             d=""
             case "${1:-}" in "" | --boardid) ;; *) d=$1; shift ;; esac
             [ -n "$d" ] || d=$(bt_kexts) ||
-                die "bluetooth install: this WSM payload has no BlueToolFixup.kext (bin/, pinned in $BT_REL/oc-kexts.lock); give the folder that holds it" 3
+                die "bluetooth install: this WSM payload has no BlueToolFixup.kext (bin/, pinned in packaging/qemu/wsm-bt/oc-kexts.lock); give the folder that holds it" 3
             bt_oc install "$d" "$@" ;;
         *) die "usage: wsmg bluetooth [status|diag [MINUTES]|nvram|install [DIR] [--boardid]|remove]" 2 ;;
     esac

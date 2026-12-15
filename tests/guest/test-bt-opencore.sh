@@ -1,13 +1,13 @@
 #!/bin/sh
-# packaging/qemu/wsm-bt/oc-bluetooth.sh on a copy of an OpenCore-style config.plist, with mocked PlistBuddy, plutil,
+# src/wsm-guest/agent/wsm-bt-opencore.sh (wsmg bluetooth status|nvram|install|remove) on a copy of an OpenCore-style config.plist, with mocked PlistBuddy, plutil,
 # diskutil, nvram and inject-kext.sh. No disk, no NVRAM, no root.
-#   sh test-oc-bluetooth.sh <repo root> <tmp dir>
+#   sh test-bt-opencore.sh <repo root> <tmp dir>
 set -eu
 R=$1
 T=$2/oc-bt-test
 rm -rf "$T"
 mkdir -p "$T/efi/EFI/OC" "$T/kexts" "$T/old" "$T/nolilu"
-S="$R/packaging/qemu/wsm-bt/oc-bluetooth.sh"
+S="$R/src/wsm-guest/agent/wsm-bt-opencore.sh"
 M="$R/tests/guest/mock-oc"
 export WSM_OC_BT_TEST_PATH="$M:$R/tests/guest/mock" WSM_PLISTBUDDY="$M/PlistBuddy" INJECT_KEXT="$M/inject-kext.sh"
 export MOCK_EFI_MOUNT="$T/efi" MOCK_NVRAM="$T/nvram"
@@ -89,5 +89,5 @@ expect "remove clears them" bash "$S" remove
 expect "none left" [ "$(grep -c "^$G:bluetooth" "$MOCK_NVRAM" || true)" = 0 ]
 refuse "unknown command refused" bash "$S" frobnicate
 
-if [ $fail != 0 ]; then echo "test-oc-bluetooth: FAILED"; exit 1; fi
-echo "test-oc-bluetooth: all passed"
+if [ $fail != 0 ]; then echo "test-bt-opencore: FAILED"; exit 1; fi
+echo "test-bt-opencore: all passed"

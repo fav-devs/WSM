@@ -1,5 +1,5 @@
 #!/bin/bash
-# bt-diag.sh - collect what macOS did with WSM's virtual Bluetooth dongle (wsm-bt), for docs/virtual-devices.md
+# wsm-bt-diag.sh - collect what macOS did with WSM's virtual Bluetooth dongle (wsm-bt), for docs/virtual-devices.md
 # ("Bluetooth: when macOS does not take the dongle"). Runs inside the Mac (the dev or test VM), as the admin user,
 # through wsmg:
 #

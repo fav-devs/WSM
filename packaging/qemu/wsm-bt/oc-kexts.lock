@@ -1,16 +1,16 @@
-# oc-kexts.lock - the third-party kexts oc-bluetooth.sh may put into OpenCore, pinned
+# oc-kexts.lock - the third-party kexts `wsmg bluetooth install` may put into OpenCore, pinned
 # (docs/virtual-devices.md, "Shipping BlueToolFixup"). One line per kext:
 #   <name> <version> <sha256 of the release zip> <release zip URL> <licence>
 # A sha256 of "-" means "not verified yet": whoever downloads the zip first records its SHA-256 here in the same commit
 # that first ships it, and every later build checks it (shasum -a 256 / sha256sum). Bump a version only after a run
-# on the dev VM with the new one (bt-diag.sh before and after).
+# on the dev VM with the new one (wsmg bluetooth diag before and after).
 #
 # BlueToolFixup comes in BrcmPatchRAM's release zip (BrcmPatchRAM-<v>-RELEASE.zip, the kext itself, nothing else from
 # that zip is used: no BrcmPatchRAM3, no BrcmFirmwareData, no BrcmBluetoothInjector). 2.7.2 is the first release
 # with bluetoothd patches for macOS 26. BlueToolFixup is GPL-2.0: shipping the binary means offering its source
 # (LICENSES/third-party/GPL-2.0.txt, and the tag below). Lilu is BSD-3-Clause.
 # Lilu's version is not pinned yet ("?"): take the newest Lilu release whose changelog lists macOS 26 support
-# (oc-bluetooth.sh refuses anything older than 1.5.4, BlueToolFixup's minimum), then record version, URL and SHA-256.
-# If OpenCore already has a Lilu (reims-ctl's image may), oc-bluetooth.sh keeps that one and this line is unused.
+# (wsmg bluetooth install refuses anything older than 1.5.4, BlueToolFixup's minimum), then record version, URL and SHA-256.
+# If OpenCore already has a Lilu (reims-ctl's image may), wsmg bluetooth install keeps that one and this line is unused.
 BlueToolFixup 2.7.3 - https://github.com/acidanthera/BrcmPatchRAM/releases/download/2.7.3/BrcmPatchRAM-2.7.3-RELEASE.zip GPL-2.0
 Lilu          ?     - https://github.com/acidanthera/Lilu/releases                                                      BSD-3-Clause

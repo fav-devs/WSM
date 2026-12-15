@@ -1,36 +1,36 @@
 #!/bin/bash
-# oc-bluetooth.sh - what macOS 12+ needs beside WSM's virtual Bluetooth dongle (wsm-bt) to accept a non-Apple
+# wsm-bt-opencore.sh - what macOS 12+ needs beside WSM's virtual Bluetooth dongle (wsm-bt) to accept a non-Apple
 # controller: Lilu + BlueToolFixup in OpenCore, and the two Bluetooth NVRAM keys BrcmPatchRAM 2.7.0+ requires on every
 # macOS version (docs/virtual-devices.md, "Bluetooth: when macOS does not take the dongle"). Runs inside the Mac, as
-# root; the dev or test VM only, until it has been proven there. Called through `wsmg bluetooth status|nvram|
-# install [DIR] [--boardid]|remove` (wsmg runs it with sudo -n and finds the payload's bin/), not directly.
+# root, through wsmg (which does the sudo -n and finds the payload's bin/); the dev or test VM only, until it has been
+# proven there.
 #
-#   sudo bash oc-bluetooth.sh nvram                      the NVRAM keys only, set now (no kext, no OpenCore change):
-#                                                        the cheapest first experiment; reboot afterwards
-#   sudo bash oc-bluetooth.sh install <dir> [--boardid]  <dir> holds BlueToolFixup.kext (2.7.2+, the first with macOS 26
-#                                                        patches) and Lilu.kext (1.5.4+), from the versions pinned in
-#                                                        oc-kexts.lock. Lilu is added only if OpenCore has none. The
-#                                                        NVRAM keys go into OpenCore's config (set at every boot).
-#                                                        --boardid adds -btlfxboardid (the board-id patch, off by
-#                                                        default on macOS 14+) to boot-args.
-#   sudo bash oc-bluetooth.sh remove                     undoes install and nvram (a Lilu that was there before stays)
-#   sudo bash oc-bluetooth.sh status
+#   wsmg bluetooth nvram                  the NVRAM keys only, set now (no kext, no OpenCore change): the cheapest
+#                                         first experiment; restart afterwards
+#   wsmg bluetooth install [DIR] [--boardid]
+#                                         DIR (default: the payload's bin/) holds BlueToolFixup.kext (2.7.2+, the first
+#                                         with macOS 26 patches) and Lilu.kext (1.5.4+), the versions pinned in
+#                                         packaging/qemu/wsm-bt/oc-kexts.lock. Lilu is added only if OpenCore has none.
+#                                         The NVRAM keys go into OpenCore's config (set at every boot). --boardid adds
+#                                         -btlfxboardid (the board-id patch, off by default on macOS 14+) to boot-args.
+#   wsmg bluetooth remove                 undoes install and nvram (a Lilu that was there before stays)
+#   wsmg bluetooth status
 #
 # Kexts are added with inject-kext.sh (the same OpenCore Kernel > Add route as WsmBus.kext); its entries carry the
 # comment com.wsm.dev, which is how remove knows a Lilu is WSM's. config.plist is backed up before every change.
 set -eu
-# tests (tests/guest/test-oc-bluetooth.sh): mocked macOS tools first in PATH
+# tests (tests/guest/test-bt-opencore.sh): mocked macOS tools first in PATH
 [ -n "${WSM_OC_BT_TEST_PATH:-}" ] && PATH="$WSM_OC_BT_TEST_PATH:$PATH"
 GUID=7C436110-AB2A-4BBB-A880-FE41995C9F82
 KEYS="bluetoothExternalDongleFailed bluetoothInternalControllerInfo"
 PB=${WSM_PLISTBUDDY:-/usr/libexec/PlistBuddy}
 HERE=$(cd "$(dirname "$0")" && pwd)
 INJECT=${INJECT_KEXT:-}
-for c in "$HERE/inject-kext.sh" "$HERE/../virtio-fs-wsm/inject-kext.sh"; do
+for c in "$HERE/../../../packaging/qemu/virtio-fs-wsm/inject-kext.sh" "$HERE/inject-kext.sh"; do   # payload or checkout layout
     [ -z "$INJECT" ] && [ -f "$c" ] && INJECT=$c
 done
 
-die() { echo "oc-bluetooth: $*" >&2; exit 1; }
+die() { echo "wsm-bt-opencore: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root (sudo)"
 
 # value "<key>": the base64 of a key's NVRAM value: bluetoothExternalDongleFailed = 00 (the dongle did not fail),
@@ -108,7 +108,7 @@ case "$cmd" in
 nvram)
     for k in $KEYS; do nvram "$GUID:$k=$(hex "$k")"; done
     nvram -p | grep -i bluetooth
-    echo "done: Bluetooth NVRAM keys set (reboot; undo with: sudo bash $0 remove)"
+    echo "done: Bluetooth NVRAM keys set (restart macOS; undo with: wsmg bluetooth remove)"
     ;;
 install)
     dir=${2:-}

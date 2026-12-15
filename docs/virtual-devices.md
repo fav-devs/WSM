@@ -337,7 +337,7 @@ The diagnostics run in the Mac as the admin user and are read-only:
 wsmg bluetooth diag 30
 ```
 
-`wsmg bluetooth diag` runs the payload's `packaging/qemu/wsm-bt/bt-diag.sh`. The argument is the number of minutes of
+`wsmg bluetooth diag` runs the payload's `src/wsm-guest/agent/wsm-bt-diag.sh`. The argument is the number of minutes of
 logs to collect. It writes
 `/tmp/wsm-bt-diag-<time>/` and a `.tgz` of it:
 
@@ -364,19 +364,19 @@ Mac by `inject-kext.sh`, version-pinned, and off unless Bluetooth is.
 1. **Prove it by hand on the dev VM first** (the steps above). Run `wsmg bluetooth diag` before and after. Do not ship
    anything until `bluetoothd` stays up with it.
 2. **Pin the versions** in `packaging/qemu/wsm-bt/oc-kexts.lock`. BlueToolFixup **2.7.3** (2.7.2 is the first
-   release with `bluetoothd` patches for macOS 26; `oc-bluetooth.sh` refuses anything older). Pin Lilu at the newest
-   release that lists macOS 26; `oc-bluetooth.sh` refuses anything older than 1.5.4, BlueToolFixup's minimum. Whoever
+   release with `bluetoothd` patches for macOS 26; `wsmg bluetooth install` refuses anything older). Pin Lilu at the newest
+   release that lists macOS 26; `wsmg bluetooth install` refuses anything older than 1.5.4, BlueToolFixup's minimum. Whoever
    downloads a release zip first records its SHA-256 in the lock file. Every later build verifies it, and a version
    bump repeats step 1. From BrcmPatchRAM's zip only `BlueToolFixup.kext` is used: not BrcmPatchRAM3 or
    BrcmFirmwareData (no firmware to upload), and **not BrcmBluetoothInjector**, which must not be combined with
    BlueToolFixup on macOS 12+.
 3. **Build the payload with them**: put `BlueToolFixup.kext` (and `Lilu.kext`) into the `--prebuilt` directory of
-   `scripts/build-guest-bundle.py`, so they ship as `bin/` next to `bin/WsmBus.kext`. `oc-bluetooth.sh` and
-   `bt-diag.sh` are in the payload already, behind `wsmg bluetooth` (AGENTS.md: everything in the Mac goes through
+   `scripts/build-guest-bundle.py`, so they ship as `bin/` next to `bin/WsmBus.kext`. `wsm-bt-opencore.sh`
+   and `wsm-bt-diag.sh` are in the payload already, behind `wsmg bluetooth` (AGENTS.md: everything in the Mac goes through
    wsmg).
 4. **Install from inside the Mac**: `wsmg bluetooth install [--boardid]` (no folder: the payload's `bin/`). Later
    the host can call it after `wsmg install` when `bluetooth.mode=virtual`, as it does `wsmg memory kext install`. It
-   runs the payload's `oc-bluetooth.sh` as root (`sudo -n`), which:
+   runs the payload's `wsm-bt-opencore.sh` as root (`sudo -n`), which:
    - backs up `config.plist`;
    - adds Lilu through `inject-kext.sh`, but only if OpenCore has no Lilu (the reims-ctl image may already carry
      one, which is kept untouched);
@@ -555,7 +555,7 @@ owner's daily Mac or daily WSM VM. Stop at the first failure and collect `logs\r
 | Input | `devices/input/*.hpp`, `src/devices/raw_input.cpp` | `bus/kext/WsmBusHIDDevice.*` | `wsm_input_tests` |
 | USB | `devices/usb/dedicated.hpp`, `src/usb_dedicated_backend.hpp` | | `wsm_usb_dedicated_tests` |
 | Wi-Fi | `devices/status/host_status.hpp`, `src/devices/wifi_status.cpp` | | `wsm_status_tests` |
-| Bluetooth | `devices/bluetooth/` (`hci.hpp`, `hci_controller.hpp`, `att_server.hpp`, `ble_backend.hpp`, `bt_link.hpp`, `wsm_bt_link.h`, `bt_config.hpp`), `src/devices/bt_host.cpp`, `src/devices/bt_winrt.cpp`, `packaging/qemu/wsm-bt/` (`wsm-bt.c`, `btusb_core.*`), `packaging/qemu/check/check-devices.sh` | macOS's own stack; `wsmg bluetooth` (`packaging/qemu/wsm-bt/bt-diag.sh`, `oc-bluetooth.sh`, `oc-kexts.lock`); `wsm-trim.sh` keeps `bluetoothd` with a controller | `wsm_bt_tests` (controller, ATT, L2CAP, Broadcom vendor commands), `wsm_bt_guest_tests` (USB side, DFU, rings), `wsm_device_settings_tests`, `tests/guest/test-oc-bluetooth.sh`, `test-wsmg.sh` |
+| Bluetooth | `devices/bluetooth/` (`hci.hpp`, `hci_controller.hpp`, `att_server.hpp`, `ble_backend.hpp`, `bt_link.hpp`, `wsm_bt_link.h`, `bt_config.hpp`), `src/devices/bt_host.cpp`, `src/devices/bt_winrt.cpp`, `packaging/qemu/wsm-bt/` (`wsm-bt.c`, `btusb_core.*`), `packaging/qemu/check/check-devices.sh` | macOS's own stack; `wsmg bluetooth` (`src/wsm-guest/agent/wsm-bt-diag.sh`, `wsm-bt-opencore.sh`; `packaging/qemu/wsm-bt/oc-kexts.lock`); `wsm-trim.sh` keeps `bluetoothd` with a controller | `wsm_bt_tests` (controller, ATT, L2CAP, Broadcom vendor commands), `wsm_bt_guest_tests` (USB side, DFU, rings), `wsm_device_settings_tests`, `tests/guest/test-bt-opencore.sh`, `test-wsmg.sh` |
 
 Run: `sh tests/bus/run.sh` (gcc + ASan/UBSan; `CC=clang CXX=clang++` also works but skips two suites, because the
 shared `mini_json.hpp` does not build with clang and libstdc++ 13). The Windows CMake build adds every suite as a
