@@ -91,6 +91,10 @@ add_executable(wsm_gpu_select_tests wsm_gpu_select_tests.cpp)
 target_include_directories(wsm_gpu_select_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_gpu_select_tests COMMAND wsm_gpu_select_tests)
 
+add_executable(wsm_full_session_tests wsm_full_session_tests.cpp)
+target_link_libraries(wsm_full_session_tests PRIVATE wsm-appman)
+add_test(NAME wsm_full_session_tests COMMAND wsm_full_session_tests)
+
 add_executable(wsm_vk_probe_tests wsm_vk_probe_tests.cpp)
 target_link_libraries(wsm_vk_probe_tests PRIVATE wsm-core)
 add_test(NAME wsm_vk_probe_tests COMMAND wsm_vk_probe_tests)

@@ -63,10 +63,16 @@ public:
         double sharpen = 0.0;             // 0..1
         std::string span;                 // "" | "all" | "0,2": one window across several monitors
         bool toolbar = true;              // fullscreen toolbar
+        bool full_session = false;        // the full macOS session (docs/full-session.md): no rootless guest prep, no wsm session needed
     };
     bool desktop_open(const DesktopOptions& options, std::string& err);
     void desktop_close();
     bool desktop_active() const noexcept { return desktop_active_.load(); }
+    // Full session (docs/full-session.md): the console belongs to another macOS account, so everything that only
+    // makes sense for the rootless account stops (window reporter, per-window capture, trim, app scans, idle rules,
+    // the "stuck at the login window" restart). Turning it off brings all of it back.
+    void set_full_session(bool on);
+    bool full_session() const noexcept { return full_session_.load(); }
     std::string desktop_state_json() const;
     void debug_key(const std::string& qcode);   // diagnostics: a key press through the real input path
     bool on_window_action(const proto::WindowActionEvent& ev);
@@ -199,6 +205,7 @@ private:
     std::string ssh_base() const;
     // Desktop mode internals
     std::atomic<bool> desktop_active_{false};
+    std::atomic<bool> full_session_{false};
     mutable std::mutex desktop_mu_;
     std::unique_ptr<DesktopWindow> desktop_;
     DesktopOptions desktop_opts_;
