@@ -40,6 +40,7 @@ int main() {
         CHECK(guest_to_windows_path(windows_to_guest_path("C:\\Users\\me\\Documents", root), root, back) && back == "C:\\Users\\me\\Documents");
         CHECK(executable_extension("C:\\a\\setup.EXE") && executable_extension("C:\\x.lnk") && executable_extension("C:\\a.ps1"));
         CHECK(!executable_extension("C:\\a\\report.docx") && !executable_extension("C:\\dir.exe\\readme") && !executable_extension("C:\\noext"));
+        CHECK(executable_extension("C:\\d\\x.pyz") && executable_extension("C:\\d\\x.PYZW") && executable_extension("C:\\d\\x.ahk") && executable_extension("C:\\d\\x.wsb") && executable_extension("C:\\d\\q.iqy"));
     }
     // W document.
     Snapshot s = stub_snapshot();

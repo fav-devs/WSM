@@ -149,7 +149,10 @@ inline bool executable_extension(const std::string& win_path) {
         "lnk", "url", "website", "hta", "cpl", "msc", "jar", "reg", "inf", "scf", "application", "appref-ms", "gadget", "chm",
         "dll", "sys", "drv", "ocx", "library-ms", "searchconnector-ms", "settingcontent-ms", "diagcab", "msh", "msh1", "msh2",
         "mshxml", "msh1xml", "msh2xml", "iso", "img", "vhd", "vhdx", "xll", "xlam", "ppam", "sct", "shb", "shs", "theme",
-        "themepack", "desktopthemepack", "rdp", "py", "pyw", "pl", "rb", "sh", "bash"};
+        "themepack", "desktopthemepack", "rdp", "py", "pyw", "pl", "rb", "sh", "bash",
+        // also run on open, without a prompt, by common handlers (Python launcher zipapps and bytecode, Ruby, AutoHotkey/AutoIt,
+        // Windows Sandbox, Excel add-ins and web queries, Word macro templates, Java Web Start)
+        "pyz", "pyzw", "pyc", "pyo", "rbw", "ahk", "au3", "wsb", "xla", "iqy", "slk", "dotm", "jnlp"};
     for (const char* b : bad) if (e == b) return true;
     return false;
 }
