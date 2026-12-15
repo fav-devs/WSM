@@ -43,12 +43,14 @@ struct ControllerConfig {
     uint16_t acl_mtu = 1021, acl_packets = 8;   // Read Buffer Size (shared by BR/EDR and LE: LE Read Buffer Size says 0)
     uint8_t accept_list_size = 32;
     uint16_t att_mtu = 247;             // largest ATT MTU offered to the Mac
+    uint16_t usb_vid = 0x0A5C, usb_pid = 0x21E8;   // the dongle's USB ids (Broadcom's Read USB Product reports them)
 };
 
 struct ControllerStats {
     uint64_t commands = 0, unknown_commands = 0, acl_from_host = 0, acl_to_host = 0, adv_reports = 0, connections = 0,
              resets = 0;
     std::vector<uint16_t> unknown_opcodes;   // first 16 distinct, for the diagnostics
+    std::vector<uint16_t> vendor_opcodes;    // vendor commands (OGF 0x3F) the host sent and got answered: first 16 distinct
 };
 
 class Controller {
@@ -275,12 +277,56 @@ private:
         if (p.size() < 3 || p[2] + 3u != p.size()) return;   // the dongle checks this already
         const uint16_t opcode = static_cast<uint16_t>(p[0] | p[1] << 8);
         hci::Reader r(p.subspan(3));
+        if ((opcode >> 10) == 0x3F && cfg_.manufacturer == 15 && broadcom_vendor(opcode, r)) {
+            note_opcode(stats_.vendor_opcodes, opcode);
+            return;
+        }
         if (!dispatch(opcode, r)) {
             stats_.unknown_commands++;
-            if (stats_.unknown_opcodes.size() < 16 &&
-                std::find(stats_.unknown_opcodes.begin(), stats_.unknown_opcodes.end(), opcode) == stats_.unknown_opcodes.end())
-                stats_.unknown_opcodes.push_back(opcode);
+            note_opcode(stats_.unknown_opcodes, opcode);
             complete_status(opcode, hci::kUnknownCommand);
+        }
+    }
+    static void note_opcode(std::vector<uint16_t>& v, uint16_t opcode) {
+        if (v.size() < 16 && std::find(v.begin(), v.end(), opcode) == v.end()) v.push_back(opcode);
+    }
+
+    // Broadcom vendor commands (identities bcm20702 and apple), answered as a BCM20702 in its ROM firmware would,
+    // so a host that sets the chip up (Linux btbcm, Apple's BlueTool) finds nothing wrong. Firmware ("patch RAM")
+    // download is accepted and ignored: there is no chip to patch. Others stay Unknown HCI Command.
+    bool broadcom_vendor(uint16_t opcode, hci::Reader& r) {
+        using hci::Writer;
+        switch (opcode) {
+        case 0xFC01: {   // Write BD_ADDR
+            std::array<uint8_t, 6> a{};
+            for (auto& x : a) x = r.u8();
+            if (!r.ok()) return complete_status(opcode, hci::kInvalidParams), true;
+            cfg_.bd_addr = a;
+            complete_status(opcode, hci::kOk);
+            return true;
+        }
+        case 0xFC18:     // Update UART Baud Rate
+        case 0xFC1C:     // Write SCO PCM Int Param
+        case 0xFC1E:     // Write PCM Data Format Param
+        case 0xFC27:     // Write Sleep Mode
+        case 0xFC2E:     // Download Minidriver
+        case 0xFC4C:     // Write RAM (a patch RAM record)
+        case 0xFC4E:     // Launch RAM (the patch is "running"; the host sends HCI Reset next)
+        case 0xFC57:     // Set ACL Priority
+        case 0xFC6D:     // Write I2S PCM Interface Param
+            complete_status(opcode, hci::kOk);
+            return true;
+        case 0xFC5A:     // Read USB Product
+            complete(opcode, Writer().u8(hci::kOk).u16(cfg_.usb_vid).u16(cfg_.usb_pid).b);
+            return true;
+        case 0xFC6E:     // Read Controller Features: none of the optional ones
+            complete(opcode, Writer().u8(hci::kOk).u16(0).u16(0).u16(0).u16(0).b);
+            return true;
+        case 0xFC79:     // Read Verbose Config Version Info: chip id 63 (BCM20702), ROM build 0 (no patch loaded)
+            complete(opcode, Writer().u8(hci::kOk).u8(63).u8(0).u16(0).u16(0).b);
+            return true;
+        default:
+            return false;
         }
     }
 

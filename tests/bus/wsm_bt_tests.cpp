@@ -156,9 +156,9 @@ void test_init_sequence() {
 
 void test_unknown_and_malformed() {
     Rig t;
-    // a Broadcom vendor command (Read Verbose Config Version Info): Unknown HCI Command, remembered for diagnostics
-    CHECK_EQ(t.cc(hci::op(0x3F, 0x79))[0], hci::kUnknownCommand);
-    CHECK_EQ(t.cc(hci::op(0x3F, 0x79))[0], hci::kUnknownCommand);
+    // a vendor command the emulator does not know: Unknown HCI Command, remembered for diagnostics
+    CHECK_EQ(t.cc(hci::op(0x3F, 0x3B))[0], hci::kUnknownCommand);
+    CHECK_EQ(t.cc(hci::op(0x3F, 0x3B))[0], hci::kUnknownCommand);
     CHECK_EQ(t.c.stats().unknown_commands, uint64_t{2});
     CHECK_EQ(t.c.stats().unknown_opcodes.size(), size_t{1});
     // a command whose length byte is wrong is ignored (no event at all)
@@ -775,6 +775,26 @@ void test_usb_diag() {
     CHECK(usb_diag(42, 0, 0, 0, 1) == "USB: configuration 1, 42 HCI commands");
 }
 
+void test_broadcom_vendor() {
+    Rig t(controller_config("apple", "wsm-default"));
+    CHECK((t.cc(0xFC79) == Bytes{0, 63, 0, 0, 0, 0, 0}));   // verbose config: BCM20702, ROM build 0
+    CHECK((t.cc(0xFC5A) == Bytes{0, 0xAC, 0x05, 0x81, 0x82}));   // the dongle's USB ids
+    CHECK((t.cc(0xFC6E) == Bytes(9, 0)));
+    CHECK_EQ(t.cc(0xFC2E)[0], uint8_t{0});                  // patch RAM download: accepted, ignored
+    CHECK_EQ(t.cc(0xFC4C, {0x00, 0x00, 0x08, 0x00, 0xAA})[0], uint8_t{0});
+    CHECK_EQ(t.cc(0xFC4E, {0xFF, 0xFF, 0xFF, 0xFF})[0], uint8_t{0});
+    CHECK_EQ(t.cc(0xFC01, {1, 2, 3, 4, 5, 6})[0], uint8_t{0});   // Write BD_ADDR: Read BD_ADDR follows
+    CHECK((t.cc(hci::kReadBdAddr) == Bytes{0, 1, 2, 3, 4, 5, 6}));
+    CHECK_EQ(t.cc(0xFC01, {1, 2})[0], hci::kInvalidParams);
+    CHECK_EQ(t.cc(0xFCFF)[0], hci::kUnknownCommand);         // not one of them
+    CHECK((t.c.stats().unknown_opcodes == std::vector<uint16_t>{0xFCFF}));
+    CHECK_EQ(t.c.stats().vendor_opcodes.size(), size_t{7});
+    // an Intel identity is no Broadcom chip
+    Rig i(controller_config("intel", "wsm-default"));
+    CHECK_EQ(i.cc(0xFC79)[0], hci::kUnknownCommand);
+    CHECK(i.c.stats().vendor_opcodes.empty());
+}
+
 void test_config() {
     auto a = bd_addr_for("wsm-default"), b = bd_addr_for("wsm-default"), c = bd_addr_for("other-vm");
     CHECK(a == b);                       // stable across starts: macOS keeps its Bluetooth address
@@ -799,6 +819,7 @@ int main() {
     test_le_scan();
     test_adv_masks_and_truncation();
     test_usb_diag();
+    test_broadcom_vendor();
     test_att_layout();
     test_connect_direct();
     test_connect_accept_list_and_cancel();

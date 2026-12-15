@@ -32,11 +32,18 @@ inline std::array<uint8_t, 6> bd_addr_for(const std::string& vm_name) {
 inline ControllerConfig controller_config(const std::string& identity, const std::string& vm_name) {
     ControllerConfig c;
     c.bd_addr = bd_addr_for(vm_name);
-    if (identity == "intel") {
+    if (identity == "apple") {
+        c.usb_vid = 0x05AC;
+        c.usb_pid = 0x8281;
+    } else if (identity == "intel") {
+        c.usb_vid = 0x8087;
+        c.usb_pid = 0x0029;
         c.manufacturer = 2;
         c.hci_revision = 0x0100;
         c.lmp_subversion = 0x0100;
     } else if (identity == "generic") {
+        c.usb_vid = 0x1234;
+        c.usb_pid = 0x5742;
         c.manufacturer = 0xFFFF;   // "not assigned": no vendor-specific setup is tried by the host
         c.lmp_subversion = 0x0001;
         c.hci_revision = 0x0001;
