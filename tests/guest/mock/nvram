@@ -1,0 +1,12 @@
+#!/bin/sh
+# Mock: csr-active-config as $MOCK_NVRAM_CSR (4 bytes as hex, e.g. 67000000; unset = no such variable).
+# $MOCK_NVRAM_PLAIN=1 answers -x like an nvram without XML output, so the plain "%XX" form is parsed.
+[ -n "${MOCK_NVRAM_CSR:-}" ] || { echo "nvram: Error getting variable - '$*': (iokit/common) data was not found" >&2; exit 1; }
+b64=$(printf '%s' "$MOCK_NVRAM_CSR" | sed 's/../\\x&/g' | xargs -0 printf '%b' | base64)
+if [ "$1" = -x ]; then
+    [ "${MOCK_NVRAM_PLAIN:-}" = 1 ] && exit 1
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n\t<key>%s</key>\n\t<data>\n\t%s\n\t</data>\n</dict>\n</plist>\n' "$2" "$b64"
+    exit 0
+fi
+plain=$(printf '%s' "$MOCK_NVRAM_CSR" | sed 's/../& /g' | awk '{ for (i = 1; i <= NF; i++) { if ($i == "67") printf "g"; else printf "%%%s", $i } }')
+printf '%s\t%s\n' "$1" "$plain"

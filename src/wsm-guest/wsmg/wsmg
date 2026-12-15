@@ -872,6 +872,23 @@ cmd_bluetooth() {
     esac
 }
 
+# ------------------------------------------------------------------ SIP in the VM (docs/sip.md)
+# System Integrity Protection, set in OpenCore's csr-active-config (applies at the next start of the VM):
+# status [--json] | off [--value V] | on for the user's setting (the Manager's toggle, `wsm sip`), --relax/--restore
+# for the unattended-grants route. Root: it mounts the OpenCore ESP and edits its config.plist.
+cmd_sip() {
+    s="$(payload_dir)/src/wsm-guest-agent/grants/wsm-sip.sh"
+    [ -f "$s" ] || die "sip: src/wsm-guest-agent/grants/wsm-sip.sh is missing from the payload (wsmg install)" 127
+    [ $# -gt 0 ] || set -- status
+    case "$1" in
+        status|on|off|--status|--relax|--restore|--on|--off) ;;
+        *) die "usage: wsmg sip [status [--json]|off [--value 0x67]|on|--relax|--restore]" 2 ;;
+    esac
+    if [ "$(id -u)" = 0 ]; then exec /bin/sh "$s" "$@"; fi
+    sudo -n true 2>/dev/null || die "sip: needs passwordless sudo (it edits OpenCore's config.plist)" 3
+    exec sudo -n /bin/sh "$s" "$@"
+}
+
 # ------------------------------------------------------------------ adaptive memory (docs/adaptive-memory.md)
 # wsm-memd steers WsmBus.kext's balloon so that macOS holds what it uses plus a headroom, and Windows gets the rest.
 # It runs as root (the balloon is admin-only): a root-owned copy in the system folder and a LaunchDaemon. Needs
@@ -1355,7 +1372,9 @@ helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | s
                                                       internal-port USB map in OpenCore)
 menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | settings run ACTION
            menu   (numbered, in Terminal) | session-menu [install|remove|status]   (the full-session account's menu)
-           grants ARGS | sip ARGS | signing ARGS | sign-file FILE ID
+           sip [status [--json]|off [--value V]|on]   (System Integrity Protection in the VM, from its next start;
+                                                      also --relax/--restore for grants)
+           grants ARGS | signing ARGS | sign-file FILE ID
            firstboot | stage-firstboot ARGS | network-setup ARGS
            notify ARGS (install-notify.sh) | notify-tap ARGS (wsm-agent notify) | link ARGS (install-link-router.sh)
            pump | bridge | drain | cmd CMD [ARG] | route URL | emit-url URL
@@ -1413,7 +1432,7 @@ main() {
         session-menu) cmd_session_menu "$@" ;;
         # --- sh scripts
         grants) script /bin/sh src/wsm-guest-agent/grants/wsm-grants.sh "$@" ;;
-        sip) script /bin/sh src/wsm-guest-agent/grants/wsm-sip.sh "$@" ;;
+        sip) cmd_sip "$@" ;;
         signing) script /bin/sh src/wsm-guest-agent/grants/wsm-signing.sh "$@" ;;
         sign-file) script /bin/sh src/wsm-guest-agent/grants/wsm-sign-file.sh "$@" ;;
         firstboot) script /bin/sh src/wsm-guest/firstboot/wsm-firstboot.sh "$@" ;;

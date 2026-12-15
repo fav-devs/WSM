@@ -29,6 +29,7 @@ files=$(cd "$R" && ls \
     src/wsm-guest/agent/wsm-bt-*.sh \
     src/wsm-guest/agent/wsm-lib-*.sh \
     tests/guest/mock-apps/* \
+    tests/guest/mock/nvram \
     tests/run-host-model-tests.sh \
     tests/guest/*.sh 2>/dev/null || true)
 [ -n "$files" ] || { echo "no files"; exit 1; }

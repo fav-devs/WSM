@@ -148,6 +148,10 @@ for c in config lib-inspect lib-meta lib-pkg lib-update fs; do
 done
 expect "lib-update runs the payload's script" contains "$(sh "$H/bin/wsmg" lib-update 2>&1 || true)" "wsm-lib-update.sh"
 expect "fs status without the kext" contains "$(sh "$H/bin/wsmg" fs status)" "kext loaded:   no"
+expect "sip is listed in commands" sh -c 'sh "$1/bin/wsmg" commands | grep -qx sip' _ "$H"
+expect "sip: usage" rc_is 2 sh "$H/bin/wsmg" sip frob
+expect "sip status runs wsm-sip.sh (no OpenCore here: exit 8)" rc_is 8 sh "$H/bin/wsmg" sip status --json
+expect "sip status --json says opencore false" contains "$(sh "$H/bin/wsmg" sip status --json 2>/dev/null || true)" '"opencore":false'
 expect "bluetooth is listed in commands" sh -c 'sh "$1/bin/wsmg" commands | grep -qx bluetooth' _ "$H"
 expect "bluetooth: usage" rc_is 2 sh "$H/bin/wsmg" bluetooth frob
 expect "bluetooth install: no shipped BlueToolFixup: exit 3" rc_is 3 sh "$H/bin/wsmg" bluetooth install
