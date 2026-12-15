@@ -80,6 +80,7 @@ LEGACY = {
     "wsm-sim-tune.sh": "sim-tune",
     "wsm-fullsession-account.sh": "fullsession-account",
     "wsm-grants.sh": "grants",
+    "wsm-sip.sh": "sip",
     "wsm-signing.sh": "signing",
     "wsm-sign-file.sh": "sign-file",
     "wsm-firstboot.sh": "firstboot",
@@ -88,8 +89,12 @@ LEGACY = {
     "install-notify.sh": "notify",
     "install-link-router.sh": "link",
     "build-all.sh": "build",
+    # The compiled helpers are modes of ONE executable, wsm-agent (src/wsm-guest-agent/wsm_agent_main.m): TCC grants
+    # belong to one path. The old program names stay as shims for people and older callers.
+    "wsm-agent": "agent",           # wsm-agent <mode> ARGS
     "wsm-guest-agent": None,        # passes every argument through (pump, bridge, drain, cmd, route ...)
     "wsm_winshot": "winshot",
+    "wsm_netwatch": "netwatch",
     "wsm_notify": "notify-tap",
     "wsm_apps": "apps-raw",
 }

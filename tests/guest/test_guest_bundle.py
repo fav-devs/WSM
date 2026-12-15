@@ -83,9 +83,19 @@ check(not any(b"\r\n" in z.read(top + f["path"]) for f in files if not f["path"]
 
 shims = [f["path"] for f in files if f["path"].startswith("shims/")]
 for legacy in ("wsm-trim.sh", "wsm-desktop.sh", "wsm-grants.sh", "wsm-firstboot.sh", "install-notify.sh",
-               "install-link-router.sh", "wsm-guest-agent", "wsm_winshot", "wsm_apps"):
+               "install-link-router.sh", "wsm-agent", "wsm-guest-agent", "wsm_winshot", "wsm_apps", "wsm_netwatch", "wsm_notify"):
     check("shims/" + legacy in shims, "shim for " + legacy)
 check(all(b'"$d/wsmg"' in z.read(top + s) for s in shims), "every shim runs wsmg")
+# one executable holds the compiled modules: its dispatcher and every mode's source are in the payload
+paths = [f["path"] for f in files]
+for src in ("src/wsm-guest-agent/wsm_agent_main.m", "src/wsm-guest-agent/wsm_winshot.m", "src/wsm-guest-agent/wsm_apps.m",
+            "src/wsm-guest-agent/wsm_netwatch.m", "src/wsm-guest-agent/wsm_guest_agent.m", "src/wsm-guest-agent/notify/wsm_notify.m",
+            "src/wsm-guest-agent/window/wsm_winbus_mac.c"):
+    check(src in paths, "payload has " + src)
+check(b"wsmg\" agent " in z.read(top + "shims/wsm-agent"), "shims/wsm-agent runs `wsmg agent`")
+gconf = z.read(top + "src/wsm-guest-agent/grants/grants.conf").decode()
+gclients = {l.split("|")[3].strip() for l in gconf.splitlines() if l.strip() and not l.lstrip().startswith("#")}
+check(gclients == {"/Users/wsm/bin/wsm-agent"}, "grants.conf: one client, wsm-agent")
 check(all(f["mode"] == "755" for f in files if f["path"].startswith("shims/") or f["path"].endswith(".sh") or f["path"] == "wsmg"),
       "scripts are executable")
 

@@ -1596,7 +1596,7 @@ static int cmd_serve(int port, BOOL any_addr, int default_interval) {
     }
 }
 
-int main(int argc, const char *argv[]) {
+int winshot_main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 2) goto usage;
         // Gives the process a WindowServer connection (needed by ScreenCaptureKit).

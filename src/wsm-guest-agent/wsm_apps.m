@@ -1036,7 +1036,7 @@ static int watch(void) {
     return 0;
 }
 
-int main(int argc, const char **argv) {
+int apps_main(int argc, const char **argv) {
     @autoreleasepool {
         if (wsm_support_dir(gSupport, sizeof gSupport) != 0) { fprintf(stderr, "wsm_apps: HOME is not set\n"); return 2; }
         gIconDir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/WSM/app-icons"];
@@ -1077,8 +1077,8 @@ int main(int argc, const char **argv) {
                     return rc;
                 }
         }
-        fprintf(stderr, "usage: wsm_apps list | menubar [--pid N] | watch | check | activate|hide|unhide|quit <bundle>\n"
-                        "       wsm_apps ui tree|click|type|key|screenshot ...   (docs/agents.md)\n");
+        fprintf(stderr, "usage: wsm-agent apps list | menubar [--pid N] | watch | check | activate|hide|unhide|quit <bundle>\n"
+                        "       wsm-agent apps ui tree|click|type|key|screenshot ...   (docs/agents.md)\n");
         return 2;
     }
 }

@@ -44,7 +44,7 @@ static void listener_down(Src *s) {
     else g_ports[k] = @(n);
 }
 
-int main(void) { @autoreleasepool {
+int netwatch_main(int argc, const char **argv) { (void)argc; (void)argv; @autoreleasepool {
     setvbuf(stdout, NULL, _IOLBF, 0);
     void *h = dlopen("/System/Library/PrivateFrameworks/NetworkStatistics.framework/NetworkStatistics", RTLD_NOW);
     Ref (*create)(CFAllocatorRef, dispatch_queue_t, void (^)(Ref)) = h ? dlsym(h, "NStatManagerCreate") : NULL;

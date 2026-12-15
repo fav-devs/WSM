@@ -1,8 +1,5 @@
 # Unattended TCC grants (Screen Recording, Accessibility, Post Event, Full Disk Access)
 
-> The SIP switch this page describes (`wsm-sip.sh`, `scripts/wsm-oc-csr.py`, `wsmg sip`) is held back
-> from the merge into main pending the owner's decision; `wsm-grants.sh` and the fallback routes are included.
-
 Status: guest scripts implemented and tested on Linux with mocked macOS tools
 (`tests/guest/test-grants.sh`, `test-sip.sh`, `test_fat_csr.py`). **Nothing here has run in a macOS guest
 yet.** The Windows host side (the sequence below) is to be written by the host agent. Never run any of
@@ -10,13 +7,21 @@ this on a real Mac: `wsm-sip.sh` only edits WSM's own OpenCore disk and refuses 
 
 ## What has to be granted
 
-| Client (path, signed "WSM Dev Signing") | Service | Why |
-|------------------------------------------|---------|-----|
-| `/Users/wsm/bin/wsm_winshot` | `kTCCServiceScreenCapture` | per-window capture (`docs/per-window-capture.md`) |
-| `/Users/wsm/bin/wsm_winshot` | `kTCCServiceAccessibility`, `kTCCServicePostEvent` | `TYPE` (Unicode text input), `PLACE` (Windows Snap/Maximize set the Mac window's frame directly, [window-resize.md](window-resize.md)) |
-| `/Users/wsm/bin/wsm_notify` | `kTCCServiceSystemPolicyAllFiles` (Full Disk Access) | reads usernoted's database ([guest-notifications.md](guest-notifications.md)) |
-| `/usr/local/bin/wsm-guest-agent` | `kTCCServiceAccessibility`, `kTCCServicePostEvent` | CGEvent injection in its legacy port mode |
-| `/Users/wsm/bin/wsm_apps` | `kTCCServiceAccessibility`, `kTCCServicePostEvent`, `kTCCServiceScreenCapture` | menu bar mirroring, and `wsmg ui` for agents: the accessibility tree, clicks, typing, screenshots ([agents.md](agents.md)) |
+ONE client: `/Users/wsm/bin/wsm-agent`, the single signed executable (`com.wsm.agent`) whose modes `winshot`, `apps`,
+`notify`, `netwatch`, `winbus` and `guest` are every compiled WSM module that needs a permission
+([guest-bundle.md](guest-bundle.md), "One executable"). Before it, four programs held nine grants.
+
+| Client (path, signed "WSM Dev Signing") | Service | Used by mode | Why |
+|------------------------------------------|---------|--------------|-----|
+| `/Users/wsm/bin/wsm-agent` | `kTCCServiceScreenCapture` | `winshot`, `apps` | per-window capture (`docs/per-window-capture.md`), `wsmg ui screenshot` |
+| `/Users/wsm/bin/wsm-agent` | `kTCCServiceAccessibility`, `kTCCServicePostEvent` | `winshot`, `apps`, `guest` | `TYPE` (Unicode text input), `PLACE` (Windows Snap/Maximize set the Mac window's frame directly, [window-resize.md](window-resize.md)), window buttons, menu bar mirroring, `wsmg ui` for agents ([agents.md](agents.md)), CGEvent injection in the legacy port mode |
+| `/Users/wsm/bin/wsm-agent` | `kTCCServiceSystemPolicyAllFiles` (Full Disk Access) | `notify` | reads usernoted's database ([guest-notifications.md](guest-notifications.md)) |
+
+The old names (`~/bin/wsm_winshot`, `wsm_notify`, `wsm_apps`, `/usr/local/bin/wsm-guest-agent`) are forwarding shell scripts
+and hold no grants: TCC looks at the real executable of the process, so LaunchAgents and `wsmg` exec `wsm-agent` itself.
+Check what the executable has with `~/bin/wsm-agent self-check` (Screen Recording, Accessibility, Post Event) and
+`~/bin/wsm-agent notify check` (Full Disk Access). Changing from the old four helpers to `wsm-agent` needs these grants once
+for the new path (the old rows stay in TCC.db until revoked; `wsm-grants.sh --revoke` removes the ones it inserted).
 
 The list is `src/wsm-guest-agent/grants/grants.conf`. All four services are stored in the **system**
 database `/Library/Application Support/com.apple.TCC/TCC.db` (since macOS 11).
@@ -55,7 +60,7 @@ host                                   guest (ssh wsm@, sudo -n)
 6. wsm-sip.sh --restore          --->  csr-active-config back to the value saved in step 3 (00000000)
    (ALWAYS, also when 5 failed)
 7. reboot, wait for ssh + desktop
-8. wsm-grants.sh --verify        --->  starts wsm_winshot check / wsm_notify check as one-off
+8. wsm-grants.sh --verify        --->  starts `wsm-agent winshot check` / `wsm-agent notify check` as one-off
                                        LaunchAgents (TCC attributes them to the binary, not to sshd)
 ```
 
@@ -75,7 +80,7 @@ adds it; it is harmless to keep.
 ### Host requirements (for the Windows side)
 
 H1. **When**: after provisioning has installed and signed the helpers (`wsm-signing.sh`, `build-notify.sh`,
-    winshot built and signed with `wsm-sign-file.sh ... com.wsm.winshot`), and again whenever
+    winshot built and signed with `wsm-sign-file.sh ... com.wsm.agent`), and again whenever
     `--status` reports a missing row (e.g. after a helper moved). Ask the user once (Manager): "WSM will
     restart macOS twice to give its helpers Screen Recording, Accessibility and Full Disk Access." Store
     the answer; never run the sequence without it.
@@ -99,7 +104,7 @@ H4. **Sequence and exit codes**
 | 5 | `wsm-grants.sh --grant` | exit 0 | 4 = still not writable (SIP value not applied, or 0x2 not enough: retry once with `wsm-sip.sh --relax --value 0x67`... then fallback); 5 = schema changed -> fallback; 6 = helper missing/unsigned -> rebuild/sign, retry |
 | 6 | `wsm-sip.sh --restore` | exit 0 (always run) | retry 3x; then show a persistent warning "macOS security setting could not be restored" with a button that retries |
 | 7 | reboot + wait | `READY` | as step 4 |
-| 8 | `wsm-grants.sh --verify` | exit 0 and `wsm_winshot` HELLO `perm=granted ax=granted` | 7 = some helper still denied -> fallback UI for that service only |
+| 8 | `wsm-grants.sh --verify` | exit 0 and `wsm-agent winshot` HELLO `perm=granted ax=granted` | 7 = some helper still denied -> fallback UI for that service only |
 
 H5. **Timeouts**: each script call 120 s; reboots 10 min (20 min for emulated runtimes, as the login wait
     already does). Pause idle handling (`no-autopause`) for the whole sequence.
