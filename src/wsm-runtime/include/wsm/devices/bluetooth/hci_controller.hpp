@@ -51,6 +51,8 @@ struct ControllerStats {
              resets = 0;
     std::vector<uint16_t> unknown_opcodes;   // first 16 distinct, for the diagnostics
     std::vector<uint16_t> vendor_opcodes;    // vendor commands (OGF 0x3F) the host sent and got answered: first 16 distinct
+    std::vector<uint16_t> recent_opcodes;    // the last kRecent commands, oldest first: shows where a host's init stops
+    static constexpr size_t kRecent = 12;
 };
 
 class Controller {
@@ -277,6 +279,8 @@ private:
         if (p.size() < 3 || p[2] + 3u != p.size()) return;   // the dongle checks this already
         const uint16_t opcode = static_cast<uint16_t>(p[0] | p[1] << 8);
         hci::Reader r(p.subspan(3));
+        if (stats_.recent_opcodes.size() == ControllerStats::kRecent) stats_.recent_opcodes.erase(stats_.recent_opcodes.begin());
+        stats_.recent_opcodes.push_back(opcode);
         if ((opcode >> 10) == 0x3F && cfg_.manufacturer == 15 && broadcom_vendor(opcode, r)) {
             note_opcode(stats_.vendor_opcodes, opcode);
             return;
@@ -325,6 +329,16 @@ private:
         case 0xFC79:     // Read Verbose Config Version Info: chip id 63 (BCM20702), ROM build 0 (no patch loaded)
             complete(opcode, Writer().u8(hci::kOk).u8(63).u8(0).u16(0).u16(0).b);
             return true;
+        case 0xFCFE: {   // Read FW Info (info type) -> status, type, length, value
+            // macOS's bluetoothd (bcm_vsc.c _BCM_ReadFWInfo, step initVSCmdReadFWInfoCurrentUHEModeCB) sends type 4
+            // after Read Verbose Config and needs status 0, type 4 and a value of 2 (normal mode). Anything else is
+            // "Bluetooth Controller in UHE mode" or a failed step: the stack init ends and bluetoothd is relaunched.
+            const uint8_t type = r.u8();
+            if (!r.ok()) return complete_status(opcode, hci::kInvalidParams), true;
+            if (type == 4) complete(opcode, {hci::kOk, type, 1, 2});
+            else complete(opcode, {hci::kOk, type, 0});   // no other info: an empty value
+            return true;
+        }
         default:
             return false;
         }

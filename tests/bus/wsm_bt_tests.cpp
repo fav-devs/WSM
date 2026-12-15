@@ -786,13 +786,46 @@ void test_broadcom_vendor() {
     CHECK_EQ(t.cc(0xFC01, {1, 2, 3, 4, 5, 6})[0], uint8_t{0});   // Write BD_ADDR: Read BD_ADDR follows
     CHECK((t.cc(hci::kReadBdAddr) == Bytes{0, 1, 2, 3, 4, 5, 6}));
     CHECK_EQ(t.cc(0xFC01, {1, 2})[0], hci::kInvalidParams);
+    CHECK((t.cc(0xFCFE, {4}) == Bytes{0, 4, 1, 2}));   // Read FW Info, type 4: normal mode (not UHE)
+    CHECK((t.cc(0xFCFE, {1}) == Bytes{0, 1, 0}));
+    CHECK_EQ(t.cc(0xFCFE)[0], hci::kInvalidParams);
     CHECK_EQ(t.cc(0xFCFF)[0], hci::kUnknownCommand);         // not one of them
     CHECK((t.c.stats().unknown_opcodes == std::vector<uint16_t>{0xFCFF}));
-    CHECK_EQ(t.c.stats().vendor_opcodes.size(), size_t{7});
+    CHECK_EQ(t.c.stats().vendor_opcodes.size(), size_t{8});
+    CHECK_EQ(t.c.stats().recent_opcodes.size(), ControllerStats::kRecent);   // the last 12, oldest first
+    CHECK_EQ(t.c.stats().recent_opcodes.back(), uint16_t{0xFCFF});
     // an Intel identity is no Broadcom chip
     Rig i(controller_config("intel", "wsm-default"));
     CHECK_EQ(i.cc(0xFC79)[0], hci::kUnknownCommand);
     CHECK(i.c.stats().vendor_opcodes.empty());
+}
+
+// macOS 26's bluetoothd init for a Broadcom chip, in the order of its step table (disassembly of 26.7.3): every step
+// must answer status 0, or the stack init fails and launchd relaunches bluetoothd ("Address NULL, State Off").
+void test_macos_init() {
+    for (const char* id : {"bcm20702", "apple"}) {
+        Rig t(controller_config(id, "wsm-default"));
+        const std::vector<std::pair<uint16_t, Bytes>> steps = {
+            {0x0C03, {}},                                    // Reset
+            {0xFC79, {}},                                    // Read Verbose Config Version Info
+            {0xFCFE, {4}},                                   // Read FW Info (UHE mode)
+            {0x0C0D, {0, 0, 0, 0, 0, 0, 1}},                 // Read Stored Link Key (all)
+            {0x1001, {}}, {0x1002, {}}, {0x1009, {}},        // Local Version, Supported Commands, BD_ADDR
+            {0x1003, {}}, {0x1004, {1}}, {0x2003, {}},       // features, extended features, LE features
+            {0x0C01, Bytes(8, 0xFF)}, {0x0C63, Bytes(8, 0)}, {0x2001, Bytes(8, 0xFF)},   // event masks
+            {0x0C56, {1}}, {0x0C6D, {1, 0}},                 // Simple Pairing, LE Host Supported
+            {0x2002, {}}, {0x202F, {}}, {0x201C, {}}, {0x200F, {}}, {0x1005, {}},
+            {0x0C33, {0xFD, 0x03, 0x40, 0x08, 0x00, 0x08, 0x00}},   // Host Buffer Size
+            {0x0C5B, {0}},                                   // Write Default Erroneous Data Reporting
+        };
+        for (const auto& [op, params] : steps) {
+            const Bytes r = t.cc(op, params);
+            if (r.empty() || r[0] != 0) std::printf("  %s: step %04x answered %02x\n", id, op, r.empty() ? 0xFF : r[0]);
+            CHECK(!r.empty() && r[0] == 0);
+        }
+        CHECK((t.cc(0xFCFE, {4}) == Bytes{0, 4, 1, 2}));
+        CHECK_EQ(t.c.stats().unknown_commands, uint64_t{0});
+    }
 }
 
 void test_config() {
@@ -820,6 +853,7 @@ int main() {
     test_adv_masks_and_truncation();
     test_usb_diag();
     test_broadcom_vendor();
+    test_macos_init();
     test_att_layout();
     test_connect_direct();
     test_connect_accept_list_and_cancel();

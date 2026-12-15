@@ -142,6 +142,15 @@ struct BtHost::Impl {
             }
             line += ")";
         }
+        if (!s.recent_opcodes.empty()) {   // where macOS's init got to (or stopped)
+            line += " (last:";
+            for (uint16_t op : s.recent_opcodes) {
+                char o[8];
+                std::snprintf(o, sizeof(o), " %04x", op);
+                line += o;
+            }
+            line += ")";
+        }
         line += "; " + usb_diag(link.load(&wsmbt_hdr::usb_cmds), link.load(&wsmbt_hdr::usb_stalls), link.load_stall(0),
                                 link.load_stall(1), link.load(&wsmbt_hdr::usb_config));
         line += ctl.scanning() ? "; scanning" : "; not scanning";
