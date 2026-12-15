@@ -1,13 +1,15 @@
 #pragma once
+#include "wsm/tray_menu.hpp"
+
 #include <windows.h>
 #include <shellapi.h>
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <thread>
 
 namespace wsm::runtime {
-enum class TrayAction { Open, StopRuntime, Quit, Desktop, FullSession };
 class TrayIcon {
 public:
     ~TrayIcon() { stop(); }
@@ -25,6 +27,8 @@ public:
             window_.store(nullptr);
         });
     }
+    // The daemon loop keeps this current so the menu can be built without any blocking call.
+    void set_state(const TrayState& st) { std::lock_guard<std::mutex> lk(state_mu_); state_ = st; }
     void stop() {
         // Startup and shutdown can race when HTTP binding fails immediately.
         if (!thread_.joinable()) return;
@@ -54,17 +58,20 @@ private:
         if (message == WM_APP + 1) {
             if (lparam == WM_LBUTTONDBLCLK) self->action_(TrayAction::Open);
             if (lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
+                TrayState st; { std::lock_guard<std::mutex> lk(self->state_mu_); st = self->state_; }
                 HMENU menu = CreatePopupMenu();
-                AppendMenuW(menu, MF_STRING, 1, L"Open WSM");
-                AppendMenuW(menu, MF_STRING, 4, L"Mac Desktop (toggle)");
-                AppendMenuW(menu, MF_STRING, 5, L"macOS full session (start / stop)");
-                AppendMenuW(menu, MF_STRING, 2, L"Stop macOS");
-                AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-                AppendMenuW(menu, MF_STRING, 3, L"Quit WSM completely");
+                for (const auto& it : build_tray_menu(st)) {
+                    if (it.separator) { AppendMenuW(menu, MF_SEPARATOR, 0, nullptr); continue; }
+                    UINT flags = MF_STRING | (it.enabled ? MF_ENABLED : MF_GRAYED) | (it.checked ? MF_CHECKED : 0);
+                    const int n = MultiByteToWideChar(CP_UTF8, 0, it.label.c_str(), -1, nullptr, 0);
+                    std::wstring w(n > 0 ? n - 1 : 0, L' ');
+                    if (n > 1) MultiByteToWideChar(CP_UTF8, 0, it.label.c_str(), -1, w.data(), n);
+                    AppendMenuW(menu, flags, it.id ? it.id : 0xFFFF, w.c_str());
+                }
                 POINT point{}; GetCursorPos(&point); SetForegroundWindow(window);
                 const auto command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, point.x, point.y, 0, window, nullptr);
                 DestroyMenu(menu); PostMessageW(window, WM_NULL, 0, 0);
-                if (command >= 1 && command <= 5) self->action_(static_cast<TrayAction>(command - 1));
+                if (command > 0 && command != 0xFFFF) self->action_(static_cast<TrayAction>(command));
             }
             return 0;
         }
@@ -78,6 +85,8 @@ private:
     std::atomic<HWND> window_{nullptr};
     std::atomic<bool> stopping_{false};
     std::function<void(TrayAction)> action_;
+    std::mutex state_mu_;
+    TrayState state_;
     std::thread thread_;
 };
 }
