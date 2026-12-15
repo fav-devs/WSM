@@ -482,11 +482,11 @@ cmd_doctor() {
             else check warn agent "$a not loaded"; fi
         done
         if [ "$quick" = 0 ] && command -v codesign >/dev/null 2>&1; then
-            for f in "$BIN/wsm-agent"; do
-                [ -e "$f" ] || continue
+            f="$BIN/wsm-agent"
+            if [ -e "$f" ]; then
                 if codesign -v "$f" >/dev/null 2>&1; then check ok signature "$(basename "$f")"
                 else check warn signature "$(basename "$f") is not validly signed (TCC grants will not stick)"; fi
-            done
+            fi
         fi
     fi
     if [ "$quick" = 0 ]; then
@@ -1318,7 +1318,7 @@ helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | s
                                                       (adaptive memory; setup checks every piece, then enables)
 menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | settings run ACTION
            menu   (numbered, in Terminal) | session-menu [install|remove|status]   (the full-session account's menu)
-           grants ARGS | sip ARGS | signing ARGS | sign-file FILE ID
+           grants ARGS | signing ARGS | sign-file FILE ID
            firstboot | stage-firstboot ARGS | network-setup ARGS
            notify ARGS (install-notify.sh) | notify-tap ARGS (wsm-agent notify) | link ARGS (install-link-router.sh)
            pump | bridge | drain | cmd CMD [ARG] | route URL | emit-url URL
@@ -1373,7 +1373,6 @@ main() {
         session-menu) cmd_session_menu "$@" ;;
         # --- sh scripts
         grants) script /bin/sh src/wsm-guest-agent/grants/wsm-grants.sh "$@" ;;
-        sip) script /bin/sh src/wsm-guest-agent/grants/wsm-sip.sh "$@" ;;
         signing) script /bin/sh src/wsm-guest-agent/grants/wsm-signing.sh "$@" ;;
         sign-file) script /bin/sh src/wsm-guest-agent/grants/wsm-sign-file.sh "$@" ;;
         firstboot) script /bin/sh src/wsm-guest/firstboot/wsm-firstboot.sh "$@" ;;
