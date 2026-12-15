@@ -67,6 +67,7 @@ private:
     bool logout_user(const std::string& user, bool force);
     bool type_login(const std::string& user, const std::string& pw);
     void monitor_loop();
+    bool stop_requested_on_mac();                    // the full-session account's menu (session_request_command)
     void save_state();
     void launch(std::function<void()> job);
 
@@ -76,7 +77,7 @@ private:
     Settings s_;
     State state_ = State::Off;
     std::string note_, error_, console_;
-    std::atomic<bool> suspend_flag_{false}, stop_monitor_{false}, auto_failed_{false};
+    std::atomic<bool> suspend_flag_{false}, stop_monitor_{false}, auto_failed_{false}, stop_pending_{false};
     std::thread job_, monitor_;
 };
 }

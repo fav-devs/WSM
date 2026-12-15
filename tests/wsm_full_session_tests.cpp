@@ -4,6 +4,7 @@
 #include "wsm/full_session_ctl.hpp"
 #include "wsm/session_secret.hpp"
 #include <windows.h>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -150,12 +151,19 @@ struct Fake {
     int ensure_calls = 0, suspend_on = 0, suspend_off = 0, opens = 0, closes = 0, reboots = 0, account_scripts = 0;
     std::string typed, last_pw;
     bool forced = false;
+    int menu_installs = 0;
+    std::atomic<bool> mac_request{false};       // "Log Out and Go Back to Windows Apps" in the Mac session
     std::vector<std::string> log;
     Hooks hooks() {
         Hooks h;
         h.ensure_vm = [this](bool, bool restart_ok, std::string& e) { ++ensure_calls; if (restart_needed && !restart_ok) { e = "restart_required"; return Hooks::Vm::RestartRequired; } return Hooks::Vm::Ready; };
-        h.guest_script = [this](const std::string& s, std::string*, uint32_t) {
+        h.guest_script = [this](const std::string& s, std::string* out, uint32_t) {
             if (s.find("WSM_FS_USER=") != std::string::npos) { ++account_scripts; return 0; }
+            if (s.find("session-menu install") != std::string::npos) { ++menu_installs; return 0; }
+            if (s.find("session-request") != std::string::npos && s.find("head -c") != std::string::npos) {
+                if (out && mac_request.exchange(false)) *out = "stop\n";
+                return 0;
+            }
             if (s.find("aevtrlgo") != std::string::npos) { if (!refuse_logout) set_con("root"); return 0; }
             if (s.find("pkill -KILL") != std::string::npos) { forced = true; set_con("root"); return 0; }
             return 0;
@@ -251,6 +259,18 @@ static void test_controller() {
         f.no_typing_effect = true;
         c.run_stop_sync();
         CHECK(c.state() == State::Off && f.reboots == 1);
+        c.join(); { std::error_code ec_; std::filesystem::remove_all(root, ec_); };
+    }
+    {   // the Mac session's menu asks to go back: the monitor picks it up and stops the session like Stop does
+        const std::string root = make_root_with_script();
+        Fake f; FullSessionController c(root, f.hooks());
+        std::string err; CHECK(c.set_settings("{\"sign_in\":\"auto\"}", err));
+        c.run_start_sync(false);
+        CHECK(c.state() == State::Active && f.menu_installs == 1);
+        f.mac_request = true;
+        for (int i = 0; i < 400 && c.state() != State::Off; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(c.state() == State::Off && f.con() == "wsm" && !f.mac_request && f.suspend_off == 1);
+        std::string e2; CHECK(c.stop(e2));                    // nothing left to stop
         c.join(); { std::error_code ec_; std::filesystem::remove_all(root, ec_); };
     }
     {   // the account of the settings can never be the rootless one; account cannot change while running
