@@ -36,5 +36,6 @@ grep -q wsm-probe-pci $W/reims-vgpu/vendor/qemu/hw/virtio/meson.build || sed -i 
 grep -q wsm-probe-pci $W/reims-vgpu/vendor/qemu/hw/virtio/meson.build || sed -i "5a system_virtio_ss.add(when: 'CONFIG_VIRTIO_PCI', if_true: files('wsm-probe-pci.c'))" $W/reims-vgpu/vendor/qemu/hw/virtio/meson.build
 # WSM bus (docs/wsm-bus.md): a separate device; wsm-fs-pci above is untouched by it.
 [ -x "$REPO/packaging/qemu/wsm-bus/add-to-tree.sh" ] && sh "$REPO/packaging/qemu/wsm-bus/add-to-tree.sh" $W/reims-vgpu/vendor/qemu "$REPO"
+[ -x "$REPO/packaging/qemu/wsm-uvc/add-to-tree.sh" ] && sh "$REPO/packaging/qemu/wsm-uvc/add-to-tree.sh" $W/reims-vgpu/vendor/qemu "$REPO"
 MSYSTEM=CLANG64 msys64/usr/bin/bash.exe -lc 'bash /c/wsmq/2-build-qemu.sh'
 echo REBUILD-ALL-DONE

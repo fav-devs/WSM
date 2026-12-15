@@ -120,4 +120,89 @@ inline int links_command(int argc, char** argv, const DaemonCall& call) {
     return need_daemon(call("POST", "/api/settings/links", runtime::lk::link_settings_to_json(s), out), out);
 }
 
+
+// wsm usb list | attach <n> | detach <n>: a thin wrapper over the experimental /api/usb/* endpoints (docs/camera-mic.md).
+// <n> is the number printed by `wsm usb list`. Cameras are included; attaching one takes it away from Windows
+// until it is detached or macOS stops, and needs a libusb-usable driver (WinUSB or UsbDk) on Windows.
+// `wsm usb devices | give <n> [--force] | return <n> | remember <n> ask|mac|windows`: any USB device, with guard rails
+// and remembered choices (docs/virtual-devices.md, "USB and Bluetooth").
+inline int usb_dedicated_command(int argc, char** argv, const DaemonCall& call) {
+    const std::string sub = argv[2];
+    std::string out;
+    if (int rc = need_daemon(call("GET", "/api/devices/usb", "", out), out)) return rc;
+    runtime::mj::Value v;
+    if (!runtime::mj::parse(out, v) || !v.get("devices") || !v.get("devices")->is_arr()) { std::cerr << "unexpected answer from WSM\n"; return 1; }
+    const auto& devs = v.get("devices")->a;
+    if (sub == "devices") {
+        if (devs.empty()) std::cout << "No USB devices found (UsbDk / QEMU runtime missing?).\n";
+        int n = 1;
+        for (auto& d : devs) {
+            std::cout << n++ << "  " << d.str("id") << "  " << d.str("name") << "  port " << d.str("port") << "  [" << d.str("owner") << "]"
+                      << (d.str("choice") != "ask" ? "  remembered: " + d.str("choice") : "") << "\n";
+            if (auto* w = d.get("warnings"))
+                for (auto& x : w->a) std::cout << "     " << x.str("level") << ": " << x.str("text") << "\n";
+            if (!d.str("error").empty()) std::cout << "     last error: " << d.str("error") << "\n";
+        }
+        return 0;
+    }
+    if (argc < 4) { std::cerr << "usage: wsm usb give|return|remember <n> ...\n"; return 2; }
+    const int n = std::atoi(argv[3]);
+    if (n < 1 || n > static_cast<int>(devs.size())) { std::cerr << "no such device; run `wsm usb devices`\n"; return 2; }
+    const std::string key = devs[static_cast<size_t>(n - 1)].str("key");
+    std::string path, body = "{\"key\":" + runtime::mj::quote(key);
+    if (sub == "give") {
+        path = "/api/devices/usb/give";
+        body += std::string(",\"force\":") + (argc >= 5 && std::string(argv[4]) == "--force" ? "true" : "false");
+    } else if (sub == "return") {
+        path = "/api/devices/usb/return";
+    } else {
+        if (argc < 5) { std::cerr << "usage: wsm usb remember <n> ask|mac|windows\n"; return 2; }
+        path = "/api/devices/usb/choice";
+        body += ",\"choice\":" + runtime::mj::quote(argv[4]);
+    }
+    body += "}";
+    int rc = call("POST", path, body, out);
+    runtime::mj::Value r;
+    if (runtime::mj::parse(out, r) && r.is_obj() && !r.boolean("ok", false)) {
+        std::cerr << r.str("error") << (r.boolean("needs_confirmation", false) ? "\nRun again with --force to give it anyway.\n" : "\n");
+        return 1;
+    }
+    if (int e = need_daemon(rc, out)) return e;
+    std::cout << (sub == "give" ? "Given to macOS. It comes back when you return it or macOS stops.\n" : sub == "return" ? "Back to Windows.\n" : "Remembered.\n");
+    return 0;
+}
+
+inline int usb_command(int argc, char** argv, const DaemonCall& call) {
+    const std::string sub = argc >= 3 ? argv[2] : "list";
+    if (sub == "devices" || sub == "give" || sub == "return" || sub == "remember") return usb_dedicated_command(argc, argv, call);
+    std::string out;
+    if (int rc = need_daemon(call("GET", "/api/usb/devices?video=1", "", out), out)) return rc;
+    runtime::mj::Value v;
+    if (!runtime::mj::parse(out, v) || !v.get("devices") || !v.get("devices")->is_arr()) { std::cerr << "unexpected answer from WSM\n"; return 1; }
+    const auto& devs = v.get("devices")->a;
+    if (sub == "list") {
+        if (devs.empty()) std::cout << "No iPhone, iPad, USB Bluetooth adapter or camera found.\n";
+        int n = 1;
+        for (auto& d : devs) {
+            char id[32]; std::snprintf(id, sizeof(id), "%04x:%04x", static_cast<unsigned>(d.num("vendor", 0)), static_cast<unsigned>(d.num("product", 0)));
+            std::cout << n++ << "  " << id << "  " << d.str("kind") << "  bus " << static_cast<int>(d.num("bus", 0)) << " addr " << static_cast<int>(d.num("address", 0))
+                      << (d.boolean("attached", false) ? "  [connected to macOS]" : "") << "\n";
+        }
+        return 0;
+    }
+    if ((sub == "attach" || sub == "detach") && argc >= 4) {
+        const int n = std::atoi(argv[3]);
+        if (n < 1 || n > static_cast<int>(devs.size())) { std::cerr << "no such device; run `wsm usb list`\n"; return 2; }
+        auto& d = devs[static_cast<size_t>(n - 1)];
+        const std::string body = std::to_string(static_cast<int>(d.num("bus", 0))) + " " + std::to_string(static_cast<int>(d.num("address", 0))) + " " +
+                                 std::to_string(static_cast<int>(d.num("product", 0))) + " " + std::to_string(static_cast<int>(d.num("vendor", 0)));
+        if (int rc = need_daemon(call("POST", std::string("/api/usb/") + sub + "?video=1", body, out), out)) return rc;
+        std::cout << (sub == "attach" ? "Connected to macOS. Windows can't use it until you detach it.\n" : "Returned to Windows.\n");
+        return 0;
+    }
+    std::cerr << "usage: wsm usb list | attach <n> | detach <n>   (experimental; macOS must be running)\n"
+                 "       wsm usb devices | give <n> [--force] | return <n> | remember <n> ask|mac|windows\n";
+    return 2;
+}
+
 }  // namespace wsm::cli_extra

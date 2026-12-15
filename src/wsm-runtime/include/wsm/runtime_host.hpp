@@ -69,6 +69,8 @@ public:
     // Settings > Microphone (off by default): extra QEMU arguments for a second, duplex sound card; empty when off.
     using AudioArgsProvider = std::function<std::string()>;
     void set_audio_args_provider(AudioArgsProvider f) { audio_args_ = std::move(f); }
+    // Virtual devices (docs/virtual-devices.md): called once per cold start, just before QEMU starts.
+    void set_devices_args_provider(AudioArgsProvider f) { devices_args_ = std::move(f); }
     // Called once QEMU is up (after a cold start), e.g. to start wsm-netbridge and replay port forwards.
     void set_after_start_callback(std::function<void()> f) { after_start_ = std::move(f); }
 
@@ -86,6 +88,7 @@ private:
     StartedCallback started_cb_;
     NetArgsProvider net_args_;
     AudioArgsProvider audio_args_;
+    AudioArgsProvider devices_args_;
     std::function<void()> after_start_;
 };
 

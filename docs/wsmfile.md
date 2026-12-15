@@ -96,6 +96,9 @@ deep; a file that includes itself is an error. Errors point into the file they a
 | `shell.sharper_scaling` | bool | `POST /api/settings/native-resample` | same, GET |
 | `shell.full_session_shortcut` | bool | `POST /api/session/shortcut` | `GET /api/session` (`shortcut`) |
 | `snapshots.keep_auto_points`, `reserve_gb`, `before_wsm_update`, `before_repair`, `safety_before_restore` | -1..50, GB, bools | `POST /api/snapshots` `{action:"settings", max_auto, reserve_gb, auto_update, auto_repair, safety_before_restore}` | `GET /api/snapshots` (`settings`) |
+| `devices.bus`, `wifi_status`, `audio.enabled`, `audio.output`, `audio.input`, `camera.mode`, `camera.device`, `camera.transfer` | bools; device names or `"default"` (`audio.input` also `"off"`); `off` `uvc` `extension`; `iso` `bulk` | `POST /api/settings/devices` (changed fields; next macOS start) | `GET /api/settings/devices` |
+| `devices.input.enabled`, `devices.input.rules[]` (`match`, `forward`) | bool; `keyboard` `mouse` `gamepad` `*` `vvvv:pppp` `xinput:N` `path:...`; `off` `focused` `always` | `POST /api/settings/devices` `{input:{...}}` (at once) | same, GET (`input`) |
+| `devices.usb.remember[]` (`device`, `choice`) | `vvvv:pppp`, `vvvv:pppp/serial`, `vvvv:pppp@port`; `ask` `mac` `windows` | `POST /api/settings/devices` `{usb_remember:[...]}` (replaces the list; at once) | same, GET (`usb_remember`) |
 
 `vm.cpus` / `vm.memory_mib` cannot be combined with `resources.profiles.enabled = true` (the daemon refuses a fixed
 size while profiles are on); when a file turns profiles off and sets a size, profiles are turned off first.
@@ -104,6 +107,34 @@ A forward whose PC port exists with another Mac port is removed and added again;
 removed with `prune_forwards = true`.
 
 `[shell]` has no tray options yet: the tray menu has no settings of its own in this version.
+
+<a id="devices"></a>
+`[devices]` (virtual devices for the Mac, [virtual-devices.md](virtual-devices.md)) is applied in up to three steps:
+the QEMU-level settings (`bus`, `wifi_status`, `audio`, `camera`; the plan says "takes effect at the next macOS
+start"), then `input`, then `usb.remember`, which apply at once. `usb.remember` is compared as a set and *replaces*
+WSM's remembered USB choices; a `choice = "ask"` entry is the same as leaving the device out. Device names are the
+Windows friendly names the Manager's Devices page shows; a name that is not found falls back to the Windows default
+device (wsmd logs it). A warning is given when `vm.audio_input = true` and the WSM Microphone is on too (the Mac would
+see two microphones). Everything is off by default, and a device the installed QEMU was not built with is left out
+at start (wsmd logs it) instead of stopping macOS.
+
+```toml
+[devices.audio]
+enabled = true
+input = "off"                    # speakers only
+
+[devices.camera]
+mode = "uvc"                     # a USB webcam macOS drives itself
+device = "Integrated Camera"
+
+[devices.input]
+enabled = true
+rules = [ { match = "gamepad", forward = "focused" } ]
+
+[[devices.usb.remember]]
+device = "0a12:0001@1-4"         # `wsm usb devices` shows the key
+choice = "mac"
+```
 
 ## `[guest]`: inside macOS
 

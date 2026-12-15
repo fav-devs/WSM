@@ -148,3 +148,27 @@ reserve_gb = 30
 before_wsm_update = true
 before_repair = true
 safety_before_restore = true
+
+[devices]
+wifi_status = true
+
+[devices.audio]
+enabled = true
+output = "Speakers (Realtek(R) Audio)"
+input = "off"                  # vm.audio_input above already gives the Mac a microphone
+
+[devices.camera]
+mode = "uvc"
+device = "Integrated Camera"
+
+[devices.input]
+enabled = true
+rules = [ { match = "gamepad", forward = "focused" }, { match = "045e:028e", forward = "always" } ]
+
+[[devices.usb.remember]]
+device = "0A12:0001@1-4"
+choice = "mac"
+
+[[devices.usb.remember]]
+device = "046d:c52b/ABC123"
+choice = "windows"
