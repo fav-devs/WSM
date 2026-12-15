@@ -2,7 +2,8 @@
 # oc-bluetooth.sh - what macOS 12+ needs beside WSM's virtual Bluetooth dongle (wsm-bt) to accept a non-Apple
 # controller: Lilu + BlueToolFixup in OpenCore, and the two Bluetooth NVRAM keys BrcmPatchRAM 2.7.0+ requires on every
 # macOS version (docs/virtual-devices.md, "Bluetooth: when macOS does not take the dongle"). Runs inside the Mac, as
-# root; the dev or test VM only, until it has been proven there.
+# root; the dev or test VM only, until it has been proven there. Called through `wsmg bluetooth status|nvram|
+# install [DIR] [--boardid]|remove` (wsmg runs it with sudo -n and finds the payload's bin/), not directly.
 #
 #   sudo bash oc-bluetooth.sh nvram                      the NVRAM keys only, set now (no kext, no OpenCore change):
 #                                                        the cheapest first experiment; reboot afterwards

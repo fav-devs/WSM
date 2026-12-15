@@ -838,6 +838,39 @@ cmd_fs() {
     esac
 }
 
+# ------------------------------------------------------------------ Bluetooth (docs/virtual-devices.md)
+# WSM's virtual Bluetooth dongle (QEMU wsm-bt): read-only diagnostics, and what macOS 12+ needs beside it to accept a
+# non-Apple controller (Lilu + BlueToolFixup in OpenCore, two NVRAM keys). The scripts are in the payload
+# (packaging/qemu/wsm-bt); the kexts only when the payload was built with them in bin/ (oc-kexts.lock).
+BT_REL=packaging/qemu/wsm-bt
+bt_kexts() {   # the folder that holds the shipped BlueToolFixup.kext
+    pd=$(payload_dir)
+    if cd_=$(cur_dir); then set -- "$cd_/bin" "$pd/bin"; else set -- "$pd/bin"; fi
+    for c in "$@"; do [ -f "$c/BlueToolFixup.kext/Contents/Info.plist" ] && { echo "$c"; return 0; }; done
+    return 1
+}
+bt_oc() {   # oc-bluetooth.sh ARGS, as root (it edits OpenCore's config and NVRAM)
+    s="$(payload_dir)/$BT_REL/oc-bluetooth.sh"
+    [ -f "$s" ] || die "bluetooth: $BT_REL/oc-bluetooth.sh is missing from the payload (wsmg install)" 127
+    if [ "$(id -u)" = 0 ]; then exec /bin/bash "$s" "$@"; fi
+    exec sudo -n /bin/bash "$s" "$@"
+}
+cmd_bluetooth() {
+    a=${1:-status}
+    [ $# -gt 0 ] && shift
+    case "$a" in
+        diag) script /bin/bash "$BT_REL/bt-diag.sh" "$@" ;;   # as the user: read-only, sudo -n only where it helps
+        status|nvram|remove) bt_oc "$a" ;;
+        install)
+            d=""
+            case "${1:-}" in "" | --boardid) ;; *) d=$1; shift ;; esac
+            [ -n "$d" ] || d=$(bt_kexts) ||
+                die "bluetooth install: this WSM payload has no BlueToolFixup.kext (bin/, pinned in $BT_REL/oc-kexts.lock); give the folder that holds it" 3
+            bt_oc install "$d" "$@" ;;
+        *) die "usage: wsmg bluetooth [status|diag [MINUTES]|nvram|install [DIR] [--boardid]|remove]" 2 ;;
+    esac
+}
+
 # ------------------------------------------------------------------ adaptive memory (docs/adaptive-memory.md)
 # wsm-memd steers WsmBus.kext's balloon so that macOS holds what it uses plus a headroom, and Windows gets the rest.
 # It runs as root (the balloon is admin-only): a root-owned copy in the system folder and a LaunchDaemon. Needs
@@ -1316,6 +1349,8 @@ helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | s
            fs [status|mount|unmount]   (the native Windows folder, wsmfs)
            memory [status [--json]|setup [--json] [--force]|doctor [--json]|kext [status|install]|enable|disable|set KEY VALUE|config|sample|dry-run]
                                                       (adaptive memory; setup checks every piece, then enables)
+           bluetooth [status|diag [MINUTES]|nvram|install [DIR] [--boardid]|remove]
+                                                      (the virtual dongle: diagnostics; Lilu + BlueToolFixup in OpenCore)
 menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | settings run ACTION
            menu   (numbered, in Terminal) | session-menu [install|remove|status]   (the full-session account's menu)
            grants ARGS | sip ARGS | signing ARGS | sign-file FILE ID
@@ -1368,6 +1403,7 @@ main() {
         lib-inspect|lib-meta|lib-pkg|lib-update) script /bin/sh "src/wsm-guest/agent/wsm-$c.sh" "$@" ;;
         fs) cmd_fs "$@" ;;
         memory) cmd_memory "$@" ;;
+        bluetooth) cmd_bluetooth "$@" ;;
         settings) cmd_settings "$@" ;;
         menu) cmd_menu "$@" ;;
         session-menu) cmd_session_menu "$@" ;;

@@ -1,8 +1,9 @@
 #!/bin/bash
 # bt-diag.sh - collect what macOS did with WSM's virtual Bluetooth dongle (wsm-bt), for docs/virtual-devices.md
-# ("Bluetooth: when macOS does not take the dongle"). Runs inside the Mac (the dev or test VM), as the admin user:
+# ("Bluetooth: when macOS does not take the dongle"). Runs inside the Mac (the dev or test VM), as the admin user,
+# through wsmg:
 #
-#     bash bt-diag.sh [minutes]          (default: the last 15 minutes of logs)
+#     wsmg bluetooth diag [minutes]      (default: the last 15 minutes of logs)
 #
 # Read-only: it changes nothing. With passwordless sudo it also reads OpenCore's config.plist (Kernel > Add, the
 # Bluetooth NVRAM keys, boot-args) from the EFI partition, mounting it read-only if needed and unmounting it again.

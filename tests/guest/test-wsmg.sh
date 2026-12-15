@@ -143,6 +143,12 @@ for c in config lib-inspect lib-meta lib-pkg lib-update fs; do
 done
 expect "lib-update runs the payload's script" contains "$(sh "$H/bin/wsmg" lib-update 2>&1 || true)" "wsm-lib-update.sh"
 expect "fs status without the kext" contains "$(sh "$H/bin/wsmg" fs status)" "kext loaded:   no"
+expect "bluetooth is listed in commands" sh -c 'sh "$1/bin/wsmg" commands | grep -qx bluetooth' _ "$H"
+expect "bluetooth: usage" rc_is 2 sh "$H/bin/wsmg" bluetooth frob
+expect "bluetooth install: no shipped BlueToolFixup: exit 3" rc_is 3 sh "$H/bin/wsmg" bluetooth install
+expect "bluetooth install names the lock file" contains "$(sh "$H/bin/wsmg" bluetooth install --boardid 2>&1 || true)" "oc-kexts.lock"
+# status runs the payload's oc-bluetooth.sh (which then stops: not root, or no OpenCore EFI here)
+expect "bluetooth status runs oc-bluetooth.sh" contains "$(sh "$H/bin/wsmg" bluetooth status 2>&1 || true)" "oc-bluetooth:"
 expect "fs status --json" contains "$(sh "$H/bin/wsmg" fs status --json)" '"mounted":false'
 expect "fs mount needs mount_wsmfs" rc_is 3 sh "$H/bin/wsmg" fs mount
 expect "wsmfs boot script is in the payload" [ -f "$G/current/packaging/qemu/virtio-fs-wsm/real-mac/wsmfs-mount.sh" ]
