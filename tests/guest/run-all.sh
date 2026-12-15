@@ -53,6 +53,10 @@ run $CC $CFLAGS -o "$TMP/test_ui" "$HERE/test_ui.c" $COMMON
 run "$TMP/test_ui" "$TMP"
 
 # shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/test_sim" "$HERE/test_sim.c" "$SRC/common/wsm_sim.c" "$SRC/common/wsm_json.c" -lm
+run "$TMP/test_sim"
+
+# shellcheck disable=SC2086
 run $CC $CFLAGS -o "$TMP/test_place" "$HERE/test_place.c"
 run "$TMP/test_place"
 
