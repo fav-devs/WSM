@@ -15,6 +15,9 @@
 #include "wsm/webdav_server.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/window_streamer.hpp"
+#include "wsm/desktop_api.hpp"
+#include "wsm/resource_profiles.hpp"
+#include "wsm/desktop_hotkey.hpp"
 #include "wsm/app_installer.hpp"
 #include "wsm/diagnostic_output.hpp"
 #include "wsm/reims_registry.hpp"
@@ -586,6 +589,96 @@ int main() {
     ProvisionState provision;
     wsm::runtime::Provisioner provisioner(wsm_root);
     wsm::runtime::RuntimeHost runtime(wsm_root);
+
+    // ---- Resource profiles (docs/resource-profiles.md): lean / desktop CPU and memory, applied at cold starts only
+    namespace rp = wsm::runtime::profiles;
+    const std::string rp_file = wsm_root + "\\runtime\\config\\resource-profiles.json";
+    const std::string rp_active_file = wsm_root + "\\runtime\\config\\resource-profile-active.json";
+    std::mutex rp_mu;
+    rp::Config rp_cfg;
+    std::atomic<bool> rp_want_desktop{false};          // true while a "restart for the desktop profile" job runs
+    struct RpJob { std::mutex mu; std::string state = "idle", error; std::atomic<bool> busy{false}; } rp_job;
+    auto rp_host_limits = [] {
+        MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
+        GlobalMemoryStatusEx(&ms);
+        return rp::host_limits(ms.ullTotalPhys >> 20, static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)));
+    };
+    auto rp_save = [&] {                               // rp_mu held
+        std::error_code ec;
+        std::filesystem::create_directories(wsm_root + "\\runtime\\config", ec);
+        std::ofstream(rp_file, std::ios::trunc) << rp::config_json(rp_cfg) << "\n";
+    };
+    {
+        std::ifstream f(rp_file);
+        std::string text((std::istreambuf_iterator<char>(f)), {}), perr;
+        if (!text.empty() && !rp::merge_json(text, rp_cfg, perr)) rp_cfg = {};
+    }
+    auto rp_effective = [&] {                          // rp_mu held: the configured sizes limited to this PC
+        rp::Config e = rp_cfg;
+        const auto l = rp_host_limits();
+        e.lean = rp::clamp(e.lean, l);
+        e.desktop = rp::clamp(e.desktop, l);
+        if (e.desktop.cpus < e.lean.cpus) e.desktop.cpus = e.lean.cpus;
+        if (e.desktop.memory_mib < e.lean.memory_mib) e.desktop.memory_mib = e.lean.memory_mib;
+        return e;
+    };
+    auto rp_current_toml = [&] { int c = 0; uint64_t m = 0; runtime.resources(c, m); return rp::Size{c, static_cast<int>(m)}; };
+    runtime.set_start_size_provider([&](int& cpus, uint64_t& mib) {
+        std::lock_guard<std::mutex> lk(rp_mu);
+        rp::Size out{};
+        if (!rp::size_for_start(rp_effective(), rp_want_desktop.load(), rp_current_toml(), out)) return false;
+        cpus = out.cpus; mib = static_cast<uint64_t>(out.memory_mib);
+        return true;
+    });
+    runtime.set_started_callback([&](int cpus, uint64_t mib) {
+        std::lock_guard<std::mutex> lk(rp_mu);
+        const rp::Size s{cpus, static_cast<int>(mib)};
+        std::ofstream(rp_active_file, std::ios::trunc) << "{\"name\":\"" << rp::identify(s, rp_effective()) << "\",\"cpus\":" << cpus
+                                                      << ",\"memory_mib\":" << mib << "}\n";
+        if (!rp_cfg.enabled && rp_cfg.has_original) { rp_cfg.has_original = false; rp_save(); }   // the user's own values are back
+    });
+    // What the running runtime was started with (the file written at its start; vm.toml when there is none).
+    auto rp_active = [&](rp::Size& s, std::string& name) -> bool {
+        if (!runtime.status().pid) return false;
+        s = rp_current_toml();
+        std::ifstream f(rp_active_file);
+        std::string text((std::istreambuf_iterator<char>(f)), {});
+        int v = 0;
+        if (rp::detail::number(text, "cpus", v)) s.cpus = v;
+        if (rp::detail::number(text, "memory_mib", v)) s.memory_mib = v;
+        name = rp::identify(s, rp_effective());
+        return true;
+    };
+    auto rp_named = [&](const rp::Size& s, const std::string& name) {
+        return "{\"name\":\"" + name + "\",\"cpus\":" + std::to_string(s.cpus) + ",\"memory_mib\":" + std::to_string(s.memory_mib) + "}";
+    };
+    auto rp_status_json = [&]() -> std::string {
+        std::lock_guard<std::mutex> lk(rp_mu);
+        const rp::Config eff = rp_effective();
+        const auto lim = rp_host_limits();
+        rp::Size act{}, next = rp_current_toml();
+        std::string act_name;
+        const bool running = rp_active(act, act_name);
+        rp::Size tmp{};
+        if (rp::size_for_start(eff, false, next, tmp)) next = tmp;                // what the next cold start will write
+        const bool pending = running && next != act;
+        std::string transition_state, transition_error;
+        { std::lock_guard<std::mutex> jl(rp_job.mu); transition_state = rp_job.state; transition_error = rp_job.error; }
+        MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
+        GlobalMemoryStatusEx(&ms);
+        std::ostringstream o;
+        o << "{\"enabled\":" << (rp_cfg.enabled ? "true" : "false") << ",\"running\":" << (running ? "true" : "false")
+          << ",\"active\":" << (running ? rp_named(act, act_name) : std::string("null"))
+          << ",\"next_start\":" << rp_named(next, rp::identify(next, eff))
+          << ",\"restart_pending\":" << (pending ? "true" : "false")
+          << ",\"desktop_needs_restart\":" << (rp_cfg.enabled && running && !rp::at_least(act, eff.desktop) ? "true" : "false")
+          << ",\"profiles\":{\"lean\":" << rp::size_json(eff.lean) << ",\"desktop\":" << rp::size_json(eff.desktop) << "}"
+          << ",\"host\":{\"cpus\":" << GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) << ",\"memory_mib\":" << (ms.ullTotalPhys >> 20)
+          << ",\"min_cpus\":" << lim.min_cpus << ",\"max_cpus\":" << lim.max_cpus
+          << ",\"min_memory_mib\":" << lim.min_mib << ",\"max_memory_mib\":" << lim.max_mib << "}"
+          << ",\"transition\":{\"state\":\"" << transition_state << "\",\"error\":\"" << json_escape_str(transition_error) << "\"}}";
+        return o.str();
+    };
     wsm::compositor::RootlessCompositor compositor;
     wsm::services::ClipboardBridge clipboard;
     wsm::services::WasapiAudioBridge audio;
@@ -958,7 +1051,7 @@ int main() {
         shared_folders.add_mapping({"default", wsm::core::resolve_wsm_root() + "\\runtime\\shared", "/Volumes/WSM-Shared", false}, sf_err);
     }
 
-    SOCKET listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    SOCKET listen_sock = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
     if (listen_sock == INVALID_SOCKET) {
         std::cerr << "[wsmd] Failed to create listen socket\n";
         return 1;
@@ -987,9 +1080,152 @@ int main() {
     wsm::runtime::TrayIcon tray;
     tray.start([&](wsm::runtime::TrayAction action) { tray_request.store(static_cast<int>(action)); });
 
+    // ---- Mac Desktop mode (docs/desktop-mode.md): API, hotkey, tray entry
+    const std::string desktop_options_file = wsm_root + "\\runtime\\config\\desktop-options.json";
+    const std::string desktop_hotkey_file = wsm_root + "\\runtime\\config\\desktop-hotkey";
+    std::mutex desktop_cfg_mu;
+    wsm::runtime::desktop::Request desktop_last;           // settings of the last explicit open: used by the hotkey and the tray
+    {
+        std::string saved = read_file_text(desktop_options_file), perr;
+        if (!saved.empty() && !wsm::runtime::desktop::parse_request(saved, desktop_last, perr)) desktop_last = {};
+        desktop_last.action = "open";
+    }
+    auto json_text = [](std::string s) { for (char& c : s) if (c == '"' || c == '\\' || c == '\n' || c == '\r') c = ' '; return s; };
+    auto desktop_apply = [&](wsm::runtime::desktop::Request r, bool remember, std::string& err) -> bool {
+        std::string action = r.action;
+        if (action == "toggle") action = streamer.desktop_active() ? "close" : "open";
+        if (action == "close") { streamer.desktop_close(); return true; }
+        if (remember) {
+            std::lock_guard<std::mutex> lk(desktop_cfg_mu);
+            desktop_last = r;
+            std::ofstream(desktop_options_file, std::ios::trunc)
+                << "{\"monitor\":" << (r.monitor ? std::to_string(*r.monitor) : std::string("null")) << ",\"scale\":\"" << r.scale
+                << "\",\"borderless\":" << (r.borderless ? "true" : "false") << ",\"modifiers\":\"" << r.modifiers
+                << "\",\"capture_keys\":" << (r.capture_keys ? "true" : "false") << ",\"guest_cursor\":" << (r.guest_cursor ? "true" : "false")
+                << ",\"match_resolution\":" << (r.match_resolution ? "true" : "false") << ",\"filter\":\"" << r.filter
+                << "\",\"sharpen\":" << r.sharpen << ",\"span\":\"" << r.span << "\",\"toolbar\":" << (r.toolbar ? "true" : "false") << "}\n";
+        }
+        wsm::runtime::WindowStreamer::DesktopOptions o;
+        o.monitor = r.monitor ? *r.monitor : -1; o.scale = r.scale; o.borderless = r.borderless; o.modifiers = r.modifiers;
+        o.capture_keys = r.capture_keys; o.guest_cursor = r.guest_cursor; o.match_resolution = r.match_resolution;
+        o.filter = r.filter; o.sharpen = r.sharpen; o.span = r.span; o.toolbar = r.toolbar;
+        return streamer.desktop_open(o, err);
+    };
+    // One entry for the API, the hotkey, the tray and the CLI. With resource profiles on, a desktop that needs
+    // more resources than the running macOS has is NEVER started by a silent restart: the caller gets
+    // kind == RestartRequired and decides (API: restart_for_profile, hotkey/tray: a Yes/No box).
+    struct DeskOutcome {
+        enum Kind { Done, RestartRequired, Restarting, Failed, Busy } kind = Done;
+        std::string err;
+        rp::Size from{}, to{};
+        std::string from_name, to_name = "desktop";
+    };
+    auto rp_run_desktop_job = [&](wsm::runtime::desktop::Request r) {
+        if (rp_job.busy.exchange(true)) return false;
+        std::thread([&, r] {
+            auto set_state = [&](const char* st, const std::string& err = {}) { std::lock_guard<std::mutex> jl(rp_job.mu); rp_job.state = st; rp_job.error = err; };
+            auto fail = [&](const std::string& why) {
+                rp_want_desktop.store(false);
+                set_state("failed", why);
+                std::ofstream(wsm_root + "\\logs\\window-stream.log", std::ios::app) << "resource profile restart failed: " << why << "\n";
+                rp_job.busy.store(false);
+            };
+            set_state("idle");
+            rp_want_desktop.store(true);                      // every cold start from now on uses the desktop size
+            if (runtime.status().pid) {
+                set_state("shutting_down");
+                // The same clean path as the Manager's "Shut down": a real OS shutdown first, then reims-ctl stop. Never a kill.
+                if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
+                std::string e;
+                if (!runtime.shutdown(e)) return fail(e.empty() ? "macOS did not shut down cleanly" : e);
+                for (int i = 0; i < 180 && runtime.status().pid; ++i) Sleep(1000);
+                if (runtime.status().pid) return fail("macOS is still shutting down; nothing was forced");
+            }
+            set_state("starting");
+            std::string e;
+            const bool started = runtime.ensure_running(e);
+            rp_want_desktop.store(false);                     // later cold starts go back to the lean size
+            if (!started) return fail(e.empty() ? "macOS did not start" : e);
+            set_state("waiting_ready");
+            for (int i = 0; i < 600 && !streamer.watching(); ++i) Sleep(1000);
+            if (!streamer.watching()) return fail("macOS did not become ready in time");
+            set_state("opening_desktop");
+            std::string derr;
+            if (!desktop_apply(r, true, derr)) return fail(derr);
+            set_state("done");
+            rp_job.busy.store(false);
+        }).detach();
+        return true;
+    };
+    auto desktop_request = [&](wsm::runtime::desktop::Request r, bool remember, bool restart_ok, DeskOutcome& o) {
+        o = {};
+        std::string action = r.action;
+        if (action == "toggle") action = streamer.desktop_active() ? "close" : "open";
+        if (action == "close") { streamer.desktop_close(); return; }
+        r.action = "open";
+        bool enabled = false;
+        rp::Config eff;
+        { std::lock_guard<std::mutex> lk(rp_mu); enabled = rp_cfg.enabled; eff = rp_effective(); }
+        if (enabled && runtime.status().state != wsm::runtime::RtState::NotInstalled) {
+            if (rp_job.busy.load()) { o.kind = DeskOutcome::Busy; o.err = "profile_restart_in_progress"; return; }
+            rp::Size act{};
+            std::string act_name;
+            bool running;
+            { std::lock_guard<std::mutex> lk(rp_mu); running = rp_active(act, act_name); }
+            if (running && !rp::at_least(act, eff.desktop)) {
+                o.from = act; o.from_name = act_name; o.to = eff.desktop;
+                if (!restart_ok) { o.kind = DeskOutcome::RestartRequired; o.err = "restart_required"; return; }
+            } else if (running) {
+                // Big enough already: open normally below.
+                std::string err;
+                if (!desktop_apply(r, remember, err)) { o.kind = DeskOutcome::Failed; o.err = err; }
+                return;
+            }
+            // Restart needed and allowed, or macOS is off (it boots with the desktop size; nothing to close).
+            if (remember) {
+                std::string ignore;
+                std::lock_guard<std::mutex> lk(desktop_cfg_mu);
+                desktop_last = r;
+            }
+            if (!rp_run_desktop_job(r)) { o.kind = DeskOutcome::Busy; o.err = "profile_restart_in_progress"; return; }
+            o.kind = DeskOutcome::Restarting;
+            return;
+        }
+        std::string err;
+        if (!desktop_apply(r, remember, err)) { o.kind = DeskOutcome::Failed; o.err = err; }
+    };
+    auto desktop_toggle_saved = [&] {                      // hotkey / tray: toggle with the last settings, off the caller's thread
+        std::thread([&] {
+            wsm::runtime::desktop::Request r;
+            { std::lock_guard<std::mutex> lk(desktop_cfg_mu); r = desktop_last; }
+            r.action = "toggle";
+            DeskOutcome o;
+            desktop_request(r, false, false, o);
+            if (o.kind == DeskOutcome::RestartRequired) {
+                const std::string text = "Restart macOS with more resources?\n\nOpen Mac apps will close. (" + rp::describe(o.from) + " -> " +
+                                         rp::describe(o.to) + ")\n\nmacOS shuts down cleanly and starts again, then the Mac desktop opens.";
+                const std::wstring wide(text.begin(), text.end());
+                if (MessageBoxW(nullptr, wide.c_str(), L"WSM - Mac desktop", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES)
+                    desktop_request(r, false, true, o);
+            }
+            if (o.kind == DeskOutcome::Failed || o.kind == DeskOutcome::Busy)
+                std::ofstream(wsm_root + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: " << o.err << "\n";
+        }).detach();
+    };
+    wsm::runtime::DesktopHotkey desktop_hotkey;
+    std::string desktop_hotkey_text = [&] {
+        std::string t = read_file_text(desktop_hotkey_file);
+        while (!t.empty() && (t.back() == '\n' || t.back() == '\r' || t.back() == ' ')) t.pop_back();
+        if (const char* env = std::getenv("WSM_DESKTOP_HOTKEY")) t = env;
+        return t.empty() ? std::string("Ctrl+Alt+M") : t;
+    }();
+    desktop_hotkey.start(desktop_toggle_saved);
+    { std::string herr; if (!desktop_hotkey.set(desktop_hotkey_text, herr)) { desktop_hotkey_text = "Ctrl+Alt+M"; desktop_hotkey.set(desktop_hotkey_text, herr); } }
+
     std::mutex api_mutex;
     while (g_running.load()) {
         const auto tray_action = tray_request.exchange(-1);
+        if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Desktop)) desktop_toggle_saved();
         if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Open)) {
             wchar_t executable[32768]{}; GetModuleFileNameW(nullptr, executable, 32768);
             const auto manager = std::filesystem::path(executable).parent_path() / "WsmManager.exe";
@@ -1045,6 +1281,7 @@ int main() {
 
         SOCKET client = accept(listen_sock, nullptr, nullptr);
         if (client == INVALID_SOCKET) continue;
+        SetHandleInformation(reinterpret_cast<HANDLE>(client), HANDLE_FLAG_INHERIT, 0);
 
         std::string req = read_full_http_request(client);
         if (req.empty()) {
@@ -1224,6 +1461,67 @@ int main() {
             resp = http_response(200, "OK", read_file_text(ui_dir + "\\styles.css"), "text/css; charset=utf-8");
         } else if (method == "GET" && path == "/ui/app.js") {
             resp = http_response(200, "OK", read_file_text(ui_dir + "\\app.js"), "application/javascript; charset=utf-8");
+        } else if (method == "GET" && path == "/api/desktop") {
+            std::string st = streamer.desktop_state_json();
+            st.pop_back();
+            st += ",\"hotkey\":\"" + json_text(desktop_hotkey_text) + "\",\"hotkey_status\":\"" + json_text(desktop_hotkey.status()) + "\"}";
+            resp = http_response(200, "OK", st);
+        } else if (method == "POST" && path == "/api/desktop") {
+            wsm::runtime::desktop::Request r;
+            std::string err;
+            if (!wsm::runtime::desktop::parse_request(extract_http_body(req), r, err)) {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_text(err) + "\"}");
+            } else {
+                DeskOutcome o;
+                desktop_request(r, r.action == "open", r.restart_for_profile, o);
+                if (o.kind == DeskOutcome::Done)
+                    resp = http_response(200, "OK", "{\"ok\":true,\"state\":" + streamer.desktop_state_json() + "}");
+                else if (o.kind == DeskOutcome::Restarting)
+                    resp = http_response(202, "Accepted", "{\"ok\":true,\"restarting\":true,\"profile\":\"desktop\",\"to\":" + rp_named(o.to, "desktop") + "}");
+                else if (o.kind == DeskOutcome::RestartRequired)
+                    resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"restart_required\",\"profile\":\"desktop\",\"from\":" + rp_named(o.from, o.from_name) +
+                                         ",\"to\":" + rp_named(o.to, "desktop") + ",\"message\":\"" + json_text("Restart macOS with more resources? Open Mac apps will close. (" +
+                                         rp::describe(o.from) + " -> " + rp::describe(o.to) + ")") + "\"}");
+                else
+                    resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"" + json_text(o.err) + "\"}");
+            }
+        } else if ((method == "GET" && (path == "/api/settings/resource-profiles" || path == "/api/vm/profile"))) {
+            resp = http_response(200, "OK", rp_status_json());
+        } else if (method == "POST" && path == "/api/settings/resource-profiles") {
+            // Partial JSON: {"enabled":true,"lean":{"cpus":3,"memory_mib":6144},"desktop":{...}}. Sizes are limited to this PC.
+            std::string perr;
+            bool adjusted = false;
+            {
+                std::lock_guard<std::mutex> lk(rp_mu);
+                rp::Config next = rp_cfg;
+                if (!rp::merge_json(extract_http_body(req), next, perr)) {
+                    resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_text(perr) + "\"}");
+                } else {
+                    const auto lim = rp_host_limits();
+                    const rp::Size lean = rp::clamp(next.lean, lim), desk = rp::clamp(next.desktop, lim);
+                    adjusted = lean != next.lean || desk != next.desktop;
+                    next.lean = lean; next.desktop = desk;
+                    if (next.desktop.cpus < next.lean.cpus) { next.desktop.cpus = next.lean.cpus; adjusted = true; }
+                    if (next.desktop.memory_mib < next.lean.memory_mib) { next.desktop.memory_mib = next.lean.memory_mib; adjusted = true; }
+                    if (next.enabled && !rp_cfg.enabled && !next.has_original) { next.has_original = true; next.original = rp_current_toml(); }   // keep the user's own values
+                    rp_cfg = next;
+                    rp_save();
+                    resp.clear();
+                }
+            }
+            if (resp.empty()) resp = http_response(200, "OK", std::string("{\"ok\":true,\"adjusted\":") + (adjusted ? "true" : "false") + ",\"status\":" + rp_status_json() + "}");
+        } else if (method == "GET" && path == "/api/settings/desktop-hotkey") {
+            resp = http_response(200, "OK", "{\"hotkey\":\"" + json_text(desktop_hotkey_text) + "\",\"status\":\"" + json_text(desktop_hotkey.status()) + "\"}");
+        } else if (method == "POST" && path == "/api/settings/desktop-hotkey") {
+            std::string value = extract_http_body(req), herr;      // "Ctrl+Alt+M"; empty turns the hotkey off
+            while (!value.empty() && (value.back() == '\n' || value.back() == '\r' || value.back() == ' ')) value.pop_back();
+            if (desktop_hotkey.set(value, herr)) {
+                desktop_hotkey_text = value;
+                std::ofstream(desktop_hotkey_file, std::ios::trunc) << value << "\n";
+                resp = http_response(200, "OK", "{\"ok\":true}");
+            } else {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_text(herr) + "\"}");
+            }
         } else if (method == "GET" && path == "/api/health") {
             resp = http_response(200, "OK", "{\"status\":\"ok\",\"version\":\"0.1.0\",\"service\":\"wsmd\"}");
         } else if (method == "GET" && path == "/api/share") {
@@ -1365,6 +1663,11 @@ int main() {
                                  ",\"running\":" + (runtime.status().pid ? "true" : "false") + "}");
         } else if (method == "POST" && path == "/api/settings/resources") {
             // Body: "<cpus> <memory MiB>". Checked against this PC; applied at the next start.
+            bool managed = false;
+            { std::lock_guard<std::mutex> lk(rp_mu); managed = rp_cfg.enabled; if (!managed && rp_cfg.has_original) { rp_cfg.has_original = false; rp_save(); } }
+            if (managed) {
+                resp = http_response(409, "Conflict", "{\"ok\":false,\"error\":\"Resource profiles are on. Change the sizes under Resource profiles instead.\"}");
+            } else {
             std::istringstream in(extract_http_body(req));
             long long cpus = 0, mib = 0;
             in >> cpus >> mib;
@@ -1381,6 +1684,7 @@ int main() {
                 resp = http_response(200, "OK", std::string("{\"ok\":true,\"restart_needed\":") + (running ? "true" : "false") + "}");
             } else {
                 resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(res_err) + "\"}");
+            }
             }
         } else if (method == "GET" && path == "/api/update/status") {
             resp = http_response(200, "OK", updater.state_json());

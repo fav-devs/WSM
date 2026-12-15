@@ -110,6 +110,9 @@ public:
     bool window_screen_rect(uint64_t window_id, int& left, int& top, int& right, int& bottom) const;
     // Puts an app window into Windows fullscreen or takes it out (as its green button does).
     void set_fullscreen(uint64_t window_id, bool on);
+    // Desktop mode: hides every app window (the Mac apps keep running) and keeps new/updated ones hidden
+    // until it is switched off; then the windows that should be visible are shown again where they were.
+    void set_parked(bool parked);
 
 private:
     struct Impl;

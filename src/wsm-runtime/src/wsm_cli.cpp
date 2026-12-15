@@ -8,6 +8,8 @@
 #include "wsm/paths.hpp"
 
 #include <windows.h>
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <tlhelp32.h>
 #include <shlobj.h>
 #include <filesystem>
@@ -27,6 +29,10 @@ static void print_usage() {
               << "  wsm open <path>         Handle double-clicked .dmg/.pkg/.app from Windows Explorer\n"
               << "  wsm launch <bundle_id>  Auto-start WSM runtime and launch a registered macOS app\n"
               << "  wsm register-shell      Register .dmg, .pkg, .app double-click handlers in Windows\n"
+              << "  wsm desktop [options]   Show the whole macOS desktop in one Windows window (toggle with Ctrl+Alt+M)\n"
+              << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"
+              << "                          --modifiers windows|mac  --no-capture  --guest-cursor  --match-resolution  --status\n"
+              << "                          --filter auto|nearest|bilinear|bicubic|lanczos  --sharpen 0..1  --span [all|0,2]\n"
               << "  wsm bench               Measure real DirectComposition full-frame & dirty-rect latency\n"
               << "  wsm compositor-verify   Verify hardware DirectComposition rootless surface\n"
               << "  wsm audio-verify        Verify WASAPI low-latency audio endpoint\n";
@@ -39,6 +45,65 @@ int main(int argc, char** argv) {
     }
 
     std::string cmd = argv[1];
+
+    if (cmd == "desktop") {
+        // Talks to wsmd (http://127.0.0.1:17421/api/desktop, see docs/desktop-mode.md).
+        std::string action = "open", monitor = "null", scale = "fit", modifiers = "windows", filter = "auto", sharpen = "0", span;
+        bool borderless = true, capture = true, guest_cursor = false, match = false, status = false, restart = false;
+        for (int i = 2; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "--monitor" && i + 1 < argc) monitor = argv[++i];
+            else if (a == "--scale" && i + 1 < argc) scale = argv[++i];
+            else if (a == "--modifiers" && i + 1 < argc) modifiers = argv[++i];
+            else if (a == "--filter" && i + 1 < argc) filter = argv[++i];
+            else if (a == "--sharpen" && i + 1 < argc) sharpen = argv[++i];
+            else if (a == "--span") span = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : "all";
+            else if (a == "--windowed") borderless = false;
+            else if (a == "--close") action = "close";
+            else if (a == "--toggle") action = "toggle";
+            else if (a == "--no-capture") capture = false;
+            else if (a == "--guest-cursor") guest_cursor = true;
+            else if (a == "--match-resolution") match = true;
+            else if (a == "--status") status = true;
+            else if (a == "--restart-for-profile") restart = true;
+            else { std::cerr << "wsm desktop: unknown option " << a << "\n"; return 2; }
+        }
+        WSADATA wsa{};
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_port = htons(17421);
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        if (s == INVALID_SOCKET || connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+            std::cerr << "wsm desktop: WSM is not running (wsmd does not answer on 127.0.0.1:17421)\n";
+            return 1;
+        }
+        std::string body;
+        if (!status) body = "{\"action\":\"" + action + "\",\"monitor\":" + monitor + ",\"scale\":\"" + scale +
+                            "\",\"borderless\":" + (borderless ? "true" : "false") + ",\"modifiers\":\"" + modifiers +
+                            "\",\"capture_keys\":" + (capture ? "true" : "false") + ",\"guest_cursor\":" + (guest_cursor ? "true" : "false") +
+                            ",\"match_resolution\":" + (match ? "true" : "false") + ",\"filter\":\"" + filter + "\",\"sharpen\":" + sharpen +
+                            ",\"span\":\"" + span + "\",\"restart_for_profile\":" + (restart ? "true" : "false") + "}";
+        const std::string req = std::string(status ? "GET" : "POST") + " /api/desktop HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+                                std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+        send(s, req.data(), static_cast<int>(req.size()), 0);
+        std::string resp; char buf[4096]; int n;
+        while ((n = recv(s, buf, sizeof(buf), 0)) > 0) resp.append(buf, static_cast<size_t>(n));
+        closesocket(s);
+        const auto p = resp.find("\r\n\r\n");
+        const std::string payload = p == std::string::npos ? resp : resp.substr(p + 4);
+        std::cout << payload << "\n";
+        if (payload.find("\"restart_required\"") != std::string::npos) {
+            // Resource profiles are on and the running macOS is too small for the desktop. Never restarted silently.
+            std::cerr << "\nThe Mac desktop needs more resources than macOS has now. Restarting closes the open Mac apps.\n"
+                         "Run again with --restart-for-profile to shut macOS down cleanly, restart it and open the desktop.\n";
+            return 3;
+        }
+        if (resp.find(" 202 ") != std::string::npos) {
+            std::cerr << "\nmacOS is restarting with the desktop profile; the desktop opens when it is ready (wsm desktop --status).\n";
+            return 0;
+        }
+        return resp.find(" 200 ") != std::string::npos ? 0 : 1;
+    }
 
     if (cmd == "snap-manager" && argc >= 3) {
         // Dev aid: captures the WSM Manager window (including WebView2 content) to a BMP.

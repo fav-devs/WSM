@@ -7,7 +7,7 @@
 #include <thread>
 
 namespace wsm::runtime {
-enum class TrayAction { Open, StopRuntime, Quit };
+enum class TrayAction { Open, StopRuntime, Quit, Desktop };
 class TrayIcon {
 public:
     ~TrayIcon() { stop(); }
@@ -56,13 +56,14 @@ private:
             if (lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
                 HMENU menu = CreatePopupMenu();
                 AppendMenuW(menu, MF_STRING, 1, L"Open WSM");
+                AppendMenuW(menu, MF_STRING, 4, L"Mac Desktop (toggle)");
                 AppendMenuW(menu, MF_STRING, 2, L"Stop macOS");
                 AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
                 AppendMenuW(menu, MF_STRING, 3, L"Quit WSM completely");
                 POINT point{}; GetCursorPos(&point); SetForegroundWindow(window);
                 const auto command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, point.x, point.y, 0, window, nullptr);
                 DestroyMenu(menu); PostMessageW(window, WM_NULL, 0, 0);
-                if (command >= 1 && command <= 3) self->action_(static_cast<TrayAction>(command - 1));
+                if (command >= 1 && command <= 4) self->action_(static_cast<TrayAction>(command - 1));
             }
             return 0;
         }

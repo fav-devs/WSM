@@ -11,7 +11,9 @@ VERSION=10
 STAMP=/Library/WSM/trim-version
 U=$(id -u)
 # Keep the Dock out of captured application pixels, including runtimes already trimmed.
-if [[ "$(defaults read com.apple.dock autohide 2>/dev/null)" != 1 ||
+# (Not while Mac Desktop mode is on: wsm-desktop.sh keeps its marker file then, see there.)
+DESKTOP_MARKER="$HOME/Library/Application Support/WSM/desktop-mode"
+if [[ ! -e "$DESKTOP_MARKER" ]] && [[ "$(defaults read com.apple.dock autohide 2>/dev/null)" != 1 ||
       "$(defaults read com.apple.dock autohide-delay 2>/dev/null)" != 86400 ]]; then
     defaults write com.apple.dock autohide -bool true
     defaults write com.apple.dock autohide-delay -float 86400
@@ -153,9 +155,11 @@ defaults write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false
 defaults write NSGlobalDomain NSWindowResizeTime -float 0.001
 defaults write com.apple.universalaccess reduceMotion -bool false 2>/dev/null
 defaults write com.apple.universalaccess reduceTransparency -bool true 2>/dev/null
-defaults write com.apple.dock autohide -bool true
-defaults write com.apple.dock autohide-delay -float 86400
-defaults write com.apple.dock autohide-time-modifier -float 0
+if [[ ! -e "$DESKTOP_MARKER" ]]; then
+    defaults write com.apple.dock autohide -bool true
+    defaults write com.apple.dock autohide-delay -float 86400
+    defaults write com.apple.dock autohide-time-modifier -float 0
+fi
 defaults write com.apple.dock launchanim -bool false
 defaults write com.apple.dock mineffect -string scale
 sudo pmset -a displaysleep 0 sleep 0 disksleep 0 powernap 0 >/dev/null 2>&1
