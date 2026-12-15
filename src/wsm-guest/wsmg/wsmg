@@ -11,7 +11,7 @@
 #   ~/Library/Application Support/WSM/guest/previous     -> the version before (rollback target)
 #   ~/bin/wsmg                                           -> current/wsmg
 # Every compiled module that needs a macOS permission is a mode of ONE executable, wsm-agent (winshot, apps, notify,
-# netwatch, winbus, guest), published as a real file at one stable path (~/bin/wsm-agent), together with ~/Applications/*.app
+# netwatch, winbus, guest, sim), published as a real file at one stable path (~/bin/wsm-agent), together with ~/Applications/*.app
 # and ~/Library/Caches/WSM/wsm_dropper: TCC keys path grants on the executable's real path, so a versioned path would lose
 # every grant on each update, and one path means each permission is granted once. The old names (~/bin/wsm_winshot,
 # wsm_notify, wsm_apps, wsm_netwatch, wsm-winbus, wsm-guest-agent) are forwarding shell scripts for older callers; the
@@ -1326,8 +1326,10 @@ menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | 
            netwatch   (pushes the Mac's TCP listeners to the host: LISTEN/UNLISTEN/READY lines)
            winshot ARGS | apps [--watch|--json] | menubar | session ARGS | dropper X Y FILE..
            agent MODE ARGS   (wsm-agent: the one compiled program with the macOS permissions; modes: winshot apps notify
-                              netwatch winbus guest. `wsmg agent self-check` shows what it has been granted)
-           ui tree|click|type|key|screenshot ARGS   (agents: the screen, through the Aqua helper)
+                              netwatch winbus guest sim. `wsmg agent self-check` shows what it has been granted)
+           ui tree|click|type|key|screenshot|windows|drag ARGS   (agents: the screen, through the Aqua helper)
+           sim list|boot|tap|swipe|scroll|type|home|screenshot|geometry ARGS   (the iOS Simulator: wsm-agent sim,
+                              docs/ios-simulator.md)
            companion [open|quit|status]
 EOF
 }
@@ -1405,6 +1407,11 @@ main() {
         menubar) agent_run apps "$BIN/wsm_apps" wsm_apps menubar "$@" ;;
         ui) agent_run apps "$BIN/wsm_apps" wsm_apps ui "$@" ;;
         apps-raw) agent_run apps "$BIN/wsm_apps" wsm_apps "$@" ;;
+        sim)   # a mode of wsm-agent (same executable and grants as the apps watcher whose ui spool it drives)
+            a=$(agent_bin) || die "wsm-agent is not installed (wsmg install, or wsmg doctor)" 127
+            "$a" modes 2>/dev/null | grep -qx sim ||
+                die "this wsm-agent has no sim mode: rebuild and republish it (docs/ios-simulator.md, Install)" 127
+            exec "$a" sim "$@" ;;
         session) h=$(helper "$BIN/wsm_session" wsm_session) || exit 127; exec "$h" "$@" ;;
         dropper) h=$(helper "$CACHES/wsm_dropper" wsm_dropper) || exit 127; exec "$h" "$@" ;;
         companion)

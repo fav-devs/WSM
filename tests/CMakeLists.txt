@@ -166,6 +166,11 @@ add_executable(wsm_guest_bundle_tests wsm_guest_bundle_tests.cpp ../src/wsm-runt
 target_include_directories(wsm_guest_bundle_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_guest_bundle_tests COMMAND wsm_guest_bundle_tests "${PROJECT_SOURCE_DIR}")
 
+# `wsm sim` (iOS Simulator for agents): arguments, the Mac command, fps from the desktop counters.
+add_executable(wsm_sim_cli_tests wsm_sim_cli_tests.cpp)
+target_include_directories(wsm_sim_cli_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_sim_cli_tests COMMAND wsm_sim_cli_tests)
+
 # Host calls to guest scripts: wsmg first, the copied script as fallback (the shell leg is POSIX only).
 add_executable(wsm_guest_tool_tests wsm_guest_tool_tests.cpp)
 target_include_directories(wsm_guest_tool_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")

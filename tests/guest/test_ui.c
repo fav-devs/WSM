@@ -10,6 +10,8 @@
 #include "wsm_test.h"
 #include "../../src/wsm-guest-agent/common/wsm_json.h"
 #include "../../src/wsm-guest-agent/common/wsm_ui.h"
+#include "../../src/wsm-guest-agent/common/wsm_apps.h"
+#include <sys/wait.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -34,6 +36,12 @@ static void set_mtime(const char *path, int64_t ms) {
 }
 static int64_t now_ms(void) { return (int64_t)time(NULL) * 1000; }
 
+static int args8(wsm_ui_req *r, int *st, int *om, char *of, const char *const *v) {
+    int n = 0;
+    while (n < 8 && v[n]) n++;
+    char err[200];
+    return wsm_ui_parse_args(n, v, r, st, om, of, 512, err, sizeof err);
+}
 static int args(wsm_ui_req *r, int *st, int *om, char *of, const char *a0, const char *a1, const char *a2, const char *a3,
                 const char *a4, const char *a5) {
     const char *v[6] = {a0, a1, a2, a3, a4, a5};
@@ -295,6 +303,161 @@ static void test_tree(void) {
     free(j);
 }
 
+// windows, drag, --window and --keycodes (wsm_sim's requests).
+static void test_sim_ops(void) {
+    wsm_ui_req r, b;
+    wsm_ui_req_init(&r);
+    snprintf(r.id, sizeof r.id, "%s", "w1");
+    r.op = WSM_UI_WINDOWS;
+    CHECK(wsm_ui_req_json(&r) == NULL);   // windows needs an app
+    snprintf(r.app, sizeof r.app, "%s", "com.apple.iphonesimulator");
+    char *j = wsm_ui_req_json(&r);
+    CHECK_STR(j, "{\"v\":1,\"id\":\"w1\",\"op\":\"windows\",\"app\":\"com.apple.iphonesimulator\"}");
+    CHECK(j && wsm_ui_req_parse(j, strlen(j), &b) == 0 && b.op == WSM_UI_WINDOWS);
+    free(j);
+    r.window = 7;   // windows raises nothing
+    CHECK(wsm_ui_req_json(&r) == NULL);
+
+    wsm_ui_req_init(&r);
+    snprintf(r.id, sizeof r.id, "%s", "d1");
+    r.op = WSM_UI_DRAG;
+    snprintf(r.app, sizeof r.app, "%s", "com.apple.iphonesimulator");
+    CHECK(wsm_ui_req_json(&r) == NULL);   // no points
+    r.npath = 2;
+    r.path[0][0] = 100; r.path[0][1] = 700.5;
+    r.path[1][0] = 100; r.path[1][1] = 300;
+    r.ms = 250;
+    r.window = 4242;
+    j = wsm_ui_req_json(&r);
+    CHECK_STR(j, "{\"v\":1,\"id\":\"d1\",\"op\":\"drag\",\"app\":\"com.apple.iphonesimulator\",\"path\":[[100,700.5],[100,300]],\"ms\":250,\"window\":4242}");
+    CHECK(j && wsm_ui_req_parse(j, strlen(j), &b) == 0 && b.op == WSM_UI_DRAG && b.npath == 2 && b.path[0][1] == 700.5 &&
+          b.path[1][1] == 300 && b.ms == 250 && b.window == 4242);
+    free(j);
+    r.ms = WSM_UI_MAX_DRAG_MS + 1;
+    CHECK(wsm_ui_req_json(&r) == NULL);
+    r.ms = 0;
+    r.path[1][0] = 1e9;   // off any screen
+    CHECK(wsm_ui_req_json(&r) == NULL);
+    r.path[1][0] = 100;
+    r.app[0] = 0;          // a window without its app
+    CHECK(wsm_ui_req_json(&r) == NULL);
+
+    // Parsed documents: shapes the agent must refuse.
+    const char *bad[] = {
+        "{\"v\":1,\"id\":\"x\",\"op\":\"drag\",\"path\":[]}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"drag\",\"path\":[[1]]}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"drag\",\"path\":[[1,\"2\"]]}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"drag\",\"path\":[[1,2]],\"ms\":-1}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"drag\",\"path\":[[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2],[1,2]]}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"click\",\"x\":1,\"y\":2,\"path\":[[1,2]]}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"key\",\"keys\":\"return\",\"window\":3}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"key\",\"keys\":\"return\",\"app\":\"a.b\",\"window\":1.5}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"key\",\"keys\":\"return\",\"keycodes\":true}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"screenshot\",\"app\":\"a.b\",\"window\":3}",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(wsm_ui_req_parse(bad[i], strlen(bad[i]), &b) == -1);
+    const char *good = "{\"v\":1,\"id\":\"x\",\"op\":\"type\",\"app\":\"a.b\",\"window\":4294967295,\"keycodes\":true,\"text\":\"Hi!\"}";
+    CHECK(wsm_ui_req_parse(good, strlen(good), &b) == 0 && b.keycodes && b.window == 4294967295L && !strcmp(b.text, "Hi!"));
+    wsm_ui_req_free(&b);
+
+    // The client's arguments.
+    int st, om;
+    char of[512];
+    const char *a1[] = {"drag", "--app", "com.apple.iphonesimulator", "--at", "10,20", "--at", "10,80", NULL};
+    CHECK(args8(&r, &st, &om, of, a1) == 0 && r.op == WSM_UI_DRAG && r.npath == 2 && r.path[1][1] == 80 && r.ms == 0);
+    const char *a2[] = {"drag", "--at", "5,5", "--ms", "300", NULL};
+    CHECK(args8(&r, &st, &om, of, a2) == 0 && r.npath == 1 && r.ms == 300);
+    const char *a3[] = {"drag", "--ms", "300", NULL};
+    CHECK(args8(&r, &st, &om, of, a3) == -1);   // no point
+    const char *a4[] = {"drag", "--at", "5,5", "--ms", "10001", NULL};
+    CHECK(args8(&r, &st, &om, of, a4) == -1);
+    const char *a5[] = {"drag", "--at", "5,5", "--window", "12", NULL};
+    CHECK(args8(&r, &st, &om, of, a5) == -1);   // --window needs --app
+    const char *a6[] = {"key", "--app", "com.apple.iphonesimulator", "--window", "12", "cmd+shift+h", NULL};
+    CHECK(args8(&r, &st, &om, of, a6) == 0 && r.window == 12 && !strcmp(r.keys, "cmd+shift+h"));
+    const char *a7[] = {"type", "--app", "a.b", "--keycodes", "--window", "9", "hello", NULL};
+    CHECK(args8(&r, &st, &om, of, a7) == 0 && r.keycodes && r.window == 9 && !strcmp(r.text, "hello"));
+    wsm_ui_req_free(&r);
+    const char *a8[] = {"click", "--app", "a.b", "--keycodes", "--at", "1,1", NULL};
+    CHECK(args8(&r, &st, &om, of, a8) == -1);   // --keycodes is for type
+    const char *a9[] = {"windows", NULL};
+    CHECK(args8(&r, &st, &om, of, a9) == -1);
+    const char *a10[] = {"windows", "--app", "com.apple.iphonesimulator", NULL};
+    CHECK(args8(&r, &st, &om, of, a10) == 0 && r.op == WSM_UI_WINDOWS);
+    const char *a11[] = {"screenshot", "--app", "a.b", "--window", "3", NULL};
+    CHECK(args8(&r, &st, &om, of, a11) == -1);
+    const char *a12[] = {"drag", "--at", "1,1", "--at", "2,2", "--at", "3,3", "--at", NULL};
+    CHECK(args8(&r, &st, &om, of, a12) == -1);   // a dangling --at
+}
+
+static void test_char_keys(void) {
+    uint16_t k = 0;
+    uint32_t f = 0;
+    CHECK(wsm_char_key('a', &k, &f) == 0 && k == 0 && f == 0);
+    CHECK(wsm_char_key('A', &k, &f) == 0 && k == 0 && f == WSM_MOD_SHIFT);
+    CHECK(wsm_char_key('z', &k, &f) == 0 && k == 6 && f == 0);
+    CHECK(wsm_char_key('5', &k, &f) == 0 && k == 23 && f == 0);
+    CHECK(wsm_char_key('%', &k, &f) == 0 && k == 23 && f == WSM_MOD_SHIFT);
+    CHECK(wsm_char_key('@', &k, &f) == 0 && k == 19 && f == WSM_MOD_SHIFT);
+    CHECK(wsm_char_key(' ', &k, &f) == 0 && k == 49 && f == 0);
+    CHECK(wsm_char_key('\n', &k, &f) == 0 && k == 36);
+    CHECK(wsm_char_key('\t', &k, &f) == 0 && k == 48);
+    CHECK(wsm_char_key('\\', &k, &f) == 0 && k == 42 && f == 0);
+    CHECK(wsm_char_key('|', &k, &f) == 0 && k == 42 && f == WSM_MOD_SHIFT);
+    CHECK(wsm_char_key('"', &k, &f) == 0 && k == 39 && f == WSM_MOD_SHIFT);
+    CHECK(wsm_char_key('~', &k, &f) == 0 && k == 50 && f == WSM_MOD_SHIFT);
+    CHECK(wsm_char_key('?', &k, &f) == 0 && k == 44 && f == WSM_MOD_SHIFT);
+    CHECK(wsm_char_key(0, &k, &f) == -1);
+    CHECK(wsm_char_key(0x7f, &k, &f) == -1);
+    CHECK(wsm_char_key(0xE9, &k, &f) == -1);   // é: sent as text
+    // Every printable ASCII character has a key.
+    int all = 1;
+    for (unsigned c = 0x20; c < 0x7f; c++) if (wsm_char_key(c, &k, &f)) all = 0;
+    CHECK(all);
+}
+
+// wsm_ui_call: no agent, an agent that answers, an agent that doesn't.
+static void test_call(void) {
+    char sup[1000];
+    fresh_dir(sup, sizeof sup, "ui-call");
+    wsm_ui_req r;
+    wsm_ui_req_init(&r);
+    r.op = WSM_UI_WINDOWS;
+    snprintf(r.app, sizeof r.app, "%s", "com.apple.iphonesimulator");
+    char *out = NULL, err[200];
+    size_t len = 0;
+    CHECK(wsm_ui_call(sup, &r, 500, &out, &len, err, sizeof err) == WSM_UI_EXIT_NOAGENT && !out && strstr(err, "not running"));
+    CHECK(wsm_apps_agent_touch(sup) == 0);
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid == 0) {   // the agent: takes one request and answers it
+        for (int i = 0; i < 100; i++) {
+            wsm_ui_req got;
+            if (wsm_ui_take(sup, now_ms(), &got) == 1) {
+                int ok = got.op == WSM_UI_WINDOWS;
+                wsm_ui_respond(sup, got.id, ok ? "{\"ok\":true,\"windows\":[]}" : "{\"ok\":false}", ok ? 25 : 12);
+                wsm_ui_req_free(&got);
+                _exit(0);
+            }
+            usleep(20000);
+        }
+        _exit(1);
+    }
+    CHECK(wsm_ui_call(sup, &r, 5000, &out, &len, err, sizeof err) == 0 && out && !strcmp(out, "{\"ok\":true,\"windows\":[]}"));
+    CHECK(r.id[0] != 0);
+    free(out);
+    int st = 0;
+    waitpid(pid, &st, 0);
+    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    char id1[65];
+    snprintf(id1, sizeof id1, "%s", r.id);
+    CHECK(wsm_ui_call(sup, &r, 200, &out, &len, err, sizeof err) == WSM_UI_EXIT_NOAGENT && strstr(err, "did not answer"));
+    CHECK(strcmp(id1, r.id) != 0);   // a fresh id per call
+    char p[1300];
+    snprintf(p, sizeof p, "%s/ui/%s.req", sup, r.id);
+    CHECK(!exists(p));               // the unanswered request was taken back
+}
+
 int main(int argc, char **argv) {
     snprintf(g_tmp, sizeof g_tmp, "%s", argc > 1 ? argv[1] : "/tmp");
     test_keys();
@@ -302,5 +465,8 @@ int main(int argc, char **argv) {
     test_args();
     test_spool();
     test_tree();
+    test_sim_ops();
+    test_char_keys();
+    test_call();
     return test_summary("test_ui");
 }

@@ -32,6 +32,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [The Mac's command line](mac-shell.md) | `wsm` as a macOS shell in any terminal |
 | [AI agents](agents.md) | `wsm mcp`, switches and the activity log |
 | [`wsm build`](wsm-build.md) | MacBuild/EAS builds in the Mac with live stage times, deltas and diagnostics |
+| [iOS Simulator automation](ios-simulator.md) | `wsm sim`: tap, swipe, type in device points; screenshots; fps |
 | [Networking](networking.md) | NAT, port forwards, a LAN address for the Mac |
 | [Resource profiles](resource-profiles.md) | Lean and desktop sizes for the Mac |
 | [Host resources](host-resources.md) | Live CPU cap and priority for the VM |

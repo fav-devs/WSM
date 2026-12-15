@@ -87,6 +87,9 @@ Most of this work is **not yet released** and much of it has not run on a real W
   the previous build, a table, diagnostics (Xcode compile cache, arm64 on an Intel guest, memory hold, load, kernel
   panics, a stale local build plugin) and a JSON report; `wsm build history` ([wsm-build.md](wsm-build.md)).
 - Keep-awake leases (`/api/vm/busy`): `wsm build` and `wsm exec` keep macOS from being paused as idle while they run.
+- `wsm sim`: the iOS Simulator for agents. Tap, swipe, scroll and type in device points (the window and title
+  bar are found and measured), boot and list devices, take device screenshots, and measure fps on Windows from
+  the desktop mirror's counters ([ios-simulator.md](ios-simulator.md)).
 
 ### Build and quality
 

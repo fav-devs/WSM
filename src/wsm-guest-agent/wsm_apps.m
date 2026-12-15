@@ -11,7 +11,8 @@
 //                                  that `pump` spooled in <support>/apps-cmd/
 //   wsm_apps activate|hide|unhide|quit <bundle>   one command, now
 //   wsm_apps check                 Accessibility status (menu bar items need it; app names do not)
-//   wsm_apps ui tree|click|type|key|screenshot ...   the screen, for agents (docs/agents.md): the request
+//   wsm_apps ui tree|click|type|key|screenshot|windows|drag ...   the screen, for agents (docs/agents.md) and
+//                                  wsm_sim (docs/ios-simulator.md): the request
 //                                  goes to `watch` through <support>/ui/, which has the TCC grants
 //
 // `watch` also carries clipboard images and rich text (docs/clipboard.md): when the pasteboard holds
@@ -39,6 +40,7 @@
 #include "common/wsm_ui.h"
 #include "common/wsm_b64.h"
 #include "common/wsm_json.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -708,6 +710,179 @@ static void bringForward(NSRunningApplication *a) {
     for (int i = 0; i < 20 && !a.active; i++) usleep(25000);   // up to 0.5 s
 }
 
+// A key with its modifiers pressed as keys of their own: apps that read raw key codes (the iOS Simulator
+// turns them into the device's hardware keyboard) ignore flags on a lone key event.
+static void postKeyChord(CGKeyCode code, CGEventFlags flags) {
+    const BOOL shift = (flags & kCGEventFlagMaskShift) != 0;
+    if (shift) {
+        CGEventRef d = CGEventCreateKeyboardEvent(NULL, 56, true);
+        if (d) { CGEventSetFlags(d, kCGEventFlagMaskShift); CGEventPost(kCGHIDEventTap, d); CFRelease(d); }
+        usleep(5000);
+    }
+    postKey(code, flags);
+    if (shift) {
+        CGEventRef u = CGEventCreateKeyboardEvent(NULL, 56, false);
+        if (u) { CGEventSetFlags(u, 0); CGEventPost(kCGHIDEventTap, u); CFRelease(u); }
+        usleep(5000);
+    }
+}
+
+// ASCII as key codes (US ANSI) and everything else as Unicode text, one character at a time.
+static void postTextAsKeys(NSString *s) {
+    NSUInteger i = 0, len = s.length;
+    while (i < len) {
+        unichar c = [s characterAtIndex:i];
+        uint16_t code;
+        uint32_t flags;
+        if (c < 0x80 && wsm_char_key(c, &code, &flags) == 0) {
+            postKeyChord(code, flags);
+            i++;
+            continue;
+        }
+        NSRange r = [s rangeOfComposedCharacterSequenceAtIndex:i];
+        postText([s substringWithRange:r]);
+        i = NSMaxRange(r);
+    }
+}
+
+// The bounds of window `wid` when it belongs to pid (screen points, top-left origin).
+static BOOL cgWindowBounds(long wid, pid_t pid, CGRect *out) {
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)wid);
+    BOOL ok = NO;
+    for (NSDictionary *w in (__bridge NSArray *)list) {
+        if ([w[(__bridge NSString *)kCGWindowNumber] longValue] != wid || [w[(__bridge NSString *)kCGWindowOwnerPID] intValue] != pid) continue;
+        ok = CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], out);
+    }
+    if (list) CFRelease(list);
+    return ok;
+}
+
+// Brings window `wid` of app a to the front: the app is activated, and its accessibility window with the
+// same frame is raised and made main. 0, or a WSM_UI_EXIT_* code with why set.
+static int raiseWindow(NSRunningApplication *a, long wid, NSString **why) {
+    CGRect want;
+    if (!a || !cgWindowBounds(wid, a.processIdentifier, &want)) {
+        *why = @"that window is gone (list the windows again)";
+        return WSM_UI_EXIT_NOTFOUND;
+    }
+    bringForward(a);
+    AXUIElementRef app = AXUIElementCreateApplication(a.processIdentifier);
+    if (!app) return 0;
+    AXUIElementSetMessagingTimeout(app, 1.0f);
+    CFTypeRef v = NULL;
+    BOOL raised = NO;
+    if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &v) == kAXErrorSuccess && v && CFGetTypeID(v) == CFArrayGetTypeID()) {
+        for (id w in (__bridge NSArray *)v) {
+            AXUIElementRef e = (__bridge AXUIElementRef)w;
+            CGRect f;
+            if (!axFrame(e, &f) || fabs(f.origin.x - want.origin.x) > 2 || fabs(f.origin.y - want.origin.y) > 2 ||
+                fabs(f.size.width - want.size.width) > 2 || fabs(f.size.height - want.size.height) > 2)
+                continue;
+            AXUIElementSetAttributeValue(e, kAXMainAttribute, kCFBooleanTrue);
+            AXUIElementPerformAction(e, kAXRaiseAction);
+            raised = YES;
+            break;
+        }
+    }
+    if (v) CFRelease(v);
+    CFRelease(app);
+    if (raised) usleep(80000);   // the window server reorders asynchronously
+    return 0;
+}
+
+// The frontmost visible window under p: its number and owner (only to tell the client its gesture may land
+// on something else; a see-through overlay must not block input, so this never refuses).
+static long windowAt(CGPoint p, NSString **owner) {
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+    long found = -1;
+    for (NSDictionary *w in (__bridge NSArray *)list) {   // front to back
+        CGRect b;
+        if ([w[(__bridge NSString *)kCGWindowAlpha] doubleValue] < 0.05) continue;
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &b) || !CGRectContainsPoint(b, p)) continue;
+        found = [w[(__bridge NSString *)kCGWindowNumber] longValue];
+        *owner = w[(__bridge NSString *)kCGWindowOwnerName] ?: @"";
+        break;
+    }
+    if (list) CFRelease(list);
+    return found;
+}
+
+static void postMouse(CGEventType type, CGPoint p, int clickState) {
+    CGEventRef e = CGEventCreateMouseEvent(NULL, type, p, kCGMouseButtonLeft);
+    if (!e) return;
+    if (clickState) CGEventSetIntegerValueField(e, kCGMouseEventClickState, clickState);
+    CGEventPost(kCGHIDEventTap, e);
+    CFRelease(e);
+}
+
+// A touch for the Simulator (or a drag anywhere): move to the first point, press, follow the waypoints at an
+// even speed over ms (one point: hold for ms), release at the last. Events every ~8 ms, like a 120 Hz
+// trackpad, so the app sees a smooth velocity.
+static void postDrag(const wsm_ui_req *r) {
+    CGPoint first = CGPointMake(r->path[0][0], r->path[0][1]);
+    postMouse(kCGEventMouseMoved, first, 0);
+    usleep(30000);
+    postMouse(kCGEventLeftMouseDown, first, 1);
+    CGPoint last = first;
+    if (r->npath == 1) {
+        usleep((useconds_t)(r->ms > 0 ? r->ms : 50) * 1000u);
+    } else {
+        double total = 0, seg[WSM_UI_MAX_PATH];
+        for (int i = 1; i < r->npath; i++) {
+            seg[i] = hypot(r->path[i][0] - r->path[i - 1][0], r->path[i][1] - r->path[i - 1][1]);
+            total += seg[i];
+        }
+        int steps = r->ms / 8;
+        if (steps < 2) steps = 2;
+        if (steps > 1250) steps = 1250;
+        const useconds_t pause = (useconds_t)((double)r->ms * 1000.0 / steps);
+        for (int s = 1; s <= steps; s++) {
+            double d = total * s / steps;
+            int i = 1;
+            while (i < r->npath - 1 && d > seg[i]) { d -= seg[i]; i++; }
+            double t = seg[i] > 0 ? fmin(1.0, d / seg[i]) : 1.0;
+            last = CGPointMake(r->path[i - 1][0] + (r->path[i][0] - r->path[i - 1][0]) * t, r->path[i - 1][1] + (r->path[i][1] - r->path[i - 1][1]) * t);
+            postMouse(kCGEventLeftMouseDragged, last, 1);
+            if (pause) usleep(pause);
+        }
+        last = CGPointMake(r->path[r->npath - 1][0], r->path[r->npath - 1][1]);
+    }
+    postMouse(kCGEventLeftMouseUp, last, 1);
+    usleep(20000);
+}
+
+static void putRect(wsm_buf *b, CGRect r) {
+    char t[200];
+    snprintf(t, sizeof t, ",\"x\":%.0f,\"y\":%.0f,\"width\":%.0f,\"height\":%.0f", r.origin.x, r.origin.y, r.size.width, r.size.height);
+    wsm_buf_puts(b, t);
+}
+
+// windows: {"pid":N,"active":bool,"titles":bool,"windows":[{"id","title","x","y","width","height"}]}, front to back.
+// "titles" false: no Screen Recording grant, so macOS hides every title.
+static void uiWindows(const wsm_ui_req *r, NSRunningApplication *a, wsm_buf *b) {
+    char t[200];
+    BOOL titles = CGPreflightScreenCaptureAccess();
+    snprintf(t, sizeof t, ",\"pid\":%d,\"active\":%s,\"titles\":%s,\"windows\":[", a.processIdentifier, a.active ? "true" : "false",
+             titles ? "true" : "false");
+    wsm_buf_puts(b, t);
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+    int n = 0;
+    for (NSDictionary *w in (__bridge NSArray *)list) {
+        if ([w[(__bridge NSString *)kCGWindowOwnerPID] intValue] != a.processIdentifier || [w[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+        CGRect bounds;
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &bounds) || bounds.size.width < 2) continue;
+        NSString *title = w[(__bridge NSString *)kCGWindowName] ?: @"";
+        snprintf(t, sizeof t, "%s{\"id\":%ld", n++ ? "," : "", [w[(__bridge NSString *)kCGWindowNumber] longValue]);
+        wsm_buf_puts(b, t);
+        wsm_buf_json_kv(b, 1, "title", title.UTF8String);
+        putRect(b, bounds);
+        wsm_buf_puts(b, "}");
+    }
+    if (list) CFRelease(list);
+    wsm_buf_puts(b, "]");
+    (void)r;
+}
+
 static void uiOk(const char *id, wsm_buf *extra) {   // {"ok":true<extra>}
     wsm_buf b;
     wsm_buf_init(&b);
@@ -719,16 +894,10 @@ static void uiOk(const char *id, wsm_buf *extra) {   // {"ok":true<extra>}
     wsm_buf_free(&b);
 }
 
-static void putRect(wsm_buf *b, CGRect r) {
-    char t[200];
-    snprintf(t, sizeof t, ",\"x\":%.0f,\"y\":%.0f,\"width\":%.0f,\"height\":%.0f", r.origin.x, r.origin.y, r.size.width, r.size.height);
-    wsm_buf_puts(b, t);
-}
-
 static void uiScreenshot(const wsm_ui_req *r, NSRunningApplication *a) {
     if (!CGPreflightScreenCaptureAccess()) {
         wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOGRANT,
-                             "WSM's Mac helper (wsm_apps) has no Screen Recording permission (wsmg grants, or System Settings > Privacy & Security)");
+                             "WSM's Mac helper (wsm-agent) has no Screen Recording permission (wsmg grants, or System Settings > Privacy & Security)");
         return;
     }
     char png[1300];
@@ -788,16 +957,35 @@ static void uiScreenshot(const wsm_ui_req *r, NSRunningApplication *a) {
 static void uiHandle(const wsm_ui_req *r) {
     if (r->op != WSM_UI_SHOT && !AXIsProcessTrusted()) {
         wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOGRANT,
-                             "WSM's Mac helper (wsm_apps) has no Accessibility permission (wsmg grants, or System Settings > Privacy & Security)");
+                             "WSM's Mac helper (wsm-agent) has no Accessibility permission (wsmg grants, or System Settings > Privacy & Security)");
         return;
     }
     NSRunningApplication *a = uiApp(r->app);
     if (r->op == WSM_UI_SHOT) { uiScreenshot(r, a); return; }
     if (r->app[0] && !a) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOTFOUND, "that app is not running"); return; }
-    if (r->op == WSM_UI_TYPE || r->op == WSM_UI_KEY || (r->op == WSM_UI_CLICK && r->has_xy && r->app[0])) bringForward(a);
+    if (r->window) {
+        NSString *why = nil;
+        int rc = raiseWindow(a, r->window, &why);
+        if (rc) { wsm_ui_respond_error(gSupport, r->id, rc, why.UTF8String); return; }
+    } else if (r->op == WSM_UI_TYPE || r->op == WSM_UI_KEY || ((r->op == WSM_UI_CLICK || r->op == WSM_UI_DRAG) && r->app[0])) {
+        bringForward(a);
+    }
     wsm_buf b;
     wsm_buf_init(&b);
-    if (r->op == WSM_UI_TREE) {
+    if (r->op == WSM_UI_WINDOWS) {
+        uiWindows(r, a, &b);
+    } else if (r->op == WSM_UI_DRAG) {
+        CGPoint p0 = CGPointMake(r->path[0][0], r->path[0][1]);
+        NSString *owner = nil;
+        long top = windowAt(p0, &owner);
+        if (r->window && top >= 0 && top != r->window) {
+            wsm_buf_json_kv(&b, 1, "covered_by", owner.UTF8String);
+        }
+        postDrag(r);
+        char t[120];
+        snprintf(t, sizeof t, ",\"points\":%d,\"ms\":%d", r->npath, r->ms);
+        wsm_buf_puts(&b, t);
+    } else if (r->op == WSM_UI_TREE) {
         if (!a) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOTFOUND, "no app is in front"); wsm_buf_free(&b); return; }
         AXUIElementRef app = AXUIElementCreateApplication(a.processIdentifier);
         if (!app) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_FAIL, "accessibility failed"); wsm_buf_free(&b); return; }
@@ -848,12 +1036,14 @@ static void uiHandle(const wsm_ui_req *r) {
     } else if (r->op == WSM_UI_TYPE) {
         NSString *s = r->text ? @(r->text) : nil;
         if (!s) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_USAGE, "text is not UTF-8"); wsm_buf_free(&b); return; }
-        postText(s);
+        if (r->keycodes) postTextAsKeys(s);
+        else postText(s);
     } else if (r->op == WSM_UI_KEY) {
         uint16_t code;
         uint32_t flags;
         if (wsm_key_parse(r->keys, &code, &flags)) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_USAGE, "bad keys"); wsm_buf_free(&b); return; }
-        postKey(code, flags);
+        if (r->window) postKeyChord(code, flags);
+        else postKey(code, flags);
     }
     uiOk(r->id, &b);
     wsm_buf_free(&b);
@@ -892,31 +1082,13 @@ static int uiClient(int argc, const char **argv) {
         }
         r.text = t;
     }
-    int64_t now = wsm_now_ms(), age = wsm_apps_agent_age_ms(gSupport, now);
-    if (age < 0 || age > 15000) {
-        wsm_ui_req_free(&r);
-        fprintf(stderr, "wsm_apps ui: WSM's helper is not running in the Mac session (is someone logged in? `wsmg agents enable apps`)\n");
-        return WSM_UI_EXIT_NOAGENT;
-    }
-    snprintf(r.id, sizeof r.id, "%lld-%ld-%u", (long long)now, (long)getpid(), arc4random() % 100000u);
-    if (wsm_ui_put(gSupport, &r)) {
-        wsm_ui_req_free(&r);
-        fprintf(stderr, "wsm_apps ui: could not write the request\n");
-        return WSM_UI_EXIT_FAIL;
-    }
     char *resp = NULL;
     size_t len = 0;
-    int got = 0;
-    for (int i = 0; i < 500 && !got; i++) {   // 25 s (the agent drops requests after 30)
-        got = wsm_ui_poll(gSupport, r.id, &resp, &len);
-        if (got < 0) break;
-        if (!got) usleep(50000);
-    }
-    if (got != 1) {
-        wsm_ui_cancel(gSupport, r.id);
+    int got = wsm_ui_call(gSupport, &r, 25000, &resp, &len, err, sizeof err);   // the agent drops requests after 30 s
+    if (got) {
         wsm_ui_req_free(&r);
-        fprintf(stderr, "wsm_apps ui: WSM's helper did not answer\n");
-        return WSM_UI_EXIT_NOAGENT;
+        fprintf(stderr, "wsm_apps ui: %s\n", err);
+        return got;
     }
     char jerr[80];
     wj *v = wj_parse(resp, len, jerr, sizeof jerr);
@@ -1078,7 +1250,7 @@ int apps_main(int argc, const char **argv) {
                 }
         }
         fprintf(stderr, "usage: wsm-agent apps list | menubar [--pid N] | watch | check | activate|hide|unhide|quit <bundle>\n"
-                        "       wsm-agent apps ui tree|click|type|key|screenshot ...   (docs/agents.md)\n");
+                        "       wsm-agent apps ui tree|click|type|key|screenshot|windows|drag ...   (docs/agents.md)\n");
         return 2;
     }
 }

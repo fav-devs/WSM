@@ -6,7 +6,8 @@
 // over ssh) writes a request to <support>/ui/<id>.req and waits for <id>.resp; the watch agent takes
 // requests every 0.1 s, does them, and answers.
 //
-//   request   {"v":1,"id":"..","op":"tree|click|type|key|screenshot","app":"<bundle>"?, ...op fields}
+//   request   {"v":1,"id":"..","op":"tree|click|type|key|screenshot|windows|drag","app":"<bundle>"?,
+//              "window":N?, ...op fields}
 //   response  {"ok":true, ...}  or  {"ok":false,"error":"..","code":N}
 //
 // Requests older than WSM_UI_TTL_MS are dropped unanswered: the client has given up by then.
@@ -24,8 +25,12 @@ extern "C" {
 #define WSM_UI_MAX_REQ      (256u * 1024u)    // bytes of a request document
 #define WSM_UI_MAX_TEXT     20000u            // bytes of text to type
 #define WSM_UI_MAX_RESP     (64u * 1024u * 1024u)
+#define WSM_UI_MAX_PATH     16                // drag: waypoints
+#define WSM_UI_MAX_DRAG_MS  10000             // drag: the longest gesture
 
-typedef enum { WSM_UI_TREE, WSM_UI_CLICK, WSM_UI_TYPE, WSM_UI_KEY, WSM_UI_SHOT, WSM_UI_NOPS } wsm_ui_op;
+// windows: the app's on-screen windows (number, title, bounds), for tools that aim inside one window
+//          (wsm_sim). drag: a pointer gesture along waypoints (one point: press and hold, a tap).
+typedef enum { WSM_UI_TREE, WSM_UI_CLICK, WSM_UI_TYPE, WSM_UI_KEY, WSM_UI_SHOT, WSM_UI_WINDOWS, WSM_UI_DRAG, WSM_UI_NOPS } wsm_ui_op;
 
 // Exit codes of `wsm_apps ui` (and the "code" of a failed response).
 enum { WSM_UI_EXIT_FAIL = 1, WSM_UI_EXIT_USAGE = 2, WSM_UI_EXIT_NOTFOUND = 3, WSM_UI_EXIT_NOAGENT = 5, WSM_UI_EXIT_NOGRANT = 6 };
@@ -42,6 +47,11 @@ typedef struct {
     char *text;             // type (malloc'ed, <= WSM_UI_MAX_TEXT bytes, UTF-8)
     char keys[65];          // key: "cmd+shift+t"
     int max_px;             // screenshot: the longest side of the picture, 200..4096
+    long window;            // click, drag, type, key: raise this window (a CGWindowID of `app`) first; 0 = none
+    int keycodes;           // type: ASCII as US key codes (apps that read key codes, like the iOS Simulator)
+    int npath;              // drag: 1..WSM_UI_MAX_PATH waypoints (screen points, top-left origin)
+    double path[WSM_UI_MAX_PATH][2];
+    int ms;                 // drag: the gesture's length (one point: how long it is held), 0..WSM_UI_MAX_DRAG_MS
 } wsm_ui_req;
 
 const char *wsm_ui_op_name(int op);
@@ -62,6 +72,9 @@ int wsm_ui_req_parse(const char *json, size_t len, wsm_ui_req *r);
 //   type       [--app B] (TEXT | --stdin)          (*wants_stdin set: the caller reads stdin into r->text)
 //   key        [--app B] COMBO
 //   screenshot [--app B] [--max PX] [--base64 | --out FILE]
+//   windows    --app B
+//   drag       [--app B] [--window N] --at X,Y [--at X,Y ...] [--ms N]
+// click, type and key also take --window N (needs --app); type takes --keycodes.
 // 0 and r filled, or -1 with err set. out_mode: 0 = print the picture's path, 1 = --base64, 2 = --out.
 int wsm_ui_parse_args(int argc, const char *const *argv, wsm_ui_req *r, int *wants_stdin, int *out_mode,
                       char *out_file, size_t out_file_len, char *err, size_t errlen);
@@ -80,6 +93,12 @@ int wsm_ui_respond_error(const char *support, const char *id, int code, const ch
 int wsm_ui_poll(const char *support, const char *id, char **out, size_t *len);
 // The client gave up: removes the request and any answer.
 void wsm_ui_cancel(const char *support, const char *id);
+// The client's whole round trip: checks that the agent is alive, gives r a fresh id, writes it, waits up to
+// timeout_ms for the answer. 0 and *out (malloc'ed) = the answer document (it may still say "ok":false);
+// otherwise WSM_UI_EXIT_NOAGENT (agent not running or no answer) or WSM_UI_EXIT_FAIL, with err set.
+int wsm_ui_call(const char *support, wsm_ui_req *r, int timeout_ms, char **out, size_t *len, char *err, size_t errlen);
+// "<now>-<pid>-<n>": unique per process and call.
+void wsm_ui_new_id(char *out, size_t n, int64_t now_ms);
 // Removes pictures in <support>/ui older than max_age_ms (the agent, now and then). Returns how many.
 int wsm_ui_prune(const char *support, int64_t now_ms, int64_t max_age_ms);
 // <support>/ui/<id>.png. 0 or -1.
@@ -94,6 +113,9 @@ int wsm_ui_png_path(char *out, size_t outlen, const char *support, const char *i
 // "cmd+shift+t", "return", "f5", "ctrl+opt+left": exactly one key, any modifiers, case-insensitive.
 // Key codes are the US ANSI ones (kVK_*). 0 and *keycode/*flags, or -1.
 int wsm_key_parse(const char *combo, uint16_t *keycode, uint32_t *flags);
+// One printable ASCII character (space..~), \n, \r and \t as a US ANSI key code and the shift it needs.
+// 0, or -1 for anything else (the caller sends those as Unicode text).
+int wsm_char_key(unsigned ch, uint16_t *keycode, uint32_t *flags);
 
 // ---- the accessibility tree
 typedef struct wsm_ui_node {

@@ -135,7 +135,7 @@ macOS is reinstalled its host key changes; `wsm ssh-forget` drops the old one.
 
 ## Logging
 
-`wsm exec`, `wsm ui` and `wsm screenshot` add a line to the agent activity log (see
+`wsm exec`, `wsm ui`, `wsm sim` ([ios-simulator.md](ios-simulator.md)) and `wsm screenshot` add a line to the agent activity log (see
 [agents.md](agents.md)), because that is how a script or an agent without MCP drives the Mac. They are not
 gated by the agent switches: the command line is the user's own tool, like ssh. An interactive `wsm` shell is
 not logged.
