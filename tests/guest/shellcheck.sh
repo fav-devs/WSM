@@ -19,6 +19,8 @@ files=$(cd "$R" && ls \
     src/wsm-guest-agent/camera/extension/build.sh \
     packaging/qemu/wsm-bus/add-to-tree.sh \
     packaging/qemu/wsm-uvc/add-to-tree.sh \
+    packaging/qemu/wsm-bt/add-to-tree.sh \
+    packaging/qemu/wsm-bt/bt-diag.sh \
     tests/bus/*.sh \
     tests/memory/*.sh \
     src/wsm-guest/firstboot/*.sh \
