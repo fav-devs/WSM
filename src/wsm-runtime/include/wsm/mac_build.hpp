@@ -758,7 +758,7 @@ inline std::string local_time(int64_t ms, int tz_offset_min) {   // "2026-12-14 
     const unsigned mp = (5 * doy + 2) / 153;
     const unsigned d = doy - (153 * mp + 2) / 5 + 1;
     const unsigned m = mp < 10 ? mp + 3 : mp - 9;
-    char b[40];
+    char b[96];
     std::snprintf(b, sizeof b, "%04lld-%02u-%02u %02lld:%02lld", static_cast<long long>(y + (m <= 2)), m, d,
                   static_cast<long long>(rem / 3600), static_cast<long long>(rem % 3600 / 60));
     return b;
