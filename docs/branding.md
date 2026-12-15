@@ -21,7 +21,7 @@ first mention. Write it in capitals; do not write "Wsm" or "W.S.M.".
 | Windows icon | `assets/brand/wsm.ico` |
 | Tray icons | `assets/brand/wsm-tray*.png`, `wsm-tray.svg` |
 | README badges | `assets/branding/*-badge.svg` |
-| Social preview (1280x640) | [`docs/media/social-preview.png`](media/social-preview.png) (logo plus text set in Inter, SIL Open Font License) |
+| Social preview (1280x640) | `docs/media/social-preview.png` (logo plus text set in Inter, SIL Open Font License) |
 
 The logo is two stacked windows on a blue tile: a Mac window in front of a Windows window. Keep it on its tile;
 do not recolour, stretch or add effects. Logo explorations are in `docs/media/logo-*.png` for reference only.

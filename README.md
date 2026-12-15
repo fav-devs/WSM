@@ -26,7 +26,6 @@ nothing about you is sent anywhere.
 > the 0.2.6 release and is in daily use. Much of the newer work in this repository is written and unit-tested but
 > has **not yet run on a real Windows PC with a Mac guest**. The [status table](#status) marks each feature honestly.
 
-<p align="center"><img src="docs/media/s4.png" width="820" alt="Xcode running as a Windows window on the Windows 11 desktop"></p>
 
 ## What you get
 
@@ -52,14 +51,10 @@ nothing about you is sent anywhere.
 
 | | |
 |---|---|
-| ![GarageBand on the Windows desktop](docs/media/s3.png) | ![Mac App Store on the Windows desktop](assets/screenshots/s2.png) |
-| GarageBand next to Windows apps | The Mac App Store |
-| ![Safari on the Windows desktop](assets/screenshots/s1.png) | ![The WSM Manager, Apps page](docs/media/ui-winui/apps.png) |
-| Safari | The Manager (WinUI 3) |
+| ![Safari on the Windows desktop](assets/screenshots/s1.png) | ![Mac App Store on the Windows desktop](assets/screenshots/s2.png) |
+| Safari | The Mac App Store |
 
-Videos: [iOS Simulator](docs/media/ios.mp4) · [Xcode](docs/media/xcode.mp4) · [GarageBand](docs/media/garage.mp4) ·
-[Safari](assets/videos/safari.mp4) · [App library](assets/videos/library.mp4). A community screenshot of
-[Logic Pro](docs/media/logicpro.webp). Results vary by app.
+Videos: [Safari](assets/videos/safari.mp4) · [App library](assets/videos/library.mp4). Results vary by app.
 
 ## Quick start
 
