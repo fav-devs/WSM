@@ -415,6 +415,7 @@ bool SnapshotManager::restore(uint32_t seq, bool skip_safety, std::string& err) 
     auto sp = fs::space(vm_path(kDefaultDir), ec);
     if (!rp::can_restore(ec ? 0 : sp.available, &err)) return false;
     const Settings st = settings();
+    uint32_t safety_seq = 0;                                  // the "Before restore" point made below, if any
     if (st.safety_before_restore && !skip_safety) {
         // Today's state, kept so the restore can be undone. Without room for it the restore is not started.
         if (!rp::can_create(sp.available, sidecar_bytes(kDefaultDir), static_cast<uint64_t>(st.reserve_gb) * rp::kGiB, &err)) {
@@ -425,13 +426,15 @@ bool SnapshotManager::restore(uint32_t seq, bool skip_safety, std::string& err) 
         read_index(kDefaultDir, idx, next);
         for (const auto& s : img) { uint32_t q; if (rp::parse_qcow2_tag(s.tag, q)) next = std::max(next, q + 1); }
         if (!do_create("Before restore", "Taken automatically before restoring an earlier restore point.", rp::Kind::Auto, "restore", next, false, err)) return false;
+        safety_seq = next;
     }
     if (!do_restore(seq, err)) return false;
-    // Retention may now trim old automatic points, but never the one just restored.
+    // Retention may now trim old automatic points, but never the one just restored nor the safety point just made (with
+    // max_auto 0 it was deleted at once, so the restore could not be undone).
     std::vector<PointView> pts; std::string e;
     if (list(pts, e)) {
         std::vector<rp::Point> v;
-        for (auto& p : pts) if (p.p.seq != seq) v.push_back(p.p);
+        for (auto& p : pts) if (p.p.seq != seq && (safety_seq == 0 || p.p.seq != safety_seq)) v.push_back(p.p);
         for (uint32_t s : rp::select_for_retention(v, st.max_auto)) do_delete(s, e);
     }
     return true;
