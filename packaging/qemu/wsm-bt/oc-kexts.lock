@@ -7,10 +7,10 @@
 #
 # BlueToolFixup comes in BrcmPatchRAM's release zip (BrcmPatchRAM-<v>-RELEASE.zip, the kext itself, nothing else from
 # that zip is used: no BrcmPatchRAM3, no BrcmFirmwareData, no BrcmBluetoothInjector). 2.7.2 is the first release
-# with bluetoothd patches for macOS 26. BlueToolFixup is GPL-2.0: shipping the binary means offering its source
-# (LICENSES/third-party/GPL-2.0.txt, and the tag below). Lilu is BSD-3-Clause.
-# Lilu's version is not pinned yet ("?"): take the newest Lilu release whose changelog lists macOS 26 support
-# (wsmg bluetooth install refuses anything older than 1.5.4, BlueToolFixup's minimum), then record version, URL and SHA-256.
-# If OpenCore already has a Lilu (reims-ctl's image may), wsmg bluetooth install keeps that one and this line is unused.
-BlueToolFixup 2.7.3 - https://github.com/acidanthera/BrcmPatchRAM/releases/download/2.7.3/BrcmPatchRAM-2.7.3-RELEASE.zip GPL-2.0
-Lilu          ?     - https://github.com/acidanthera/Lilu/releases                                                      BSD-3-Clause
+# with bluetoothd patches for macOS 26, and the latest (BrcmPatchRAM's changelog lists a 2.7.3 that was never
+# released). BlueToolFixup is GPL-2.0: shipping the binary means offering its source (LICENSES/third-party/GPL-2.0.txt,
+# and the tag below). Lilu is BSD-3-Clause; wsmg bluetooth install refuses one older than 1.5.4 (BlueToolFixup's
+# minimum). If OpenCore already has a Lilu (reims-ctl's image may), wsmg bluetooth install keeps that one.
+# Both verified on the dev VM, macOS 26.7.3: downloaded, hashed, installed with wsmg bluetooth install, both loaded.
+BlueToolFixup 2.7.2 e1c1c55347526d031a8ae2fdd1f52efa3019161e497fb38e1cfa809752f8af21 https://github.com/acidanthera/BrcmPatchRAM/releases/download/2.7.2/BrcmPatchRAM-2.7.2-RELEASE.zip GPL-2.0
+Lilu          1.7.2 53967d7dcfaab01023a33df2e969a89522f13d6654a6a56ac4711b62dabf3ab8 https://github.com/acidanthera/Lilu/releases/download/1.7.2/Lilu-1.7.2-RELEASE.zip BSD-3-Clause
