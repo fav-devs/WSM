@@ -389,6 +389,11 @@ schema_version = 1
 # show-hide = "Ctrl+Alt+H"     # "" turns a shortcut off, "default" restores it
 # desktop = "Ctrl+Alt+M"
 
+[memory]
+# adaptive = true              # macOS gives memory it does not use back to Windows
+# limit_mib = 0                # a ceiling for macOS in MiB (0 = none, else 2048 or more)
+# release = "auto"             # auto | trim | trim-reset | off (next macOS start)
+
 [files]
 # windows_drives = true        # Windows drives in the Mac under ~/Windows
 # mac_files = true             # Mac files in Explorer (needs macOS running)

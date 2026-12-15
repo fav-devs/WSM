@@ -10,7 +10,9 @@
 #   4. turns on Remote Login with WSM's public key,
 #   5. installs the agent files that came with the payload,
 #   6. only if the manifest opts in: automatic login (kcpassword) and password-less sudo,
-#   7. removes the payload (secrets), its LaunchDaemon and itself; keeps a log without secrets.
+#   7. records the adaptive-memory wish (on unless memory_adaptive=no) for wsmg, which sets it up once the guest tools
+#      are installed (wsmg memory setup: it needs WsmBus.kext, the bus device and a built wsm-memd),
+#   8. removes the payload (secrets), its LaunchDaemon and itself; keeps a log without secrets.
 # Every step is idempotent and recorded, so a reboot in the middle resumes where it stopped.
 # After 3 failed boots it gives up (and still removes the secrets and the daemon).
 #
@@ -74,7 +76,7 @@ M_version="" M_user_name="" M_user_full_name="" M_user_uid=501 M_user_admin=yes
 M_user_shadow_hash="" M_user_password_file="" M_ssh_authorized_keys="" M_remote_login=""
 M_language="" M_locale="" M_keyboard_layout_id="" M_keyboard_layout_name="" M_keyboard_input_source=""
 M_timezone="" M_computer_name="" M_autologin=no M_autologin_kcpassword="" M_sudo_nopasswd=no
-M_install_agent=yes M_skip_setup_assistant=yes
+M_install_agent=yes M_skip_setup_assistant=yes M_memory_adaptive=yes M_memory_limit_mib=""
 
 matches() { printf '%s' "$1" | LC_ALL=C grep -Eqx -- "$2"; }
 yesno='(yes|no)'
@@ -97,7 +99,8 @@ read_manifest() {   # <file>
             user_name) pat='[a-z][a-z0-9_-]{0,30}' ;;
             user_full_name) pat='[^"\\]{1,128}' ;;
             user_uid) pat='5[0-9][0-9]' ;;
-            user_admin|remote_login|autologin|sudo_nopasswd|install_agent|skip_setup_assistant) pat=$yesno ;;
+            user_admin|remote_login|autologin|sudo_nopasswd|install_agent|skip_setup_assistant|memory_adaptive) pat=$yesno ;;
+            memory_limit_mib) pat='(0|[1-9][0-9]{3,6})' ;;
             user_shadow_hash|user_password_file|ssh_authorized_keys|autologin_kcpassword) pat=$fname ;;
             language) pat='[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}' ;;
             locale) pat='[a-z]{2,3}(_[A-Za-z0-9]{2,4}){0,2}' ;;
@@ -120,6 +123,8 @@ read_manifest() {   # <file>
             sudo_nopasswd) M_sudo_nopasswd=$v ;;
             install_agent) M_install_agent=$v ;;
             skip_setup_assistant) M_skip_setup_assistant=$v ;;
+            memory_adaptive) M_memory_adaptive=$v ;;
+            memory_limit_mib) M_memory_limit_mib=$v ;;
             user_shadow_hash) M_user_shadow_hash=$v ;;
             user_password_file) M_user_password_file=$v ;;
             ssh_authorized_keys) M_ssh_authorized_keys=$v ;;
@@ -142,6 +147,9 @@ read_manifest() {   # <file>
     [ -n "$M_remote_login" ] || { if [ -n "$M_ssh_authorized_keys" ]; then M_remote_login=yes; else M_remote_login=no; fi; }
     if [ "$M_autologin" = yes ] && [ -z "$M_autologin_kcpassword" ]; then die "manifest: autologin=yes needs autologin_kcpassword"; fi
     if [ -n "$M_timezone" ] && [ ! -e "$(p "/usr/share/zoneinfo/$M_timezone")" ]; then die "manifest: unknown time zone $M_timezone"; fi
+    if [ -n "$M_memory_limit_mib" ] && [ "$M_memory_limit_mib" != 0 ] && { [ "$M_memory_limit_mib" -lt 2048 ] || [ "$M_memory_limit_mib" -gt 4194304 ]; }; then
+        die "manifest: memory_limit_mib must be 0 or 2048..4194304"
+    fi
     if [ -n "$M_keyboard_layout_id$M_keyboard_input_source" ] && [ -z "$M_keyboard_layout_name" ]; then die "manifest: keyboard_layout_name missing"; fi
     for f in "$M_user_shadow_hash" "$M_user_password_file" "$M_ssh_authorized_keys" "$M_autologin_kcpassword"; do
         [ -z "$f" ] || [ -f "$PAYLOAD/$f" ] || die "manifest names $f, which is not in the payload"
@@ -388,6 +396,19 @@ enable_sudo() {
     log "password-less sudo on (opted in)"
 }
 
+# Adaptive memory: only the wish. Nothing is built yet (no Command Line Tools on a fresh system) and nothing runs as
+# root from here; wsmg reads this after its install (wsmg memory setup, memory_auto) and marks it done.
+record_memory() {
+    f=$(p "/Library/Application Support/WSM/memory-setup.conf")
+    {
+        echo "# written by wsm-firstboot.sh: the adaptive-memory wish from the provisioning manifest (wsmg memory setup)"
+        echo "adaptive = $M_memory_adaptive"
+        [ -z "$M_memory_limit_mib" ] || [ "$M_memory_limit_mib" = 0 ] || echo "limit_mib = $M_memory_limit_mib"
+    } | write_file "$f" 644
+    if [ "$M_memory_adaptive" = yes ]; then log "adaptive memory: on (set up by wsmg once the guest tools are in)"
+    else log "adaptive memory: off (memory_adaptive=no)"; fi
+}
+
 enable_autologin() {
     write_file "$(p /private/etc/kcpassword)" 600 < "$PAYLOAD/$M_autologin_kcpassword"
     run defaults write "$(p /Library/Preferences/com.apple.loginwindow)" autoLoginUser -string "$M_user_name"
@@ -431,6 +452,7 @@ main() {
     if [ "$M_install_agent" = yes ] && ! done_step agent; then install_agent "$H"; mark_step agent; fi
     if [ "$M_sudo_nopasswd" = yes ] && ! done_step sudo; then enable_sudo; mark_step sudo; fi
     if [ "$M_autologin" = yes ] && ! done_step autologin; then enable_autologin; mark_step autologin; fi
+    done_step memory || { record_memory; mark_step memory; }
     if [ "$DRY" = 0 ]; then
         chown -R "$M_user_uid:20" "$H" 2>/dev/null || [ -n "$R" ] || die "chown $H"
         # defaults run as root creates new files 0600; loginwindow and the user must read these.

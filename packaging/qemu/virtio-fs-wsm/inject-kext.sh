@@ -1,6 +1,8 @@
 #!/bin/bash
-# Runs INSIDE THE DEV VM (never the real one) as: sudo bash inject-kext.sh <Name.kext dir> [remove]
+# Runs inside a WSM Mac as: sudo bash inject-kext.sh <Name.kext dir> [remove]
 # Adds a kext to the OpenCore image's EFI/OC/Kexts and a Kernel>Add entry, so it loads at the next boot.
+# Shipped in the guest payload: `wsmg memory kext install` runs it for WsmBus.kext (the user's own Mac, on request or
+# on a provisioned first install). Development: the dev VM only, never the owner's Mac.
 set -e
 K="$1"; NAME=$(basename "$K"); BIN=$(basename "$K" .kext)
 EFI=$(diskutil list | awk '/OPENCORE/ {print $NF}' | head -1)
@@ -17,6 +19,7 @@ if [ "$2" != "remove" ]; then
   N=$($PB -c "Print :Kernel:Add" "$P" | grep -c "^    Dict")
   $PB -c "Add :Kernel:Add:$N dict" "$P"
   for kv in "BundlePath string $NAME" "Comment string com.wsm.dev" "Enabled bool true" "ExecutablePath string Contents/MacOS/$BIN" "PlistPath string Contents/Info.plist" "Arch string x86_64" "MinKernel string 20.0.0" "MaxKernel string"; do
+    # shellcheck disable=SC2086 # split "key type value" on purpose
     set -- $kv; key=$1; typ=$2; shift 2; $PB -c "Add :Kernel:Add:$N:$key $typ $*" "$P"; done
 fi
 $PB -c "Print :Kernel:Add" "$P" | grep -E "BundlePath|Enabled"

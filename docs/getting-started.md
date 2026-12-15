@@ -93,6 +93,10 @@ has been open for a few minutes, WSM pauses the Mac; it resumes when you open an
 - **Keyboard shortcuts**: [hotkeys.md](hotkeys.md).
 - **Configuration as a file**: `wsm config export` writes your current setup as `wsm.toml`; edit it and run
   `wsm config diff`, then `wsm config apply` ([wsmfile.md](wsmfile.md)).
+- **Memory**: macOS keeps what it uses plus some room to spare and gives the rest back to Windows. This is on by
+  default and sets itself up after macOS's first start. Manager > Memory shows how much came back, and has a ceiling,
+  an off switch and Check now; `wsm memory status` shows the same in a terminal ([adaptive-memory.md](adaptive-memory.md)).
+  On the real Mac, QEMU's working set fell from 8.5 GB to 4.0 GB within about 2 minutes of idling.
 - **Restore points** before big changes: Manager > Snapshots, or `wsm snapshot create --name "before update"` while
   the Mac is shut down ([snapshots.md](snapshots.md)).
 

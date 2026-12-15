@@ -1527,6 +1527,7 @@ int main(int argc, char** argv) {
     }
 
     std::atomic<uint32_t> qemu_pid_cache{0};
+    std::atomic<bool> qmp_reachable_cache{false};   // the tray thread's last QMP answer (memory status shows it)
     std::atomic<int> vm_state_cache{static_cast<int>(wsm::runtime::TrayVm::Stopped)};   // refreshed every 2 s; endpoints use it instead of asking QMP
     // Tray menu state: a small thread so a slow QMP answer never stalls the menu or the HTTP loop.
     std::thread([&] {
@@ -1546,6 +1547,7 @@ int main(int argc, char** argv) {
             const auto fst = full_session.state();
             ts.session_active = fst != fs::State::Off && fst != fs::State::Failed;
             qemu_pid_cache.store(rt.pid);
+            qmp_reachable_cache.store(rt.qmp_reachable);
             vm_state_cache.store(static_cast<int>(ts.vm));
             tray.set_state(ts);
             for (int i = 0; i < 20 && g_running.load(); ++i) Sleep(100);
@@ -1640,18 +1642,77 @@ int main(int argc, char** argv) {
     }
     wsm::devices::DeviceHost device_host(wsm_root, "wsm-default");
     device_host.set_settings(device_settings);
+    // ---- Adaptive memory (docs/adaptive-memory.md): what the PC tells wsm-memd in the Mac (on/off, a limit) and what
+    // the Mac reports back, through the WSM bus header. runtime\config\memory.json.
+    const std::string memory_file = wsm_root + "\\runtime\\config\\memory.json";
+    std::mutex memory_mu;
+    wsm::bus::mem::Settings memory_settings;
+    if (std::filesystem::exists(memory_file)) {
+        const std::string problem = wsm::bus::mem::merge_settings(memory_settings, read_file_text(memory_file));
+        if (!problem.empty()) std::cerr << "[wsmd] memory.json ignored: " << problem << "\n";
+    }
+    device_host.set_memory_settings(memory_settings);
+    device_host.set_qemu_pid_provider([&runtime] { return runtime.memory_qemu_pid(); });   // the release check reads QEMU's memory
+    device_host.set_bus_name_provider([&runtime] { return runtime.bus_device_name(); });  // the name= QEMU's bus really has
     runtime.set_devices_args_provider([&] {
         std::vector<std::string> skipped;
         std::string args = device_host.qemu_args(&skipped);
         for (auto& s : skipped) std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app) << "virtual devices: left out " << s << "\n";
         return args;
     });
+    // The release guard (meminfo.hpp release_guard): QEMU's log since wsmd looked last, and whether this QEMU's bus ever
+    // opened. A balloon error or a bus that never opens turns release off by itself (memory.json off_reason).
+    struct LogFollow {
+        std::string path;
+        std::streamoff at = -1;   // -1: start at the end (what was there before wsmd ran is not this run's)
+        std::string read_new() {
+            std::ifstream f(path, std::ios::binary | std::ios::ate);
+            if (!f) return {};
+            const std::streamoff end = f.tellg();
+            if (at < 0 || end < at) at = at < 0 ? end : 0;   // first look, or QEMU started a new log
+            if (end <= at) return {};
+            const std::streamoff from = end - at > 65536 ? end - 65536 : at;
+            f.seekg(from);
+            std::string text(static_cast<size_t>(end - from), '\0');
+            f.read(text.data(), static_cast<std::streamsize>(text.size()));
+            at = end;
+            return text;
+        }
+    };
+    LogFollow guard_logs[2] = {{runtime.vm_dir() + "\\qemu.log"}, {runtime.vm_dir() + "\\logs\\qemu.log"}};
+    uint32_t guard_pid = 0;
+    bool guard_bus_seen = false;
+    ULONGLONG guard_since = 0;
+    const auto release_guard_tick = [&] {
+        const uint32_t pid = qemu_pid_cache.load();
+        if (pid != guard_pid) { guard_pid = pid; guard_bus_seen = false; guard_since = GetTickCount64(); }
+        if (device_host.status().bus_open) guard_bus_seen = true;
+        wsm::bus::mem::GuardInput in;
+        in.started_release = device_host.started_release();
+        for (auto& l : guard_logs) in.new_log += l.read_new();
+        in.qemu_running = pid != 0;
+        in.bus_ever_open = guard_bus_seen;
+        in.running_ms = pid ? GetTickCount64() - guard_since : 0;
+        const std::string why = wsm::bus::mem::release_guard(in);
+        if (why.empty()) return;
+        std::lock_guard<std::mutex> lk(memory_mu);
+        if (memory_settings.release == "off") return;   // already off (the user's choice, or an earlier turn)
+        memory_settings.release = "off";
+        memory_settings.off_reason = why;
+        std::ofstream(memory_file, std::ios::trunc) << wsm::bus::mem::settings_json(memory_settings) << "\n";
+        device_host.set_memory_settings(memory_settings);
+        std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app)
+            << "adaptive memory: release turned off: " << why << " (wsm memory release auto to try again)\n";
+    };
     std::thread([&] {
         for (int tick = 0; g_running.load(); ++tick) {
+            if (tick % 50 == 0) release_guard_tick();   // every 5 s
             if (tick % 20 == 0) {   // every 2 s: macOS up or down
                 const bool running = usb_backend.vm_running();
                 usb_dedicated.vm_state(running);       // stopped: every given USB device is Windows' again
-                device_host.vm_running(running);       // stopped: every virtual device closed
+                // The bus follows QEMU's process, not QMP: a QMP socket wsmd cannot reach (reims-ctl's moved to
+                // %TEMP%) once kept macOS "starting" and the bus unwatched for good (qmp_locate.hpp).
+                device_host.vm_running(running || qemu_pid_cache.load() != 0);   // stopped: every virtual device closed
                 if (running && tick % 60 == 0) usb_dedicated.refresh();   // plugged-in devices with a "mac" choice
             }
             DWORD fg_pid = 0;                          // the Mac's windows live in this process
@@ -1909,6 +1970,37 @@ int main(int argc, char** argv) {
                 for (size_t i = 0; i < st.devices.size(); ++i) js += (i ? "," : "") + wsm::runtime::mj::quote(st.devices[i]);
                 resp = http_response(200, "OK", js + "]}}");
             }
+        } else if (path == "/api/settings/memory" && (method == "GET" || method == "POST")) {
+            // {"adaptive": bool, "limit_mib": n} + the live state (docs/adaptive-memory.md). Takes effect in the Mac
+            // within a second while the bus is open; it needs the bus ([devices] bus = true) and wsm-memd in the Mac.
+            std::lock_guard<std::mutex> lk(memory_mu);
+            std::string problem, note;
+            if (method == "POST") {
+                wsm::bus::mem::Settings next = memory_settings;
+                problem = wsm::bus::mem::merge_settings(next, extract_http_body(req));
+                if (problem.empty() && next.release != memory_settings.release)
+                    note = ",\"note\":\"release applies at the next start of macOS (it is a QEMU device setting in vm.toml)\"";
+                if (problem.empty()) {
+                    memory_settings = next;
+                    std::ofstream(memory_file, std::ios::trunc) << wsm::bus::mem::settings_json(memory_settings) << "\n";
+                    device_host.set_memory_settings(memory_settings);
+                }
+            }
+            if (!problem.empty()) {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":" + wsm::runtime::mj::quote(problem) + "}");
+            } else {
+                std::string js = wsm::bus::mem::settings_json(memory_settings);
+                js.pop_back();
+                // QMP is QEMU's control socket: when wsmd cannot reach it the bus still opens (it follows QEMU's
+                // process), but this says where wsmd looked, so a "bus not open" can be told apart from a lost QMP.
+                std::string qmp_from;
+                const std::string qmp_sock = wsm::runtime::locate_qmp_socket(runtime.vm_dir(), &qmp_from);
+                const std::string qmp = ",\"qmp\":{\"socket\":" + wsm::runtime::mj::quote(qmp_sock) + ",\"from\":" +
+                                        wsm::runtime::mj::quote(qmp_from) + ",\"reachable\":" +
+                                        (qmp_reachable_cache.load() ? "true" : "false") + ",\"qemu_pid\":" +
+                                        std::to_string(qemu_pid_cache.load()) + "}";
+                resp = http_response(200, "OK", "{\"ok\":true," + js.substr(1) + note + qmp + ",\"state\":" + device_host.memory_json() + "}");
+            }
         } else if (method == "GET" && path == "/api/devices/endpoints") {
             resp = http_response(200, "OK", wsm::devices::DeviceHost::endpoints_json());
         } else if (path == "/api/devices/usb" || path.rfind("/api/devices/usb/", 0) == 0) {
@@ -1956,7 +2048,7 @@ int main(int argc, char** argv) {
                         "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-host\",\"bus\":\"xhci.0\",\"id\":\"" + qid + "\",\"hostbus\":" + std::to_string(bus) + ",\"hostaddr\":" + std::to_string(address) + ",\"vendorid\":" + std::to_string(vendor) + ",\"productid\":" + std::to_string(product) + "}}" :
                         "{\"execute\":\"device_del\",\"arguments\":{\"id\":\"" + qid + "\"}}";
                     std::string result;
-                    wsm::core::QmpUnixClient qmp(wsm_root + "\\runtime\\reims-ctl\\vms\\wsm-default\\qmp.sock");
+                    wsm::core::QmpUnixClient qmp(runtime.qmp_socket());
                     bool ok = qmp.execute(command, result, 10000) && result.find("\"return\"") != std::string::npos;
                     if (!ok && attach) {
                         // Bus/address as QEMU's libusb backend sees them may still differ (a
@@ -2584,12 +2676,15 @@ int main(int argc, char** argv) {
                  << ",\"exit_code\":" << st.last_exit_code
                  << ",\"uptime_ms\":" << st.uptime_ms
                  << ",\"qmp_reachable\":" << (rt.qmp_reachable ? "true" : "false")
+                 << ",\"qmp_socket\":\"" << json_escape_str(rt.qmp_socket) << "\""
+                 << ",\"qmp_from\":\"" << json_escape_str(rt.qmp_from) << "\""
                  << ",\"guest_connected\":" << (streamer.watching() ? "true" : "false")
                  << ",\"open_windows\":" << streamer.window_count()
                  << ",\"last_error\":\"" << json_escape_str(st.last_error) << "\""
                  << ",\"qemu_log_tail\":\"" << json_escape_str(vm.read_qemu_log_tail(25)) << "\""
                  << ",\"vcpus\":" << runtime_size().first
                  << ",\"ram_mb\":" << runtime_size().second
+                 << ",\"adaptive_memory\":" << device_host.memory_json()
                  << ",\"headless\":" << (vm_cfg.headless ? "true" : "false")
                  << ",\"reims_vgpu\":" << (vm_cfg.enable_reims_vgpu ? "true" : "false")
                  << ",\"compositor_gpu\":\"" << json_escape_str(compositor.gpu_adapter_name())

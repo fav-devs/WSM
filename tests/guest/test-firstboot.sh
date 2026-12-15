@@ -22,6 +22,8 @@ is() { [ "$(pl "$1" "$2")" = "$3" ]; }
 # shellcheck disable=SC2329
 logged() { grep -qF -- "$1" "$MOCK_LOG"; }
 # shellcheck disable=SC2329
+refuse_grep() { ! grep -q -- "$1" "$2"; }
+# shellcheck disable=SC2329
 mode() { [ "$(stat -c %a "$1")" = "$2" ]; }
 
 # A fresh fake system for each scenario: <dir> with private/var, Users, zoneinfo, mocks pointed at it.
@@ -96,6 +98,11 @@ fi
 expect "loginwindow-readable prefs" mode "$S/Library/Preferences/.GlobalPreferences.plist" 644
 expect "no autologin" [ ! -e "$S/private/etc/kcpassword" ]
 expect "no sudoers file" [ ! -e "$S/private/etc/sudoers.d/wsm" ]
+expect "manifest: adaptive memory on by default" grep -qx "memory_adaptive=yes" "$T/payload/wsm-provision.conf"
+expect "adaptive memory wish recorded for wsmg" grep -qx "adaptive = yes" "$S/Library/Application Support/WSM/memory-setup.conf"
+expect "no limit unless asked" refuse_grep limit_mib "$S/Library/Application Support/WSM/memory-setup.conf"
+expect "the wish is readable by wsmg" mode "$S/Library/Application Support/WSM/memory-setup.conf" 644
+expect "first boot logs the memory wish" grep -q "adaptive memory: on (set up by wsmg" "$S/Library/WSM/firstboot/firstboot.log"
 expect "payload removed" [ ! -e "$S/Library/WSM/firstboot/payload" ]
 expect "daemon removed" [ ! -e "$S/Library/LaunchDaemons/com.wsm.firstboot.plist" ]
 expect "script removed" [ ! -e "$S/Library/WSM/firstboot/wsm-firstboot.sh" ]
@@ -109,7 +116,7 @@ expect "second run says done" grep -q "already done" "$T/out1b"
 # ---- 2. Opt-ins: autologin + sudo; OpenDirectory path succeeds; existing-user checks.
 rm -rf "$T/payload2"
 $BUILD --stage-dir "$T/payload2" --password-file "$T/pw" --iterations 10000 --autologin --sudo-nopasswd \
-    --user alice --full-name 'Alice Example' --uid 502 >/dev/null
+    --user alice --full-name 'Alice Example' --uid 502 --memory off --memory-limit-mib 6144 >/dev/null
 new_system "$T/sys2"
 sh "$T/payload2/wsm-stage-firstboot.sh" --data "$S" >/dev/null
 expect "first boot with opt-ins" env MOCK_OSASCRIPT=ok sh "$FB/wsm-firstboot.sh" --root "$S" --payload "$S/Library/WSM/firstboot/payload" >"$T/out2" 2>&1
@@ -124,6 +131,8 @@ expect "sudoers mode" mode "$S/private/etc/sudoers.d/alice" 440
 expect "no ssh without a key" sh -c "! grep -q 'com.openssh.sshd' '$MOCK_LOG'"
 expect "uid 502" is "$S/private/var/db/dslocal/nodes/Default/users/alice.plist" uid/0 502
 expect "full name" is "$S/private/var/db/dslocal/nodes/Default/users/alice.plist" realname/0 "Alice Example"
+expect "adaptive memory opted out" grep -qx "adaptive = no" "$S/Library/Application Support/WSM/memory-setup.conf"
+expect "adaptive memory limit kept" grep -qx "limit_mib = 6144" "$S/Library/Application Support/WSM/memory-setup.conf"
 
 # Existing account with another uid is left alone.
 new_system "$T/sys3"
@@ -173,6 +182,8 @@ bad "path in a file name" 'user_shadow_hash=../../etc/passwd'
 bad "uid out of range" 'user_uid=0'
 bad "unknown time zone" 'timezone=Mars/Olympus'
 bad "control character" "$(printf 'language=en\033[2J')"
+bad "memory limit below 2 GB" 'memory_limit_mib=1024'
+bad "memory_adaptive not yes/no" 'memory_adaptive=maybe'
 new_system "$T/sysbad"
 sh "$T/payload/wsm-stage-firstboot.sh" --data "$S" >/dev/null
 printf 'colour=blue\r\nno equals sign\r\n' >> "$S/Library/WSM/firstboot/payload/wsm-provision.conf"

@@ -6,7 +6,7 @@
 #   sh build-all.sh [--out <dir>] [--only <name,...>] [--dry-run]
 #
 # Outputs (in --out, default ./build): wsm-guest-agent, wsm_notify, wsm_winshot, wsm_apps, wsm_dropper,
-# wsm_session, "WSM Link Router.app", "WSM Companion.app".
+# wsm_session, wsm-memd, "WSM Link Router.app", "WSM Companion.app".
 # One helper that does not build (an older SDK without ScreenCaptureKit, say) does not stop the others:
 # the failures are listed at the end and the exit code is 1. wsm-guest-agent is the one that matters
 # most (the host's window reporter runs `wsm-guest-agent pump`).
@@ -71,6 +71,19 @@ if want wsm_session; then
     if run clang $CFLAGS "$HERE/wsm_session.m" -o "$OUT/wsm_session" -framework Foundation; then
         sign "$OUT/wsm_session" com.wsm.session
     else fail wsm_session; fi
+fi
+# wsm-memd (adaptive memory, docs/adaptive-memory.md): plain C, links the user side of libwsmbus.
+# The bus contract lives in the repository's wsm-runtime tree (wsmg copies it next to this folder).
+PROTO_DIR=$HERE/../wsm-runtime/include/wsm/bus
+# shellcheck disable=SC2086
+if want wsm-memd; then
+    if [ ! -f "$PROTO_DIR/wsm_bus_proto.h" ] && [ "$DRY" = 0 ]; then
+        fail "wsm-memd (wsm_bus_proto.h not found in $PROTO_DIR)"
+    elif run clang -O2 -Wall -Wextra -mmacosx-version-min=12.0 -I"$HERE/memory" -I"$HERE/bus" -I"$PROTO_DIR" \
+        "$HERE/memory/wsm_memd_mac.c" "$HERE/memory/wsm_memd_core.c" "$HERE/memory/wsm_mem_policy.c" \
+        "$HERE/bus/wsm_bus_client.c" "$HERE/bus/wsm_bus_ring.c" -o "$OUT/wsm-memd" -framework IOKit -framework CoreFoundation; then
+        sign "$OUT/wsm-memd" com.wsm.memd
+    else fail wsm-memd; fi
 fi
 if want linkrouter; then
     if [ "$DRY" = 1 ]; then sh "$HERE/link_router/build-link-router.sh" --out "$OUT" --dry-run || fail linkrouter

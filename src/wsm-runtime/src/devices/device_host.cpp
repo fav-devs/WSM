@@ -3,14 +3,18 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <psapi.h>
 
 #include <atomic>
 #include <cstdio>
 #include <deque>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <thread>
 
+#include "wsm/bus/bus_connect.hpp"
 #include "wsm/bus/host_bus.hpp"
 #include "wsm/bus/win_transport.hpp"
 #include "wsm/devices/audio/wasapi.hpp"
@@ -86,6 +90,14 @@ struct DeviceHost::Impl : input::HidSink {
     DeviceSettings settings;
     std::string last_error;
     std::vector<std::string> chan_lines;  // open bus channels, refreshed each second by the bus thread (status())
+    bus::mem::Settings mem_settings;      // adaptive memory: what the host block says
+    std::string mem_json;                 // the last state (bus thread, each second); empty = bus not open
+    std::string started_release;          // balloon= of the QEMU qemu_args() last built ("" = no wsm-bus-pci); under mu
+    bool ram_shared = true;               // guest RAM is a shared section (vm.toml, read by qemu_args()); under mu
+    bus::connect::State bus_state;        // why the bus is (not) open; under mu
+    std::function<std::string()> bus_name;   // the device name= in the running VM's vm.toml ("" = none); under mu
+    std::atomic<bool> th_done{false};     // the bus thread has returned (only on quit): vm_running may start a new one
+    std::function<uint32_t()> qemu_pid;   // set once by wsmd before the bus thread starts
     std::unique_ptr<camera::UvcFeeder> uvc;
     // Shared: copied under `mu` and called outside it (InputHost calls back into the sink, which takes `mu`).
     std::shared_ptr<input::InputHost> input_host;
@@ -353,11 +365,59 @@ struct DeviceHost::Impl : input::HidSink {
         chan_lines = std::move(lines);
     }
 
+    static uint32_t session_of(DWORD pid) {
+        DWORD s = 0;
+        return pid && ProcessIdToSessionId(pid, &s) ? static_cast<uint32_t>(s) : bus::connect::kNoSession;
+    }
+    uint32_t current_qemu_pid() {
+        std::function<uint32_t()> f;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            f = qemu_pid;
+        }
+        return f ? f() : 0;
+    }
+    // the device's name= from the running VM's arguments, else this VM's id
+    std::string current_bus_name(bool& from_args) {
+        std::function<std::string()> f;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            f = bus_name;
+        }
+        std::string n = f ? f() : std::string();
+        from_args = !n.empty();
+        return n.empty() ? vm : n;
+    }
+    void set_bus_state(const bus::connect::State& st) {
+        std::lock_guard<std::mutex> lk(mu);
+        bus_state = st;
+    }
+    void nap(uint32_t ms) {
+        for (uint32_t i = 0; i < ms / 100 && !quit; i++) Sleep(100);
+    }
+
+    // Opens the bus for as long as macOS runs (docs/wsm-bus.md, bus_connect.hpp): retries for ever, takes the name from
+    // the VM's arguments, tries QEMU's session when it is another one, and lets go when QEMU restarts.
     void bus_thread() {
-        const std::wstring name = widen(vm);
+        bus::connect::State st;
+        st.own_session = session_of(GetCurrentProcessId());
+        uint32_t tries = 0;
         while (!quit) {
-            if (transport.open(name) != 0) {   // QEMU not up yet, or built without wsm-bus-pci
-                for (int i = 0; i < 10 && !quit; i++) Sleep(100);
+            st.name = current_bus_name(st.name_from_args);
+            st.qemu_pid = current_qemu_pid();
+            st.qemu_session = session_of(st.qemu_pid);
+            st.phase = bus::connect::Phase::Opening;
+            unsigned long err = ERROR_FILE_NOT_FOUND;
+            for (const auto& base : bus::connect::object_bases(st.name, st.own_session, st.qemu_session)) {
+                st.object = base + "shm";
+                err = transport.open_base(widen(base));
+                if (!err) break;
+            }
+            if (err) {   // QEMU not up yet, built without wsm-bus-pci, another name, another session
+                st.error = err;
+                st.tries = ++tries;
+                set_bus_state(st);
+                nap(bus::connect::retry_delay_ms(tries - 1, false));
                 continue;
             }
             bus_open = true;
@@ -378,10 +438,26 @@ struct DeviceHost::Impl : input::HidSink {
             if (hb.attach(static_cast<uint32_t>(GetTickCount64() & 0x7FFFFFFF) | 1u) != 0) {
                 transport.close();
                 bus_open = false;
-                std::lock_guard<std::mutex> lk(mu);
-                last_error = "the WSM bus memory is too small or unreadable";
-                break;
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    if (wake_h) CloseHandle(wake_h);
+                    wake_h = nullptr;
+                    last_error = "the WSM bus memory is too small or unreadable";
+                }
+                st.phase = bus::connect::Phase::AttachFailed;
+                st.error = 0;
+                st.tries = ++tries;
+                set_bus_state(st);
+                nap(bus::connect::retry_delay_ms(tries, true));   // try again: it used to give up here for good
+                continue;
             }
+            tries = 0;
+            st.phase = bus::connect::Phase::Open;
+            st.error = 0;
+            st.tries = 0;
+            set_bus_state(st);
+            const uint32_t pid_at_open = st.qemu_pid;
+            int pid_changed = 0;
             announce_all(hb);
             if (!input()) {   // input devices are announced through the sink as InputHost finds them
                 bool enabled;
@@ -402,7 +478,8 @@ struct DeviceHost::Impl : input::HidSink {
                     }
                 }
             }
-            ULONGLONG last_status = 0, last_lines = 0;
+            ULONGLONG last_status = 0, last_lines = 0, last_mem = 0;
+            mem_fresh.reset();
             while (!quit) {
                 if (hb.run_once(50) < 0) break;   // corrupt control ring: start over with a new epoch
                 drain_ops(hb);
@@ -414,6 +491,14 @@ struct DeviceHost::Impl : input::HidSink {
                     last_lines = GetTickCount64();
                     publish_lines();
                 }
+                if (GetTickCount64() - last_mem > 1000) {
+                    last_mem = GetTickCount64();
+                    update_memory();
+                    // QEMU gone or replaced (twice in a row: a pid file being rewritten is not a restart): let go of its
+                    // objects, or a new QEMU's wsm-bus-pci finds the name taken; then connect to the new one
+                    pid_changed = pid_at_open && current_qemu_pid() != pid_at_open ? pid_changed + 1 : 0;
+                    if (pid_changed >= 2) break;
+                }
             }
             for (auto& [c, ch] : chans) on_close(c);
             publish_lines();
@@ -423,9 +508,152 @@ struct DeviceHost::Impl : input::HidSink {
                 if (wake_h) CloseHandle(wake_h);
                 wake_h = nullptr;
             }
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                mem_json.clear();
+            }
             transport.close();
             bus_open = session = false;
+            if (qemu_h) CloseHandle(qemu_h);
+            qemu_h = nullptr;
+            qemu_h_pid = 0;
         }
+        st.phase = bus::connect::Phase::Idle;
+        set_bus_state(st);
+        th_done = true;
+    }
+
+    // Adaptive memory, once a second while the bus is open (docs/adaptive-memory.md).
+    bus::mem::Freshness mem_fresh;        // bus thread only
+    bus::mem::ReleaseCheck mem_check;     // bus thread only
+    bus::mem::StaleTrim mem_stale;        // bus thread only
+    HANDLE qemu_h = nullptr;              // bus thread only: QEMU, opened for PROCESS_QUERY_LIMITED_INFORMATION
+    DWORD qemu_h_pid = 0;
+
+    // QEMU's working set and private bytes in MiB; false when QEMU is not running or cannot be read.
+    bool qemu_memory(uint64_t& ws_mib, uint64_t& private_mib) {
+        std::function<uint32_t()> f;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            f = qemu_pid;
+        }
+        const DWORD pid = f ? f() : 0;
+        if (pid != qemu_h_pid) {
+            if (qemu_h) CloseHandle(qemu_h);
+            mem_check.reset();   // another QEMU (a restart, or a clone): a new baseline
+            mem_stale.reset();
+            qemu_h = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+            qemu_h_pid = pid;
+        }
+        PROCESS_MEMORY_COUNTERS_EX pmc{};
+        pmc.cb = sizeof(pmc);
+        if (!qemu_h || !GetProcessMemoryInfo(qemu_h, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) return false;
+        ws_mib = pmc.WorkingSetSize >> 20;
+        private_mib = pmc.PrivateUsage >> 20;
+        return true;
+    }
+
+    // The Mac stopped reporting: trim QEMU's working set once to `to_mib` (bus::mem::StaleTrim decides how far). A hard
+    // maximum makes Windows trim at once; the old limits go straight back, so QEMU is never held to it: trimmed pages
+    // sit on Windows' standby list and come back on their next touch.
+    bool trim_qemu_working_set(uint64_t to_mib) {
+        if (!qemu_h_pid) return false;
+        HANDLE h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, qemu_h_pid);
+        if (!h) return false;
+        SIZE_T mn = 0, mx = 0;
+        DWORD fl = 0;
+        bool ok = GetProcessWorkingSetSizeEx(h, &mn, &mx, &fl) != 0;
+        if (ok) {
+            const SIZE_T to = static_cast<SIZE_T>(to_mib) << 20;
+            ok = SetProcessWorkingSetSizeEx(h, mn < to / 2 ? mn : to / 2, to,
+                                            QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_ENABLE) != 0;
+            SetProcessWorkingSetSizeEx(h, mn, mx, fl);
+        }
+        CloseHandle(h);
+        return ok;
+    }
+
+    static std::string started_file(const std::string& root, const std::string& vm) {
+        return root + "\\runtime\\config\\bus-started-" + vm + ".txt";
+    }
+    static void started_file_write(const std::string& root, const std::string& vm, const std::string& release) {
+        std::ofstream f(started_file(root, vm), std::ios::binary | std::ios::trunc);
+        f << release << "\n";
+    }
+    static uint64_t filetime_ms(const FILETIME& ft) {
+        return ((static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime) / 10000;
+    }
+    // balloon= of the running QEMU from the file qemu_args() left (see bus::mem::recover_started_release).
+    std::string recover_started(HANDLE qemu) {
+        FILETIME created{}, ex{}, kern{}, user{};
+        if (!qemu || !GetProcessTimes(qemu, &created, &ex, &kern, &user)) return "";
+        const std::string path = started_file(root, vm);
+        WIN32_FILE_ATTRIBUTE_DATA fa{};
+        if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &fa)) return "";
+        std::ifstream f(path, std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        return bus::mem::recover_started_release(text, filetime_ms(fa.ftLastWriteTime), filetime_ms(created));
+    }
+
+    void update_memory() {
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof(ms);
+        GlobalMemoryStatusEx(&ms);
+        PERFORMANCE_INFORMATION pi{};
+        pi.cb = sizeof(pi);
+        const uint64_t commit_mib = GetPerformanceInfo(&pi, sizeof(pi)) ? (uint64_t)pi.CommitTotal * pi.PageSize >> 20 : 0;
+        bus::mem::Settings s;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            s = mem_settings;
+        }
+        uint64_t ws_mib = 0, private_mib = 0;
+        const bool have_qemu = qemu_memory(ws_mib, private_mib);
+        std::string started;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            started = started_release;
+        }
+        if (started.empty() && have_qemu) {   // wsmd restarted while the VM kept running: the file says what QEMU got
+            started = recover_started(qemu_h);
+            if (!started.empty()) {
+                std::lock_guard<std::mutex> lk(mu);
+                if (started_release.empty()) started_release = started;
+            }
+        }
+        const auto host = bus::mem::make_host(s, ms.ullTotalPhys >> 20, ms.ullAvailPhys >> 20, ws_mib, qpc_ns(), started);
+        bus::mem::write_host(transport.shm(), host);
+        wsmbus_mem_guest g{};
+        const bool have = bus::mem::read_guest(transport.shm(), g);
+        const uint64_t age = have ? mem_fresh.age_ms(g, GetTickCount64()) : 0;
+        if (have && have_qemu) {
+            bus::mem::HostSample hs;
+            hs.t_ms = GetTickCount64();
+            hs.released_mib = g.released_mib;
+            hs.qemu_ws_mib = ws_mib;
+            hs.qemu_private_mib = private_mib;
+            hs.pc_avail_mib = ms.ullAvailPhys >> 20;
+            hs.pc_commit_mib = commit_mib;
+            mem_check.add(hs);
+        } else {
+            mem_check.reset();
+        }
+        bus::mem::StaleInput si;
+        si.t_ms = GetTickCount64();
+        si.have_guest = have && have_qemu;
+        si.age_ms = age;
+        si.g = g;
+        si.qemu_ws_mib = have_qemu ? ws_mib : 0;
+        if (const uint64_t to = mem_stale.step(si)) mem_stale.applied(trim_qemu_working_set(to));
+        bool shared;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            shared = ram_shared;
+        }
+        std::string js = bus::mem::state_json(have, g, age, host, bus::mem::resolve_release(s.release, shared), mem_check.json(),
+                                              mem_stale.json());
+        std::lock_guard<std::mutex> lk(mu);
+        mem_json = std::move(js);
     }
 
     void stop_all() {
@@ -461,7 +689,20 @@ std::string DeviceHost::qemu_args(std::vector<std::string>* skipped) {
         std::lock_guard<std::mutex> lk(m.mu);
         s = m.settings;
     }
-    if (!s.bus_needed() && s.camera.mode != "uvc") return {};
+    // "auto" becomes a real balloon= here: trim-reset on WSM's shared-section RAM, discard on private RAM
+    std::string vm_toml;
+    {
+        std::ifstream f(m.root + "\\runtime\\reims-ctl\\vms\\" + m.vm + "\\vm.toml", std::ios::binary);
+        vm_toml.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    const bool shared = bus::mem::ram_is_shared(vm_toml);
+    std::string release;
+    {
+        std::lock_guard<std::mutex> lk(m.mu);
+        m.ram_shared = shared;
+        release = bus::mem::resolve_release(m.mem_settings.release, shared);
+    }
+    if (!s.bus_needed() && s.camera.mode != "uvc" && release == "off") return {};
     const std::string help = qemu_device_help(m.root);
     bool uvc_ready = false;
     if (s.camera.mode == "uvc" && device_help_has(help, "wsm-uvc")) {
@@ -478,20 +719,35 @@ std::string DeviceHost::qemu_args(std::vector<std::string>* skipped) {
             break;
         }
     }
-    return devices::qemu_args(s, m.vm, help, uvc_ready, skipped);
+    std::string args = devices::qemu_args(s, m.vm, help, uvc_ready, skipped, release);
+    {
+        std::lock_guard<std::mutex> lk(m.mu);
+        m.started_release = args.find("wsm-bus-pci") != std::string::npos ? release : "";
+        Impl::started_file_write(m.root, m.vm, m.started_release);
+    }
+    return args;
 }
 
 void DeviceHost::vm_running(bool running) {
     Impl& m = *impl_;
     if (running) {
-        if (m.th.joinable()) return;
-        bool want;
+        if (m.th.joinable()) {
+            if (!m.th_done) return;   // running
+            m.th.join();              // it returned: start it again below
+        }
+        bool bus_needed;
+        std::string release;
+        std::function<std::string()> name;
         {
             std::lock_guard<std::mutex> lk(m.mu);
-            want = m.settings.bus_needed();
+            bus_needed = m.settings.bus_needed();
+            release = m.mem_settings.release;
+            name = m.bus_name;
         }
-        if (!want) return;
+        // also when the VM's arguments have the device although wsmd's settings did not put it there
+        if (!bus::connect::thread_wanted(bus_needed, release, name && !name().empty())) return;
         m.quit = false;
+        m.th_done = false;
         m.th = std::thread([&m] { m.bus_thread(); });
     } else {
         m.stop_all();
@@ -517,6 +773,37 @@ DeviceHost::Status DeviceHost::status() const {
         for (auto& d : ih->devices())
             st.devices.push_back(std::string(input::kind_name(d.dev.kind)) + " " + input::device_key(d.dev) + ": " + input::forward_name(d.forward));
     return st;
+}
+
+std::string DeviceHost::started_release() const {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    return impl_->started_release;
+}
+
+void DeviceHost::set_memory_settings(const bus::mem::Settings& s) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    impl_->mem_settings = s;   // the bus thread writes it to the host block within a second
+}
+
+void DeviceHost::set_qemu_pid_provider(std::function<uint32_t()> f) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    impl_->qemu_pid = std::move(f);
+}
+
+void DeviceHost::set_bus_name_provider(std::function<std::string()> f) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    impl_->bus_name = std::move(f);
+}
+
+std::string DeviceHost::memory_json() const {
+    std::string js, bus;
+    {
+        std::lock_guard<std::mutex> lk(impl_->mu);
+        js = impl_->mem_json;
+        bus = bus::connect::state_json(impl_->bus_state);
+    }
+    if (js.empty()) return "{\"bus_open\":false,\"reported\":false,\"bus\":" + bus + "}";
+    return "{\"bus_open\":true,\"bus\":" + bus + "," + js.substr(1);
 }
 
 std::string DeviceHost::endpoints_json() {

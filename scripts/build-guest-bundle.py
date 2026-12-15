@@ -57,7 +57,12 @@ SOURCES = [
     ("src/wsm-guest-agent/link_router", r".*\.(c|h|m|sh|plist|json)$"),
     ("src/wsm-guest-agent/notify", r".*\.(c|h|m|plist)$"),
     ("src/wsm-guest-agent/companion", r".*\.(c|h|m|sh|plist)$"),
+    # adaptive memory (docs/adaptive-memory.md): wsm-memd and the part of libwsmbus + the bus contract it links
+    ("src/wsm-guest-agent/memory", r".*\.(c|h)$"),
+    ("src/wsm-guest-agent/bus", r"^wsm_bus_(client|ring)\.(c|h)$|^wsm_bus_uc\.h$"),
+    ("src/wsm-runtime/include/wsm/bus", r"^wsm_bus_proto\.h$"),
     ("packaging/qemu/virtio-fs-wsm/real-mac", r".*\.(sh|plist)$"),   # wsmfs mount at boot (wsmg fs)
+    ("packaging/qemu/virtio-fs-wsm", r"^inject-kext\.sh$"),   # puts WsmBus.kext into OpenCore (wsmg memory kext install)
 ]
 TEXT_EXT = (".sh", ".c", ".h", ".m", ".plist", ".json", ".conf", ".txt")
 
@@ -73,6 +78,7 @@ LEGACY = {
     "wsm-sim-tune.sh": "sim-tune",
     "wsm-fullsession-account.sh": "fullsession-account",
     "wsm-grants.sh": "grants",
+    "wsm-sip.sh": "sip",
     "wsm-signing.sh": "signing",
     "wsm-sign-file.sh": "sign-file",
     "wsm-firstboot.sh": "firstboot",

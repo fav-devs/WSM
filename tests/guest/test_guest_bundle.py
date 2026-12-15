@@ -91,9 +91,12 @@ check(all(f["mode"] == "755" for f in files if f["path"].startswith("shims/") or
 
 # A Windows checkout (CRLF everywhere) gives the same content.
 crlf = os.path.join(base, "crlf-root")
-for rel in ("src/wsm-guest", "src/wsm-guest-agent", "packaging/qemu/virtio-fs-wsm/real-mac"):   # every SOURCES root
+for rel in ("src/wsm-guest", "src/wsm-guest-agent", "packaging/qemu/virtio-fs-wsm/real-mac",
+            "src/wsm-runtime/include/wsm/bus"):   # every SOURCES root
     shutil.copytree(os.path.join(ROOT, rel), os.path.join(crlf, rel),
                     ignore=shutil.ignore_patterns("build", "*.o"))
+shutil.copy(os.path.join(ROOT, "packaging/qemu/virtio-fs-wsm/inject-kext.sh"),
+            os.path.join(crlf, "packaging/qemu/virtio-fs-wsm/inject-kext.sh"))   # the one file taken from that folder
 n = 0
 for dp, _, fns in os.walk(crlf):
     for fn in fns:
