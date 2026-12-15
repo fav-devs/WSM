@@ -30,6 +30,8 @@ public sealed class Badge : UserControl
     public string Glyph { get => glyph; set { glyph = value ?? ""; Apply(); } }
 
     public void Set(string text, string tone, string glyph = "") { Text = text; this.tone = tone; this.glyph = glyph; Apply(); }
+    // The page's request went unanswered: show WSM's state (Starting WSM, didn't start, busy) from the lifecycle model.
+    public void SetWaiting() { var (t, tone) = LifeView.WaitingBadge(Lifecycle.Service); Set(t, tone); }
 
     void Apply()
     {

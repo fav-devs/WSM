@@ -113,7 +113,7 @@ public sealed partial class RunningPage : Page
         if (verb == "quit" && !await Ui.Confirm($"Quit {name}?", "The app may ask to save changes first, on the Mac.", "Quit", destructive: true)) return;
         button.IsEnabled = false;
         var r = await Api.Post($"/api/mac/apps/{verb}", new JsonObject { ["bundle"] = bundle });
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : MacApps.ActionError(r.Error, name), InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, MacApps.ActionError(r.Error, name));
         await Task.Delay(600);   // macOS reports the change with its next list
         appsKey = "";
         await Refresh();
@@ -123,7 +123,7 @@ public sealed partial class RunningPage : Page
     {
         SyncButton.IsEnabled = false;
         var r = await Api.Post("/api/mac/apps/sync");
-        if (r.Offline) Ui.Toast(Wsm.NoService, InfoBarSeverity.Error);
+        if (r.Offline) Lifecycle.Nudge();
         await Task.Delay(800);
         appsKey = logKey = "";
         await Refresh();
@@ -157,7 +157,7 @@ public sealed partial class RunningPage : Page
         PushButton.IsEnabled = false;
         var r = await Api.Post("/api/companion/push");
         if (r.Ok) Ui.Toast("Sent to the Mac.", InfoBarSeverity.Success);
-        else Ui.Toast(r.Offline ? Wsm.NoService : "macOS isn't running.", InfoBarSeverity.Error);
+        else Ui.Fail(r, r.Error ?? "macOS isn't running.");
         PushButton.IsEnabled = true;
     }
 }

@@ -43,7 +43,8 @@ public sealed partial class ConfigurationPage : Page
     async Task LoadSaved()
     {
         var r = await Api.Get("/api/config/current");
-        if (r.Offline || r.Status == 404) { ShowStatus(r.Offline ? Wsm.NoService : "This version of WSM has no wsm.toml support. Update WSM.", InfoBarSeverity.Error); SetEnabled(false); return; }
+        if (r.Offline) { SetEnabled(false); return; }      // WSM is starting: the header says so, and this page reloads when it answers
+        if (r.Status == 404) { ShowStatus("This version of WSM has no wsm.toml support. Update WSM.", InfoBarSeverity.Error); SetEnabled(false); return; }
         SetEnabled(true);
         savedExists = r.Json.B("exists");
         saved = r.Json.S("text") ?? "";
@@ -127,7 +128,7 @@ public sealed partial class ConfigurationPage : Page
         if (gen != checkGeneration) return false;                                 // a newer check is on its way
         if (!r.Ok && r.Json.N("diagnostics") == null)
         {
-            if (!quiet) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't check the file.", InfoBarSeverity.Error);
+            if (!quiet) Ui.Fail(r, r.Error ?? "Couldn't check the file.");
             return false;
         }
         ShowProblems(r["diagnostics"]);
@@ -209,7 +210,7 @@ public sealed partial class ConfigurationPage : Page
     async void Diff_Click(object s, RoutedEventArgs e) => await Busy(async () =>
     {
         var r = await Api.Post("/api/config/diff", new JsonObject { ["text"] = Text() }, Api.Slow);
-        if (r.Offline) { Ui.Toast(Wsm.NoService, InfoBarSeverity.Error); return; }
+        if (r.Offline) { Lifecycle.Nudge(); return; }
         ShowProblems(r["diagnostics"]);
         if (!r.Json.B("valid", r.Ok)) { SelectTab(ProblemsTab); Ui.Toast("Fix the problems first.", InfoBarSeverity.Warning); return; }
         if (!r.Ok) { Ui.Toast(r.Error ?? "Couldn't compare.", InfoBarSeverity.Error); return; }
@@ -224,7 +225,7 @@ public sealed partial class ConfigurationPage : Page
     {
         // Show the plan first: what changes, what can't be undone.
         var d = await Api.Post("/api/config/diff", new JsonObject { ["text"] = Text() }, Api.Slow);
-        if (d.Offline) { Ui.Toast(Wsm.NoService, InfoBarSeverity.Error); return; }
+        if (d.Offline) { Lifecycle.Nudge(); return; }
         ShowProblems(d["diagnostics"]);
         if (!d.Json.B("valid", d.Ok)) { SelectTab(ProblemsTab); Ui.Toast("Fix the problems first.", InfoBarSeverity.Warning); return; }
         var steps = d["plan"].N("steps") as JsonArray;
@@ -241,7 +242,7 @@ public sealed partial class ConfigurationPage : Page
         ShowStatus("Applying… App installs can take a while; you can use the rest of the Manager meanwhile.", InfoBarSeverity.Informational, "Working");
         var r = await Api.Post("/api/config/apply", new JsonObject { ["text"] = Text(), ["save"] = true }, 3 * 60 * 60_000);
         Status.IsOpen = false;
-        if (r.Offline) { Ui.Toast(Wsm.NoService, InfoBarSeverity.Error); return; }
+        if (r.Offline) { Lifecycle.Nudge(); return; }
         if (r["steps"] != null) ShowSteps(r["steps"], planned: false);
         if (r.Ok)
         {
@@ -263,7 +264,7 @@ public sealed partial class ConfigurationPage : Page
         var r = await Api.Post("/api/config/rollback", "{}", 30 * 60_000);
         if (r["steps"] != null) ShowSteps(r["steps"], planned: false);
         if (r.Ok) ShowStatus("The last apply was undone. The editor still shows your file.", InfoBarSeverity.Success);
-        else Ui.Toast(r.Offline ? Wsm.NoService : r.Json.S("message") ?? r.Error ?? "Couldn't undo.", InfoBarSeverity.Error);
+        else Ui.Fail(r, r.Json.S("message") ?? r.Error ?? "Couldn't undo.");
     });
 
     async Task<bool> ReplaceOk() => !Dirty || await Ui.Confirm("Replace the editor's text?", "Your edits that are not applied will be lost.", "Replace", destructive: true);
@@ -272,7 +273,7 @@ public sealed partial class ConfigurationPage : Page
     {
         if (!await ReplaceOk()) return;
         var r = await Api.Get("/api/config/export", Api.Slow);
-        if (!r.Ok) { Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't read the settings.", InfoBarSeverity.Error); return; }
+        if (!r.Ok) { Ui.Fail(r, r.Error ?? "Couldn't read the settings."); return; }
         SetText(r.Json.S("text") ?? "");
         await Check(quiet: true);
         ShowStatus("These are WSM's settings as they are now. Apply saves them as your wsm.toml (it changes nothing else).", InfoBarSeverity.Informational);
@@ -281,7 +282,7 @@ public sealed partial class ConfigurationPage : Page
     async void ExportFile_Click(object s, RoutedEventArgs e)
     {
         var r = await Api.Get("/api/config/export", Api.Slow);
-        if (!r.Ok) { Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't read the settings.", InfoBarSeverity.Error); return; }
+        if (!r.Ok) { Ui.Fail(r, r.Error ?? "Couldn't read the settings."); return; }
         var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = "wsm" };
         picker.FileTypeChoices.Add("WSM configuration", new List<string> { ".toml" });
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(App.Main!));
@@ -327,7 +328,7 @@ public sealed partial class ConfigurationPage : Page
     {
         if (!await ReplaceOk()) return;
         var r = await Api.Get("/api/config/template");
-        if (!r.Ok) { Ui.Toast(r.Offline ? Wsm.NoService : "This version of WSM has no template.", InfoBarSeverity.Error); return; }
+        if (!r.Ok) { Ui.Fail(r, "This version of WSM has no template."); return; }
         SetText(r.Json.S("text") ?? "");
         UpdateLabels();
         await Check(quiet: true);

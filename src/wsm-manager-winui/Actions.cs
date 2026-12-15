@@ -67,20 +67,29 @@ public static class AppActions
     static long lastJobSeen;
     static bool watching;
 
+    // Opening an app works whatever state WSM and macOS are in: the launch waits for wsmd (Api.BeforeAction), wsmd boots
+    // macOS for it (POST /api/apps/launch starts the runtime), and the tile says "Starting macOS…" meanwhile.
     public static async Task Open(string id, string name)
     {
         if (!Opening.Add(id)) return;
+        Lifecycle.NoteStarting();
         Changed?.Invoke();
         var r = await Api.Post("/api/apps/launch", id, Api.Slow);
-        if (r.Offline) Ui.Toast(Wsm.NoService, InfoBarSeverity.Error);
-        else if (!r.Ok) Ui.Toast(r.Error ?? $"{name} couldn't open.", InfoBarSeverity.Error);
+        if (r.Offline && !Lifecycle.ServiceUp) { Opening.Remove(id); Changed?.Invoke(); return; }   // WSM didn't start: the banner says why
+        if (!r.Offline && !r.Ok) Ui.Toast(r.Error ?? $"{name} couldn't open.", InfoBarSeverity.Error);
         else if (r.Json.S("hint") is { Length: > 0 } hint) Ui.Toast(hint);
-        // "Opening" until its window appears; after 20 s ask macOS why instead of waiting in silence.
-        var t0 = DateTime.UtcNow; var asked = false;
-        while ((DateTime.UtcNow - t0).TotalSeconds < 45)
+        // "Opening" until its window appears: while macOS starts (up to 5 minutes), then 45 s. 20 s after macOS is
+        // ready, ask it why instead of waiting in silence.
+        var t0 = DateTime.UtcNow; DateTime? ready = null; var asked = false;
+        while (r.Ok || r.Offline)
         {
+            var now = DateTime.UtcNow;
             if (Wsm.Running.Contains(name)) break;
-            if (!asked && (DateTime.UtcNow - t0).TotalSeconds > 20)
+            var phase = Lifecycle.Mac.Phase;
+            if (phase is MacPhase.NeedsAttention or MacPhase.NotInstalled || !Lifecycle.ServiceUp && Lifecycle.Service.Phase == ServicePhase.Failed) break;
+            if (phase == MacPhase.Ready) ready ??= now;
+            if (ready == null ? (now - t0).TotalMinutes > 5 : (now - ready.Value).TotalSeconds > 45) break;
+            if (!asked && ready != null && (now - ready.Value).TotalSeconds > 20)
             {
                 asked = true;
                 var c = await Api.Post("/api/apps/check", id, Api.Slow);
@@ -99,7 +108,7 @@ public static class AppActions
     {
         // wsmd shows the Open dialog itself and answers when it closes.
         var pick = await Api.Post("/api/dialog/pick-app", "", Api.Dialog);
-        if (pick.Offline) { Ui.Toast(Wsm.NoService, InfoBarSeverity.Error); return; }
+        if (pick.Offline) { Lifecycle.Nudge(); return; }
         if (!pick.Ok || pick.Json.S("path") is not { Length: > 0 } path) return;
         await InstallFile(path);
     }
@@ -108,7 +117,7 @@ public static class AppActions
     {
         var name = Path.GetFileName(path);
         var r = await Api.Post("/api/apps/install", path);
-        if (r.Offline) { Ui.Toast(Wsm.NoService, InfoBarSeverity.Error); return; }
+        if (r.Offline) { Lifecycle.Nudge(); return; }
         if (!r.Ok) { Ui.Toast(r.Error ?? $"Couldn't install {name}.", InfoBarSeverity.Error); return; }
         Install = new JsonObject { ["running"] = true, ["job"] = r.Json.D("job"), ["percent"] = 2, ["stage"] = "Getting ready", ["file"] = name };
         Changed?.Invoke();
@@ -118,7 +127,7 @@ public static class AppActions
     {
         if (Install.B("running")) { Ui.Toast("Another app is being added. One moment."); return; }
         var r = await Api.Post("/api/apps/add-builtin", path);
-        if (r.Offline) { Ui.Toast(Wsm.NoService, InfoBarSeverity.Error); return; }
+        if (r.Offline) { Lifecycle.Nudge(); return; }
         if (!r.Ok) { Ui.Toast(r.Error ?? $"Couldn't add {name}.", InfoBarSeverity.Error); return; }
         Install = new JsonObject { ["running"] = true, ["job"] = r.Json.D("job"), ["percent"] = 5, ["stage"] = "Getting ready", ["file"] = path.Split('/').Last() };
         Changed?.Invoke();
@@ -128,7 +137,7 @@ public static class AppActions
     {
         if (!await Ui.Confirm($"Uninstall {name}?", "The app is removed from macOS and from Start. Its documents in your Windows folders are not touched.", "Uninstall", destructive: true)) return;
         var r = await Api.Post("/api/apps/remove", id);
-        if (r.Offline) { Ui.Toast(Wsm.NoService, InfoBarSeverity.Error); return; }
+        if (r.Offline) { Lifecycle.Nudge(); return; }
         Ui.Toast(r.Ok ? $"Uninstalled {name}." : $"Couldn't uninstall {name}.", r.Ok ? InfoBarSeverity.Informational : InfoBarSeverity.Error);
         await Wsm.RefreshAppsAsync();
     }
@@ -221,12 +230,12 @@ public static class Updates
             var latest = status.S("latest");
             if (!await Ui.Confirm($"Install WSM {latest} now?", "macOS shuts down and WSM closes during the update. Save your work in Mac apps first.", "Install update")) return;
             var r = await Api.Post("/api/update/install", "", Api.Slow);
-            if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "The update couldn't be started.", InfoBarSeverity.Error);
+            if (!r.Ok) Ui.Fail(r, r.Error ?? "The update couldn't be started.");
             else Ui.Toast("Installing the update. WSM opens again when it's done.");
             return;
         }
         var c = await Api.Post("/api/update/check");
-        if (c.Offline) Ui.Toast(Wsm.NoService, InfoBarSeverity.Error);
+        if (c.Offline) Lifecycle.Nudge();
     }
 }
 

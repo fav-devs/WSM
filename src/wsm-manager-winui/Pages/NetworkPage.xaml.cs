@@ -23,8 +23,9 @@ public sealed partial class NetworkPage : Page
         {
             net = null;
             Group.Visibility = Visibility.Collapsed;
-            Unavailable.Message = r.Offline ? Wsm.NoService : "This version of WSM's background service has no network settings. Update WSM.";
-            Unavailable.IsOpen = true;
+            // Unanswered: WSM is starting (the header says so) and this page reloads when it answers.
+            Unavailable.Message = "This version of WSM's background service has no network settings. Update WSM.";
+            Unavailable.IsOpen = !r.Offline;
             return;
         }
         net = r.Json;
@@ -110,7 +111,7 @@ public sealed partial class NetworkPage : Page
                 {
                     remove.IsEnabled = false;
                     var res = await Api.Post("/api/net/forward/remove", new JsonObject { ["proto"] = proto, ["host"] = host });
-                    if (!res.Ok) Ui.Toast(res.Offline ? Wsm.NoService : res.Error ?? "Couldn't remove the forward.", InfoBarSeverity.Error);
+                    if (!res.Ok) Ui.Fail(res, res.Error ?? "Couldn't remove the forward.");
                     await Refresh();
                 };
                 var card = new SettingsCard { Header = $"{proto.ToUpperInvariant()} {(f.S("bind") == "0.0.0.0" ? "network" : "this PC")} :{host} → Mac :{f.I("guest")}", Content = remove };
@@ -159,7 +160,7 @@ public sealed partial class NetworkPage : Page
     async Task SetMode(string mode, string adapter)
     {
         var r = await Api.Post("/api/net/mode", new JsonObject { ["mode"] = mode, ["adapter"] = adapter });
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't change the network mode.", InfoBarSeverity.Error);
+        if (!r.Ok) Ui.Fail(r, r.Error ?? "Couldn't change the network mode.");
         else Ui.Toast(r.Json.B("restart_pending") ? "Saved. Restart macOS to apply." : "Saved. It applies the next time macOS starts.");
         await Refresh();
     }
@@ -199,7 +200,7 @@ public sealed partial class NetworkPage : Page
         FwdAdd.IsEnabled = false; FwdMessage("");
         var r = await Api.Post("/api/net/forward", new JsonObject { ["host"] = host, ["guest"] = guest, ["proto"] = proto, ["bind"] = bind, ["label"] = FwdLabel.Text.Trim() });
         FwdAdd.IsEnabled = true;
-        if (!r.Ok) { FwdMessage(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't add the forward."); return; }
+        if (!r.Ok) { FwdMessage(r.Offline ? Wsm.Waiting : r.Error ?? "Couldn't add the forward."); return; }
         FwdMessage(bind == "0.0.0.0" ? "Added. Windows may ask to allow QEMU through the firewall; allow it on private networks." : "Added.");
         FwdHost.Text = FwdGuest.Text = FwdLabel.Text = "";
         await Refresh();
@@ -222,7 +223,7 @@ public sealed partial class NetworkPage : Page
         TestButton.IsEnabled = true; TestButton.Content = "Test connection";
         SettingsCard Line(bool ok, string text, string? glyph = null) =>
             new() { Header = text, HeaderIcon = new FontIcon { Glyph = glyph ?? (ok ? "\uE73E" : "\uE711") } };
-        if (r.Json.Bn("ok") != true) { TestCard.Items.Add(Line(false, r.Offline ? Wsm.NoService : r.Error ?? "The test couldn't run.")); return; }
+        if (r.Json.Bn("ok") != true) { TestCard.Items.Add(Line(false, r.Offline ? Wsm.Waiting : r.Error ?? "The test couldn't run.")); return; }
         var checks = r.Json.A("checks").Items().ToList();
         foreach (var c in checks) TestCard.Items.Add(Line(c.B("ok"), (c.S("label") ?? "") + (c.B("ok") ? "" : ": failed")));
         if (r.Json.S("lan_ip") is { Length: > 0 } ip) TestCard.Items.Add(Line(true, "LAN address: " + ip, "\uE946"));

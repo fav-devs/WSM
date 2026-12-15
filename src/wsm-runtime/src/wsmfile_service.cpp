@@ -15,6 +15,7 @@
 #include <sstream>
 #include <thread>
 
+#include "wsm/api_auth.hpp"
 #include "wsm/local_origin.hpp"
 #include "wsm/wsmfile/engine.hpp"
 
@@ -31,7 +32,6 @@ std::string response(int code, const std::string& body) {
                        : code == 409 ? "Conflict" : code == 503 ? "Service Unavailable" : "Error";
     std::ostringstream o;
     o << "HTTP/1.1 " << code << " " << status << "\r\nContent-Type: application/json\r\n"
-      << "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\n"
       << "Content-Length: " << body.size() << "\r\nConnection: close\r\n\r\n" << body;
     return o.str();
 }
@@ -55,7 +55,8 @@ int loopback(const std::string& method, const std::string& path, const std::stri
     if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) { closesocket(s); return 0; }
     DWORD to = 180000;   // /api/files/start and the guest check wait on the Mac
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
-    send_all(s, method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+    send_all(s, method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
+                wsm::api_auth::header_line(wsm::api_auth::read_token()) + "Content-Length: " +
                 std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
     std::string resp; char buf[8192]; int n;
     while ((n = recv(s, buf, sizeof(buf), 0)) > 0) resp.append(buf, static_cast<size_t>(n));

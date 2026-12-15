@@ -124,6 +124,27 @@ public sealed partial class SetupPage : Page
         }
         Pane.Children.Add(list);
     }
+    // wsmd isn't answering: the lifecycle host is starting it. Say so, and show this step again once it answers. Only if
+    // it didn't start: what failed, with Restart service and Open logs.
+    void WaitForService(string at, Panel where)
+    {
+        if (Lifecycle.Service.Phase == ServicePhase.Failed)
+        {
+            Notice(InfoBarSeverity.Error, "WSM's background service didn't start", Lifecycle.Service.Error ?? "", where);
+            Foot("Open logs", () => { Lifecycle.OpenLogs(); return Task.CompletedTask; });
+            Foot("Restart service", async () => { Lifecycle.RestartService(); env = null; await Go(at); });
+            return;
+        }
+        Notice(InfoBarSeverity.Informational, "Starting WSM…", "This page continues by itself.", where);
+        var g = gen;
+        _ = Resume();
+        async Task Resume()
+        {
+            await Lifecycle.WhenServiceUpAsync(TimeSpan.FromMinutes(2));
+            if (g == gen) { env = null; await Go(at); }
+        }
+    }
+
     static InfoBar Notice(InfoBarSeverity sev, string title, string text, Panel where)
     {
         var n = new InfoBar { Severity = sev, Title = title, Message = text, IsOpen = true, IsClosable = false };
@@ -155,11 +176,7 @@ public sealed partial class SetupPage : Page
                 (reuse ? "The macOS installer is already on this PC." : $"About {Gb(e.D("download_bytes", 13.1e9))}. WSM downloads macOS directly from Apple and never redistributes it.")
                 + $" Setup takes about {Fmt.Minutes(e.I("minutes", 45))} and about {Gb(e.D("disk_needed_bytes", 40e9))} of free space while it runs."));
         bool offline = env.Offline;
-        if (offline)
-        {
-            Notice(InfoBarSeverity.Error, "Can't reach WSM's background service", "Close and reopen WSM, then try again.", Pane);
-            Foot("Try again", () => Go("welcome"));
-        }
+        if (offline) WaitForService("welcome", Pane);
         // Opened for a repair from a working install: let the user go back without changing anything.
         if (WsmRoot.RuntimeReady) Foot("Back to WSM", () => { App.Main!.ShowShell("Settings"); return Task.CompletedTask; });
         Foot("Continue", () => Go("runtime"), true, offline);
@@ -268,7 +285,7 @@ public sealed partial class SetupPage : Page
             var r = await Api.Post("/api/setup/storage", "", Api.Dialog);
             if (r.Ok) { env = null; await Go("review"); return; }
             choose.IsEnabled = true;
-            if (r.Offline) Notice(InfoBarSeverity.Error, "Couldn't change the storage location", Wsm.NoService, alerts);
+            if (r.Offline) Notice(InfoBarSeverity.Error, "Couldn't change the storage location", Wsm.Waiting, alerts);
             else if (r.Error is { } err)
             {
                 foreach (var old in alerts.Children.OfType<InfoBar>().Where(x => (string?)x.Tag == "storage").ToList()) alerts.Children.Remove(old);
@@ -294,8 +311,7 @@ public sealed partial class SetupPage : Page
                 : "Turn it on in Windows Features and restart Windows. If it still does not work, check virtualization in BIOS/UEFI and make sure the Windows hypervisor can start.", alerts);
         if (lowSpace)
             Notice(InfoBarSeverity.Error, $"Not enough free space on {drive}", $"Setup needs about {Gb(need)} and {Gb(free)} is free. Free some space or choose another storage location.", alerts);
-        if (env is { Offline: true })
-            Notice(InfoBarSeverity.Error, "Can't reach WSM's background service", "Close and reopen WSM, then try again.", alerts);
+        if (env is { Offline: true }) WaitForService("review", alerts);
 
         var license = new RichTextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Brush("TextFillColorSecondaryBrush") };
         var p = new Paragraph();
@@ -308,7 +324,7 @@ public sealed partial class SetupPage : Page
         Pane.Children.Add(license);
 
         Foot("Back", () => Go("runtime"));
-        if (whpxUnavailable || env is { Offline: true }) Foot("Check again", async () => { env = null; await Go("review"); });
+        if (whpxUnavailable) Foot("Check again", async () => { env = null; await Go("review"); });
         Button? install = null;
         install = Foot("Install macOS", async () => { install!.IsEnabled = false; await StartInstall(install, alerts); }, true, lowSpace || whpxUnavailable || env is { Offline: true });
     }
@@ -326,7 +342,7 @@ public sealed partial class SetupPage : Page
         if (r.Offline || !r.Ok)
         {
             install.IsEnabled = true;
-            Notice(InfoBarSeverity.Error, "Setup didn't start", r.Offline ? Wsm.NoService : r.Error ?? "Setup couldn't start.", alerts);
+            Notice(InfoBarSeverity.Error, "Setup didn't start", r.Offline ? Wsm.Waiting : r.Error ?? "Setup couldn't start.", alerts);
             return;
         }
         SetStart(DateTime.UtcNow);
@@ -499,7 +515,7 @@ public sealed partial class SetupPage : Page
             errArea.Children.Clear(); Bar.Children.Clear();
             failures = 0; idleCount = 0;
             var r = await Api.Post("/api/setup/begin", new JsonObject { ["runtime"] = "full", ["license_accepted"] = true, ["retry"] = true });
-            if (r.Offline || !r.Ok) { ShowFailure(r.Offline ? Wsm.NoService : r.Error ?? "Setup couldn't start again."); return; }
+            if (r.Offline || !r.Ok) { ShowFailure(r.Offline ? Wsm.Waiting : r.Error ?? "Setup couldn't start again."); return; }
             SetStart(DateTime.UtcNow);
             gen++;
             _ = Poll(gen);

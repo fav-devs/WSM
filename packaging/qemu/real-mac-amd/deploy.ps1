@@ -24,6 +24,8 @@ param(
     [int]$MinFreeGB = 6
 )
 $ErrorActionPreference = 'Stop'
+# wsmd wants its access token on every request; it writes a new one each time it starts (docs/architecture.md).
+function Wsm-Auth { $t = "$env:LOCALAPPDATA\WSM\api-token"; if (Test-Path $t) { @{ Authorization = 'Bearer ' + (Get-Content -Raw $t).Trim() } } else { @{} } }
 $W = "$env:LOCALAPPDATA\Programs\WSM"
 $R = "$W\runtime\reims-ctl"; $Q = "$R\qemu"; $V = "$R\vms\wsm-default"
 $CtlBin = "$W\cache\cargo\bin"; $Cfg = "$W\runtime\config\reims-ctl"
@@ -48,7 +50,7 @@ function Wait-Ssh([int]$seconds = 600) {
     return $false
 }
 function Stop-Mac {
-    try { Invoke-RestMethod -Method Post "$Api/api/vm/stop" -TimeoutSec 300 | Out-Null } catch { Write-Host "  stop: $($_.Exception.Message)" }
+    try { Invoke-RestMethod -Headers (Wsm-Auth) -Method Post "$Api/api/vm/stop" -TimeoutSec 300 | Out-Null } catch { Write-Host "  stop: $($_.Exception.Message)" }
     for ($i = 0; $i -lt 60 -and (Get-Process qemu-system-x86_64 -ErrorAction SilentlyContinue); $i++) { Start-Sleep 3 }
     if (Get-Process qemu-system-x86_64 -ErrorAction SilentlyContinue) { throw 'QEMU is still running after the stop; nothing was changed after this point' }
 }
@@ -82,7 +84,7 @@ foreach ($d in @("$env:SystemDrive\", ([IO.Path]::GetPathRoot($vmReal)))) {
     Write-Host ("  free on {0} {1:N1} GB" -f $d, $free)
     if ($free -lt $MinFreeGB) { throw "less than $MinFreeGB GB free on $d" }
 }
-try { $st = Invoke-RestMethod "$Api/api/vm/status" -TimeoutSec 10; Write-Host "  wsmd answers, Mac state: $($st.state)" } catch { Write-Host '  wsmd does not answer (Mac may be stopped already)' }
+try { $st = Invoke-RestMethod -Headers (Wsm-Auth) "$Api/api/vm/status" -TimeoutSec 10; Write-Host "  wsmd answers, Mac state: $($st.state)" } catch { Write-Host '  wsmd does not answer (Mac may be stopped already)' }
 if (Test-Path "$W\runtime\config\no-autopause") { Write-Host '  NOTE: runtime\config\no-autopause exists: another session may be using the Mac' -ForegroundColor Yellow }
 
 Step 'stop the Mac cleanly'
@@ -137,7 +139,7 @@ Do-It "add it to [extra_env] (keeps REIMS_VGPU_WINDOW)" {
 
 Step 'start the Mac (new QEMU, new OpenCore without the wsm kexts yet)'
 Do-It 'POST /api/vm/start, wait for ssh' {
-    Invoke-RestMethod -Method Post "$Api/api/vm/start" -TimeoutSec 300 | Out-Null
+    Invoke-RestMethod -Headers (Wsm-Auth) -Method Post "$Api/api/vm/start" -TimeoutSec 300 | Out-Null
     if (-not (Wait-Ssh 900)) { throw 'the Mac did not answer ssh in 15 minutes: run rollback.ps1' }
 }
 
