@@ -104,7 +104,46 @@ it shows "Filesystem Protections: disabled". The trim treats either form as SIP 
 
 ## Daemon and command line
 
-<!-- host-api -->
+The model is `src/wsm-runtime/include/wsm/macos_sip.hpp`, tested in `tests/bus/wsm_sip_settings_tests.cpp`.
+
+**Settings.** `runtime\config\macos.json` holds `{"sip":"off"|"on","sip_acknowledged":bool}`. The default is
+off / false. While `sip_acknowledged` is false, wsmd never changes SIP in macOS.
+
+**`GET /api/settings/macos`** returns:
+
+```
+{"ok":true,"sip","sip_acknowledged","guest":<wsmg sip status --json>|null,"restart_needed","pending","problem","note"}
+```
+
+While macOS runs, it reads the guest live.
+
+**`POST /api/settings/macos`** takes exactly `{"sip":"on"|"off"}`; anything else is a 400. It:
+1. stores the choice and sets `sip_acknowledged`;
+2. if macOS runs, calls `wsmg sip on|off` and then `wsmg sip status --json`;
+3. answers with the GET shape.
+
+The route runs outside the API lock, because a change can wait about a minute on the guest.
+
+**`problem`** is one of: `not_running`, `checking`, `no_opencore`, `no_sudo`, `no_wsmg`, `payload_too_old`,
+`unreachable`, `edit_failed`, `failed`. For `no_wsmg` and `payload_too_old`, run a guest update.
+
+**At guest connect.** About 15 s after the connect-time trim, on its own thread, wsmd compares the guest's
+configured value with the setting. If the user has chosen and the two differ, it runs `wsmg sip on|off`, with a
+60 s timeout. A value someone set by hand in macOS ("custom") is never replaced at connect, only by an explicit
+POST. Each change or failure is logged as one line ("macOS SIP: ...") in `logs\runtime.log`.
+
+**Restart.** `restart_needed` means OpenCore's value differs from the one this boot runs with. wsmd never restarts
+macOS itself. `/api/vm/status` carries `"sip":{"restart_needed":bool,"pending":bool}`, so the `/api/events` state
+event tells the Manager. `pending` means the choice is not in macOS's OpenCore config yet: macOS is off, or the
+apply has not run.
+
+**CLI.**
+- `wsm sip [status] [--json]`: the setting, whether it was chosen, the guest's configured and running values, and
+  whether a restart is needed.
+- `wsm sip on|off [--json]`: makes the choice. If a restart is needed, it says "Fully shut down and start macOS to
+  apply (wsm stop, then wsm start)".
+- Exit codes: 0 ok (also when macOS is not running), 1 the guest could not be read or changed, 2 usage, 4 wsmd
+  not running.
 
 ## Undo
 
@@ -118,7 +157,7 @@ it shows "Filesystem Protections: disabled". The trim treats either form as SIP 
 
 ## Not verified (needs a Mac)
 
-Tested only with mocks (`tests/guest/test-sip.sh`, `tests/guest/test-wsmg.sh`). Not yet seen on macOS 26:
+Tested only with mocks (`tests/guest/test-sip.sh`, `tests/guest/test-wsmg.sh`, `tests/bus/wsm_sip_settings_tests.cpp`, the Manager's unit tests). wsmd's Windows-only wiring and the WinUI page were not compiled here. Not yet seen on macOS 26:
 - that 0x67 is enough for `launchctl bootout` of Apple's jobs;
 - the exact `csrutil status` text for 0x67;
 - `nvram -x` output for `csr-active-config`. The plain `%XX` form is parsed as a fallback.
