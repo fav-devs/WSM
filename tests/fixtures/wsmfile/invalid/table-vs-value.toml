@@ -1,0 +1,4 @@
+# expect-error: 4:1 'vm' is already defined as a boolean on line 3
+schema_version = 1
+vm = true
+[vm]

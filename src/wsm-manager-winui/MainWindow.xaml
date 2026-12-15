@@ -58,6 +58,7 @@
           </NavigationViewItem.MenuItems>
         </NavigationViewItem>
         <NavigationViewItem Content="Developer" Tag="Developer"><NavigationViewItem.Icon><FontIcon Glyph="&#xE756;"/></NavigationViewItem.Icon></NavigationViewItem>
+        <NavigationViewItem Content="Configuration" Tag="Configuration"><NavigationViewItem.Icon><FontIcon Glyph="&#xE943;"/></NavigationViewItem.Icon></NavigationViewItem>
       </NavigationView.MenuItems>
 
       <!-- The macOS runtime at a glance, two lines so the pane never clips it at 900 x 600. Hidden while the pane is compact. -->

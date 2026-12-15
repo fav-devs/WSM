@@ -15,11 +15,12 @@ public sealed partial class MainWindow : Window
         ("Desktop", "Desktop", typeof(DesktopPage)), ("Files", "Files", typeof(FilesPage)), ("Network", "Network", typeof(NetworkPage)),
         ("Snapshots", "Snapshots", typeof(SnapshotsPage)), ("Performance", "Performance", typeof(PerformancePage)),
         ("Notifications", "Notifications", typeof(NotificationsPage)), ("Links", "Links", typeof(LinksPage)), ("Devices", "Devices", typeof(DevicesPage)),
-        ("Developer", "Developer", typeof(DeveloperPage)),
+        ("Developer", "Developer", typeof(DeveloperPage)), ("Configuration", "Configuration", typeof(ConfigurationPage)),
     };
     // Title-bar search: settings by name, each with the page that holds it.
     static readonly (string Label, string Tag)[] SearchIndex =
     {
+        ("wsm.toml", "Configuration"), ("Export settings", "Configuration"), ("Import settings", "Configuration"), ("Apply a configuration file", "Configuration"),
         ("Install app", "Library"), ("System Apps", "Library"), ("Open Mac desktop", "Desktop"), ("Monitor", "Desktop"), ("Scaling", "Desktop"),
         ("Window style", "Desktop"), ("Picture sharpness", "Desktop"), ("Hide the Windows cursor", "Desktop"), ("Match the window's resolution", "Desktop"),
         ("Use Ctrl as Command", "Desktop"), ("Send system keys to the Mac", "Desktop"), ("Open or close the desktop shortcut", "Desktop"),

@@ -1,0 +1,13 @@
+# expect-error: 7:10 apps.install[0].source: unknown source type 'brew'
+# expect-error: 10:10 apps.install[1].source: a download url must start with https://
+# expect-error: 13:10 apps.install[2].source: a Mac App Store id is a number
+schema_version = 1
+[[apps.install]]
+id = "a.b"
+source = "brew:firefox"
+[[apps.install]]
+id = "c.d"
+source = "url:http://example.com/x.dmg"
+[[apps.install]]
+id = "e.f"
+source = "mas:abc"

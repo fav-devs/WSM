@@ -1,0 +1,5 @@
+# expect-error: 4:8 leading zeros are not allowed
+schema_version = 1
+[vm]
+cpus = 04
+memory_mib = 8192

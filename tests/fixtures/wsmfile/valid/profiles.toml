@@ -1,0 +1,7 @@
+# expect: ok
+# expect-warning: 6:8 rounded down
+schema_version = 1
+[resources.profiles]
+enabled = true
+lean = { cpus = 3, memory_mib = 6100 }
+desktop = { cpus = 5, memory_mib = 10240 }

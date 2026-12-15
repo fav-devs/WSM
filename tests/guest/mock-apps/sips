@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stand-in for sips -s format png <in> --out <out>: copies the file.
+cp "$4" "$6"

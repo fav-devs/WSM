@@ -1,0 +1,5 @@
+# expect-error: 3:1 resources.profiles.desktop: must be at least as large as lean
+schema_version = 1
+[resources.profiles]
+lean = { cpus = 6, memory_mib = 8192 }
+desktop = { cpus = 4, memory_mib = 8192 }

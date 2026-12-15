@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stand-in for hdiutil: a test "disk image" is a tar file; attach unpacks it at -mountpoint, detach removes it.
+# A file whose name contains "broken" can't be attached. Logs to $MOCK_LOG.
+echo "hdiutil $*" >> "${MOCK_LOG:-/dev/null}"
+case "$1" in
+    attach) mp=; img=
+            shift
+            while [ $# -gt 0 ]; do case "$1" in -mountpoint) mp=$2; shift ;; -*) ;; *) img=$1 ;; esac; shift; done
+            case "$img" in *broken*) exit 1 ;; esac
+            mkdir -p "$mp" && tar -xf "$img" -C "$mp" && echo "/dev/disk9s1	Apple_HFS	$mp" ;;
+    detach) rm -rf "$2" ;;
+esac

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for ditto: copy a folder, or (-x -k) unpack a zip.
+if [ "$1" = -x ]; then unzip -q "$3" -d "$4"; exit; fi
+mkdir -p "$(dirname "$2")" && cp -R "$1" "$2"

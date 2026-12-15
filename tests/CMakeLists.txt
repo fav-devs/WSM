@@ -145,3 +145,11 @@ add_test(NAME wsm_dpi_probe COMMAND wsm_dpi_probe)
 add_executable(wsm_drop_target_tests wsm_drop_target_tests.cpp)
 target_link_libraries(wsm_drop_target_tests PRIVATE wsm-compositor ole32 shell32 user32)
 add_test(NAME wsm_drop_target_tests COMMAND wsm_drop_target_tests)
+
+add_executable(wsm_wsmfile_tests wsm_wsmfile_tests.cpp)
+target_include_directories(wsm_wsmfile_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_wsmfile_tests COMMAND wsm_wsmfile_tests "${PROJECT_SOURCE_DIR}")
+
+add_executable(wsm_app_library_tests wsm_app_library_tests.cpp)
+target_include_directories(wsm_app_library_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_app_library_tests COMMAND wsm_app_library_tests)

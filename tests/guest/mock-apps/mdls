@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for mdls -name kMDItemAppStoreAdamID -raw <app>: <app>/Contents/adam, or (null).
+for a in "$@"; do last=$a; done
+if [ -f "$last/Contents/adam" ]; then cat "$last/Contents/adam"; else printf '(null)'; fi

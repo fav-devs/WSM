@@ -1,0 +1,6 @@
+# expect-error: 4:10 guest.defaults[0].domain: may contain only letters
+schema_version = 1
+[[guest.defaults]]
+domain = "com.apple.dock; rm -rf ~"
+key = "autohide"
+value = true

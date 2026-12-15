@@ -1,0 +1,19 @@
+#!/bin/sh
+# Stand-in for Homebrew: formulae are files in $MOCK_BREW/formula, casks in $MOCK_BREW/cask/<token> (content: version).
+log() { echo "brew $*" >> "$MOCK_BREW/log"; }
+case "$1" in
+    list)
+        if [ "$2" = --formula ]; then [ -f "$MOCK_BREW/formula/$4" ]; exit; fi
+        if [ "$2" = --cask ]; then for f in "$MOCK_BREW"/cask/*; do [ -f "$f" ] && echo "$(basename "$f") $(cat "$f")"; done; exit 0; fi ;;
+    install) log "$@"; [ "$2" = broken ] && exit 1; mkdir -p "$MOCK_BREW/formula"; : > "$MOCK_BREW/formula/$2" ;;
+    outdated)
+        for t in "$@"; do :; done
+        f="$MOCK_BREW/cask/$t"; n="$MOCK_BREW/latest/$t"
+        [ -f "$f" ] && [ -f "$n" ] && [ "$(cat "$f")" != "$(cat "$n")" ] && echo "$t ($(cat "$f")) != $(cat "$n")"
+        exit 0 ;;
+    upgrade) log "$@"; for t in "$@"; do :; done; cp "$MOCK_BREW/latest/$t" "$MOCK_BREW/cask/$t"
+             [ -f "$MOCK_BREW/fail" ] && exit 1
+             [ -n "${MOCK_APP:-}" ] && sed -i "s|\(<key>CFBundleShortVersionString</key><string>\)[^<]*|\1$(cat "$MOCK_BREW/latest/$t")|" "$MOCK_APP/Contents/Info.plist"
+             exit 0 ;;
+esac
+exit 0
