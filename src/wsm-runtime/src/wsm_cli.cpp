@@ -24,6 +24,7 @@
 #include <vector>
 #include "wsm_cli_extra.hpp"
 #include "wsm_config_cli.hpp"
+#include "wsm/mac_apps_model.hpp"
 
 static void print_usage() {
     std::cout << "WSM — Windows Subsystem for macOS (CLI v0.1.0)\n"
@@ -38,6 +39,7 @@ static void print_usage() {
               << "  wsm notify <status|on|off|--test \"title\" \"body\"|mute|unmute <bundle>>   Mac notifications on Windows\n"
               << "  wsm open-url <url> [--mac]   Open a link on the Mac;  wsm links ...  Which links go to the Mac\n"
               << "  wsm config validate|show|diff|apply [--dry-run]|export|init|rollback [file]   wsm.toml: all settings in one file\n"
+              << "  wsm mac-app list [--json]|activate|hide|quit <bundle id>|sync   The apps running on the Mac\n"
               << "  wsm register-shell      Register .dmg, .pkg, .app double-click handlers in Windows\n"
               << "  wsm desktop [options]   Show the whole macOS desktop in one Windows window (toggle with Ctrl+Alt+M)\n"
               << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"
@@ -306,6 +308,10 @@ int main(int argc, char** argv) {
     if (cmd == "open-url") return wsm::cli_extra::open_url_command(argc, argv, daemon_call);
     if (cmd == "links") return wsm::cli_extra::links_command(argc, argv, daemon_call);
     if (cmd == "config") return wsm::config_cli::config_command(argc, argv, daemon_call);   // wsm.toml (docs/wsmfile.md)
+    if (cmd == "mac-app") {   // docs/mac-apps-mirroring.md; the "WSM Mac" jump list runs these too
+        std::vector<std::string> args(argv + 2, argv + argc);
+        return wsm::runtime::macapps::cli_command(args, daemon_call, std::cout, std::cerr);
+    }
 
     if (cmd == "desktop") {
         // Talks to wsmd (http://127.0.0.1:17421/api/desktop, see docs/desktop-mode.md).

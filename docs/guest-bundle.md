@@ -1,0 +1,253 @@
+# The guest payload: `wsmg` and one versioned bundle
+
+Every WSM file inside the macOS guest belongs to one versioned payload, and one multi-call tool, `wsmg`,
+drives it. Before this, about twenty scripts and helpers were copied in one by one (`copy_to_guest` +
+`zsh ~/Library/Caches/WSM/<script>`), each with its own install script and LaunchAgent. All of those still
+work. The old names are now thin shims that run `wsmg`.
+
+## Layout in the guest
+
+```
+~/Library/Application Support/WSM/guest/
+    0.3.0/                       one directory per version, never changed after install
+        wsmg                     the dispatcher/installer (POSIX sh)
+        guest-manifest.json      version, min host version, content_id, sha256 of every file
+        shims/                   the old names: wsm-trim.sh, wsm-grants.sh, wsm-guest-agent, ...
+        src/...                  the guest sources and scripts, at their repository paths
+        bin/...                  (optional) helpers compiled on a Mac, shipped prebuilt
+        build/...                helpers compiled at install time (or copied from bin/)
+    current -> 0.3.0             symlink, swapped atomically
+    previous -> 0.2.9            what `wsmg rollback` returns to
+    agents                       the user's enabled LaunchAgents (notify winshot apps companion)
+    published                    what was published where (uninstall removes exactly these)
+    install.log
+~/bin/wsmg -> ~/Library/Application Support/WSM/guest/current/wsmg
+```
+
+### Published copies (TCC rule)
+
+TCC keys grants on the executable's real path and signature. A helper run through a versioned path
+would lose its grants on every update. So the TCC-relevant binaries are **copied** (not linked) to
+stable paths, and each copy is replaced atomically, and only when its bytes changed:
+
+| Built as | Published at | Identifier |
+|---|---|---|
+| `wsm-guest-agent` | `~/bin/wsm-guest-agent` | com.wsm.guestagent |
+| `wsm_notify` | `~/bin/wsm_notify` | com.wsm.notify |
+| `wsm_winshot` | `~/bin/wsm_winshot` | com.wsm.winshot |
+| `wsm_apps` | `~/bin/wsm_apps` | com.wsm.apps |
+| `wsm_dropper` | `~/Library/Caches/WSM/wsm_dropper` | com.wsm.dropper |
+| `WSM Companion.app` | `~/Applications/WSM Companion.app` | com.wsm.companion |
+| `WSM Link Router.app` | `~/Applications/WSM Link Router.app` (only if the user installed it) | com.wsm.linkrouter |
+
+Every helper is signed with the stable "WSM Dev Signing" identity (`wsmg signing`), so a rebuild keeps
+the same designated requirement. Without that identity, helpers are signed ad hoc, and `wsmg doctor`
+warns that grants will not survive updates.
+
+## `wsmg` commands
+
+`wsmg help` prints the full list. The payload commands are:
+
+| Command | What it does |
+|---|---|
+| `install [--from DIR] [--host-version V] [--expect-content-id ID] [--no-build\|--rebuild] [--force] [--enable a,b] [--disable a,b]` | Install the payload in DIR (default: the one `wsmg` runs from). See the steps below. |
+| `rollback` | Make `previous` current again, republish, reload the agents |
+| `doctor [--quick] [--json]` | Check the version link, manifest, payload hashes, build, `~/bin/wsmg`, agents, signatures, toolchain and outbox. Each check is `ok`, `warn` or `fail`; any `fail` gives exit 1 |
+| `status [--json]` | `{"installed":true,"version","content_id","min_host_version","previous","built","agents":[...]}` or `{"installed":false}` |
+| `uninstall [--purge]` | Remove the agents, the published copies, `~/bin/wsmg` and the payload. The link router restores the previous default apps. `--purge` also removes the outbox, the command spool and `host-windows.json` |
+| `agents list\|enable NAME\|disable NAME` | `notify`, `winshot`, `apps`, `companion` (default: apps, companion) |
+| `build [--out DIR]` | Compile the helpers (`src/wsm-guest-agent/build-all.sh`) |
+| `version [--json]`, `commands` | |
+
+### Install steps (atomic, with rollback)
+
+1. **Check the payload.** Every manifest file must be present with its size and sha256, the paths must
+   be safe, and the `content_id` is recomputed. `--expect-content-id` must match, and
+   `--host-version` must be at least `min_host_version`. Exit 3 or 4 if not; nothing is touched.
+2. **Lock.** `mkdir .lock` holds the install lock; it records the pid.
+3. **Stage.** Copy into `.stage-<ver>-<pid>`, check again, then build: `bin/` if the payload has it and
+   `--rebuild` is not given, otherwise `build-all.sh`. The build runs in a space-free temp copy because
+   "Application Support" has a space. If `wsm-guest-agent` does not build, exit 6 and nothing changes.
+   Any other helper that fails is reported, and the install goes on without it.
+4. **Swap.** Rename the staged directory to `<ver>`. Point `previous` at the old current, then point
+   `current` at the new version (`mv -fh`).
+5. **Publish** the stable copies (above), write the enabled LaunchAgents with paths rewritten to `$HOME`,
+   and reload only the agents whose plist or binary changed. Register changed app bundles with
+   LaunchServices and `pbs -update`.
+6. **Self-check** with `doctor --quick`. If it fails and an older version is on disk, roll back to it
+   automatically (exit 7).
+7. **Clean up.** Keep only `current` and `previous`.
+
+Installing the same `content_id` again republishes and rechecks; it does not rebuild. `--force` rebuilds.
+
+## The bundle the host ships
+
+`scripts/build-guest-bundle.py` writes `dist/guest/`:
+
+- `wsm-guest-<version>.zip`: one top directory `wsm-guest-<version>/`.
+- `wsm-guest.json`: `{"version","content_id","min_host_version","zip","zip_sha256","zip_size"}`.
+
+The version comes from `src/wsm-guest/wsmg/VERSION`, and `MIN_HOST_VERSION` from the file of that name.
+
+The build is deterministic:
+- files are sorted, and dated 1980-01-01;
+- modes come from rules (`*.sh`, shims and `wsmg` are 755, everything else 644), not from the checkout;
+- text is normalised to LF.
+
+So a Windows checkout gives the same `content_id` as a Linux one (`tests/guest/test_guest_bundle.py`).
+`--prebuilt DIR` adds helpers compiled on a Mac as `bin/`. A space in a top-level name is stored as
+`+` ("WSM+Companion.app"), because payload paths never contain spaces and `wsmg` reads the manifest with
+`sed`; `wsmg` restores the name after copying.
+
+`guest-manifest.json` has a fixed one-entry-per-line layout, so `wsmg` can read it without a JSON parser:
+
+```
+{
+  "schema": 1,
+  "name": "wsm-guest",
+  "version": "0.3.0",
+  "min_host_version": "0.2.6",
+  "min_macos": "26.0",
+  "content_id": "<sha256>",
+  "files": [
+    {"path": "shims/wsm-trim.sh", "mode": "755", "size": 123, "sha256": "<hex>"},
+    ...
+  ]
+}
+```
+
+`content_id` = sha256 of the lines `"<sha256> <mode> <path>\n"`, sorted by path (byte order).
+
+## Host side: automatic update
+
+Code: `src/wsm-runtime/src/guest_bundle.{hpp,cpp}` (pure and portable). Tests:
+`tests/wsm_guest_bundle_tests.cpp`, which on POSIX also runs the real builder, install script and `wsmg`
+end to end.
+
+Steps when the guest becomes reachable:
+
+1. `Updater::load_index()` reads `<install>\guest\wsm-guest.json` and validates it. The version must be
+   semver; the hashes must be hex; the zip name must be `wsm-guest-<version>.zip`.
+2. `Updater::query()` runs `status_command()` over ssh (`run_guest_script_stdin`). The command is
+   `~/bin/wsmg status --json`, or `{"installed":false}` when there is no wsmg.
+3. `decide()` (in this order):
+
+   | Condition | Result |
+   |---|---|
+   | no bundle on the host | `no_bundle` |
+   | `kWsmVersion < min_host_version` | `host_too_old` |
+   | ssh failed | `guest_unreachable` |
+   | not installed | `install` |
+   | same `content_id` | `none` (unless forced) |
+   | anything else, including a newer guest version | `install` (the host's bundle is what it was tested with) |
+
+4. To install, `verify_zip()` checks the size and sha256. `copy_to_guest(zip,
+   "Library/Caches/WSM/inbox/<zip>")` copies it, and `install_script()` runs over ssh. The script:
+   - checks the zip's sha256 again;
+   - unpacks it with `ditto -x -k` into `mktemp -d`;
+   - runs `wsmg install --from <tmp>/wsm-guest-<v> --host-version <kWsmVersion> --expect-content-id <id>`;
+   - deletes the zip and the temp dir whatever happens.
+
+   Its exit code is wsmg's: 0, 3 (rejected), 4 (host too old), 6 (build failed), 7 (rolled back).
+
+### When wsmd updates the guest
+
+`AsyncUpdater` runs every job on its own worker thread, one at a time, so neither the HTTP loop nor the
+tray waits for ssh or a build (an install can compile for minutes). wsmd starts an update about 30 s
+after each connect, once per connection, unless provisioning is running or
+`<install>\runtime\config\guest-auto-update-off` exists. The script timeout is 20 minutes.
+
+### Endpoints
+
+| Method + path | Response |
+|---|---|
+| `GET /api/guest/status` | the last document a check or update produced, plus `"busy":bool` and `"checked_ms"` (Unix ms; 0 = never). Before the first job: `"action":"unknown","reason":"not checked yet"`. The document: `{"host_version","bundle":{version,content_id,min_host_version}\|null,"guest":{reachable,installed,version?,content_id?,previous?,built?,agents?},"action":"none\|install\|host_too_old\|no_bundle\|guest_unreachable","reason","last":{ran,exit_code,message}\|null}` |
+| `POST /api/guest/check` | starts a check (no install). 202 `{"ok":true}`; 409 when a job is running |
+| `POST /api/guest/update` | body `{"force":bool}` (optional). Starts the decision and, when needed, an install. 202; 409 busy; 400 bad body. Poll `GET /api/guest/status` until `busy` is false, then read `action`, `reason` and `last` |
+
+Wrong methods get 405. `Updater::handle_api` is the synchronous form of the same endpoints (tests, tools).
+
+### Manager
+
+Settings › Updates has a "WSM tools in macOS" row (`refreshGuest` in `src/wsm-manager/app.js`). It shows the
+installed version and the plan from `GET /api/guest/status`: up to date, ready to install, macOS not running,
+host too old, or no bundle. "Check now" posts `/api/guest/check`; "Update" (or "Install") posts
+`/api/guest/update`; "Reinstall" (only when up to date) posts `{"force":true}` after a confirm. While `busy` the
+row polls every 1.5 s. A failed last install is shown with its message.
+
+The WinUI Manager shows the same row on General, under "Install updates automatically" (`GuestCard` in
+`Pages/SettingsPage.xaml`). Its text and buttons come from `MacApps.Guest` (unit-tested in `tests/manager-winui`).
+
+### Where it is wired
+
+- `src/wsm-runtime/src/wsmd.cpp`: `gb::AsyncUpdater guest_updater(<install>\guest, kWsmVersion)`,
+  `Io.exec` = `run_guest_script_stdin`, `Io.copy` = `WindowStreamer::copy_to_guest`; the routes run before
+  the main chain; shutdown waits for a running job.
+- `packaging/build-release.ps1` runs `scripts/build-guest-bundle.py --out <stage>\guest` (with
+  `-GuestPrebuilt <dir>` for helpers built on a Mac). Without python it warns and ships no payload; the
+  status then reports `"bundle": null` and `no_bundle`. `wsm-setup.iss` installs the whole stage, so
+  `guest\` lands in `<install>\guest\`.
+
+## Migration: old file -> wsmg subcommand
+
+The repository scripts stay where they are and keep working: the host still copies and runs them today.
+In the payload, each old name is a shim, `shims/<old name>`, that runs `wsmg <subcommand> "$@"`.
+
+| Old file | wsmg subcommand | Host call without the bundle -> with it |
+|---|---|---|
+| `src/wsm-guest/agent/wsm-trim.sh` | `wsmg trim` | copy + `zsh ~/Library/Caches/WSM/wsm-trim.sh` -> `~/bin/wsmg trim` |
+| `src/wsm-guest/agent/wsm-desktop.sh` | `wsmg desktop on\|off\|sync on\|sync off\|status` | copy + `zsh .../wsm-desktop.sh on` -> `~/bin/wsmg desktop on` |
+| `src/wsm-guest/agent/wsm-icon-masters.sh` | `wsmg icons OUT [APP..]` | |
+| `src/wsm-guest/agent/wsm-system-icons.sh` | `wsmg system-icons OUT.tar` | copy + `zsh .../wsm-system-icons.sh X` -> `~/bin/wsmg system-icons X` |
+| `src/wsm-guest/agent/wsm-app-check.sh` | `wsmg app-check APP` | copy + run -> `~/bin/wsmg app-check APP` |
+| `src/wsm-guest/agent/wsm-install.sh` | `wsmg install-app FILE ICONDIR` (`--builtin ...` too) | copy + run -> `~/bin/wsmg install-app ...` |
+| `src/wsm-guest/agent/wsm-shrink.sh` | `wsmg shrink [--leftovers-only]` | copy + `taskpolicy -b zsh .../wsm-shrink.sh` -> `taskpolicy -b ~/bin/wsmg shrink` |
+| `src/wsm-guest/agent/wsm-sim-tune.sh` | `wsmg sim-tune` | copy + run -> `~/bin/wsmg sim-tune` |
+| `src/wsm-guest/agent/wsm-fullsession-account.sh` | `wsmg fullsession-account` | |
+| `src/wsm-guest-agent/grants/wsm-grants.sh` | `wsmg grants ARGS` | |
+| `src/wsm-guest-agent/grants/wsm-sip.sh` | `wsmg sip ARGS` | |
+| `src/wsm-guest-agent/grants/wsm-signing.sh` | `wsmg signing ARGS` | |
+| `src/wsm-guest-agent/grants/wsm-sign-file.sh` | `wsmg sign-file FILE ID` | |
+| `src/wsm-guest/firstboot/wsm-firstboot.sh` | `wsmg firstboot` | |
+| `src/wsm-guest/firstboot/wsm-stage-firstboot.sh` | `wsmg stage-firstboot ARGS` | |
+| `src/wsm-guest/provision/wsm-network-setup.sh` | `wsmg network-setup ARGS` | |
+| `src/wsm-guest-agent/install-notify.sh` | `wsmg notify ARGS` (+ `wsmg agents enable notify`) | |
+| `src/wsm-guest-agent/link_router/install-link-router.sh` | `wsmg link ARGS` | |
+| `src/wsm-guest-agent/build-all.sh` | `wsmg build` | |
+| `src/wsm-guest-agent/install-in-guest.sh`, `build-notify.sh` | `wsmg install` / `wsmg build` | |
+| `~/bin/wsm-guest-agent pump\|bridge\|drain\|cmd\|route\|emit-url` | `wsmg pump` etc. (the shim passes everything through) | the reporter keeps calling `~/bin/wsm-guest-agent pump` (published copy) |
+| `~/bin/wsm_notify` | `wsmg notify-tap ARGS` | |
+| `~/bin/wsm_winshot` | `wsmg winshot ARGS` | |
+| `~/bin/wsm_apps` | `wsmg apps`, `wsmg menubar` (`apps-raw` for the shim) | |
+| `wsm_session`, `~/Library/Caches/WSM/wsm_dropper` | `wsmg session ARGS`, `wsmg dropper X Y FILE..` | |
+| (new) | `wsmg open-on-windows PATH`, `wsmg launch-on-windows KIND TARGET`, `wsmg companion open\|quit\|status` | |
+| LaunchAgents `com.wsm.notify`, `com.wsm.winshot` (installed by hand) | `wsmg agents enable notify\|winshot` (plists generated, marked `generated by wsmg`) | |
+
+The host calls in the right-hand column go through `WindowStreamer::run_guest_tool` (pure part:
+`wsm/guest_tool.hpp`, tested by `tests/wsm_guest_tool_tests.cpp`, which also runs the commands under
+`/bin/sh` with a fake `$HOME`):
+
+- once per connection, `[ -x "$HOME/bin/wsmg" ]` decides which form is used;
+- with wsmg, nothing is copied and the command is `[ -x "$HOME/bin/wsmg" ] || exit 199; [prefix]"$HOME/bin/wsmg" <sub> ARGS`;
+- without it, the script is copied to `~/Library/Caches/WSM/` and run with `zsh`, as before;
+- a wsmg run that exits 199 (wsmg gone) or 127 (wsmg found its payload broken) is followed by the copied
+  script, and the rest of that connection uses the copied scripts.
+
+Callers: trim, desktop (`on`/`off`/`sync on`/`sync off`), system-icons, app-check, sim-tune, shrink
+(the start-up leftovers pass with `taskpolicy -b`, and the maintenance pass), and install-app (both the
+`--builtin` form, still sent as a base64 pipe, and the inbox form, whose copied file is removed unless the
+fallback still needs it). The other rows are run by the guest itself or by setup, not by these calls.
+
+## Not verified (needs a Mac)
+
+The following have not been run on a Mac or built on Windows:
+- the wsmd wiring above (checked with a MinGW syntax-only compile, not built with MSVC or run);
+- `mv -fh` link swaps on APFS;
+- `launchctl bootstrap` of the generated plists;
+- `ditto -x -k`;
+- codesign with the WSM identity;
+- `pbs -update`.
+
+On Linux, `tests/guest/test-wsmg.sh` covers everything else with mocks: clang, launchctl, codesign,
+plutil and zsh; a `$HOME` with a space; tampered payloads; failed builds; auto-rollback; prebuilt payloads;
+the agents; and uninstall.

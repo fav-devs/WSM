@@ -14,6 +14,15 @@
           <tk:SettingsCard Header="Install updates automatically" Description="Only while macOS is shut down.">
             <ToggleSwitch x:Name="AutoUpdateSwitch" Toggled="AutoUpdate_Toggled"/>
           </tk:SettingsCard>
+          <!-- WSM's tools inside macOS (GET /api/guest/status, docs/guest-bundle.md); hidden when wsmd has no updater. -->
+          <tk:SettingsCard x:Name="GuestCard" Header="WSM tools in macOS" Description="Not checked yet." Visibility="Collapsed">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBlock x:Name="GuestVersion" Style="{StaticResource Note}" VerticalAlignment="Center"/>
+              <Button x:Name="GuestCheck" Content="Check now" Click="GuestCheck_Click"/>
+              <Button x:Name="GuestUpdate" Content="Update" Click="GuestUpdate_Click" Visibility="Collapsed"/>
+              <Button x:Name="GuestReinstall" Content="Reinstall" Click="GuestReinstall_Click" Visibility="Collapsed"/>
+            </StackPanel>
+          </tk:SettingsCard>
         </tk:SettingsExpander.Items>
       </tk:SettingsExpander>
 

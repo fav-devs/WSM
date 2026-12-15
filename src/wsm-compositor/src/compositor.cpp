@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi1_3.h>
@@ -46,6 +47,8 @@ constexpr UINT WM_WSM_QUIT             = WM_APP + 3;
 constexpr UINT WM_WSM_RESCALE          = WM_APP + 4;   // UI scale changed: re-place every window
 constexpr UINT WM_WSM_FULLSCREEN       = WM_APP + 5;   // wParam window id, lParam 1 = on (set_fullscreen)
 constexpr UINT WM_WSM_ICONIC           = WM_APP + 7;   // wParam window id: tell DWM the thumbnail bitmaps are stale
+constexpr UINT WM_WSM_BADGE            = WM_APP + 8;   // lParam BadgePayload*: the taskbar overlay (set_window_badge)
+constexpr UINT WM_WSM_PROGRESS         = WM_APP + 9;   // wParam window id, lParam state << 16 | permille (set_window_progress)
 constexpr UINT WM_DWMSENDICONICTHUMBNAIL_ = 0x0323;
 constexpr UINT WM_DWMSENDICONICLIVEPREVIEWBITMAP_ = 0x0326;
 constexpr UINT WM_WSM_PARK             = WM_APP + 6;   // lParam 1 = hide every app window (desktop mode)
@@ -57,6 +60,75 @@ std::wstring utf8_to_wide(const std::string& s) {
     std::wstring out(static_cast<size_t>(len), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), len);
     return out;
+}
+
+struct BadgePayload { uint64_t window_id; std::wstring text, description; };
+
+// The overlay icon: a red disc with the badge text in white, drawn at the small-icon size for `dpi`.
+// The disc and the text are rasterized here (anti-aliased by coverage) because GDI writes no alpha.
+HICON make_badge_icon(const std::wstring& text, UINT dpi) {
+    const int size = std::max(16, GetSystemMetricsForDpi(SM_CXSMICON, dpi));
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = size;
+    bi.bmiHeader.biHeight = -size;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    HDC screen = GetDC(nullptr);
+    HDC dc = CreateCompatibleDC(screen);
+    ReleaseDC(nullptr, screen);
+    void* text_bits = nullptr;
+    void* color_bits = nullptr;
+    HBITMAP text_bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &text_bits, nullptr, 0);
+    HBITMAP color_bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &color_bits, nullptr, 0);
+    HBITMAP mask_bmp = CreateBitmap(size, size, 1, 1, nullptr);
+    HICON icon = nullptr;
+    if (text_bmp && color_bmp && mask_bmp) {
+        // 1. The text, white on black, grey-scale anti-aliased: its red channel is the text's coverage.
+        HGDIOBJ old = SelectObject(dc, text_bmp);
+        std::memset(text_bits, 0, static_cast<size_t>(size) * size * 4);
+        const int chars = static_cast<int>(text.size());
+        const int height = chars >= 3 ? size * 5 / 10 : chars == 2 ? size * 6 / 10 : size * 3 / 4;
+        HFONT font = CreateFontW(-height, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                                 CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, VARIABLE_PITCH, L"Segoe UI");
+        HGDIOBJ old_font = SelectObject(dc, font);
+        SetTextColor(dc, RGB(255, 255, 255));
+        SetBkMode(dc, TRANSPARENT);
+        RECT r{0, 0, size, size};
+        DrawTextW(dc, text.c_str(), chars, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        GdiFlush();
+        SelectObject(dc, old_font);
+        DeleteObject(font);
+        SelectObject(dc, old);
+        // 2. Disc + text, premultiplied BGRA.
+        const auto* tp = static_cast<const uint8_t*>(text_bits);
+        auto* cp = static_cast<uint8_t*>(color_bits);
+        const float c = (size - 1) / 2.0f, radius = size / 2.0f;
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                const float d = std::sqrt((x - c) * (x - c) + (y - c) * (y - c));
+                const float disc = std::clamp(radius - d, 0.0f, 1.0f);
+                const size_t i = (static_cast<size_t>(y) * size + x) * 4;
+                const float t = (tp[i + 2] / 255.0f) * disc;
+                const float rr = 0xD1 * (1 - t) + 255 * t, gg = 0x34 * (1 - t) + 255 * t, bb = 0x38 * (1 - t) + 255 * t;
+                cp[i + 0] = static_cast<uint8_t>(bb * disc);
+                cp[i + 1] = static_cast<uint8_t>(gg * disc);
+                cp[i + 2] = static_cast<uint8_t>(rr * disc);
+                cp[i + 3] = static_cast<uint8_t>(255 * disc);
+            }
+        }
+        ICONINFO ii{};
+        ii.fIcon = TRUE;
+        ii.hbmColor = color_bmp;
+        ii.hbmMask = mask_bmp;   // all zero: the alpha channel decides
+        icon = CreateIconIndirect(&ii);
+    }
+    if (text_bmp) DeleteObject(text_bmp);
+    if (color_bmp) DeleteObject(color_bmp);
+    if (mask_bmp) DeleteObject(mask_bmp);
+    DeleteDC(dc);
+    return icon;
 }
 
 uint32_t current_modifiers() {
@@ -153,6 +225,8 @@ struct WindowEntry {
     ComPtr<IDXGISwapChain1> swap_chain;
     ComPtr<IDCompositionTarget> dcomp_target;
     ComPtr<IDCompositionVisual> dcomp_visual;
+    std::wstring badge, badge_description;   // taskbar overlay (set_window_badge), "" = none
+    int progress_state = 0, progress_permille = 0;   // taskbar progress (set_window_progress), 0 = none
     ComPtr<IDCompositionVisual> root_visual;
     ComPtr<IDCompositionVisual> background_visual;
     ComPtr<IDCompositionSurface> background_surface;
@@ -201,6 +275,7 @@ uint32_t vk_to_mac_keycode(uint32_t vk) noexcept {
 
 struct RootlessCompositor::Impl {
     InputCallbacks callbacks;
+    bool dragging_out = false;     // DoDragDrop running (window thread only)
     // Text input (UI thread only). A VK_PACKET key-down is followed by exactly one WM_CHAR carrying its
     // UTF-16 unit; that WM_CHAR is text. WM_CHARs produced by ordinary keys are not: those keys are
     // already sent as key events.
@@ -231,6 +306,8 @@ struct RootlessCompositor::Impl {
     std::thread pump_thread;
     DWORD pump_thread_id = 0;
     HWND control_hwnd = nullptr;
+    UINT taskbar_created_msg = 0;            // "TaskbarButtonCreated": Explorer (re)made a button, overlays are gone
+    ComPtr<ITaskbarList3> taskbar;           // created on the pump thread (an STA) when first needed
 
     ComPtr<ID3D11Device> d3d_device;
     ComPtr<ID3D11DeviceContext> d3d_context;
@@ -244,6 +321,27 @@ struct RootlessCompositor::Impl {
     std::atomic<float> frame_density{1.0f}; // frame pixels per runtime point
     std::unordered_map<uint64_t, std::unique_ptr<WindowEntry>> windows;
     std::unordered_map<HWND, uint64_t> hwnd_to_id;
+
+    // Puts the window's badge on its taskbar button (pump thread). Called again on TaskbarButtonCreated.
+    void apply_badge(WindowEntry& e) {
+        if (!e.hwnd || e.menu || !ensure_taskbar()) return;
+        HICON icon = e.badge.empty() ? nullptr : make_badge_icon(e.badge, std::max<UINT>(GetDpiForWindow(e.hwnd), 96));
+        taskbar->SetOverlayIcon(e.hwnd, icon, e.badge.empty() ? nullptr : e.badge_description.c_str());
+        if (icon) DestroyIcon(icon);   // the taskbar keeps its own copy
+    }
+    bool ensure_taskbar() {
+        if (taskbar) return true;
+        if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&taskbar)))) return false;
+        if (FAILED(taskbar->HrInit())) { taskbar.Reset(); return false; }
+        return true;
+    }
+    // Puts the window's progress bar on its taskbar button (pump thread). Called again on TaskbarButtonCreated.
+    void apply_progress(WindowEntry& e) {
+        if (!e.hwnd || e.menu || !ensure_taskbar()) return;
+        const TBPFLAG flag = e.progress_state == 1 ? TBPF_INDETERMINATE : e.progress_state == 2 ? TBPF_NORMAL : TBPF_NOPROGRESS;
+        if (flag == TBPF_NORMAL) taskbar->SetProgressValue(e.hwnd, static_cast<ULONGLONG>(e.progress_permille), 1000);
+        taskbar->SetProgressState(e.hwnd, flag);
+    }
 
     // A 32-bit top-down DIB for DWM from the last frame, scaled to fit max_w x max_h (exactly that size
     // when `exact`, for the live preview which must match the client area). A neutral grey when the window has no frame yet.
@@ -392,7 +490,9 @@ struct RootlessCompositor::Impl {
         ULONG STDMETHODCALLTYPE Release() override { const LONG r = InterlockedDecrement(&refs); if (!r) delete this; return static_cast<ULONG>(r); }
         static bool has_files(IDataObject* d) {
             FORMATETC f{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-            return d && d->QueryGetData(&f) == S_OK;
+            // A drag WSM started from a Mac window coming back: not dropped into the Mac a second time.
+            FORMATETC own{static_cast<CLIPFORMAT>(mac_drag_format()), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+            return d && d->QueryGetData(&f) == S_OK && d->QueryGetData(&own) != S_OK;
         }
         HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* d, DWORD, POINTL, DWORD* effect) override {
             files = has_files(d);
@@ -427,6 +527,124 @@ struct RootlessCompositor::Impl {
             return S_OK;
         }
     };
+    // ---- dragging out of a Mac window (docs/drag-out.md)
+    static UINT mac_drag_format() { static const UINT f = RegisterClipboardFormatW(L"WSM.MacDrag"); return f; }
+
+    // CF_HDROP of fixed paths, "Preferred DropEffect" = copy, and WSM's own marker.
+    struct OutDataObject : IDataObject {
+        LONG refs = 1;
+        std::vector<std::wstring> paths;
+        explicit OutDataObject(std::vector<std::wstring> p) : paths(std::move(p)) {}
+        static UINT effect_format() { static const UINT f = RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT); return f; }
+        bool ours(const FORMATETC* f) const {
+            if (!f || !(f->tymed & TYMED_HGLOBAL) || f->dwAspect != DVASPECT_CONTENT) return false;
+            return f->cfFormat == CF_HDROP || f->cfFormat == mac_drag_format() || f->cfFormat == effect_format();
+        }
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+            if (id == IID_IUnknown || id == IID_IDataObject) { *out = static_cast<IDataObject*>(this); AddRef(); return S_OK; }
+            *out = nullptr; return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs)); }
+        ULONG STDMETHODCALLTYPE Release() override { const LONG r = InterlockedDecrement(&refs); if (!r) delete this; return static_cast<ULONG>(r); }
+        HRESULT STDMETHODCALLTYPE GetData(FORMATETC* f, STGMEDIUM* m) override {
+            if (!m) return E_INVALIDARG;
+            if (!ours(f)) return DV_E_FORMATETC;
+            HGLOBAL h = nullptr;
+            if (f->cfFormat == CF_HDROP) {
+                size_t chars = 1;                                       // the closing empty string
+                for (auto& p : paths) chars += p.size() + 1;
+                h = GlobalAlloc(GHND, sizeof(DROPFILES) + chars * sizeof(wchar_t));
+                if (!h) return E_OUTOFMEMORY;
+                auto* df = static_cast<DROPFILES*>(GlobalLock(h));
+                df->pFiles = sizeof(DROPFILES);
+                df->fWide = TRUE;
+                auto* w = reinterpret_cast<wchar_t*>(reinterpret_cast<char*>(df) + sizeof(DROPFILES));
+                for (auto& p : paths) { std::memcpy(w, p.c_str(), (p.size() + 1) * sizeof(wchar_t)); w += p.size() + 1; }
+                *w = 0;
+                GlobalUnlock(h);
+            } else {
+                h = GlobalAlloc(GHND, sizeof(DWORD));
+                if (!h) return E_OUTOFMEMORY;
+                *static_cast<DWORD*>(GlobalLock(h)) = DROPEFFECT_COPY;
+                GlobalUnlock(h);
+            }
+            m->tymed = TYMED_HGLOBAL;
+            m->hGlobal = h;
+            m->pUnkForRelease = nullptr;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE GetDataHere(FORMATETC*, STGMEDIUM*) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* f) override { return ours(f) ? S_OK : DV_E_FORMATETC; }
+        HRESULT STDMETHODCALLTYPE GetCanonicalFormatEtc(FORMATETC*, FORMATETC* out) override {
+            if (out) out->ptd = nullptr;
+            return E_NOTIMPL;
+        }
+        HRESULT STDMETHODCALLTYPE SetData(FORMATETC*, STGMEDIUM*, BOOL) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE EnumFormatEtc(DWORD dir, IEnumFORMATETC** out) override {
+            if (!out) return E_INVALIDARG;
+            *out = nullptr;
+            if (dir != DATADIR_GET) return E_NOTIMPL;
+            FORMATETC f[3] = {{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL},
+                              {static_cast<CLIPFORMAT>(effect_format()), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL},
+                              {static_cast<CLIPFORMAT>(mac_drag_format()), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL}};
+            return SHCreateStdEnumFmtEtc(3, f, out);
+        }
+        HRESULT STDMETHODCALLTYPE DAdvise(FORMATETC*, DWORD, IAdviseSink*, DWORD*) override { return OLE_E_ADVISENOTSUPPORTED; }
+        HRESULT STDMETHODCALLTYPE DUnadvise(DWORD) override { return OLE_E_ADVISENOTSUPPORTED; }
+        HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA**) override { return OLE_E_ADVISENOTSUPPORTED; }
+    };
+
+    // Ends the drag on release; before the drop goes ahead, waits for the files (wait_ready).
+    struct OutDropSource : IDropSource {
+        LONG refs = 1;
+        std::function<bool()> wait_ready;
+        explicit OutDropSource(std::function<bool()> w) : wait_ready(std::move(w)) {}
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+            if (id == IID_IUnknown || id == IID_IDropSource) { *out = static_cast<IDropSource*>(this); AddRef(); return S_OK; }
+            *out = nullptr; return E_NOINTERFACE;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs)); }
+        ULONG STDMETHODCALLTYPE Release() override { const LONG r = InterlockedDecrement(&refs); if (!r) delete this; return static_cast<ULONG>(r); }
+        HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL escape, DWORD keys) override {
+            if (escape) return DRAGDROP_S_CANCEL;
+            if (keys & MK_LBUTTON) return S_OK;
+            bool ok = true;
+            if (wait_ready) {
+                HCURSOR old = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+                ok = wait_ready();
+                SetCursor(old);
+            }
+            return ok ? DRAGDROP_S_DROP : DRAGDROP_S_CANCEL;
+        }
+        HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
+    };
+
+    // The pointer (client coordinates of hwnd) is outside every app window.
+    bool outside_app_windows(HWND hwnd, LPARAM lParam) {
+        POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        if (PtInRect(&rc, pt)) return false;
+        ClientToScreen(hwnd, &pt);
+        HWND under = WindowFromPoint(pt);
+        HWND top = under ? GetAncestor(under, GA_ROOT) : nullptr;
+        std::lock_guard<std::recursive_mutex> lock(mutex);
+        return !top || hwnd_to_id.count(top) == 0;
+    }
+
+    void run_drag_out(OutgoingDrag d) {
+        ReleaseCapture();
+        dragging_out = true;
+        auto* obj = new OutDataObject(d.paths);
+        auto* src = new OutDropSource(d.wait_ready);
+        DWORD effect = DROPEFFECT_NONE;
+        const HRESULT hr = DoDragDrop(obj, src, DROPEFFECT_COPY, &effect);
+        obj->Release();
+        src->Release();
+        dragging_out = false;
+        if (d.done) d.done(hr == DRAGDROP_S_DROP && effect != DROPEFFECT_NONE);
+    }
+
     void register_drop_target(WindowEntry& e, uint64_t wid) {
         auto* t = new DropTarget(this, wid, e.hwnd);
         const HRESULT rhr = RegisterDragDrop(e.hwnd, t);
@@ -741,6 +959,26 @@ struct RootlessCompositor::Impl {
             } else if (msg == WM_WSM_QUIT) {
                 PostQuitMessage(0);
                 return 0;
+            } else if (msg == WM_WSM_BADGE) {
+                std::unique_ptr<BadgePayload> p(reinterpret_cast<BadgePayload*>(lParam));
+                std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                auto it = self->windows.find(p->window_id);
+                if (it != self->windows.end() && (it->second->badge != p->text || it->second->badge_description != p->description)) {
+                    it->second->badge = p->text;
+                    it->second->badge_description = p->description;
+                    self->apply_badge(*it->second);
+                }
+                return 0;
+            } else if (msg == WM_WSM_PROGRESS) {
+                const int state = static_cast<int>((lParam >> 16) & 0xff), permille = static_cast<int>(lParam & 0xffff);
+                std::lock_guard<std::recursive_mutex> lock(self->mutex);
+                auto it = self->windows.find(static_cast<uint64_t>(wParam));
+                if (it != self->windows.end() && (it->second->progress_state != state || it->second->progress_permille != permille)) {
+                    it->second->progress_state = state;
+                    it->second->progress_permille = permille;
+                    self->apply_progress(*it->second);
+                }
+                return 0;
             } else if (msg == WM_WSM_ICONIC) {
                 HWND target = nullptr;
                 { std::lock_guard<std::recursive_mutex> lock(self->mutex); auto it = self->windows.find(static_cast<uint64_t>(wParam)); if (it != self->windows.end()) target = it->second->hwnd; }
@@ -789,6 +1027,14 @@ struct RootlessCompositor::Impl {
             if (it != self->hwnd_to_id.end()) wid = it->second;
         }
         if (wid == 0) return DefWindowProcW(hwnd, msg, wParam, lParam);
+
+        if (self->taskbar_created_msg && msg == self->taskbar_created_msg) {   // a new button: put the badge and bar back
+            std::lock_guard<std::recursive_mutex> lock(self->mutex);
+            auto it = self->windows.find(wid);
+            if (it != self->windows.end() && !it->second->badge.empty()) self->apply_badge(*it->second);
+            if (it != self->windows.end() && it->second->progress_state) self->apply_progress(*it->second);
+            return 0;
+        }
 
         switch (msg) {
             case WM_DWMSENDICONICTHUMBNAIL_: {
@@ -1061,6 +1307,11 @@ struct RootlessCompositor::Impl {
                 return 0;
             }
             case WM_MOUSEMOVE:
+                // A drag from this Mac window reached Windows (docs/drag-out.md): Windows takes it over.
+                if ((wParam & MK_LBUTTON) && !self->dragging_out && self->callbacks.drag_out && GetCapture() == hwnd &&
+                    self->outside_app_windows(hwnd, lParam)) {
+                    if (auto d = self->callbacks.drag_out(wid)) { self->run_drag_out(std::move(*d)); return 0; }
+                }
                 if (self->callbacks.on_mouse_move) {
                     proto::InputMouseMoveEvent ev{};
                     ev.window_id = wid;
@@ -1404,6 +1655,7 @@ bool RootlessCompositor::start(InputCallbacks callbacks, std::string& err) {
     impl_->pump_thread = std::thread([this, &ready]() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         OleInitialize(nullptr);                       // RegisterDragDrop needs OLE (an STA) on the window thread
+        impl_->taskbar_created_msg = RegisterWindowMessageW(L"TaskbarButtonCreated");
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = Impl::WindowProc;
@@ -1603,6 +1855,19 @@ RootlessCompositor::PerfMetrics RootlessCompositor::benchmark_present(uint32_t w
     m.p99_us = samples_us[(samples_us.size() * 99) / 100];
     m.fps = total_sec > 0.0 ? static_cast<double>(m.frames) / total_sec : 0.0;
     return m;
+}
+
+void RootlessCompositor::set_window_badge(uint64_t window_id, const std::string& text, const std::string& description) {
+    if (!impl_->control_hwnd) return;
+    auto* p = new BadgePayload{window_id, utf8_to_wide(text), utf8_to_wide(description)};
+    if (!PostMessageW(impl_->control_hwnd, WM_WSM_BADGE, 0, reinterpret_cast<LPARAM>(p))) delete p;
+}
+
+void RootlessCompositor::set_window_progress(uint64_t window_id, int state, int permille) {
+    if (!impl_->control_hwnd) return;
+    state = state == 1 || state == 2 ? state : 0;
+    permille = state == 2 ? std::clamp(permille, 0, 1000) : 0;
+    PostMessageW(impl_->control_hwnd, WM_WSM_PROGRESS, static_cast<WPARAM>(window_id), static_cast<LPARAM>((state << 16) | permille));
 }
 
 bool RootlessCompositor::set_window_identity(uint64_t window_id, const std::string& app_user_model_id,

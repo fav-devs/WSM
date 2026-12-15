@@ -10,10 +10,15 @@ files=$(cd "$R" && ls \
     src/wsm-guest-agent/build-notify.sh \
     src/wsm-guest-agent/grants/*.sh \
     src/wsm-guest-agent/link_router/*.sh \
+    src/wsm-guest-agent/companion/*.sh \
+    src/wsm-guest-agent/build-all.sh \
+    src/wsm-guest/wsmg/wsmg \
+    tests/guest/mock-wsmg/* \
     src/wsm-guest/firstboot/*.sh \
     src/wsm-guest/agent/wsm-guest-config.sh \
     src/wsm-guest/agent/wsm-lib-*.sh \
     tests/guest/mock-apps/* \
+    tests/run-host-model-tests.sh \
     tests/guest/*.sh 2>/dev/null || true)
 [ -n "$files" ] || { echo "no files"; exit 1; }
 cd "$R"
