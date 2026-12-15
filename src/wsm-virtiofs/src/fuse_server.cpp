@@ -57,8 +57,16 @@ FILETIME unix_to_ft(uint64_t secs, uint32_t nsec) {
     uint64_t t = (secs + 11644473600ull) * 10000000ull + nsec / 100;
     FILETIME f; f.dwLowDateTime = static_cast<DWORD>(t); f.dwHighDateTime = static_cast<DWORD>(t >> 32); return f;
 }
+// Names Win32 would quietly turn into something else are refused: it strips a trailing dot or space (so renaming onto
+// "report " would replace "report"), and CON, NUL, COM1 and friends are devices, with or without an extension.
 bool bad_name(const std::wstring& n) {
-    return n.empty() || n == L"." || n == L".." || n.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos;
+    if (n.empty() || n == L"." || n == L".." || n.find_first_of(L"\\/:*?\"<>|") != std::wstring::npos) return true;
+    if (n.back() == L'.' || n.back() == L' ') return true;
+    std::wstring stem = n.substr(0, n.find(L'.'));
+    while (!stem.empty() && stem.back() == L' ') stem.pop_back();
+    for (auto& c : stem) c = static_cast<wchar_t>(towupper(c));
+    if (stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL") return true;
+    return stem.size() == 4 && (stem.compare(0, 3, L"COM") == 0 || stem.compare(0, 3, L"LPT") == 0) && stem[3] >= L'1' && stem[3] <= L'9';
 }
 }  // namespace
 
@@ -488,8 +496,35 @@ struct FuseServer::Impl {
         if (!sh) return true;
         if (sh->ro) return true;
         const std::wstring a = lower(full(rel));
+        return under_protected(a);
+    }
+    bool under_protected(const std::wstring& a) const {     // a: lowercase absolute path
         for (auto& p : protect_abs) if (a == p || a.compare(0, p.size() + 1, p + L"\\") == 0) return true;
         return false;
+    }
+    // For anything that changes the disk: also follow junctions and links, so "C:/Users/All Users" counts as ProgramData.
+    // What doesn't exist yet is resolved from its deepest existing folder.
+    bool write_refused(const std::wstring& rel) const {
+        if (ro_path(rel)) return true;
+        if (!multi || protect_abs.empty()) return false;
+        std::wstring head = full(rel), tail;
+        for (;;) {
+            HANDLE h = CreateFileW(head.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                wchar_t buf[1024]; const DWORD n = GetFinalPathNameByHandleW(h, buf, 1024, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+                CloseHandle(h);
+                if (n == 0 || n >= 1024) return false;
+                std::wstring real(buf, n);
+                if (real.compare(0, 4, L"\\\\?\\") == 0) real.erase(0, 4);
+                while (!real.empty() && real.back() == L'\\') real.pop_back();
+                return under_protected(lower(real + tail));
+            }
+            const auto cut = head.find_last_of(L'\\');
+            if (cut == std::wstring::npos || cut < 2) return false;
+            tail = head.substr(cut) + tail; head.erase(cut);
+            if (head.size() == 2 && head[1] == L':') head += L'\\';
+            if (head.size() == 3) { return under_protected(lower(head.substr(0, 2) + tail)); }
+        }
     }
     bool noisy(const std::wstring& rel) const {            // churn nobody browses: its events would only flood the guest
         const std::wstring l = lower(full(rel));
@@ -572,7 +607,7 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
     auto need = [&](size_t n) { return alen >= n; };
     auto node_rel = [&](uint64_t id, std::wstring& rel) { auto it = nodes.find(id); if (it == nodes.end()) return false; rel = it->second.rel; return true; };
     std::wstring rel;
-    auto readonly = [&] { return ro_path(rel); };      // read-only share or a protected system path (drives mode)
+    auto readonly = [&] { return write_refused(rel); };      // read-only share or a protected system path (drives mode)
 
     switch (h.opcode) {
     case INIT: {
@@ -666,6 +701,7 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         size_t n; const char* s = name_of(arg + skip, alen - skip, n); std::wstring name = utf8_to_w(s, n);
         if (bad_name(name)) return reply(h.unique, E_INVAL);
         const std::wstring child = join(rel, name), path = full(child);
+        if (write_refused(child)) return reply(h.unique, E_ROFS);
         if (h.opcode == UNLINK || h.opcode == RMDIR) {
             hdrop(child); note_self(child);
             const bool ok = h.opcode == UNLINK ? DeleteFileW(path.c_str()) : RemoveDirectoryW(path.c_str());
@@ -779,13 +815,14 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         if (readonly()) return reply(h.unique, E_ROFS);
         uint64_t newdir; std::memcpy(&newdir, arg, sizeof newdir);
         std::wstring newrel; if (!node_rel(newdir, newrel)) return reply(h.unique, E_NOENT);
-        if (ro_path(newrel)) return reply(h.unique, E_ROFS);
+        if (write_refused(newrel)) return reply(h.unique, E_ROFS);
         size_t n1; const char* a = name_of(arg + skip, alen - skip, n1);
         if (n1 >= alen - skip) return reply(h.unique, E_INVAL);   // no NUL after the first name: the second length would wrap
         size_t n2; const char* b = name_of(arg + skip + n1 + 1, alen - skip - n1 - 1, n2);
         std::wstring from = utf8_to_w(a, n1), to = utf8_to_w(b, n2);
         if (bad_name(from) || bad_name(to)) return reply(h.unique, E_INVAL);
         const std::wstring src = join(rel, from), dst = join(newrel, to);
+        if (write_refused(src) || write_refused(dst)) return reply(h.unique, E_ROFS);
         hdrop(src); hdrop(dst); note_self(src); note_self(dst);
         { DWORD werr = 0; if (!posix_rename(src, dst, werr)) { inval_dir(rel); inval_dir(newrel); return reply(h.unique, errno_from_win(werr)); } }
         mode_move(src, dst);
@@ -816,6 +853,7 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
         std::wstring name = utf8_to_w(a, n1);
         if (bad_name(name) || !b || n2 == 0 || n2 > 4096) return reply(h.unique, E_INVAL);
         const std::wstring child = join(rel, name);
+        if (write_refused(child)) return reply(h.unique, E_ROFS);
         note_self(child);
         HANDLE hf = CreateFileW(full(child).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, CREATE_NEW, FILE_ATTRIBUTE_SYSTEM, nullptr);
         if (hf == INVALID_HANDLE_VALUE) return reply(h.unique, errno_from_win(GetLastError()));
