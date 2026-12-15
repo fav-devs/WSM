@@ -3,6 +3,7 @@
 // rings with wrap-around and corruption, and the C (QEMU) and C++ (wsmd) sides against each other, also across threads.
 // Linux only (tests/bus/run.sh).
 #include <atomic>
+#include <cstddef>
 #include <cstring>
 #include <thread>
 #include <vector>
@@ -161,6 +162,44 @@ void test_ring_c_and_cpp() {
     CHECK_EQ(wsmbt_pop(l.base(), WSMBT_C2H, &type, buf, 50), 10);
 }
 
+// BtHost::create() on a section as Windows maps it: fresh (QEMU then opens it), and kept after a wsmd restart. The link
+// wsmd makes must be the one QEMU's wsm-bt accepts (wsmbt_check), at the production ring size.
+void test_open_section() {
+    const uint8_t addr[6] = {1, 2, 3, 4, 5, 6};
+    const uint64_t need = wsmbt_total_bytes(WSMBT_RING_BYTES);
+    const uint64_t region = (need + 4095) / 4096 * 4096;   // VirtualQuery reports whole pages
+    std::vector<uint8_t> mem(static_cast<size_t>(region), 0);
+    LinkView v;
+    CHECK(v.open_section(mem.data(), region, false, addr) == LinkView::Opened::Initialized);
+    CHECK(v.valid());
+    CHECK_EQ(wsmbt_check(mem.data(), region), WSMBT_RING_BYTES);   // QEMU's realize accepts it
+    CHECK_EQ(wsmbt_check(mem.data(), need), WSMBT_RING_BYTES);
+    CHECK(std::memcmp(reinterpret_cast<wsmbt_hdr*>(mem.data())->bd_addr, addr, 6) == 0);
+    CHECK_EQ(offsetof(wsmbt_hdr, ring), size_t{128});              // the layout QEMU was built with
+    // QEMU wrote to it; wsmd restarts and maps the same section (existed): kept, not wiped under QEMU
+    const uint8_t cmd[] = {0x03, 0x0C, 0x00};
+    CHECK_EQ(wsmbt_push(mem.data(), WSMBT_H2C, WSMBT_CMD, cmd, sizeof(cmd)), 0);
+    reinterpret_cast<wsmbt_hdr*>(mem.data())->usb_cmds = 7;
+    LinkView again;
+    const uint8_t other[6] = {9, 9, 9, 9, 9, 9};
+    CHECK(again.open_section(mem.data(), region, true, other) == LinkView::Opened::Kept);
+    CHECK_EQ(reinterpret_cast<wsmbt_hdr*>(mem.data())->usb_cmds, 7u);
+    CHECK(std::memcmp(reinterpret_cast<wsmbt_hdr*>(mem.data())->bd_addr, addr, 6) == 0);
+    uint8_t type = 0;
+    std::vector<uint8_t> got;
+    CHECK_EQ(again.pop(type, got), 3);                            // the command QEMU queued is still there
+    // existed but not a valid link (a crashed wsmd, another version): initialized afresh
+    std::vector<uint8_t> junk(static_cast<size_t>(region), 0xA5);
+    LinkView j;
+    CHECK(j.open_section(junk.data(), region, true, addr) == LinkView::Opened::Initialized);
+    CHECK_EQ(wsmbt_check(junk.data(), region), WSMBT_RING_BYTES);
+    // too small for the rings: refused (create() then says how big it was)
+    LinkView small;
+    CHECK(small.open_section(mem.data(), need - 1, false, addr) == LinkView::Opened::Failed);
+    CHECK(!small.valid());
+    CHECK(small.open_section(nullptr, region, false, addr) == LinkView::Opened::Failed);
+}
+
 void test_ring_corruption() {
     Link l;
     LinkView v(l.base(), l.mem.size());
@@ -286,6 +325,7 @@ int main() {
     test_dfu_and_setup_words();
     test_acl_reassembly();
     test_ring_c_and_cpp();
+    test_open_section();
     test_ring_corruption();
     test_endpoint_staging();
     test_threads();

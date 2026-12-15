@@ -29,8 +29,10 @@ public:
     BtHost& operator=(const BtHost&) = delete;
 
     // Creates (or, after a wsmd restart while QEMU runs, reopens) the link. 0, WSMBUS_E_INVAL (bad name) or
-    // WSMBUS_E_IO.
+    // WSMBUS_E_IO; error() then says why (for runtime.log), reopened() whether QEMU's existing link was kept.
     int32_t create();
+    const std::string& error() const;
+    bool reopened() const;
     void start();
     void stop();
     bool qemu_alive() const;   // dev_alive moved in the last ~3 s

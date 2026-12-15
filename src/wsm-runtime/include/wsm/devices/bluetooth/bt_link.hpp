@@ -27,6 +27,18 @@ public:
         std::atomic_ref<uint32_t>(h->magic).store(WSMBT_MAGIC, std::memory_order_release);
     }
 
+    // BtHost::create(): take a freshly mapped section (`region`: its size as VirtualQuery reports it) as the link.
+    // `existed`: the section was already there, i.e. QEMU still holds it after a wsmd restart: a valid link is kept as it
+    // is, never re-initialized under QEMU. Anything else is initialized (with `ring_bytes` rings, `bd_addr`).
+    enum class Opened { Failed, Initialized, Kept };
+    Opened open_section(void* view, uint64_t region, bool existed, const uint8_t bd_addr[6], uint32_t ring_bytes = WSMBT_RING_BYTES) {
+        base_ = nullptr;
+        if (!view || region < wsmbt_total_bytes(ring_bytes)) return Opened::Failed;
+        if (existed && attach(view, region)) return Opened::Kept;
+        init(view, ring_bytes, bd_addr);
+        return attach(view, region) ? Opened::Initialized : Opened::Failed;
+    }
+
     // True if the section holds a valid link of this size.
     bool attach(void* base, uint64_t size) {
         base_ = nullptr;

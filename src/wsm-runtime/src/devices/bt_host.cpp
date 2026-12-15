@@ -23,6 +23,8 @@ struct BtHost::Impl {
     HANDLE section = nullptr, ev_ctrl = nullptr, ev_dev = nullptr, ev_wake = nullptr;
     void* view = nullptr;
     LinkView link;
+    std::string error;                   // why create() failed
+    bool reopened = false;               // create() kept a link QEMU already had
 
     std::thread th;
     std::atomic<bool> quit{false};
@@ -158,30 +160,48 @@ BtHost::~BtHost() = default;
 
 int32_t BtHost::create() {
     Impl& m = *impl_;
-    if (m.vm.empty() || m.vm.size() > 64) return WSMBUS_E_INVAL;
+    const auto fail = [&m](int32_t rc, const std::string& what) {
+        m.error = what;
+        return rc;
+    };
+    const auto win = [](const char* call) {
+        const DWORD e = GetLastError();   // before anything below can change it
+        return std::string(call) + " failed (Windows error " + std::to_string(e) + ")";
+    };
+    if (m.section) return fail(WSMBUS_E_INVAL, "create() called twice");
+    if (m.vm.empty() || m.vm.size() > 64) return fail(WSMBUS_E_INVAL, "VM name '" + m.vm + "' is empty or longer than 64");
     for (char c : m.vm)
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return WSMBUS_E_INVAL;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            return fail(WSMBUS_E_INVAL, "VM name '" + m.vm + "' has characters other than letters, digits, '-' and '_'");
     const std::wstring base = L"Local\\WSM.Bt." + std::wstring(m.vm.begin(), m.vm.end());
     const uint64_t size = wsmbt_total_bytes(WSMBT_RING_BYTES);
     m.section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, static_cast<DWORD>(size >> 32),
                                    static_cast<DWORD>(size), (base + L".shm").c_str());
-    if (!m.section) return WSMBUS_E_IO;
+    if (!m.section) return fail(WSMBUS_E_IO, win("CreateFileMappingW"));
     const bool existed = GetLastError() == ERROR_ALREADY_EXISTS;
     m.view = MapViewOfFile(m.section, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
+    if (!m.view) return fail(WSMBUS_E_IO, win("MapViewOfFile"));
     MEMORY_BASIC_INFORMATION mi{};
-    if (!m.view || !VirtualQuery(m.view, &mi, sizeof(mi)) || mi.RegionSize < size) return WSMBUS_E_IO;
+    if (!VirtualQuery(m.view, &mi, sizeof(mi))) return fail(WSMBUS_E_IO, win("VirtualQuery"));
     // wsmd restarted while QEMU kept the link open: keep it (QEMU holds this layout); never re-initialize under it
-    if (!existed || !m.link.attach(m.view, mi.RegionSize)) {
-        const auto addr = bd_addr_for(m.vm);
-        LinkView::init(m.view, WSMBT_RING_BYTES, addr.data());
-        if (!m.link.attach(m.view, mi.RegionSize)) return WSMBUS_E_IO;
-    }
+    const auto addr = bd_addr_for(m.vm);
+    const auto opened = m.link.open_section(m.view, mi.RegionSize, existed, addr.data());
+    if (opened == LinkView::Opened::Failed)
+        return fail(WSMBUS_E_IO, "the section is " + std::to_string(mi.RegionSize) + " bytes, the link needs " + std::to_string(size) +
+                                 (existed ? " (an older one still held by another process?)" : ""));
+    m.reopened = opened == LinkView::Opened::Kept;
     m.ev_ctrl = CreateEventW(nullptr, FALSE, FALSE, (base + L".ctrl").c_str());
+    if (!m.ev_ctrl) return fail(WSMBUS_E_IO, win("CreateEventW(.ctrl)"));
     m.ev_dev = CreateEventW(nullptr, FALSE, FALSE, (base + L".dev").c_str());
+    if (!m.ev_dev) return fail(WSMBUS_E_IO, win("CreateEventW(.dev)"));
     m.ev_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!m.ev_ctrl || !m.ev_dev || !m.ev_wake) return WSMBUS_E_IO;
+    if (!m.ev_wake) return fail(WSMBUS_E_IO, win("CreateEventW"));
+    m.error.clear();
     return 0;
 }
+
+const std::string& BtHost::error() const { return impl_->error; }
+bool BtHost::reopened() const { return impl_->reopened; }
 
 void BtHost::start() {
     Impl& m = *impl_;
