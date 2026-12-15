@@ -10,7 +10,8 @@ that license. This notice does not replace the license terms.
 Third-party code and bundled components retain their own licenses and
 copyright holders. See THIRD_PARTY_NOTICES.md and LICENSES/third-party/.
 In particular, this license does not relicense QEMU, reims-vgpu,
-metal2vulkan, maclator, rebar, Microsoft WebView2 or their dependencies.
+metal2vulkan, maclator, rebar, .NET, the Windows App SDK, the Windows
+Community Toolkit, Microsoft WebView2 or their dependencies.
 
 macOS, application interfaces shown in screenshots/videos, trademarks and
 community-contributed media are not licensed as WSM source code by this

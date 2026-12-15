@@ -1,0 +1,64 @@
+<Page x:Class="WsmManager.Pages.DevicesPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:tk="using:CommunityToolkit.WinUI.Controls"
+      xmlns:local="using:WsmManager">
+  <local:PageShell Title="Devices">
+    <StackPanel Style="{StaticResource CardStack}">
+      <TextBlock Text="Displays" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
+      <tk:SettingsCard x:Name="SecondCard" Description="Applies the next time macOS starts.">
+        <tk:SettingsCard.Header>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="Give macOS a second display"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
+          </StackPanel>
+        </tk:SettingsCard.Header>
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7F4;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="SecondBadge" Text="Restart macOS" Tone="busy" Glyph="&#xE72C;" Visibility="Collapsed"/>
+          <ToggleSwitch x:Name="SecondSwitch" Toggled="Second_Toggled" AutomationProperties.Name="Give macOS a second display"/>
+        </StackPanel>
+      </tk:SettingsCard>
+
+      <TextBlock Text="USB" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsExpander x:Name="UsbCard" Description="Windows can't use a device while macOS has it.">
+        <tk:SettingsExpander.Header>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="iPhone, iPad and Bluetooth"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
+          </StackPanel>
+        </tk:SettingsExpander.Header>
+        <tk:SettingsExpander.HeaderIcon><FontIcon Glyph="&#xE88E;"/></tk:SettingsExpander.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="UsbBadge" Visibility="Collapsed"/>
+          <Button x:Name="UsbRefresh" Click="UsbRefresh_Click">
+            <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE721;" FontSize="14"/><TextBlock Text="Find devices"/></StackPanel>
+          </Button>
+        </StackPanel>
+        <tk:SettingsExpander.ItemsHeader>
+          <TextBlock x:Name="UsbMessage" Margin="58,12,16,12" Style="{StaticResource Note}" Text="Choose Find devices to look for Apple USB devices." AutomationProperties.LiveSetting="Polite"/>
+        </tk:SettingsExpander.ItemsHeader>
+      </tk:SettingsExpander>
+
+      <TextBlock Text="Camera and microphone" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsCard x:Name="MicCard" Visibility="Collapsed" Description="Applies the next time macOS starts.">
+        <tk:SettingsCard.Header>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="Microphone for macOS"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
+          </StackPanel>
+        </tk:SettingsCard.Header>
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE720;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="MicBadge" Text="Blocked by Windows" Tone="bad" Glyph="&#xE72E;" Visibility="Collapsed"
+                       ToolTipService.ToolTip="Windows Settings, Privacy, Microphone: let desktop apps use the microphone."/>
+          <ToggleSwitch x:Name="MicSwitch" Toggled="Mic_Toggled" AutomationProperties.Name="Microphone for macOS"/>
+        </StackPanel>
+      </tk:SettingsCard>
+      <tk:SettingsCard Header="Webcam in macOS" IsEnabled="False">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE714;"/></tk:SettingsCard.HeaderIcon>
+        <local:Badge Text="Coming soon" Glyph="&#xE823;"/>
+      </tk:SettingsCard>
+    </StackPanel>
+  </local:PageShell>
+</Page>

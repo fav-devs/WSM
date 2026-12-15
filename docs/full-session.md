@@ -86,7 +86,8 @@ answers: `restart_required` (with `from`/`to`), `busy`, or the reason.
   (`runtime\config\full-session\password.dpapi`, current Windows user, with an entropy tag). It travels to macOS only inside the
   stdin of an ssh session as base64, never in a command line, never in the HTTP API (`GET /api/session` has `password_saved` only),
   never in a log (tested: status JSON and every log line are checked against the real password). The Manager shows it only after
-  **Reveal** (WebView2 message `full-session-password:get`, read natively by `WsmManager.exe`; it hides again after 30 s).
+  **Reveal** (Desktop page; read natively through `wsm_manager_bridge.dll`, `wsm_bridge_session_password_read`, never over
+  HTTP; it hides again after 30 s).
   If the saved password is lost, the next start resets the account's password to a new one (`dscl . -passwd`, root).
 - The rootless account `wsm` is never modified: not its password, groups, keychain, `kcpassword` or auto login.
 
@@ -142,8 +143,8 @@ desktop: a running macOS with less is **never** restarted silently (`409 restart
 Settings -> **macOS full session**: status and Start/Stop/Show screen; Sign in (Login window / Sign in automatically); account
 name (validated while typing, locked while the session runs); Administrator; **Account password** with Reveal/Copy; use my
 Windows language and keyboard; also set the Mac time zone; force the app-window session to log out; Start menu shortcut.
-The mock scenario `session` (`tools/ui-mock`, `node tools/ui-mock/server.mjs`, open `/?scenario=session#settings`; `&signin=auto`,
-`&fail=1`, `&speed=8`) and `flows.mjs` cover it.
+In the WinUI Manager this is the full session section of the Desktop page (`Pages/DesktopPage.xaml`). The mock daemon
+(`node tools/mock-wsmd/server.mjs 17421`, `/mock?scenario=session`; `&signin=auto`, `&fail=1`, `&speed=8`) serves its states.
 
 ## Tests
 
@@ -152,7 +153,7 @@ rejection sampling, failing RNG yields nothing, 2000 unique), settings parsing/m
 classification, script variable quoting, DPAPI round trip (the blob does not contain the password), and the controller against a
 fake guest: login-window flow, auto sign-in typing, refused logout (nothing forced), forced logout, profile restart consent, typed
 login failing -> clean restart, account name rules while running, and that the password never reaches the status or the log.
-Manager flows in `tools/ui-mock/flows.mjs`.
+Manager flows were in `tools/ui-mock/flows.mjs` (removed with the web Manager; the WinUI Manager is checked with `scripts/smoke-winui.ps1` against `tools/mock-wsmd`).
 
 ## Live status (real VM, macOS 26.7.3, guest very loaded by other work: load average 30-300)
 
