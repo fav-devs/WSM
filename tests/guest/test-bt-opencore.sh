@@ -2,6 +2,7 @@
 # src/wsm-guest/agent/wsm-bt-opencore.sh (wsmg bluetooth status|nvram|install|remove) on a copy of an OpenCore-style config.plist, with mocked PlistBuddy, plutil,
 # diskutil, nvram and inject-kext.sh. No disk, no NVRAM, no root.
 #   sh test-bt-opencore.sh <repo root> <tmp dir>
+# shellcheck disable=SC2016  # sh -c bodies take their values as "$1" on purpose
 set -eu
 R=$1
 T=$2/oc-bt-test
@@ -11,6 +12,8 @@ S="$R/src/wsm-guest/agent/wsm-bt-opencore.sh"
 M="$R/tests/guest/mock-oc"
 export WSM_OC_BT_TEST_PATH="$M:$R/tests/guest/mock" WSM_PLISTBUDDY="$M/PlistBuddy" INJECT_KEXT="$M/inject-kext.sh"
 export MOCK_EFI_MOUNT="$T/efi" MOCK_NVRAM="$T/nvram"
+# the IORegistry of a VM with the dongle on xHCI port 10 (wsm-bt-usbmap.sh), and the model the map is for
+export WSM_BT_IOREG_FILE="$R/tests/guest/fixtures/ioreg-wsm-bt.txt" WSM_BT_MODEL=iMac20,1
 C="$T/efi/EFI/OC/config.plist"
 G=7C436110-AB2A-4BBB-A880-FE41995C9F82
 fail=0
@@ -39,10 +42,10 @@ cfg = {"Kernel": {"Add": add, "Quirks": {}},
 plistlib.dump(cfg, open(sys.argv[1], "wb"))
 PY
 }
-kext "$T/kexts" BlueToolFixup 2.7.3
+kext "$T/kexts" BlueToolFixup 2.7.2
 kext "$T/kexts" Lilu 1.7.1
 kext "$T/old" BlueToolFixup 2.6.9
-kext "$T/nolilu" BlueToolFixup 2.7.3
+kext "$T/nolilu" BlueToolFixup 2.7.2
 
 # an OpenCore image that already has Lilu (reims-ctl's may): only BlueToolFixup is added, after it
 config with-lilu
@@ -50,7 +53,15 @@ cp "$C" "$T/pristine.plist"
 refuse "BlueToolFixup older than 2.7.2 refused" bash "$S" install "$T/old"
 expect "refusal changed nothing" cmp -s "$C" "$T/pristine.plist"
 expect "install" bash "$S" install "$T/kexts"
-expect "Kernel > Add: Lilu, WhateverGreen, BlueToolFixup" [ "$(q "[k['BundlePath'] for k in c['Kernel']['Add']]")" = "['Lilu.kext', 'WhateverGreen.kext', 'BlueToolFixup.kext']" ]
+expect "Kernel > Add: Lilu, WhateverGreen, BlueToolFixup, WsmUSBMap" [ "$(q "[k['BundlePath'] for k in c['Kernel']['Add']]")" = "['Lilu.kext', 'WhateverGreen.kext', 'BlueToolFixup.kext', 'WsmUSBMap.kext']" ]
+M="$T/efi/EFI/OC/Kexts/WsmUSBMap.kext/Contents/Info.plist"
+um() { python3 -I -c "
+import plistlib, sys
+p = plistlib.load(open(sys.argv[1], 'rb'))['IOKitPersonalities']['WSM-XHC']
+print(eval(sys.argv[2], {'p': p, 'm': p['IOProviderMergeProperties']}))" "$M" "$1"; }
+expect "USB map: the dongle's port 10 internal, both key sets" [ "$(um "[m['ports']['HS10'][k] for k in ('UsbConnector', 'usb-port-type')] + [m['ports']['HS10']['port'].hex()]")" = "[255, 255, '0a000000']" ]
+expect "USB map: every port of the controller kept, as it was" [ "$(um "sorted((k, v['UsbConnector']) for k, v in m['ports'].items())")" = "[('HS09', 0), ('HS10', 255), ('HS11', 0), ('HS12', 0), ('SS01', 3), ('SS02', 9), ('SS03', 3), ('SS04', 3)]" ]
+expect "USB map: matches the controller, for this model" [ "$(um "(p['IOClass'], p['IONameMatch'], p['IOProviderClass'], p['model'], m['port-count'].hex())")" = "('AppleUSBHostMergeProperties', 'XHC', 'AppleUSBXHCIPCI', 'iMac20,1', '0c000000')" ]
 expect "the existing Lilu untouched" [ "$(q "c['Kernel']['Add'][0]['Comment']")" = "" ]
 expect "bluetoothExternalDongleFailed = 00" [ "$(q "c['NVRAM']['Add'][G]['bluetoothExternalDongleFailed'].hex()")" = 00 ]
 expect "bluetoothInternalControllerInfo = 14 zero bytes" [ "$(q "c['NVRAM']['Add'][G]['bluetoothInternalControllerInfo'].hex()")" = 0000000000000000000000000000 ]
@@ -58,14 +69,15 @@ expect "both keys under Delete, boot-args kept there" [ "$(q "sorted(c['NVRAM'][
 expect "boot-args unchanged" [ "$(q "c['NVRAM']['Add'][G]['boot-args']")" = keepsyms=1 ]
 expect "csr-active-config kept" [ "$(q "c['NVRAM']['Add'][G]['csr-active-config'].hex()")" = 00000000 ]
 expect "install again" bash "$S" install "$T/kexts"
-expect "idempotent: one BlueToolFixup, no duplicate Delete entries" [ "$(q "(len(c['Kernel']['Add']), len(c['NVRAM']['Delete'][G]))")" = "(3, 3)" ]
+expect "idempotent: one BlueToolFixup and one map, no duplicate Delete entries" [ "$(q "(len(c['Kernel']['Add']), len(c['NVRAM']['Delete'][G]))")" = "(4, 3)" ]
 expect "install --boardid" bash "$S" install "$T/kexts" --boardid
 expect "boot-args gets -btlfxboardid" [ "$(q "c['NVRAM']['Add'][G]['boot-args']")" = "keepsyms=1 -btlfxboardid" ]
 expect "install --boardid again" bash "$S" install "$T/kexts" --boardid
 expect "-btlfxboardid not doubled" [ "$(q "c['NVRAM']['Add'][G]['boot-args']")" = "keepsyms=1 -btlfxboardid" ]
 expect "status" bash "$S" status
 expect "remove" bash "$S" remove
-expect "BlueToolFixup gone, the Lilu that was there kept" [ "$(q "[k['BundlePath'] for k in c['Kernel']['Add']]")" = "['Lilu.kext', 'WhateverGreen.kext']" ]
+expect "BlueToolFixup and the USB map gone, the Lilu that was there kept" [ "$(q "[k['BundlePath'] for k in c['Kernel']['Add']]")" = "['Lilu.kext', 'WhateverGreen.kext']" ]
+expect "the map's files gone" [ ! -e "$T/efi/EFI/OC/Kexts/WsmUSBMap.kext" ]
 expect "NVRAM keys gone from Add" [ "$(q "sorted(c['NVRAM']['Add'][G])")" = "['boot-args', 'csr-active-config']" ]
 expect "Delete back to boot-args" [ "$(q "c['NVRAM']['Delete'][G]")" = "['boot-args']" ]
 expect "boot-args back" [ "$(q "c['NVRAM']['Add'][G]['boot-args']")" = keepsyms=1 ]
@@ -77,7 +89,7 @@ kext "$T/oldlilu" Lilu 1.5.0
 cp -R "$T/nolilu/BlueToolFixup.kext" "$T/oldlilu/"
 refuse "Lilu older than 1.5.4 refused" bash "$S" install "$T/oldlilu"
 expect "install with Lilu" bash "$S" install "$T/kexts"
-expect "Lilu before BlueToolFixup" [ "$(q "[k['BundlePath'] for k in c['Kernel']['Add']]")" = "['WhateverGreen.kext', 'Lilu.kext', 'BlueToolFixup.kext']" ]
+expect "Lilu before BlueToolFixup" [ "$(q "[k['BundlePath'] for k in c['Kernel']['Add']]")" = "['WhateverGreen.kext', 'Lilu.kext', 'BlueToolFixup.kext', 'WsmUSBMap.kext']" ]
 expect "remove" bash "$S" remove
 expect "WSM's Lilu removed too" [ "$(q "[k['BundlePath'] for k in c['Kernel']['Add']]")" = "['WhateverGreen.kext']" ]
 
@@ -88,6 +100,20 @@ expect "internal controller info: 14 zero bytes" grep -q "^$G:bluetoothInternalC
 expect "remove clears them" bash "$S" remove
 expect "none left" [ "$(grep -c "^$G:bluetooth" "$MOCK_NVRAM" || true)" = 0 ]
 refuse "unknown command refused" bash "$S" frobnicate
+
+# usbmap on its own, and with no dongle attached
+config with-lilu
+expect "usbmap" bash "$S" usbmap
+expect "usbmap: only the map added" [ "$(q "[k['BundlePath'] for k in c['Kernel']['Add']]")" = "['Lilu.kext', 'WhateverGreen.kext', 'WsmUSBMap.kext']" ]
+expect "usbmap again: not twice" sh -c 'bash "$1" usbmap >/dev/null && [ "$(grep -c WsmUSBMap.kext "$2")" = 1 ]' _ "$S" "$C"
+grep -v BCM20702A0 "$WSM_BT_IOREG_FILE" | sed 's/"idVendor" = 2652/"idVendor" = 1/' > "$T/ioreg-no-dongle.txt"
+config with-lilu
+refuse "usbmap with no dongle refused" env WSM_BT_IOREG_FILE="$T/ioreg-no-dongle.txt" bash "$S" usbmap
+expect "nothing added" [ "$(q "len(c['Kernel']['Add'])")" = 2 ]
+out=$(WSM_BT_IOREG_FILE="$T/ioreg-no-dongle.txt" bash "$S" install "$T/kexts" 2>&1)
+expect "install with no dongle: the rest goes in, and it says so" sh -c 'printf "%s" "$1" | grep -q "no USB map: the dongle is not attached"' _ "$out"
+expect "install with no dongle: no map" [ "$(q "[k['BundlePath'] for k in c['Kernel']['Add']]")" = "['Lilu.kext', 'WhateverGreen.kext', 'BlueToolFixup.kext']" ]
+expect "status names the dongle's port" sh -c 'bash "$1" status | grep -q "wsm-bt dongle: BCM20702A0 on port 10, not internal"' _ "$S"
 
 if [ $fail != 0 ]; then echo "test-bt-opencore: FAILED"; exit 1; fi
 echo "test-bt-opencore: all passed"

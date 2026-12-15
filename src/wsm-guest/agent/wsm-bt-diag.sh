@@ -44,6 +44,12 @@ for n in BCM20702A0 "Bluetooth USB Host Controller" "WSM Bluetooth"; do
     run usb.txt "ioreg -r -n \"$n\"" ioreg -r -n "$n" -l -w0
 done
 run usb.txt "every device on the USB plane (compact)" ioreg -p IOUSB -w0
+# bluetoothd (bm3_usb) takes a USB controller only on an internal port (type 255): the ports' types decide it
+run ports.txt "xHCI controllers, their ports (number, type) and devices: wsm-bt-usbmap.sh list" \
+    bash "$(cd "$(dirname "$0")" && pwd)/wsm-bt-usbmap.sh" list
+run ports.txt "port nodes with all their properties (UsbConnector, usb-port-type, port, usb-port-number, locationID)" \
+    sh -c "ioreg -p IOService -l -w0 | awk '/\\+-o .*<class AppleUSB[0-9]*XHCIPort|<class AppleUSBHostPort/ {p=1} /\\+-o / && !/XHCIPort|HostPort/ {p=0} p'"
+run ports.txt "xHCI controllers (the USB map matches one by name and class)" ioreg -p IOService -r -c AppleUSBXHCI -w0 -d 1 -l
 run usb.txt "devices by vendor id (2652 Broadcom, 1452 Apple, 32903 Intel, 4660 QEMU test ids)" \
     sh -c "ioreg -p IOUSB -l -w0 | grep -E '\"(idVendor|idProduct|bDeviceClass|bDeviceSubClass|bDeviceProtocol|bcdDevice|USB Product Name|USB Vendor Name|kUSBCurrentConfiguration|UsbUserClientOwningTaskName|IOUserClientCreator)\"'"
 run usb.txt "system_profiler USB" sh -c "system_profiler SPUSBHostDataType 2>/dev/null || system_profiler SPUSBDataType"
@@ -74,6 +80,7 @@ run stack.txt "system_profiler Bluetooth" system_profiler SPBluetoothDataType
 LAST="--last ${MIN}m"
 {
     run logs-bluetooth.txt "subsystem com.apple.bluetooth" sh -c "log show $LAST --info --style compact --predicate 'subsystem BEGINSWITH \"com.apple.bluetooth\"' | tail -n 1500"
+    run logs-bluetooth.txt "bluetoothd's USB transport (bm3_usb): which controller it looks for" sh -c "log show $LAST --info --style compact --predicate 'process == \"bluetoothd\" AND eventMessage CONTAINS \"bm3_usb\"' | tail -n 300"
     run logs-bluetooth.txt "bluetoothd, BlueTool" sh -c "log show $LAST --info --style compact --predicate 'process == \"bluetoothd\" OR process == \"BlueTool\" OR process == \"bluetoothuserd\"' | tail -n 1500"
     run logs-kernel.txt "kernel: USB and Bluetooth" sh -c "log show $LAST --style compact --predicate 'process == \"kernel\" AND (eventMessage CONTAINS[c] \"IOUSB\" OR eventMessage CONTAINS[c] \"Bluetooth\" OR eventMessage CONTAINS[c] \"BCM\" OR eventMessage CONTAINS[c] \"wsm\")' | tail -n 1500"
     run logs-kernel.txt "Lilu, BlueToolFixup (btlfx)" sh -c "log show $LAST --style compact --predicate 'eventMessage CONTAINS \"btlfx\" OR eventMessage CONTAINS \"Lilu\" OR eventMessage CONTAINS \"BlueToolFixup\"' | tail -n 400"

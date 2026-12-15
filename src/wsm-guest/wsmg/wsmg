@@ -860,14 +860,15 @@ cmd_bluetooth() {
     [ $# -gt 0 ] && shift
     case "$a" in
         diag) script /bin/bash "$BT_REL/wsm-bt-diag.sh" "$@" ;;   # as the user: read-only, sudo -n only where it helps
-        status|nvram|remove) bt_oc "$a" ;;
+        ports) script /bin/bash "$BT_REL/wsm-bt-usbmap.sh" list ;;   # read-only: is the dongle's port internal?
+        status|nvram|usbmap|remove) bt_oc "$a" ;;
         install)
             d=""
             case "${1:-}" in "" | --boardid) ;; *) d=$1; shift ;; esac
             [ -n "$d" ] || d=$(bt_kexts) ||
                 die "bluetooth install: this WSM payload has no BlueToolFixup.kext (bin/, pinned in packaging/qemu/wsm-bt/oc-kexts.lock); give the folder that holds it" 3
             bt_oc install "$d" "$@" ;;
-        *) die "usage: wsmg bluetooth [status|diag [MINUTES]|nvram|install [DIR] [--boardid]|remove]" 2 ;;
+        *) die "usage: wsmg bluetooth [status|diag [MINUTES]|ports|nvram|install [DIR] [--boardid]|usbmap|remove]" 2 ;;
     esac
 }
 
@@ -1349,8 +1350,9 @@ helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | s
            fs [status|mount|unmount]   (the native Windows folder, wsmfs)
            memory [status [--json]|setup [--json] [--force]|doctor [--json]|kext [status|install]|enable|disable|set KEY VALUE|config|sample|dry-run]
                                                       (adaptive memory; setup checks every piece, then enables)
-           bluetooth [status|diag [MINUTES]|nvram|install [DIR] [--boardid]|remove]
-                                                      (the virtual dongle: diagnostics; Lilu + BlueToolFixup in OpenCore)
+           bluetooth [status|diag [MINUTES]|ports|nvram|install [DIR] [--boardid]|usbmap|remove]
+                                                      (the virtual dongle: diagnostics; Lilu + BlueToolFixup and an
+                                                      internal-port USB map in OpenCore)
 menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | settings run ACTION
            menu   (numbered, in Terminal) | session-menu [install|remove|status]   (the full-session account's menu)
            grants ARGS | sip ARGS | signing ARGS | sign-file FILE ID

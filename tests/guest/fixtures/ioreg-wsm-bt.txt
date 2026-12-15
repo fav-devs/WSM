@@ -1,0 +1,102 @@
++-o Root  <class IORegistryEntry, id 0x10000030, registered, matched, active, busy 0 (0 ms), retain 12>
+| +-o iMac20,1  <class IOPlatformExpertDevice, id 0x10000031, registered, matched, active, busy 0 (0 ms), retain 12>
+| | +-o AppleACPIPlatformExpert  <class AppleACPIPlatformExpert, id 0x10000032, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | +-o PCI0@0  <class IOACPIPlatformDevice, id 0x10000033, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | +-o AppleACPIPCI  <class AppleACPIPCI, id 0x10000034, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | +-o pci1b36,d@5  <class IOPCIDevice, id 0x10000035, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | | {
+| | | | | |   "vendor-id" = <361b0000>
+| | | | | |   "device-id" = <0d000000>
+| | | | | | }
+| | | | | | 
+| | | | | | +-o XHC@05000000  <class AppleUSBXHCIPCI, id 0x100000311, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | | | {
+| | | | | | |   "locationID" = 83886080
+| | | | | | |   "IOClass" = "AppleUSBXHCIPCI"
+| | | | | | | }
+| | | | | | | 
+| | | | | | | +-o AppleUSB30XHCIPort@05100000  <class AppleUSB30XHCIPort, id 0x100000317, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | | | | {
+| | | | | | | |   "port" = <01000000>
+| | | | | | | |   "locationID" = 84934656
+| | | | | | | | }
+| | | | | | | | 
+| | | | | | | +-o AppleUSB30XHCIPort@05200000  <class AppleUSB30XHCIPort, id 0x100000323, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | | | | {
+| | | | | | | |   "port" = <02000000>
+| | | | | | | |   "locationID" = 85983232
+| | | | | | | |   "UsbConnector" = 9
+| | | | | | | | }
+| | | | | | | | 
+| | | | | | | +-o AppleUSB30XHCIPort@05300000  <class AppleUSB30XHCIPort, id 0x100000330, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | | | | {
+| | | | | | | |   "port" = <03000000>
+| | | | | | | |   "locationID" = 87031808
+| | | | | | | | }
+| | | | | | | | 
+| | | | | | | +-o AppleUSB30XHCIPort@05400000  <class AppleUSB30XHCIPort, id 0x100000336, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | | | | {
+| | | | | | | |   "port" = <04000000>
+| | | | | | | |   "locationID" = 88080384
+| | | | | | | | }
+| | | | | | | | 
+| | | | | | | +-o AppleUSB20XHCIPort@05900000  <class AppleUSB20XHCIPort, id 0x100000342, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | | | | {
+| | | | | | | |   "port" = <09000000>
+| | | | | | | |   "locationID" = 93323264
+| | | | | | | |   "UsbConnector" = 0
+| | | | | | | | }
+| | | | | | | | 
+| | | | | | | | +-o QEMU USB Tablet@05900000  <class IOUSBHostDevice, id 0x100000349, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | | | | | {
+| | | | | | | | |   "idVendor" = 1575
+| | | | | | | | |   "idProduct" = 1
+| | | | | | | | |   "locationID" = 93323264
+| | | | | | | | |   "USB Product Name" = "QEMU USB Tablet"
+| | | | | | | | | }
+| | | | | | | | | 
+| | | | | | | +-o AppleUSB20XHCIPort@05a00000  <class AppleUSB20XHCIPort, id 0x100000357, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | | | | {
+| | | | | | | |   "port" = <0a000000>
+| | | | | | | |   "locationID" = 94371840
+| | | | | | | |   "UsbConnector" = 0
+| | | | | | | | }
+| | | | | | | | 
+| | | | | | | | +-o BCM20702A0@05a00000  <class IOUSBHostDevice, id 0x100000364, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | | | | | {
+| | | | | | | | |   "idVendor" = 2652
+| | | | | | | | |   "idProduct" = 8680
+| | | | | | | | |   "locationID" = 94371840
+| | | | | | | | |   "bDeviceClass" = 224
+| | | | | | | | |   "USB Product Name" = "BCM20702A0"
+| | | | | | | | |   "IOPowerManagement" = {"DevicePowerState"=2,"CurrentPowerState"=2}
+| | | | | | | | | }
+| | | | | | | | | 
+| | | | | | | | | +-o IOUSBHostInterface@0  <class IOUSBHostInterface, id 0x100000374, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | | | | | | {
+| | | | | | | | | |   "idVendor" = 2652
+| | | | | | | | | |   "idProduct" = 8680
+| | | | | | | | | |   "bInterfaceClass" = 224
+| | | | | | | | | | }
+| | | | | | | | | | 
+| | | | | | | | | +-o IOUSBHostInterface@1  <class IOUSBHostInterface, id 0x100000381, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | | | | | | {
+| | | | | | | | | |   "idVendor" = 2652
+| | | | | | | | | |   "idProduct" = 8680
+| | | | | | | | | | }
+| | | | | | | | | | 
+| | | | | | | +-o AppleUSB20XHCIPort@05b00000  <class AppleUSB20XHCIPort, id 0x100000387, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | | | | {
+| | | | | | | |   "port" = <0b000000>
+| | | | | | | |   "locationID" = 95420416
+| | | | | | | |   "UsbConnector" = 0
+| | | | | | | | }
+| | | | | | | | 
+| | | | | | | +-o AppleUSB20XHCIPort@05c00000  <class AppleUSB20XHCIPort, id 0x100000394, registered, matched, active, busy 0 (0 ms), retain 12>
+| | | | | | | | {
+| | | | | | | |   "port" = <0c000000>
+| | | | | | | |   "locationID" = 96468992
+| | | | | | | |   "UsbConnector" = 0
+| | | | | | | | }
+| | | | | | | | 
+| | | +-o PCI1@1  <class IOACPIPlatformDevice, id 0x1000003101, registered, matched, active, busy 0 (0 ms), retain 12>

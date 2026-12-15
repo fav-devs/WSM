@@ -13,7 +13,10 @@
 #                                         packaging/qemu/wsm-bt/oc-kexts.lock. Lilu is added only if OpenCore has none.
 #                                         The NVRAM keys go into OpenCore's config (set at every boot). --boardid adds
 #                                         -btlfxboardid (the board-id patch, off by default on macOS 14+) to boot-args.
-#   wsmg bluetooth remove                 undoes install and nvram (a Lilu that was there before stays)
+#                                         Also the USB map below, when the dongle is attached.
+#   wsmg bluetooth usbmap                 a codeless WsmUSBMap.kext that makes the dongle's port internal (255), which
+#                                         macOS 12+'s bluetoothd requires (wsm-bt-usbmap.sh); rerun it if the port moves
+#   wsmg bluetooth remove                 undoes install, usbmap and nvram (a Lilu that was there before stays)
 #   wsmg bluetooth status
 #
 # Kexts are added with inject-kext.sh (the same OpenCore Kernel > Add route as WsmBus.kext); its entries carry the
@@ -30,6 +33,7 @@ for c in "$HERE/../../../packaging/qemu/virtio-fs-wsm/inject-kext.sh" "$HERE/inj
     [ -z "$INJECT" ] && [ -f "$c" ] && INJECT=$c
 done
 
+USBMAP=$HERE/wsm-bt-usbmap.sh
 die() { echo "wsm-bt-opencore: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root (sudo)"
 
@@ -103,6 +107,18 @@ set_boot_arg() {   # set_boot_arg <arg> on|off
     $PB -c "Set :NVRAM:Add:$GUID:boot-args $new" "$P" 2>/dev/null || $PB -c "Add :NVRAM:Add:$GUID:boot-args string $new" "$P"
 }
 
+# The USB map kext for the port the dongle is on, injected like the others. 0 done, 3 no dongle attached.
+inject_usbmap() {
+    local t rc
+    t=$(mktemp -d "${TMPDIR:-/tmp}/wsm-usbmap.XXXXXX")
+    mkdir -p "$t/WsmUSBMap.kext/Contents"
+    bash "$USBMAP" plist "$t/WsmUSBMap.kext/Contents/Info.plist"
+    rc=$?
+    if [ $rc = 0 ]; then bash "$INJECT" "$t/WsmUSBMap.kext"; rc=$?; fi
+    rm -rf "$t"
+    return $rc
+}
+
 cmd=${1:-status}
 case "$cmd" in
 nvram)
@@ -135,13 +151,20 @@ install)
     if [ "${3:-}" = --boardid ]; then set_boot_arg -btlfxboardid on; fi
     echo "boot-args: $(boot_args)"
     umount_oc
-    echo "done: Lilu + BlueToolFixup $v and the Bluetooth NVRAM keys are in OpenCore (reboot the VM)"
+    if inject_usbmap; then usb="and the USB map"; else usb="(no USB map: the dongle is not attached; run wsmg bluetooth usbmap once it is)"; fi
+    echo "done: Lilu + BlueToolFixup $v, the Bluetooth NVRAM keys $usb are in OpenCore (restart the VM)"
+    ;;
+usbmap)
+    [ -n "$INJECT" ] || die "inject-kext.sh not found (set INJECT_KEXT)"
+    inject_usbmap || die "no USB map written (see above)"
+    echo "done: the dongle's port is internal from the next boot (restart the VM)"
     ;;
 remove)
     [ -n "$INJECT" ] || die "inject-kext.sh not found (set INJECT_KEXT)"
     mount_oc
     backup
     i=$(kext_index BlueToolFixup.kext)
+    map=$(kext_index WsmUSBMap.kext)
     lilu=$(kext_index Lilu.kext)
     wsm_lilu=""
     [ -n "$lilu" ] && [ "$($PB -c "Print :Kernel:Add:$lilu:Comment" "$P" 2>/dev/null)" = com.wsm.dev ] && wsm_lilu=1
@@ -149,6 +172,7 @@ remove)
     set_boot_arg -btlfxboardid off
     umount_oc
     if [ -n "$i" ]; then bash "$INJECT" /BlueToolFixup.kext remove; fi
+    if [ -n "$map" ]; then bash "$INJECT" /WsmUSBMap.kext remove; fi
     if [ -n "$wsm_lilu" ]; then bash "$INJECT" /Lilu.kext remove; fi
     for k in $KEYS; do nvram -d "$GUID:$k" 2>/dev/null || true; done
     echo "done: removed (reboot the VM)"
@@ -157,7 +181,8 @@ status)
     mount_oc
     lilu=$(kext_index Lilu.kext)
     btlfx=$(kext_index BlueToolFixup.kext)
-    echo "Kernel > Add: Lilu ${lilu:+at index }${lilu:-missing}, BlueToolFixup ${btlfx:+at index }${btlfx:-missing}"
+    map=$(kext_index WsmUSBMap.kext)
+    echo "Kernel > Add: Lilu ${lilu:+at index }${lilu:-missing}, BlueToolFixup ${btlfx:+at index }${btlfx:-missing}, WsmUSBMap ${map:+at index }${map:-missing}"
     for k in $KEYS; do
         echo "OpenCore NVRAM $k: $($PB -c "Print :NVRAM:Add:$GUID:$k" "$P" 2>/dev/null | od -An -tx1 | tr -d ' \n' | sed 's/0a$//' || true)$(in_delete "$k" && echo ' (in Delete)')"
     done
@@ -165,6 +190,7 @@ status)
     umount_oc
     nvram -p | grep -i -E 'bluetooth|boot-args' || true
     kmutil showloaded --list-only 2>/dev/null | grep -i -E 'lilu|bluetoolfixup' || echo "loaded: neither Lilu nor BlueToolFixup"
+    bash "$USBMAP" list | tail -n 1
     ;;
-*) die "usage: nvram | install <dir> [--boardid] | remove | status" ;;
+*) die "usage: nvram | install <dir> [--boardid] | usbmap | remove | status" ;;
 esac

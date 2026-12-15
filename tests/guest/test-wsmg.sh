@@ -153,6 +153,8 @@ expect "bluetooth: usage" rc_is 2 sh "$H/bin/wsmg" bluetooth frob
 expect "bluetooth install: no shipped BlueToolFixup: exit 3" rc_is 3 sh "$H/bin/wsmg" bluetooth install
 expect "bluetooth install names the lock file" contains "$(sh "$H/bin/wsmg" bluetooth install --boardid 2>&1 || true)" "oc-kexts.lock"
 # status runs the payload's wsm-bt-opencore.sh (which then stops: not root, or no OpenCore EFI here)
+expect "bluetooth ports runs wsm-bt-usbmap.sh (no Mac here: no dongle)" contains "$(sh "$H/bin/wsmg" bluetooth ports 2>&1 || true)" "wsm-bt dongle: not attached"
+expect "bluetooth usbmap runs wsm-bt-opencore.sh" contains "$(sh "$H/bin/wsmg" bluetooth usbmap 2>&1 || true)" "wsm-bt-opencore:"
 expect "bluetooth status runs wsm-bt-opencore.sh" contains "$(sh "$H/bin/wsmg" bluetooth status 2>&1 || true)" "wsm-bt-opencore:"
 expect "fs status --json" contains "$(sh "$H/bin/wsmg" fs status --json)" '"mounted":false'
 expect "fs mount needs mount_wsmfs" rc_is 3 sh "$H/bin/wsmg" fs mount
