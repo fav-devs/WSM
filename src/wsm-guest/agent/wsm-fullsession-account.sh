@@ -8,20 +8,26 @@
 #   WSM_FS_ADMIN  1 = administrator, 0 = standard
 #   WSM_FS_LANG / WSM_FS_LOCALE / WSM_FS_TZ / WSM_FS_KBD_ID / WSM_FS_KBD_NAME   optional (may be empty)
 # Idempotent. Never touches the rootless account, never prints the password. Exit: 0 ok,
-# 21 sudo missing, 22 account could not be created, 23 password could not be set, 24 home directory.
+# 21 sudo missing, 22 account could not be created, 23 password could not be set, 24 home directory,
+# 25 an account of that name exists that WSM didn't make (it is left alone).
 set -u
 U=$WSM_FS_USER
 [ "$U" != wsm ] && [ "$U" != root ] || exit 22
 sudo -n /usr/bin/true >/dev/null 2>&1 || exit 21
 PW=$(printf %s "$WSM_FS_PW_B64" | /usr/bin/base64 -D) || exit 23
 
-if ! /usr/bin/dscl . -read "/Users/$U" UniqueID >/dev/null 2>&1; then
+# Ours if WSM marked it when making it, or (accounts older than the mark) it takes the password WSM generated.
+MARK=/var/db/wsm-fullsession-$U
+if /usr/bin/dscl . -read "/Users/$U" UniqueID >/dev/null 2>&1; then
+  [ -e "$MARK" ] || sudo -n /usr/bin/dscl . -authonly "$U" "$PW" >/dev/null 2>&1 || exit 25
+else
   # sysadminctl run as root creates the record; it prints a harmless -14120 about the secure token
   # (a standard FileVault-less runtime does not need one) and does not create the home directory.
   sudo -n /usr/sbin/sysadminctl -addUser "$U" -fullName "$WSM_FS_FULL" -password "$PW" \
        -home "/Users/$U" -shell /bin/zsh >/dev/null 2>&1
   /usr/bin/dscl . -read "/Users/$U" UniqueID >/dev/null 2>&1 || exit 22
 fi
+sudo -n /usr/bin/touch "$MARK"
 # The password always matches the one WSM stores (also repairs an account whose secret was lost).
 if ! sudo -n /usr/bin/dscl . -authonly "$U" "$PW" >/dev/null 2>&1; then
   sudo -n /usr/bin/dscl . -passwd "/Users/$U" "$PW" || exit 23
