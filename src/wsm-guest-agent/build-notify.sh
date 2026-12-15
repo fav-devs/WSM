@@ -5,9 +5,7 @@
 #
 #   sh build-notify.sh [--out <dir>] [--dry-run]
 #
-# Signing identity, in this order: $WSM_SIGN_IDENTITY (SHA-1 of a code-signing certificate, with
-# $WSM_SIGN_KEYCHAIN), else "WSM Dev Signing" in ~/Library/Keychains/wsmsign.keychain-db (made by
-# grants/wsm-signing.sh), else ad hoc (with a warning).
+# Signing: grants/wsm-sign-file.sh ("WSM Dev Signing" from grants/wsm-signing.sh, else ad hoc).
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 OUT=$HERE/build
@@ -36,18 +34,8 @@ run clang $CFLAGS "$HERE/notify/wsm_notify.m" $NOTIFY $COMMON -o "$OUT/wsm_notif
 run clang $CFLAGS "$HERE/wsm_guest_agent.m" "$HERE/wsm_bridge.c" $COMMON $LINK -o "$OUT/wsm-guest-agent" \
     -framework Foundation -framework AppKit -framework CoreGraphics -framework CoreServices
 
-ident=${WSM_SIGN_IDENTITY:-}
-kc=${WSM_SIGN_KEYCHAIN:-$HOME/Library/Keychains/wsmsign.keychain-db}
-if [ -z "$ident" ] && [ -f "$kc" ]; then
-    ident=$(security find-identity -v -p codesigning "$kc" 2>/dev/null | awk '/"WSM Dev Signing"/ {print $2; exit}')
-fi
 sign() {   # <file> <identifier>
-    if [ -n "$ident" ]; then
-        run codesign --force --timestamp=none --options runtime -s "$ident" --keychain "$kc" -i "$2" "$1"
-    else
-        echo "warning: no WSM Dev Signing identity; signing $1 ad hoc (TCC grants will not survive a rebuild)" >&2
-        run codesign --force -s - -i "$2" "$1"
-    fi
+    if [ "$DRY" = 1 ]; then sh "$HERE/grants/wsm-sign-file.sh" "$1" "$2" --dry-run; else sh "$HERE/grants/wsm-sign-file.sh" "$1" "$2"; fi
 }
 sign "$OUT/wsm_notify" com.wsm.notify
 sign "$OUT/wsm-guest-agent" com.wsm.guestagent

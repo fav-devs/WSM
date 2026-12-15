@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "killall $*" >> "${MOCK_LOG:-/dev/null}"

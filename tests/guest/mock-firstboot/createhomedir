@@ -1,0 +1,4 @@
+#!/bin/sh
+# Mock: createhomedir -c -u <user> creates $MOCK_ROOT/Users/<user>.
+sh "$(dirname "$0")/_log" createhomedir "$@"
+mkdir -p "$MOCK_ROOT/Users/$3/Library"
