@@ -144,7 +144,6 @@ std::string response(int code, const std::string& body) {
                        : code == 405 ? "Method Not Allowed" : code == 409 ? "Conflict" : code == 503 ? "Service Unavailable" : code == 504 ? "Gateway Timeout" : "Error";
     std::ostringstream o;
     o << "HTTP/1.1 " << code << " " << status << "\r\nContent-Type: application/json\r\n"
-      << "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\n"
       << "Content-Length: " << body.size() << "\r\nConnection: close\r\n\r\n" << body;
     return o.str();
 }

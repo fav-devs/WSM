@@ -15,7 +15,7 @@ public static class MacTools
     {
         var r = await Api.Post("/api/terminal/open", "");
         if (r.Ok) Ui.Toast("Opening a terminal in macOS.", InfoBarSeverity.Success);
-        else Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "Couldn't open a terminal.", InfoBarSeverity.Error);
+        else Ui.Fail(r, r.Error ?? "Couldn't open a terminal.");
     }
 
     // action: open, start or stop.
@@ -27,13 +27,15 @@ public static class MacTools
             if (action == "start" && !r.Json.B("running")) Ui.Toast("The file provider didn't start.", InfoBarSeverity.Error);
             else Ui.Toast(action switch { "open" => "Opening the WSM Mac folder.", "start" => "File provider started.", _ => "File provider stopped." }, InfoBarSeverity.Success);
         }
-        else Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "That didn't work.", InfoBarSeverity.Error);
+        else Ui.Fail(r, r.Error ?? "That didn't work.");
     }
 
     public static async Task CheckDevTools()
     {
         var r = await Api.Post("/api/dev/refresh", "");
-        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error == "Mac is off" ? "Start macOS first. WSM doesn't start it for this." : r.Error ?? "That didn't work.", InfoBarSeverity.Error);
+        // macOS is off: start it (the chip shows the stages) and check once it is ready.
+        if (r.Error == "Mac is off" && await Lifecycle.EnsureMacReadyAsync()) r = await Api.Post("/api/dev/refresh", "");
+        if (!r.Ok) Ui.Fail(r, r.Error == "Mac is off" ? "macOS didn't start, so the tools couldn't be checked." : r.Error ?? "That didn't work.");
     }
 
     // "just now", "40 s ago", "3 min ago", "2 h ago"; negative means never.

@@ -127,8 +127,8 @@ Screen points are the Mac's (top-left origin), the same in the tree, the screens
 
 ## wsmd API
 
-For the Manager. A request whose `Origin` header names another web page is refused (403), reads included, because
-wsmd answers every page with `Access-Control-Allow-Origin: *`:
+For the Manager, with the API token ([architecture.md](architecture.md#talking-to-wsmd)). A request whose `Origin`
+header names another web page is refused (403) as well, reads included:
 
 - `GET /api/agent/settings`: `{ok, policy, permissions:[{key,title,detail,on,default}], mcp_command, wsm_exe, terminal, terminal_off}`
 - `POST /api/agent/settings` with `{"run":false, ...}`: known keys and booleans only, all or nothing

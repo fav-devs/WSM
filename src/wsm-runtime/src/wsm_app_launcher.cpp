@@ -20,7 +20,10 @@
 #include <filesystem>
 #include <string>
 
+#include "wsm/api_auth.hpp"
 #include "wsm/app_library.hpp"
+#include "wsm/paths.hpp"
+#include "wsm/wsmd_instance.hpp"
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -45,6 +48,15 @@ SOCKET connect_wsmd() {
 bool ensure_service() {
     SOCKET s = connect_wsmd();
     if (s != INVALID_SOCKET) { closesocket(s); return true; }
+    // A wsmd that is still starting does not listen yet, but already holds its mutex: wait for it, never start a second.
+    if (wsm::runtime::wsmd_running(wsm::core::resolve_wsm_root())) {
+        for (int i = 0; i < 100; ++i) {
+            Sleep(100);
+            s = connect_wsmd();
+            if (s != INVALID_SOCKET) { closesocket(s); return true; }
+        }
+        return false;
+    }
     std::wstring path = exe_dir() + L"\\wsmd.exe";
     STARTUPINFOW si{}; si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
@@ -64,7 +76,8 @@ std::string post(const std::string& path, const std::string& body) {
     if (s == INVALID_SOCKET) return {};
     DWORD to = 60000;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
-    std::string req = "POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: " +
+    std::string req = "POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\n" +
+                      wsm::api_auth::header_line(wsm::api_auth::read_token()) + "Content-Length: " +
                       std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
     send(s, req.data(), static_cast<int>(req.size()), 0);
     std::string resp; char buf[4096]; int n;
@@ -100,7 +113,8 @@ std::string get(const std::string& path) {
     if (s == INVALID_SOCKET) return {};
     DWORD to = 10000;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
-    std::string req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    std::string req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n" + wsm::api_auth::header_line(wsm::api_auth::read_token()) +
+                      "Connection: close\r\n\r\n";
     send(s, req.data(), static_cast<int>(req.size()), 0);
     std::string resp; char buf[4096]; int n;
     while ((n = recv(s, buf, sizeof(buf), 0)) > 0) resp.append(buf, n);

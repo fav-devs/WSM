@@ -41,7 +41,7 @@ public static class MacSettings
 
     public static Status StatusOf(ApiResult r, View? v, string noService)
     {
-        if (r.Offline) return new("No connection", "bad", noService);
+        if (r.Offline) return new("Waiting for WSM", "busy", noService);
         if (v != null)
         {
             int on = v.Settings.Count(s => !s.IsChoice && s.On);

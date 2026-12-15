@@ -99,7 +99,21 @@ public static class Desk
         if (okMessage != null) Ui.Toast(okMessage);
     }
 
-    public static Task ToggleAsync() => SendAsync(Active ? "close" : "open");
+    public static Task ToggleAsync() => Active ? SendAsync("close") : OpenAsync();
+
+    // Opening the desktop while macOS is off or asleep: start it and wait, with "Starting macOS…" on the button, then
+    // open. (With resource profiles on, wsmd starts macOS itself at the desktop's size, so it isn't started here.)
+    public static bool StartingMac { get; private set; }
+    public static async Task OpenAsync()
+    {
+        if (Lifecycle.Mac.Phase != MacPhase.Ready && !Profiles.Status.B("enabled"))
+        {
+            StartingMac = true; Changed?.Invoke();
+            try { if (!await Lifecycle.EnsureMacReadyAsync()) return; }
+            finally { StartingMac = false; Changed?.Invoke(); }
+        }
+        await SendAsync("open");
+    }
 
     // A choice: remember it, and apply it now if the desktop is open.
     public static async Task ChooseAsync(Action<DeskConfig> change)

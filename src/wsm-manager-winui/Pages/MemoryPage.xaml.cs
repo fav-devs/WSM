@@ -56,7 +56,7 @@ public sealed partial class MemoryPage : Page
 
     void RenderStatus()
     {
-        var st = Memory.StatusOf(settings, live, Wsm.Runtime, offline, Wsm.NoService);
+        var st = Memory.StatusOf(settings, live, Wsm.Runtime, offline, Wsm.Waiting);
         StatusBadge.Set(st.Badge, st.Tone);
         StatusLine.Text = st.Line;
         if (st.Badge == "Waiting for restart") RestartNotice.IsOpen = true;
@@ -124,7 +124,7 @@ public sealed partial class MemoryPage : Page
             Ui.Toast(done, InfoBarSeverity.Success);
             if (Memory.NeedsRestart(r.Json)) RestartNotice.IsOpen = true;
         }
-        else Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "WSM didn't take that change.", InfoBarSeverity.Error);
+        else Ui.Toast(r.Offline ? Wsm.Waiting : r.Error ?? "WSM didn't take that change.", InfoBarSeverity.Error);
         await RefreshSettings();
     }
 
@@ -174,7 +174,7 @@ public sealed partial class MemoryPage : Page
         try
         {
             var r = await Api.Get(Memory.Path);
-            var c = r.Offline ? new Memory.Check("No connection", "bad", Wsm.NoService) : Memory.CheckOf(r.Json.N("state"));
+            var c = r.Offline ? new Memory.Check("No connection", "bad", Wsm.Waiting) : Memory.CheckOf(r.Json.N("state"));
             CheckBadge.Set(c.Title, c.Tone);
             CheckText.Text = c.Text;
             CheckBox.Visibility = Visibility.Visible;
@@ -204,7 +204,7 @@ public sealed partial class MemoryPage : Page
         }
         finally { rendering = false; }
         AdvancedNote.Text = found == Memory.AdvancedIds.Length ? "Set in macOS; they apply within a second."
-            : MacSettings.StatusOf(r, v, Wsm.NoService).Note is { Length: > 0 } n ? n
+            : MacSettings.StatusOf(r, v, Wsm.Waiting).Note is { Length: > 0 } n ? n
             : "macOS's WSM tools are older than these settings. They update by themselves when macOS starts.";
     }
 
@@ -214,7 +214,7 @@ public sealed partial class MemoryPage : Page
         box.IsEnabled = false;
         var r = await Api.Post(MacSettings.Path, MacSettings.Change(id, value), MacSettings.ChangeTimeoutMs);
         if (r.Ok) Ui.Toast($"{(id == "memory-headroom" ? "Room to spare" : "Giving back speed")}: {Memory.AdvancedTitle(id, value)}.", InfoBarSeverity.Success);
-        else Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "macOS didn't take that change.", InfoBarSeverity.Error);
+        else Ui.Toast(r.Offline ? Wsm.Waiting : r.Error ?? "macOS didn't take that change.", InfoBarSeverity.Error);
         await LoadAdvanced();
     }
 }

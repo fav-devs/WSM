@@ -8,6 +8,7 @@
 #include "wsm/app_registry.hpp"
 #include "wsm/shell_integration.hpp"
 #include "wsm/paths.hpp"
+#include "wsm/api_auth.hpp"
 #include "wsm/restore_points.hpp"
 #include "wsm/net_config.hpp"
 #include "wsm/storage_disk.hpp"
@@ -75,7 +76,8 @@ static int daemon_call(const std::string& method, const std::string& path, const
     sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_port = htons(17421);
     inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
     if (s == INVALID_SOCKET || connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) return 0;
-    const std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+    const std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
+                            wsm::api_auth::header_line(wsm::api_auth::read_token()) + "Content-Length: " +
                             std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
     send(s, req.data(), static_cast<int>(req.size()), 0);
     std::string resp; char buf[4096]; int n;
@@ -366,7 +368,8 @@ int main(int argc, char** argv) {
                             "\",\"capture_keys\":" + (capture ? "true" : "false") + ",\"guest_cursor\":" + (guest_cursor ? "true" : "false") +
                             ",\"match_resolution\":" + (match ? "true" : "false") + ",\"filter\":\"" + filter + "\",\"sharpen\":" + sharpen +
                             ",\"span\":\"" + span + "\",\"restart_for_profile\":" + (restart ? "true" : "false") + "}";
-        const std::string req = std::string(status ? "GET" : "POST") + " /api/desktop HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+        const std::string req = std::string(status ? "GET" : "POST") + " /api/desktop HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
+                                wsm::api_auth::header_line(wsm::api_auth::read_token()) + "Content-Length: " +
                                 std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
         send(s, req.data(), static_cast<int>(req.size()), 0);
         std::string resp; char buf[4096]; int n;
@@ -388,6 +391,37 @@ int main(int argc, char** argv) {
         return resp.find(" 200 ") != std::string::npos ? 0 : 1;
     }
 
+    if (cmd == "launch") {
+        // wsm launch <bundle_id>: POST /api/apps/launch (the body is the bare bundle id), like the Manager's Open and
+        // the Start menu shortcuts. wsmd wakes or boots macOS and opens the app; the call answers at once.
+        if (argc < 3 || std::string(argv[2]).empty() || argv[2][0] == '-') { std::cerr << "usage: wsm launch <bundle_id>   (see: wsm apps)\n"; return 2; }
+        WSADATA wsa{};
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_port = htons(17421);
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        if (s == INVALID_SOCKET || connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+            std::cerr << "wsm launch: WSM is not running (wsmd does not answer on 127.0.0.1:17421). Start WSM first.\n";
+            return 1;
+        }
+        DWORD to = 60000;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
+        const std::string body = argv[2];
+        const std::string req = "POST /api/apps/launch HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\n" +
+                                wsm::api_auth::header_line(wsm::api_auth::read_token()) + "Content-Length: " +
+                                std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+        send(s, req.data(), static_cast<int>(req.size()), 0);
+        std::string resp; char buf[4096]; int n;
+        while ((n = recv(s, buf, sizeof(buf), 0)) > 0) resp.append(buf, static_cast<size_t>(n));
+        closesocket(s);
+        const auto p = resp.find("\r\n\r\n");
+        const std::string payload = p == std::string::npos ? resp : resp.substr(p + 4);
+        std::cout << payload << "\n";
+        if (resp.find(" 404 ") != std::string::npos) std::cerr << "wsm launch: no registered app with that bundle id (wsm apps lists them)\n";
+        else if (resp.find(" 401 ") != std::string::npos) std::cerr << "wsm launch: wsmd refused the access token\n";
+        return resp.find(" 200 ") != std::string::npos || resp.find(" 202 ") != std::string::npos ? 0 : 1;
+    }
+
     if (cmd == "session") {
         // Full macOS session (docs/full-session.md): wsm session start|stop|status|show|settings [json]
         const std::string sub = argc >= 3 ? argv[2] : "status";
@@ -406,7 +440,8 @@ int main(int argc, char** argv) {
             std::cerr << "wsm session: WSM is not running (wsmd does not answer on 127.0.0.1:17421)\n";
             return 1;
         }
-        const std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+        const std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
+                                wsm::api_auth::header_line(wsm::api_auth::read_token()) + "Content-Length: " +
                                 std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
         send(s, req.data(), static_cast<int>(req.size()), 0);
         std::string resp; char buf[4096]; int n;

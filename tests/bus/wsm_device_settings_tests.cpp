@@ -1,8 +1,10 @@
 // wsm_device_settings_tests.cpp - the virtual-device settings (wsm/devices/device_settings.hpp): JSON round trip,
 // partial updates, validation, and the QEMU arguments (never a device this QEMU lacks).
+#include <algorithm>
 #include <string>
 
 #include "wsm/devices/device_settings.hpp"
+#include "wsm/extra_args_merge.hpp"
 #include "test_util.hpp"
 
 using namespace wsm::devices;
@@ -72,6 +74,82 @@ int main() {
     // reims-ctl stores each argument as its own quoted string; the joined text is never in vm.toml.
     CHECK(args_match("extra = [\"-vnc\", \"127.0.0.1:15\", \"-device\", \"wsm-bus-pci,name=wsm-default,balloon=trim\"]", "-device wsm-bus-pci,name=wsm-default,balloon=trim"));
     CHECK(!args_match("extra = [\"-vnc\", \"-device\", \"wsm-bus-pci,name=wsm-default,balloon=off\"]", "-device wsm-bus-pci,name=wsm-default,balloon=trim"));
+
+
+    // vm.toml's extra_args is only partly WSM's: regenerating keeps every other argument (the wsm-fs-pci device above all).
+    {
+        namespace xa = wsm::runtime::xargs;
+        const std::string fs = "wsm-fs-pci,dll=C:/q/wsmfuse.dll,root=*,attr-ms=5000,addr=0xb";
+        auto wsm_args = [&](const std::string& balloon) {
+            return "-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M "
+                   "-qmp 'unix:C:/v/wsm-ctl.sock,server=on,wait=off' -global reims-graphics-pci.resolution=2560x1440 "
+                   "-device wsm-bus-pci,name=wsm-default,balloon=" + balloon;
+        };
+        const std::string toml =
+            "name = \"wsm-default\"\ncpus = 4\nextra_args = [\n    \"-vnc\",\n    \"127.0.0.1:15,display=gfx\",\n"
+            "    \"-qmp\",\n    \"unix:C:/mine/my.sock,server=on,wait=off\",\n"
+            "    \"-device\",\n    \"" + fs + "\",\n"
+            "    \"-device\",\n    \"wsm-bus-pci,name=wsm-default,balloon=off\",\n"
+            "    \"-global\",\n    \"reims-graphics-pci.resolution=1920x1080\",\n    \"-snapshot\",\n    \"-name\",\n    \"it's a vm\",\n]\n[network]\nssh_port = 2222\n";
+        const auto ex = xa::parse_toml_extra_args(toml);
+        CHECK_EQ(ex.size(), size_t{13});
+        CHECK(ex[5] == fs);
+        CHECK(ex.back() == "it's a vm");
+
+        // 1. user lines survive; WSM's own are replaced, not duplicated
+        const std::string merged = xa::merge(wsm_args("trim"), ex);
+        auto t = xa::split_args(merged);
+        auto count = [&](const std::string& x) { return std::count(t.begin(), t.end(), x); };
+        CHECK_EQ(count(fs), 1);
+        CHECK_EQ(count("unix:C:/mine/my.sock,server=on,wait=off"), 1);   // the user's own -qmp stays
+        CHECK_EQ(count("unix:C:/v/wsm-ctl.sock,server=on,wait=off"), 1);
+        CHECK_EQ(count("-snapshot"), 1);
+        CHECK_EQ(count("it's a vm"), 1);                                  // a quote in a value round trips
+        CHECK_EQ(count("wsm-bus-pci,name=wsm-default,balloon=trim"), 1);
+        CHECK_EQ(count("wsm-bus-pci,name=wsm-default,balloon=off"), 0);   // 4. a balloon change rewrites only the bus device
+        CHECK_EQ(count("reims-graphics-pci.resolution=1920x1080"), 0);
+        CHECK_EQ(count("reims-graphics-pci.resolution=2560x1440"), 1);
+        CHECK_EQ(count("-vnc"), 1);
+
+        // 2. idempotent: writing the result back as a TOML array and merging again changes nothing
+        auto as_toml = [](const std::vector<std::string>& v) {
+            std::string o = "extra_args = [\n";
+            for (const auto& a : v) { std::string e; for (char c : a) { if (c == '"' || c == '\\') e += '\\'; e += c; } o += "    \"" + e + "\",\n"; }
+            return o + "]\n";
+        };
+        const auto once = xa::split_args(merged);
+        const auto reread = xa::parse_toml_extra_args(as_toml(once));
+        CHECK(reread == once);
+        CHECK(xa::merged_tokens(wsm_args("trim"), reread) == reread);
+        CHECK(xa::merge(wsm_args("trim"), reread) == merged);
+
+        // 4. a mode change touches only the bus device: every other token keeps its place
+        auto t2 = xa::merged_tokens(wsm_args("discard"), reread);
+        CHECK_EQ(t2.size(), reread.size());
+        int diff = 0;
+        for (size_t i = 0; i < t2.size(); i++) if (t2[i] != reread[i]) { diff++; CHECK(reread[i].find("balloon=trim") == 0 || reread[i].find("wsm-bus-pci") == 0); }
+        CHECK_EQ(diff, 1);
+
+        // 3. a vm.toml with the wsm-fs-pci line and nothing of WSM's gets WSM's part added, the line round trips
+        const auto only_fs = xa::parse_toml_extra_args("extra_args = [\"-device\", \"" + fs + "\"]\n");
+        CHECK_EQ(only_fs.size(), size_t{2});
+        const auto t3 = xa::split_args(xa::merge(wsm_args("off"), only_fs));
+        CHECK(t3.size() == xa::split_args(wsm_args("off")).size() + 2);
+        CHECK(t3[t3.size() - 1] == fs && t3[t3.size() - 2] == "-device");
+        // nothing to keep / no extra_args at all
+        CHECK(xa::merge("-vnc 127.0.0.1:15,display=gfx", {}) == "-vnc 127.0.0.1:15,display=gfx");
+        CHECK(xa::parse_toml_extra_args("name = \"x\"\n").empty());
+        // the LAN card, mic card, payload stick and old wsm-in/cap sockets are WSM's; the second display too
+        const std::vector<std::string> mine = {"-netdev", "dgram,id=lan0,local.port=1", "-device", "virtio-net-pci,netdev=lan0,id=lan0,addr=0x9",
+            "-audiodev", "dsound,id=snd1", "-device", "virtio-sound-pci,id=audio1,audiodev=snd1,addr=0x8", "-drive", "if=none,id=wsmpayload,driver=vvfat",
+            "-device", "usb-storage,bus=xhci.0,drive=wsmpayload", "-qmp", "unix:C:/v/wsm-in.sock,server=on,wait=off", "-device", "wsm-uvc,bus=xhci.0",
+            "-global", "reims-graphics-pci.displays=2", "-vnc", "127.0.0.1:16,display=gfx,head=1"};
+        CHECK(xa::preserved_args(mine).empty());
+        std::vector<std::string> unsafe;
+        CHECK(xa::preserved_args({"-name", "a\"b"}, &unsafe).empty() && unsafe.size() == 1);
+        // a single-string extra_args (older/hand-written file) reads too
+        CHECK(xa::parse_toml_extra_args("extra_args = \"-vnc :1 -device " + fs + "\"\n").size() == 4);
+    }
 
     CHECK(pick_by_name("default", {"Speakers"}).empty());
     CHECK(pick_by_name("speakers (realtek)", {"Headphones", "Speakers (Realtek)"}) == "Speakers (Realtek)");
