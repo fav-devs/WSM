@@ -18,7 +18,7 @@ work. The old names are now thin shims that run `wsmg`.
         build/...                helpers compiled at install time (or copied from bin/)
     current -> 0.3.0             symlink, swapped atomically
     previous -> 0.2.9            what `wsmg rollback` returns to
-    agents                       the user's enabled LaunchAgents (notify winshot apps companion)
+    agents                       the user's enabled LaunchAgents (notify winshot apps companion watchdog)
     published                    what was published where (uninstall removes exactly these)
     install.log
 ~/bin/wsmg -> ~/Library/Application Support/WSM/guest/current/wsmg
@@ -37,6 +37,7 @@ stable paths, and each copy is replaced atomically, and only when its bytes chan
 | `wsm_winshot` | `~/bin/wsm_winshot` | com.wsm.winshot |
 | `wsm_apps` | `~/bin/wsm_apps` | com.wsm.apps |
 | `wsm_dropper` | `~/Library/Caches/WSM/wsm_dropper` | com.wsm.dropper |
+| `wsm-watchdog` | `~/bin/wsm-watchdog` | com.wsm.watchdog |
 | `WSM Companion.app` | `~/Applications/WSM Companion.app` | com.wsm.companion |
 | `WSM Link Router.app` | `~/Applications/WSM Link Router.app` (only if the user installed it) | com.wsm.linkrouter |
 
@@ -55,9 +56,10 @@ warns that grants will not survive updates.
 | `doctor [--quick] [--json]` | Check the version link, manifest, payload hashes, build, `~/bin/wsmg`, agents, signatures, toolchain and outbox. Each check is `ok`, `warn` or `fail`; any `fail` gives exit 1 |
 | `status [--json]` | `{"installed":true,"version","content_id","min_host_version","previous","built","agents":[...]}` or `{"installed":false}` |
 | `uninstall [--purge]` | Remove the agents, the published copies, `~/bin/wsmg` and the payload. The link router restores the previous default apps. `--purge` also removes the outbox, the command spool and `host-windows.json` |
-| `agents list\|enable NAME\|disable NAME` | `notify`, `winshot`, `apps`, `companion` (default: apps, companion) |
+| `agents list\|enable NAME\|disable NAME` | `notify`, `winshot`, `winbus`, `apps`, `companion`, `watchdog` (default: apps, companion, watchdog). An older install gets `watchdog` added once on update, unless the user turned it off |
+| `watchdog [status\|history\|top\|scan\|config\|set\|test-notify\|on\|off\|log]` | The guest watchdog: crashes, panics, crash loops, load ([guest-watchdog.md](guest-watchdog.md)) |
 | `build [--out DIR]` | Compile the helpers (`src/wsm-guest-agent/build-all.sh`) |
-| `settings [list\|--json\|get ID\|set ID VALUE\|run ACTION]` | The switches (notifications, notify-content, links, apps, companion, memory-headroom, memory-shrink) and actions (restart-helpers, doctor); docs/wsm-menu.md |
+| `settings [list\|--json\|get ID\|set ID VALUE\|run ACTION]` | The switches (notifications, notify-content, links, apps, companion, memory-headroom, memory-shrink, watchdog) and actions (restart-helpers, doctor); docs/wsm-menu.md |
 | `menu` | The same as a numbered menu in a terminal |
 | `session-menu install\|remove\|status` | WSM Companion for the full-session account (system-wide copy + LaunchAgent); needs passwordless sudo |
 | `fs status [--json]\|mount\|unmount` | The Windows drive over wsmfs (kext, PCI device, mount, LaunchDaemon) |

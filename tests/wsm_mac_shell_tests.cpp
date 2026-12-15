@@ -226,6 +226,22 @@ int main() {
         const std::string j = status_json(s, 2222);
         mj::Value v;
         CHECK(mj::parse(j, v) && v.str("state") == "ready" && v.boolean("ready", false) && v.num("ssh_port", 0) == 2222);
+        CHECK(v.get("watchdog") && v.get("watchdog")->t == mj::Value::T::Null);   // no report from the Mac yet
+        {
+            // the Mac's watchdog (docs/guest-watchdog.md): one more line in `wsm status`, an object in --json
+            auto w = parse_status("{\"state\":\"ready\",\"guest_connected\":true,\"vcpus\":8,\"ram_mb\":16384,\"watchdog\":"
+                                  "{\"level\":\"alert\",\"summary\":\"crash loop: com.apple.bluetoothd restarted 20 times in 10 min\","
+                                  "\"age_ms\":65000,\"stale\":false}}");
+            CHECK(w.watchdog_level == "alert" && w.watchdog_age_ms == 65000);
+            CHECK(status_text(w) == "macOS: Running\nSize:  8 CPUs, 16 GB\nMac:   ALERT crash loop: com.apple.bluetoothd restarted 20 times in 10 min");
+            mj::Value wv;
+            CHECK(mj::parse(status_json(w, 2222), wv) && wv.get("watchdog") && wv.get("watchdog")->str("level") == "alert" &&
+                  wv.get("watchdog")->num("age_s", 0) == 65 && !wv.get("watchdog")->boolean("stale", true));
+            auto ok = parse_status("{\"state\":\"ready\",\"guest_connected\":true,\"watchdog\":{\"level\":\"ok\",\"summary\":\"ok: load 1.2 on 8 CPUs\","
+                                   "\"age_ms\":3600000,\"stale\":true}}");
+            CHECK(status_text(ok) == "macOS: Running\nMac:   ok: load 1.2 on 8 CPUs (60 min old)");
+            CHECK(parse_status("{\"state\":\"ready\",\"watchdog\":null}").watchdog_age_ms == -1);
+        }
         s.guest_connected = false;
         CHECK(!ready(s) && next_step(s, why) == Step::Wait);
         CHECK(status_text(s).rfind("macOS: Starting (waiting for macOS)", 0) == 0);

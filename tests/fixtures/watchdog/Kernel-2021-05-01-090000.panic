@@ -1,0 +1,8 @@
+panic(cpu 1 caller 0xffffff8001234567): "zalloc: zone map exhausted while allocating from zone kalloc.48"@/BuildRoot/Library/Caches/com.apple.xbs/Sources/xnu/osfmk/kern/zalloc.c:3466
+Backtrace (CPU 1), Frame : Return Address
+0xffffff9214e3b9f0 : 0xffffff80013b6aed
+
+BSD process name corresponding to current thread: mds_stores
+
+Mac OS version:
+20E241

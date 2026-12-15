@@ -6,7 +6,7 @@
 #   sh build-all.sh [--out <dir>] [--only <name,...>] [--dry-run]
 #
 # Outputs (in --out, default ./build): wsm-guest-agent, wsm_notify, wsm_winshot, wsm_apps, wsm_dropper,
-# wsm_session, wsm-memd, "WSM Link Router.app", "WSM Companion.app".
+# wsm_session, wsm-memd, wsm-watchdog, "WSM Link Router.app", "WSM Companion.app".
 # One helper that does not build (an older SDK without ScreenCaptureKit, say) does not stop the others:
 # the failures are listed at the end and the exit code is 1. wsm-guest-agent is the one that matters
 # most (the host's window reporter runs `wsm-guest-agent pump`).
@@ -95,6 +95,15 @@ if want wsm-winbus; then
         "$HERE/bus/wsm_bus_client.c" "$HERE/bus/wsm_bus_ring.c" -o "$OUT/wsm-winbus" -framework IOKit -framework CoreFoundation; then
         sign "$OUT/wsm-winbus" com.wsm.winbus
     else fail wsm-winbus; fi
+fi
+# wsm-watchdog (docs/guest-watchdog.md): plain C, no frameworks.
+# shellcheck disable=SC2086
+if want wsm-watchdog; then
+    if run clang -O2 -Wall -Wextra -mmacosx-version-min=12.0 "$HERE/watchdog/wsm_watchdog_main.c" \
+        "$HERE/watchdog/wsm_watchdog_engine.c" "$HERE/watchdog/wsm_watchdog_core.c" \
+        "$HERE/common/wsm_json.c" "$HERE/common/wsm_b64.c" "$HERE/common/wsm_outbox.c" -o "$OUT/wsm-watchdog"; then
+        sign "$OUT/wsm-watchdog" com.wsm.watchdog
+    else fail wsm-watchdog; fi
 fi
 if want linkrouter; then
     if [ "$DRY" = 1 ]; then sh "$HERE/link_router/build-link-router.sh" --out "$OUT" --dry-run || fail linkrouter

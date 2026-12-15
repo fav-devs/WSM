@@ -87,8 +87,14 @@ wsm stop   [--json]                             shut macOS down cleanly
 
 ```json
 {"state":"ready","ready":true,"guest_connected":true,"pid":4120,"uptime_ms":930000,
- "vcpus":8,"ram_mb":16384,"working_set_mb":9120,"ssh_port":2222}
+ "vcpus":8,"ram_mb":16384,"working_set_mb":9120,"ssh_port":2222,
+ "watchdog":{"level":"warn","summary":"slow: load 31.0 on 8 CPUs; busiest: Simulator 380%, mds_stores 60%","age_s":42,"stale":false}}
 ```
+
+`watchdog` is the last state the Mac's guest watchdog sent ([guest-watchdog.md](guest-watchdog.md)), or
+`null` before it has reported. `level` is `ok`, `warn` or `alert`; `stale` is true when it is more than 30 min
+old. The text form shows it as one line, `Mac:   WARN slow: load 31.0 ...` (no prefix when `ok`, and
+`(N min old)` when stale). Inside the Mac, `wsmg watchdog status` has the details.
 
 `state` is one of `ready`, `paused`, `stopped`, `starting`, `stopping`, `waiting_for_guest`,
 `setup_attention`, `not_installed`. `ready` is true only when commands will work.

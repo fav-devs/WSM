@@ -167,6 +167,34 @@ int main() {
         waiter.join();
         CHECK(got.empty() && g.stopping());
     }
+    // The Mac's watchdog (G lines, docs/guest-watchdog.md): parsed, validated, kept across a disconnect.
+    {
+        using namespace wsm::runtime::macwatch;
+        auto G = [](const std::string& j) { return nt::b64_encode_str(j); };
+        auto r = parse(G("{\"v\":1,\"level\":\"alert\",\"summary\":\"crash loop: com.apple.bluetoothd restarted 20 times in 10 min\","
+                         "\"updated\":1797300000,\"load1\":3.5,\"ncpu\":8}"));
+        CHECK(r && r->level == "alert" && r->ncpu == 8 && r->load1 == 3.5 && r->updated == 1797300000);
+        CHECK(!parse(G("{\"v\":2,\"level\":\"ok\",\"summary\":\"x\"}")));          // another version
+        CHECK(!parse(G("{\"v\":1,\"level\":\"panic\",\"summary\":\"x\"}")));       // not a level
+        CHECK(!parse(G("[1,2]")) && !parse("not base64!") && !parse(""));
+        CHECK(!parse(G("{\"v\":1,\"level\":\"ok\",\"summary\":\"" + std::string(5000, 'x') + "\"}")));   // too long
+        // control characters and a broken UTF-8 byte do not reach the status; the length is bounded
+        auto c = parse(G("{\"v\":1,\"level\":\"warn\",\"summary\":\"slow\\nnow \xff\xc3\xa9" + std::string(600, 'y') + "\"}"));
+        CHECK(c && c->summary.rfind("slow now \xc3\xa9y", 0) == 0 && c->summary.size() <= kMaxSummary);
+        CHECK(c && c->summary.find('\n') == std::string::npos);
+        // through the Integration: null before the first report, then level + summary + age
+        Integration g;
+        CHECK(g.watchdog_json(1000) == "null");
+        g.on_connection(true, 1000);
+        CHECK(!g.on_guest_event('G', G("{\"v\":1,\"level\":\"ok\",\"summary\":\"ok: load 1.2 on 8 CPUs\"}"), 2000));
+        CHECK(mj::parse(g.watchdog_json(5000), v) && v.str("level") == "ok" && v.str("summary") == "ok: load 1.2 on 8 CPUs" &&
+              v.num("age_ms", -1) == 3000 && !v.boolean("stale", true));
+        g.on_guest_event('G', "garbage", 6000);   // a bad line keeps the last good one
+        CHECK(mj::parse(g.watchdog_json(6000), v) && v.str("level") == "ok");
+        g.on_guest_event('G', G("{\"v\":1,\"level\":\"alert\",\"summary\":\"kernel panic just now\"}"), 7000);
+        g.on_connection(false, 8000);              // the Mac went away: what it said last is kept, and ages
+        CHECK(mj::parse(g.watchdog_json(7000 + kStaleMs + 1), v) && v.str("level") == "alert" && v.boolean("stale", false));
+    }
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }
     std::cout << "wsm_guest_integration_tests: ok\n";
     return 0;

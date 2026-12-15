@@ -53,6 +53,11 @@ run $CC $CFLAGS -o "$TMP/test_ui" "$HERE/test_ui.c" $COMMON
 run "$TMP/test_ui" "$TMP"
 
 # shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/test_watchdog" "$HERE/test_watchdog.c" "$SRC/watchdog/wsm_watchdog_core.c" \
+    "$SRC/watchdog/wsm_watchdog_engine.c" $COMMON
+run "$TMP/test_watchdog" "$ROOT/tests/fixtures/watchdog" "$TMP"
+
+# shellcheck disable=SC2086
 run $CC $CFLAGS -o "$TMP/test_place" "$HERE/test_place.c"
 run "$TMP/test_place"
 

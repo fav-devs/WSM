@@ -67,6 +67,10 @@ Most of this work is **not yet released** and much of it has not run on a real W
 - **Running Mac apps** mirrored in the tray, including windowless ones; **WSM Companion**, a menu-bar app that shows
   Windows from the Mac; one place for the Mac's WSM switches ([mac-apps-mirroring.md](mac-apps-mirroring.md),
   [companion.md](companion.md), [wsm-menu.md](wsm-menu.md)).
+- **Guest watchdog** (`wsm-watchdog`, on by default): kernel panics, crash reports, launchd crash loops (such as
+  `bluetoothd` with no Bluetooth controller), high load and runaway processes become rate-limited Windows
+  notifications with a suggested fix, an append-only history (`wsmg watchdog status|history`), and a `Mac:` line in
+  `wsm status` ([guest-watchdog.md](guest-watchdog.md)).
 - **Unattended first boot** (account, locale, SSH, agent) and **unattended privacy grants** for WSM's own helpers
   ([unattended-setup.md](unattended-setup.md), [unattended-grants.md](unattended-grants.md)).
 

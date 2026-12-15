@@ -1,0 +1,14 @@
+{"bug_type":"210","timestamp":"2026-12-14 10:15:02.00 +0000","os_version":"macOS 26.1 (25B78)","roots_installed":0,"incident_id":"5B4E0F6A-2C1D-4F7B-9E3A-0C9D8E7F6A51"}
+{
+  "build": "macOS 26.1 (25B78)",
+  "product": "iMacPro1,1",
+  "kernel": "Darwin Kernel Version 25.1.0",
+  "incident": "5B4E0F6A-2C1D-4F7B-9E3A-0C9D8E7F6A51",
+  "crashReporterKey": "d3c1...",
+  "date": "2026-12-14 10:15:02.48 +0000",
+  "panicString": "panic(cpu 3 caller 0xffffff8013a8c4de): Kernel trap at 0xffffff8013b1e2a7, type 14=page fault, registers:\nCR0: 0x0000000080010033, CR2: 0xffffff9d4c3a2000, CR3: 0x000000003fe4f000, CR4: 0x00000000003606e0\nRAX: 0x0000000000000000, RBX: 0xffffff86a3c5f000, RCX: 0x0000000000000001, RDX: 0xffffff9d4c3a2000\nError code: 0x0000000000000000, Fault CPU: 0x3, PL: 0, VF: 1\n\nPanicked task 0xffffff86a5c8a000: 2354 pages, 6 threads: pid 412: bluetoothd\nPanicked thread: 0xffffff86a61f3540, backtrace: 0xffffffd0a3b8b6c0, tid: 4821\n\t\t  lr: 0xffffff8013a2f9fd  fp: 0xffffffd0a3b8b710\nBacktrace (CPU 3), panicked thread: 0xffffff86a61f3540, Frame : Return Address\n0xffffffd0a3b8b710 : 0xffffff8013a2f9fd mach_kernel : _handle_debugger_trap + 0x4ad\n0xffffffd0a3b8b760 : 0xffffff8013b8a5f4 mach_kernel : _kdp_i386_trap + 0x114\n0xffffffd0a3b8b7a0 : 0xffffff8013b79a3b mach_kernel : _kernel_trap + 0x55b\n0xffffffd0a3b8b7f0 : 0xffffff8013a1fa61 mach_kernel : _return_from_trap + 0xc1\n0xffffffd0a3b8b8d0 : 0xffffff8013b1e2a7 mach_kernel : _pmap_page_protect_options + 0x1a7\n0xffffffd0a3b8b960 : 0xffffff8013ac6f31 mach_kernel : _vm_fault_internal + 0x2c61\n0xffffffd0a3b8bb70 : 0xffffff8013b79f8b mach_kernel : _user_trap + 0x2bb\n0xffffffd0a3b8bbf0 : 0xffffff8013a1fa61 mach_kernel : _return_from_trap + 0xc1\n\nProcess name corresponding to current thread (0xffffff86a61f3540): bluetoothd\nBoot args: keepsyms=1 -no_compat_check\n\nMac OS version:\n25B78\n\nKernel version:\nDarwin Kernel Version 25.1.0: root:xnu-12377.41.6~2\/RELEASE_X86_64\n",
+  "panicFlags": "0x902",
+  "bug_type": "210",
+  "otherString": "\n** Stackshot Succeeded ** Bytes Traced 412316 (Uncompressed 1092768) **\n",
+  "macOSProcessedStackshotData": "\/u3s3dumped"
+}

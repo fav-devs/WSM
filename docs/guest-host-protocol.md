@@ -102,16 +102,18 @@ The host does not use these today. They run the same code as `pump`.
 | `L <base64(json)>` | WSM Companion asks Windows to open something: `{"v":1,"kind":"app\|window\|file\|folder\|url","target"}`. The host's allowlist decides. [companion.md](companion.md) |
 | `B <base64(json)>` | A clipboard image or rich text offer: `{"v":1,"id","items":[{"type":"txt\|html\|rtf\|png\|dib","bytes"}]}`. The host copies `~/Library/Caches/WSM/clip/<id>.<type>`. Lives 30 s; only the newest waits. [clipboard.md](clipboard.md) |
 | `D <base64(json)>` | Files being dragged on the Mac: `{"v":1,"id","files":[{"path","bytes","dir"}]}` (up to 64, absolute NFC paths). The host takes the drag over when the pointer leaves the Mac window. Lives 30 s; only the newest waits. [drag-out.md](drag-out.md) |
+| `G <base64(json)>` | The guest watchdog's state: `{"v":1,"level":"ok\|warn\|alert","summary","updated","load1","ncpu"}` (the host keeps at most 400 characters of the summary). Sent when the level or summary changes (at most every 2 min for the same level), and every 10 min. Lives 30 min; only the newest waits. `wsmd` adds it to `/api/vm/status` as `"watchdog"`. [guest-watchdog.md](guest-watchdog.md) |
 | `P <base64(json)>` | Download progress on the Mac: `{"v":1,"active":N,"permille":P,"bundle"}` (permille 0..1000, -1 when the size is unknown; active 0 = idle). Sent on a change, and every 10 s while active. Lives 10 s; only the newest waits. [taskbar-progress.md](taskbar-progress.md) |
 | `PONG` | Only as the answer to the host's `PING`. |
 
-`A` and `M` are snapshots: queueing one deletes any older pending line of the same kind, so only the
+`A`, `M` and `G` are snapshots: queueing one deletes any older pending line of the same kind, so only the
 newest one is sent. Times to live: `A` 10 min, `M` 1 min, `L` 2 min (like `U`).
 
 `N` fields: every field except `icon_png_b64` is always present (empty string when unknown).
 - `id`: token `[A-Za-z0-9._-]{1,64}`. Normally the usernoted record id (decimal). Synthetic ones start
   with `wsm-` (e.g. `wsm-drop-<ms>`: "N more Mac notifications were not shown" after the rate limit).
-- `bundle`: the posting app's bundle id (`com.wsm.notify` for WSM's own summary). Use it for the toast's
+- `bundle`: the posting app's bundle id (`com.wsm.notify` for WSM's own summary, `com.wsm.watchdog` for the
+  guest watchdog's alerts). Use it for the toast's
   click action (`wsmlaunch.exe <bundle>` / `open -b`).
 - `app`: display name. `title`, `subtitle`, `body`: plain text, may contain `\n`; already cut to
   256/256/2048 bytes (the host clips to 1024 characters). With the privacy setting `content=title` subtitle/body are empty; with

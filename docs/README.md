@@ -53,6 +53,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [Per-window capture](per-window-capture.md) | `wsm_winshot` design and measurements |
 | [Window resize](window-resize.md) | Snap/Maximize sync and Accessibility placement |
 | [Guest notifications](guest-notifications.md) | The Mac side of notifications |
+| [Guest watchdog](guest-watchdog.md) | Panics, crashes, crash loops and load in the Mac, reported to Windows |
 | [Unattended setup](unattended-setup.md) and [grants](unattended-grants.md) | First-boot provisioning and privacy grants |
 | [Manager UI (WinUI 3)](ui-winui.md) | Design rules and code layout of the Manager |
 | [Windows integration roadmap](windows-integration-roadmap.md) | Every integration item and its state |
