@@ -2,9 +2,9 @@
 
 Status: **implemented, tested on Linux only.** The QEMU device and the kext have not been compiled against QEMU or the macOS SDK. No Mac and no Windows machine
 were available. `build.sh` / `add-to-tree.sh` do that on the owner's machines, and the first-run plan is in
-virtual-devices.md.
+[virtual-devices.md](virtual-devices.md#first-run-test-plan-disposable-dev-vm-only).
 
-The bus carries the virtual devices described in virtual-devices.md: audio, camera, HID and a status feed.
+The bus carries the virtual devices described in [virtual-devices.md](virtual-devices.md): audio, camera, HID and a status feed.
 Windows keeps the real hardware. The Mac gets virtual devices, fed over this channel.
 
 ## Why, and what it builds on
@@ -42,7 +42,7 @@ The "shared ring code" with wsm-fs is the *design*: the same register convention
 handshake (wsm-fs `IRQ_IF_WANTED`). The payload format is different (byte-stream frame rings, not request slots).
 
 Cost: one more PCI slot, added at **cold boot only**. PCI hot-add does not work on the running VM (see native-storage.md). The device is therefore behind a setting
-(`[devices] bus = true`, [wsmfile.md](wsmfile.md)) and takes effect at the next macOS start.
+(`[devices] bus = true`, [wsmfile.md](wsmfile.md#devices)) and takes effect at the next macOS start.
 
 PCI IDs: vendor 0x1234. Device 0x5748 is the bus, 0x5747 is wsm-fs, and 0x5746 is the probe.
 
