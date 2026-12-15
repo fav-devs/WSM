@@ -5,6 +5,7 @@
 
 #include <windows.h>
 #include <chrono>
+#include <cstring>
 #include <iostream>
 #include <thread>
 #include <vector>
