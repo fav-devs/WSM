@@ -390,13 +390,16 @@ struct FuseServer::Impl {
         }
     }
     // ---- shares configuration: text file, one setting per line ("share=Name|C:\\path|rw", "all_drives=1", "protect_system=1", "protect=C:\\x", "read_only=0") ----
-    void load_shares() {
+    bool load_shares() {                                    // false: the config file can't be read; nothing was changed
         std::vector<Share> sh; std::vector<std::wstring> prot; bool gro = false, prot_sys = true, all_drives = true; std::wstring drive_spec;
         if (opt.root.size() > 2 && opt.root[0] == L'*') drive_spec = opt.root.substr(2);          // "*:C,D"
         if (!cfg_path.empty()) {
             std::ifstream in(cfg_path, std::ios::binary); std::string line; bool any = false;
+            // Fail closed: an unreadable file (missing, or locked while the manager rewrites it) used to leave all_drives on and
+            // export every fixed drive read-write. Keep what is served (nothing at start-up), leave cfg_time so it is tried again.
+            if (!in) return false;
             WIN32_FILE_ATTRIBUTE_DATA d; if (GetFileAttributesExW(cfg_path.c_str(), GetFileExInfoStandard, &d)) cfg_time = d.ftLastWriteTime;
-            if (in) { all_drives = false; any = true; }
+            all_drives = false; any = true;
             while (std::getline(in, line)) {
                 while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
                 if (line.empty() || line[0] == '#') continue;
@@ -432,6 +435,7 @@ struct FuseServer::Impl {
         }
         std::vector<Share> uniq; for (auto& x : sh) { bool dup = false; for (auto& y : uniq) if (lower(y.name) == lower(x.name)) dup = true; if (!dup) uniq.push_back(x); }
         shares = std::move(uniq); protect_abs = std::move(prot); global_ro = gro;
+        return true;
     }
     void start_watches(const std::vector<std::pair<std::wstring, std::wstring>>* given = nullptr) {
         std::vector<std::pair<std::wstring, std::wstring>> roots;
@@ -449,7 +453,7 @@ struct FuseServer::Impl {
         if (cfg_path.empty() || !GetFileAttributesExW(cfg_path.c_str(), GetFileExInfoStandard, &d)) return;
         if (CompareFileTime(&d.ftLastWriteTime, &cfg_time) == 0) return;
         std::vector<std::unique_ptr<Watch>> old;
-        { std::lock_guard<std::mutex> g(mu); load_shares(); dcache.clear(); invq.clear(); Invalidation a; a.kind = Invalidation::All; invq.push_back(a); old.swap(watches); }
+        { std::lock_guard<std::mutex> g(mu); if (!load_shares()) return; dcache.clear(); invq.clear(); Invalidation a; a.kind = Invalidation::All; invq.push_back(a); old.swap(watches); }
         for (auto& w : old) stop_watch(w.get());
         std::lock_guard<std::mutex> g(mu); start_watches();
     }
