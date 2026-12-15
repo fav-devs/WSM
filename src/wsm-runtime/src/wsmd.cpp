@@ -228,6 +228,12 @@ std::string http_response(int code, const std::string& status, const std::string
 
 // True unless the request carries an Origin header from a web page other than WSM's own (127.0.0.1 /
 // localhost). A browser tab on any site can reach 127.0.0.1 too; tools (wsm.exe, curl) send no Origin.
+// Minutes a paused Mac idles before "Free memory when idle" shuts it down: the marker file holds "on <minutes>" (default 7).
+static int idle_shutdown_minutes(const std::string& root) {
+    std::ifstream f(root + "\\runtime\\config\\idle-shutdown"); std::string w; int m = 0;
+    return (f >> w >> m && m >= 1 && m <= 1440) ? m : 7;
+}
+
 static bool local_origin(const std::string& req) {
     const std::string head = req.substr(0, req.find("\r\n\r\n"));
     std::string lower = head;
@@ -1001,6 +1007,7 @@ int main(int argc, char** argv) {
     // Keeps the runtime warm, like a phone keeps apps in memory: boot it in the background once
     // (so the first app opens in seconds, not minutes), and pause it (vCPUs stopped, no CPU use)
     // after a few minutes with no app window open. Opening an app resumes it instantly.
+    std::atomic<double> qemu_cores_now{0};   // the host governor's reading of QEMU's CPU use, for the idle rule below
     std::thread([&] {
         Sleep(3000);
         std::string e;
@@ -1010,16 +1017,26 @@ int main(int argc, char** argv) {
             runtime.ensure_running(e);
         int64_t idle_since = 0;
         int64_t idle_paused_at = 0;   // when the idle rule below paused the runtime
+        bool paused_with_windows = false;   // paused while Mac windows were still open (they are frozen until input wakes them)
+        int loop_n = 0;
         for (;;) {
-            Sleep(5000);
+            Sleep(1000);
             auto st = runtime.status().state;
+            if (st != wsm::runtime::RtState::Paused) paused_with_windows = false;
+            else if (paused_with_windows) {   // wake within a second of typing, clicking or a focused Mac window
+                DWORD fgp = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fgp);
+                if (fgp == GetCurrentProcessId() || streamer.input_quiet_ms() < 3000) { runtime.resume(e); paused_with_windows = false; idle_paused_at = 0; continue; }
+            }
+            streamer.set_frozen(paused_with_windows);
+            if (++loop_n % 5) continue;   // the rules below run every 5 s
             // Settings > "Free memory when idle": a pause keeps macOS's memory reserved; on PCs
             // with little RAM the user can have WSM shut macOS down instead, 10 minutes after it
             // went idle (an app then opens with a cold start).
             if (st != wsm::runtime::RtState::Paused) idle_paused_at = 0;
-            else if (idle_paused_at && !streamer.full_session() && std::filesystem::exists(wsm_root + "\\runtime\\config\\idle-shutdown")) {
+            // Never for a pause with Mac windows open: `shutdown -h now` would end those apps without asking to save.
+            else if (idle_paused_at && !paused_with_windows && !streamer.full_session() && std::filesystem::exists(wsm_root + "\\runtime\\config\\idle-shutdown")) {
                 const int64_t tnow = static_cast<int64_t>(GetTickCount64());
-                if (tnow - idle_paused_at > 7 * 60 * 1000 && !installer.busy() && !provisioner.busy() &&
+                if (tnow - idle_paused_at > static_cast<int64_t>(idle_shutdown_minutes(wsm_root)) * 60 * 1000 && !installer.busy() && !provisioner.busy() &&
                     !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running")) {
                     idle_paused_at = 0;
                     runtime.resume(e);
@@ -1044,10 +1061,19 @@ int main(int argc, char** argv) {
             int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
             // Idle = no app window, no install or setup, nothing sent to the runtime for a while
             // (a launch or install step in flight counts as activity). A file switches it off.
+            // Open Mac windows do not block the pause once nobody has typed into them for 10 minutes, none is focused and QEMU is
+            // quiet (< 1 core: a build or download keeps it above that and is never frozen).
+            DWORD fg_pid_idle = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid_idle);
+            // qemu itself costs ~1-1.8 host cores with a nearly idle guest (the display timer, exits), so "quiet" is
+            // well below what every vCPU busy would be: 80 % of the VM's vCPUs (never under 1 core).
+            int vm_cpus = 4; uint64_t vm_mib = 0; runtime.resources(vm_cpus, vm_mib);
+            const double quiet_cores_limit = std::max(1.0, 0.8 * vm_cpus);
+            const bool quiet_windows = streamer.window_count() > 0 && streamer.input_quiet_ms() >= 10 * 60 * 1000 &&
+                                       qemu_cores_now.load() < quiet_cores_limit && fg_pid_idle != GetCurrentProcessId();
             bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running,
-                        streamer.desktop_ready(), streamer.window_count(),
+                        streamer.desktop_ready(), quiet_windows ? 0 : streamer.window_count(),
                         installer.busy() || provisioner.busy() || app_scan_busy.load() || streamer.launching(),
-                        now - streamer.last_activity_ms()) &&
+                        quiet_windows ? INT64_MAX / 2 : now - streamer.last_activity_ms()) &&
                         std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\no-autopause") &&
@@ -1057,6 +1083,12 @@ int main(int argc, char** argv) {
             if (idle_since == 0) idle_since = now;
             if (now - idle_since > 3 * 60 * 1000) {
                 idle_since = 0;
+                // No window doesn't mean nothing to do: ask once, and keep running if a build is going (or if the Mac
+                // is too busy to answer).
+                std::string working;
+                if (streamer.watching() && (streamer.quick(wsm::runtime::kGuestWorkingCommand, &working, 20000, false) != 0 ||
+                                            working.find_first_of("0123456789") != std::string::npos))
+                    continue;
                 const std::string pending = wsm_root + "\\runtime\\config\\compact-pending";
                 bool requested = wsm::runtime::compact_requested(read_file_text(pending));
                 if (requested && snaps.image_has_points()) {   // compacting would drop the restore points: never do it behind their back
@@ -1093,7 +1125,7 @@ int main(int argc, char** argv) {
                     }
                     continue;
                 }
-                if (runtime.pause(e)) idle_paused_at = static_cast<int64_t>(GetTickCount64());
+                if (runtime.pause(e)) { idle_paused_at = static_cast<int64_t>(GetTickCount64()); paused_with_windows = quiet_windows; }
             }
         }
     }).detach();
@@ -1778,8 +1810,11 @@ int main(int argc, char** argv) {
             DWORD fg_pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid);
             const bool focused = fg_pid == GetCurrentProcessId();      // the compositor's (and Mac Desktop's) windows live in this process
             const double usage = limiter.cpu_cores();
+            qemu_cores_now.store(usage);
             const double bg_cap_cores = hr::plan_for(mode, true).cap_pct_of_vcpus / 100.0 * cpus;
-            const bool bg = mode == hr::Mode::Unlimited ? false : governor.tick(focused, usage, bg_cap_cores);
+            // Not "focused" while the user's own Mac Desktop / window is the foreground; otherwise 90 s without input = background.
+            const bool bg = mode == hr::Mode::Unlimited ? false
+                          : governor.tick(focused, usage, bg_cap_cores, streamer.input_quiet_ms());
             const hr::Plan plan = hr::plan_for(mode, bg);
             if (!have_last || !(plan == last) || mode != last_mode) { limiter.apply(pid, plan, cpus); last = plan; last_mode = mode; have_last = true; }
             std::lock_guard<std::mutex> lk(host_usage.mu);
@@ -2928,14 +2963,26 @@ int main(int argc, char** argv) {
                 GlobalMemoryStatusEx(&ms);
                 resp = http_response(200, "OK", std::string("{\"enabled\":") +
                                      (std::filesystem::exists(wsm_root + "\\runtime\\config\\idle-shutdown") ? "true" : "false") +
+                                     ",\"minutes\":" + std::to_string(idle_shutdown_minutes(wsm_root)) +
                                      ",\"host_mib\":" + std::to_string(ms.ullTotalPhys >> 20) + "}");
             } else if (method == "POST" && path == "/api/settings/idle-shutdown") {
                 const std::string value = extract_http_body(req);
                 std::error_code iec;
                 const std::string marker = wsm_root + "\\runtime\\config\\idle-shutdown";
-                if (value == "on") { std::filesystem::create_directories(wsm_root + "\\runtime\\config", iec); std::ofstream(marker) << "on\n"; }
-                else if (value == "off") std::filesystem::remove(marker, iec);
-                resp = value == "on" || value == "off" ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
+                // Body: "on", "off", "on <minutes>" or "minutes <n>" (1..1440): how long a paused Mac sits idle before it shuts down.
+                std::string word; int mins = 0;
+                { std::istringstream vs(value); vs >> word >> mins; }
+                const bool has_mins = mins >= 1 && mins <= 1440;
+                const bool ok = (word == "off") || (word == "on" && (value.find(' ') == std::string::npos || has_mins)) || (word == "minutes" && has_mins);
+                // The marker is the on/off switch: "minutes" changes the time of an existing one and never turns shutdown on.
+                // Read the old minutes before the ofstream truncates the file ("on" alone keeps them).
+                const int keep = has_mins ? mins : idle_shutdown_minutes(wsm_root);
+                if (ok && word == "minutes" && !std::filesystem::exists(marker, iec)) {
+                } else if (ok && word != "off") {
+                    std::filesystem::create_directories(wsm_root + "\\runtime\\config", iec);
+                    std::ofstream(marker) << "on " << keep << "\n";
+                } else if (ok) std::filesystem::remove(marker, iec);
+                resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
             } else if (method == "GET" && path == "/api/settings/resources") {
                 int cpus = 4; uint64_t mib = 5120;
                 runtime.resources(cpus, mib);
