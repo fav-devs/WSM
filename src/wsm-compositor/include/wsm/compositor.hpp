@@ -36,6 +36,9 @@ struct InputCallbacks {
     std::function<int(uint64_t window_id, int x, int y)> hit_caption;
     // Files dropped from File Explorer onto an app window (full Windows paths, UTF-16).
     std::function<void(uint64_t window_id, const std::vector<std::wstring>& paths)> on_files_dropped;
+    // The same drop with where the pointer let go: window-local runtime points (the same space as mouse events).
+    // When set it is called instead of on_files_dropped (IDropTarget on every app window).
+    std::function<void(uint64_t window_id, int x, int y, const std::vector<std::wstring>& paths)> on_files_dropped_at;
     // Text that is not a physical key press: SendInput with KEYEVENTF_UNICODE (VK_PACKET), IME
     // results, emoji, non-US layouts. UTF-8, whole code points (surrogate pairs already joined).
     std::function<void(uint64_t window_id, const std::string& utf8)> on_text;
@@ -113,6 +116,19 @@ public:
     // Desktop mode: hides every app window (the Mac apps keep running) and keeps new/updated ones hidden
     // until it is switched off; then the windows that should be visible are shown again where they were.
     void set_parked(bool parked);
+    // Global hotkey "show or hide all Mac windows": minimizes every visible app window, or restores the
+    // ones it minimized. Returns true when it just hid them. (Not desktop mode's park.)
+    bool toggle_all_minimized();
+    // Taskbar / Alt+Tab thumbnails drawn by us from the last frame (DwmSetIconicThumbnail and
+    // DwmSetIconicLivePreviewBitmap). Off by default: on current Windows 11 DWM already shows live thumbnails of these
+    // windows (docs/shell-integration.md), and forcing iconic ones makes them static. For Windows builds where they are blank.
+    void set_iconic_thumbnails(bool on);
+    // Fractional DPI: draw each frame at the picture's native on-screen pixels with a GPU bicubic pass (Catmull-Rom,
+    // 9 taps) instead of DirectComposition's bilinear scaling. Only for windows shown at a scale other than 1:1.
+    void set_native_resample(bool on);
+    bool native_resample() const;
+    // True while the window is drawn through the native pass; sizes are the swap chain (device pixels) and the frame.
+    bool window_native_info(uint64_t window_id, int& native_w, int& native_h, int& frame_w, int& frame_h) const;
 
 private:
     struct Impl;
