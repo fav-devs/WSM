@@ -41,6 +41,9 @@
 //        "DISPLAY set WxH" / "DISPLAY restored" / "MODES ..." / "ERR display ..." (session-only change)
 //   TYPE <base64 utf8>   type text into the frontmost app (CGEventKeyboardSetUnicodeString); needs the
 //        Accessibility permission, else the reply is the control frame "ERR accessibility: ..."
+//   PLACE <wid> <x> <y> <w> <h>   set a window's frame (screen points, top-left origin) through
+//        Accessibility; replies "PLACED <wid> <x> <y> <w> <h>" (the frame it really has) or
+//        "ERR place <wid> <reason>" (common/wsm_place.h)
 // Server -> client: the frames above, plus control frames (window_id 0, format 1, payload = text):
 // Change detection is a per-row memcmp against the last frame sent for that window, so only the
 // changed row band is copied/sent in v2. Protocol v1 (default, and `stream`): whole frames only.
@@ -74,6 +77,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <stdint.h>
+#include "common/wsm_place.h"
 
 typedef CGImageRef (*CGWindowListCreateImageFn)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption);
 
@@ -639,6 +643,120 @@ static NSString *display_command(NSArray<NSString *> *tok) {
     return reply;
 }
 
+// ---------------------------------------------------------------- PLACE (window size and position)
+
+// The host used to resize a Mac window by dragging its edges with the pointer, one edge at a time
+// (about half a second each, and inexact when a press was stolen). With the Accessibility permission the
+// frame is set directly: Windows Snap and Maximize then reach the Mac window at once and exactly.
+typedef AXError (*AXGetWindowFn)(AXUIElementRef, CGWindowID *);
+
+static BOOL ax_frame(AXUIElementRef w, wsm_place_rect *r) {
+    CFTypeRef pv = NULL, sv = NULL;
+    CGPoint p = CGPointZero;
+    CGSize sz = CGSizeZero;
+    BOOL ok = AXUIElementCopyAttributeValue(w, kAXPositionAttribute, &pv) == kAXErrorSuccess && pv &&
+              AXUIElementCopyAttributeValue(w, kAXSizeAttribute, &sv) == kAXErrorSuccess && sv &&
+              AXValueGetValue((AXValueRef)pv, kAXValueCGPointType, &p) && AXValueGetValue((AXValueRef)sv, kAXValueCGSizeType, &sz);
+    if (pv) CFRelease(pv);
+    if (sv) CFRelease(sv);
+    if (ok) { r->x = p.x; r->y = p.y; r->w = sz.width; r->h = sz.height; }
+    return ok;
+}
+
+static AXError ax_set_size(AXUIElementRef w, double width, double height) {
+    CGSize sz = CGSizeMake(width, height);
+    AXValueRef v = AXValueCreate(kAXValueCGSizeType, &sz);
+    if (!v) return kAXErrorFailure;
+    AXError e = AXUIElementSetAttributeValue(w, kAXSizeAttribute, v);
+    CFRelease(v);
+    return e;
+}
+
+static AXError ax_set_position(AXUIElementRef w, double x, double y) {
+    CGPoint p = CGPointMake(x, y);
+    AXValueRef v = AXValueCreate(kAXValueCGPointType, &p);
+    if (!v) return kAXErrorFailure;
+    AXError e = AXUIElementSetAttributeValue(w, kAXPositionAttribute, v);
+    CFRelease(v);
+    return e;
+}
+
+// The window's owner and current bounds from the window server. NO when it is gone.
+static BOOL cg_window(CGWindowID wid, pid_t *pid, wsm_place_rect *r) {
+    CFArrayRef info = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, wid);
+    BOOL ok = NO;
+    if (info && CFArrayGetCount(info) > 0) {
+        NSDictionary *d = (__bridge NSDictionary *)CFArrayGetValueAtIndex(info, 0);
+        NSNumber *n = d[(__bridge NSString *)kCGWindowNumber], *owner = d[(__bridge NSString *)kCGWindowOwnerPID];
+        CGRect b;
+        if (n.unsignedIntValue == wid && owner &&
+            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)d[(__bridge NSString *)kCGWindowBounds], &b)) {
+            *pid = owner.intValue;
+            r->x = b.origin.x; r->y = b.origin.y; r->w = b.size.width; r->h = b.size.height;
+            ok = YES;
+        }
+    }
+    if (info) CFRelease(info);
+    return ok;
+}
+
+// The AX element of the window with that id (retained), or NULL.
+static AXUIElementRef ax_window_for(pid_t pid, CGWindowID wid, wsm_place_rect cg) {
+    static AXGetWindowFn get_window;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ get_window = (AXGetWindowFn)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow"); });
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (!app) return NULL;
+    AXUIElementSetMessagingTimeout(app, 0.5f);   // a hung app must not stall the frame pump for long
+    CFArrayRef wins = NULL;
+    AXUIElementRef found = NULL;
+    if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, (CFTypeRef *)&wins) == kAXErrorSuccess && wins) {
+        const CFIndex n = MIN(CFArrayGetCount(wins), (CFIndex)64);
+        if (get_window)
+            for (CFIndex i = 0; i < n && !found; i++) {
+                AXUIElementRef w = (AXUIElementRef)CFArrayGetValueAtIndex(wins, i);
+                CGWindowID id = 0;
+                if (get_window(w, &id) == kAXErrorSuccess && id == wid) found = w;
+            }
+        if (!found) {                                   // no private call (or it failed): match the frame
+            wsm_place_rect frames[64];
+            int idx[64], m = 0;
+            for (CFIndex i = 0; i < n; i++)
+                if (ax_frame((AXUIElementRef)CFArrayGetValueAtIndex(wins, i), &frames[m])) idx[m++] = (int)i;
+            const int k = wsm_place_match(frames, m, cg);
+            if (k >= 0) found = (AXUIElementRef)CFArrayGetValueAtIndex(wins, idx[k]);
+        }
+        if (found) CFRetain(found);
+        CFRelease(wins);
+    }
+    CFRelease(app);
+    return found;
+}
+
+static NSString *place_window(wsm_place_req q) {
+    const CGWindowID wid = (CGWindowID)q.wid;
+    if (!AXIsProcessTrusted()) return [NSString stringWithFormat:@"ERR place %u accessibility not granted", wid];
+    pid_t pid = 0;
+    wsm_place_rect cg;
+    if (!cg_window(wid, &pid, &cg)) return [NSString stringWithFormat:@"ERR place %u no such window", wid];
+    AXUIElementRef w = ax_window_for(pid, wid, cg);
+    if (!w) return [NSString stringWithFormat:@"ERR place %u not found by accessibility", wid];
+    AXUIElementSetMessagingTimeout(w, 0.5f);
+    // Size first (a window growing at its old place may be held back by the screen's edge), then the
+    // place, then the size again for that case. Errors are not fatal: a fixed-size panel refuses the
+    // size but still moves; the reply carries whatever frame the window really has.
+    const AXError e1 = ax_set_size(w, (double)q.w, (double)q.h);
+    const AXError e2 = ax_set_position(w, (double)q.x, (double)q.y);
+    wsm_place_rect now;
+    if (ax_frame(w, &now) && (wsm_place_round(now.w) != q.w || wsm_place_round(now.h) != q.h) && e1 == kAXErrorSuccess)
+        ax_set_size(w, (double)q.w, (double)q.h);
+    const BOOL ok = ax_frame(w, &now);
+    CFRelease(w);
+    if (!ok) return [NSString stringWithFormat:@"ERR place %u cannot read the frame (error %d/%d)", wid, (int)e1, (int)e2];
+    return [NSString stringWithFormat:@"PLACED %u %ld %ld %ld %ld", wid, wsm_place_round(now.x), wsm_place_round(now.y),
+            wsm_place_round(now.w), wsm_place_round(now.h)];
+}
+
 // Handle one command line from the client. Returns NO to drop the client.
 static BOOL serve_command(int fd, NSString *line, NSMutableArray<NSNumber *> *wids, int *interval, PumpState *st) {
     NSArray<NSString *> *tok = [line componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
@@ -670,6 +788,13 @@ static BOOL serve_command(int fd, NSString *line, NSMutableArray<NSNumber *> *wi
         return YES;
     }
     if ([c isEqualToString:@"DISPLAY"] || [c isEqualToString:@"MODES"]) return send_control(fd, display_command(tok));
+    if ([c isEqualToString:@"PLACE"]) {                        // PLACE <wid> <x> <y> <w> <h>: set a window's frame
+        wsm_place_req q;
+        const char *argv[5] = {0};
+        for (NSUInteger i = 1; i < tok.count && i <= 5; i++) argv[i - 1] = tok[i].UTF8String;
+        if (tok.count != 6 || wsm_place_parse(argv, 5, &q) != 0) return send_control(fd, @"ERR place bad arguments");
+        return send_control(fd, place_window(q));
+    }
     if ([c isEqualToString:@"BACKEND"] && tok.count >= 2) {   // BACKEND cg|sck|sckstream
         NSString *b = tok[1].lowercaseString;
         if (g_use_stream && ![b isEqualToString:@"sckstream"]) stream_prune(nil);

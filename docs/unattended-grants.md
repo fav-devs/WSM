@@ -1,8 +1,5 @@
 # Unattended TCC grants (Screen Recording, Accessibility, Post Event, Full Disk Access)
 
-> The SIP switch this page describes (`wsm-sip.sh`, `scripts/wsm-oc-csr.py`, `wsmg sip`) is held back
-> from the merge into main pending the owner's decision; `wsm-grants.sh` and the fallback routes are included.
-
 Status: guest scripts implemented and tested on Linux with mocked macOS tools
 (`tests/guest/test-grants.sh`, `test-sip.sh`, `test_fat_csr.py`). **Nothing here has run in a macOS guest
 yet.** The Windows host side (the sequence below) is to be written by the host agent. Never run any of
@@ -13,7 +10,7 @@ this on a real Mac: `wsm-sip.sh` only edits WSM's own OpenCore disk and refuses 
 | Client (path, signed "WSM Dev Signing") | Service | Why |
 |------------------------------------------|---------|-----|
 | `/Users/wsm/bin/wsm_winshot` | `kTCCServiceScreenCapture` | per-window capture (`docs/per-window-capture.md`) |
-| `/Users/wsm/bin/wsm_winshot` | `kTCCServiceAccessibility`, `kTCCServicePostEvent` | `TYPE` (Unicode text input), future UI helpers |
+| `/Users/wsm/bin/wsm_winshot` | `kTCCServiceAccessibility`, `kTCCServicePostEvent` | `TYPE` (Unicode text input), `PLACE` (Windows Snap/Maximize set the Mac window's frame directly, [window-resize.md](window-resize.md)) |
 | `/Users/wsm/bin/wsm_notify` | `kTCCServiceSystemPolicyAllFiles` (Full Disk Access) | reads usernoted's database ([guest-notifications.md](guest-notifications.md)) |
 | `/usr/local/bin/wsm-guest-agent` | `kTCCServiceAccessibility`, `kTCCServicePostEvent` | CGEvent injection in its legacy port mode |
 | `/Users/wsm/bin/wsm_apps` | `kTCCServiceAccessibility`, `kTCCServicePostEvent`, `kTCCServiceScreenCapture` | menu bar mirroring, and `wsmg ui` for agents: the accessibility tree, clicks, typing, screenshots ([agents.md](agents.md)) |
