@@ -13,7 +13,7 @@
 param(
     [string]$BinDir = "",
     [string]$OutDir = "",
-    [string[]]$Pages = @('Setup', 'Library', 'Settings', 'Desktop', 'Files', 'Network', 'Snapshots', 'Performance',
+    [string[]]$Pages = @('Setup', 'Library', 'Settings', 'Desktop', 'Files', 'Network', 'Snapshots', 'Performance', 'MacSettings',
                          'Notifications', 'Links', 'Devices', 'Developer', 'Configuration'),
     [string]$Mock = "",
     [int]$AliveSeconds = 10,

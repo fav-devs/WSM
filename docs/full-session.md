@@ -59,6 +59,7 @@ Fast user switching is kept as an open item: if Apple ships a scriptable entry a
 | Manager | Settings -> **macOS full session** card, and the **macOS full session** button in the Apps header. |
 | Tray | "macOS full session (start / stop)": starts; shows the screen when it is running without one; stops when the screen is open. |
 | CLI | `wsm session start [--restart-for-profile] | stop | show | status | settings [json]` (exit code 3 = restart needed, same as `wsm desktop`). |
+| Mac menu bar (in the full session) | WSM Companion > **Log Out and Go Back to Windows Apps**: the same as Stop (docs/wsm-menu.md). Installed by `wsmg session-menu install` at every start; without passwordless sudo or a current guest payload it is missing and Stop stays on Windows. |
 | HTTP | `GET /api/session`, `POST /api/session/start` (`{"restart_for_profile":true}`), `/stop`, `/show`, `GET/POST /api/session/settings`, `POST /api/session/shortcut` (body `true`/`false`). |
 
 `GET /api/session`:
@@ -152,7 +153,8 @@ In the WinUI Manager this is the full session section of the Desktop page (`Page
 rejection sampling, failing RNG yields nothing, 2000 unique), settings parsing/merging/rollback, the state machine and console
 classification, script variable quoting, DPAPI round trip (the blob does not contain the password), and the controller against a
 fake guest: login-window flow, auto sign-in typing, refused logout (nothing forced), forced logout, profile restart consent, typed
-login failing -> clean restart, account name rules while running, and that the password never reaches the status or the log.
+login failing -> clean restart, account name rules while running, that the password never reaches the status or the log, and the Mac
+menu's request stopping the session. `wsm_full_session_model_tests` (portable) runs the request and menu-install shell for real.
 Manager flows were in `tools/ui-mock/flows.mjs` (removed with the web Manager; the WinUI Manager is checked with `scripts/smoke-winui.ps1` against `tools/mock-wsmd`).
 
 ## Live status (real VM, macOS 26.7.3, guest very loaded by other work: load average 30-300)

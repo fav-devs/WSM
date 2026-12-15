@@ -57,6 +57,7 @@ SOURCES = [
     ("src/wsm-guest-agent/link_router", r".*\.(c|h|m|sh|plist|json)$"),
     ("src/wsm-guest-agent/notify", r".*\.(c|h|m|plist)$"),
     ("src/wsm-guest-agent/companion", r".*\.(c|h|m|sh|plist)$"),
+    ("packaging/qemu/virtio-fs-wsm/real-mac", r".*\.(sh|plist)$"),   # wsmfs mount at boot (wsmg fs)
 ]
 TEXT_EXT = (".sh", ".c", ".h", ".m", ".plist", ".json", ".conf", ".txt")
 
@@ -72,6 +73,7 @@ LEGACY = {
     "wsm-sim-tune.sh": "sim-tune",
     "wsm-fullsession-account.sh": "fullsession-account",
     "wsm-grants.sh": "grants",
+    "wsm-sip.sh": "sip",
     "wsm-signing.sh": "signing",
     "wsm-sign-file.sh": "sign-file",
     "wsm-firstboot.sh": "firstboot",

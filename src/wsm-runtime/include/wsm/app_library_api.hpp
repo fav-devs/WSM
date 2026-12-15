@@ -1,6 +1,6 @@
 #pragma once
-// The app library's daemon side, OS-free (docs/app-library.md): the /api/library/*, /api/settings/integration and
-// /api/guest/config endpoints, the jobs behind them (inspect, install, check, update, rollback, guest config) and the
+// The app library's daemon side, OS-free (docs/app-library.md): the /api/library/*, /api/settings/integration,
+// /api/guest/config and /api/guest/settings (docs/wsm-menu.md) endpoints, the jobs behind them (inspect, install, check, update, rollback, guest config) and the
 // updater's tick. Everything that touches Windows or the Mac goes through Host (src/app_library_service.cpp on Windows,
 // a fake in tests/wsm_app_library_tests.cpp).
 #include <algorithm>
@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "wsm/app_library.hpp"
+#include "wsm/guest_settings.hpp"
 #include "wsm/guest_app_path.hpp"
 
 namespace wsm::library {
@@ -59,10 +60,19 @@ inline std::string guest_arg(const std::string& a) {
     if (a.rfind("$HOME/", 0) == 0) return "\"$HOME\"/" + wsm::runtime::guest_shell_quote(a.substr(6));
     return wsm::runtime::guest_shell_quote(a);
 }
+// The guest payload's copy of a script (`wsmg lib-update ...`, docs/guest-bundle.md) when wsmg has that command, else the
+// copy push_helpers put in kLib. One { } group, so a caller can still pipe into it or after it.
+inline std::string prefer_wsmg(const std::string& sub, const std::string& script, const std::string& args) {
+    return "{ W=\"$HOME/bin/wsmg\"; if [ -x \"$W\" ] && \"$W\" commands 2>/dev/null | grep -qx " + sub + "; then \"$W\" " + sub + args +
+           "; else sh " + kLib + "/" + script + args + "; fi; }";
+}
 inline std::string helper(const std::string& script, const std::vector<std::string>& args) {
-    std::string c = std::string("sh ") + kLib + "/" + script;
-    for (auto& a : args) c += " " + guest_arg(a);
-    return c;
+    std::string a;
+    for (auto& x : args) a += " " + guest_arg(x);
+    // wsm-lib-update.sh -> lib-update; anything else runs from kLib as before.
+    if (script.rfind("wsm-lib-", 0) == 0 && script.size() > 11 && script.compare(script.size() - 3, 3, ".sh") == 0)
+        return prefer_wsmg(script.substr(4, script.size() - 7), script, a);
+    return std::string("sh ") + kLib + "/" + script + a;
 }
 
 // ---------------------------------------------------------------- jobs
@@ -407,7 +417,7 @@ private:
         std::string input;
         for (auto& o : ops) input += o + "\n";
         const std::string cmd = "printf %s " + wsm::runtime::guest_shell_quote(wsm::runtime::guest_command_base64(input)) +
-                                " | base64 -D | sh " + std::string(kLib) + "/wsm-guest-config.sh " + mode;
+                                " | " + prefer_wsmg("config", "wsm-guest-config.sh", " " + mode);
         std::vector<std::string> states(ops.size(), "fail"), messages(ops.size(), "no answer");
         host_.guest(cmd, [&](const std::string& l) {
             if (l.rfind("STAGE ", 0) == 0) { progress(j, 50, l.substr(6)); return; }
@@ -620,6 +630,41 @@ inline bool Library::handle(const std::string& method, const std::string& path, 
         const bool start = v.boolean("start_vm", false);
         if (mode == "check" && !host_.mac_running()) return fail(409, "macOS is not running");
         return ok_job(start_job("guest", [=, this](Job& j) { run_guest_config(j, mode, ops, start); }));
+    }
+    if (path == "/api/guest/settings") {
+        // The Mac's switches (wsmg settings). Run on this request's own thread, never queued behind a job: a read is
+        // quick, and a change is one wsmg call. GET: {"ok":true,"settings":[...],"actions":[...]}. POST {"id","value"}
+        // or {"action"}: the same plus "output" (what wsmg printed: an action's report).
+        namespace gs = wsm::runtime::guest_settings;
+        if (method != "GET" && method != "POST") return fail(405, "GET or POST");
+        std::string cmd;
+        if (method == "POST") {
+            if (!has_json) return fail(400, "the body must be {\"id\": ..., \"value\": ...} or {\"action\": ...}");
+            const std::string id = v.str("id"), value = v.str("value"), action = v.str("action");
+            if (!action.empty()) {
+                if (!gs::valid_word(action) || !id.empty()) return fail(400, "action is one lowercase word, without id");
+                cmd = gs::run_command(action);
+            } else {
+                if (!gs::valid_word(id) || !gs::valid_word(value)) return fail(400, "id and value are lowercase words");
+                cmd = gs::set_command(id, value);
+            }
+        }
+        if (!host_.mac_running()) return fail(409, "macOS is not running");
+        auto run = [&](const std::string& sh, int timeout_ms, std::string& out) {
+            return host_.guest(sh, [&](const std::string& l) { if (out.size() < gs::kMaxOutput) out += l + "\n"; }, timeout_ms);
+        };
+        std::string output;
+        if (!cmd.empty()) {
+            const int rc = run(cmd, 180000, output);
+            if (rc != 0) return fail(gs::status_for(rc), gs::error_for(rc, output));
+        }
+        std::string listing, view, err;
+        const int rc = run(gs::read_command(), 30000, listing);
+        if (rc != 0) return fail(gs::status_for(rc), gs::error_for(rc, listing));
+        if (!gs::sanitize(listing, view, err)) return fail(500, err);
+        code = 200;
+        json = "{\"ok\":true," + (method == "POST" ? "\"output\":" + mj::quote(output) + "," : std::string()) + view.substr(1);
+        return true;
     }
     return false;
 }

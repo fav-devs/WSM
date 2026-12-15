@@ -141,7 +141,7 @@ bool reg_set(const std::string& key, const std::string& name, const std::string&
 
 std::string response(int code, const std::string& body) {
     const char* status = code == 200 ? "OK" : code == 400 ? "Bad Request" : code == 403 ? "Forbidden" : code == 404 ? "Not Found"
-                       : code == 405 ? "Method Not Allowed" : code == 409 ? "Conflict" : code == 503 ? "Service Unavailable" : "Error";
+                       : code == 405 ? "Method Not Allowed" : code == 409 ? "Conflict" : code == 503 ? "Service Unavailable" : code == 504 ? "Gateway Timeout" : "Error";
     std::ostringstream o;
     o << "HTTP/1.1 " << code << " " << status << "\r\nContent-Type: application/json\r\n"
       << "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\n"
@@ -159,7 +159,7 @@ void send_all(SOCKET s, const std::string& data) {
 
 bool ours(const std::string& path) {
     return path == "/api/library" || path.rfind("/api/library/", 0) == 0 || path == "/api/settings/integration" ||
-           path == "/api/guest/config" || path == "/api/guest/config/job";
+           path == "/api/guest/config" || path == "/api/guest/config/job" || path == "/api/guest/settings";
 }
 
 }  // namespace

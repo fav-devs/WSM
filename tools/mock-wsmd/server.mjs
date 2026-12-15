@@ -46,6 +46,17 @@ const DEV_REPORTS = {
   none: { xcode: { installed: false, version: "", build: "", path: "" }, clt: { installed: false, version: "" }, simulators: [], identities: [] },
 };
 const macUp = () => state() === "ready";
+const MACSET = [
+  { id: "notifications", kind: "toggle", title: "Mac notifications on Windows", detail: "Mac notifications show up as Windows notifications. wsm_notify needs Full Disk Access.", value: "on", choices: [] },
+  { id: "notify-content", kind: "choice", title: "What notifications show", detail: "full: title and text. title: the title only. none: only the app's name.", value: "full", choices: ["full", "title", "none"] },
+  { id: "links", kind: "toggle", title: "Open links on Windows", detail: "Web and mail links clicked on the Mac open on Windows (rules: link-rules.json). macOS asks once.", value: "off", choices: [] },
+  { id: "apps", kind: "toggle", title: "Mac apps on the Windows taskbar", detail: "Running apps and Dock badges on Windows, clipboard pictures, dragging files out, screen control for agents.", value: "on", choices: [] },
+  { id: "companion", kind: "toggle", title: "WSM Companion at login", detail: "The WSM menu in the Mac menu bar: Windows apps, windows and folders.", value: "on", choices: [] },
+];
+const MACSET_ACTIONS = [
+  { id: "restart-helpers", title: "Restart WSM helpers", detail: "Restarts the helpers that are on." },
+  { id: "doctor", title: "Check WSM", detail: "Checks the installed tools and says what is wrong." },
+];
 const filesJson = () => ({ running: MAC.files && macUp(), path: "C:\\Users\\you\\WSM-Mac", installed: MAC.installed, mac_running: macUp(), counters: MAC.files && macUp() ? { reads: 128, listings: 14 } : null });
 const HOSTUSE = { mode: "balanced", bg: true };
 
@@ -53,6 +64,22 @@ const HKS = { desktop: "Ctrl+Alt+M", "show-hide": "Ctrl+Alt+H", launcher: "Ctrl+
 const HKS_BUSY = new Set(["Ctrl+Alt+Space"]);   // pretend another program owns this one (shows the conflict message)
 const deskGet = () => ({ ...deskState(), hotkey: HK.text, hotkey_status: HK.text ? "ok" : "off" });
 const now = () => Date.now();
+const MACAPPS = {
+  protect: new Set(["com.apple.finder", "com.apple.dock"]),
+  apps: [
+    { bundle: "com.apple.Safari", name: "Safari", pid: 501, policy: "regular", hidden: false, active: true, mac_windows: 2, windows_on_host: 2, badge: "", icon: "" },
+    { bundle: "com.apple.mail", name: "Mail", pid: 502, policy: "regular", hidden: false, active: false, mac_windows: 0, windows_on_host: 0, badge: "3", icon: "" },
+    { bundle: "com.apple.finder", name: "Finder", pid: 300, policy: "regular", hidden: false, active: false, mac_windows: 0, windows_on_host: 0, badge: "", icon: "" },
+    { bundle: "com.example.menubar", name: "Menu Bar Clock", pid: 503, policy: "accessory", hidden: false, active: false, mac_windows: 0, windows_on_host: 0, badge: "", icon: "" },
+    { bundle: "com.example.sync", name: "Sync Helper", pid: 504, policy: "prohibited", hidden: false, active: false, mac_windows: 0, windows_on_host: 0, badge: "", icon: "" },
+  ],
+};
+const COMPANION = { log: [
+  { at: Date.now() - 65000, kind: "app", outcome: "allowed" },
+  { at: Date.now() - 40000, kind: "file", outcome: "file type not allowed" },
+  { at: Date.now() - 12000, kind: "url", outcome: "allowed" },
+] };
+const GUEST = { installed: "0.2.9", busy: 0, job: "", checked: Date.now() - 3600000, last: null };
 
 const S = { second: { enabled: false, monitor: -1, width: 0, height: 0 }, notify: { enabled: false, respect_focus_assist: true, show_body: true, rate_per_minute: 20, rate_per_app_per_minute: 6, apps: [] }, links: { rules: [{ match: "github.com", target: "mac" }, { match: "*.corp.example", target: "windows" }], default: "windows", mac_to_windows: false, ask_first: [] }, scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
   res: { cpus: 4, memory_mib: 5120 }, scale: "auto", password: "correct horse", failInstall: false, jobs: 0, appJob: null, update: { available: false, checking: false, checked_at: Math.floor(now() / 1000) - 7200 } };
@@ -190,14 +217,14 @@ const json = (res, obj, code = 200) => { res.writeHead(code, { "Content-Type": "
 const ICON_SVG = (c, l) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="13" fill="${c}"/><text x="32" y="42" text-anchor="middle" font-family="Segoe UI,Arial" font-size="28" font-weight="700" fill="#fff">${l}</text></svg>`;
 
 // ---- Settings > Network (shapes follow src/wsm-runtime/src/network_service.cpp; rules mirror net_config.hpp)
-// This PC's adapters (a typical laptop): Wi-Fi up, Ethernet unplugged, the rest virtual.
+// This PC's adapters as on the owner's machine: Wi-Fi up, Ethernet unplugged, the rest virtual.
 const NET_ADAPTERS = [
   { id: "{8A3F-WIFI}", name: "Wi-Fi", description: "Intel(R) Dual Band Wireless-AC 8260", kind: "wifi", bridge: "macnat", up: true, ipv4: "10.0.0.205", gateway: "10.0.0.1", mac: "a4:34:d9:00:11:22",
     note: "Wi-Fi can't carry a second MAC address. WSM shares this PC's address for the Mac (IPv4 only); it usually works, but some routers and access points with client isolation won't pass it." },
   { id: "{5C21-ETH2}", name: "Ethernet 2", description: "Intel(R) Ethernet Connection (7) I219-V", kind: "ethernet", bridge: "transparent", up: false, ipv4: "", gateway: "", mac: "d8:cb:8a:00:33:44", note: "Not connected right now. Plug in the cable first." },
   { id: "{77D0-HV}", name: "vEthernet (Default Switch)", description: "Hyper-V Virtual Ethernet Adapter", kind: "virtual", bridge: "no", up: true, ipv4: "172.18.160.1", gateway: "", mac: "00:15:5d:00:00:01", note: "A virtual adapter (Hyper-V, VPN, Bluetooth, VM host-only...). It isn't connected to your real network." },
   { id: "{12AB-VBOX}", name: "Ethernet 3", description: "VirtualBox Host-Only Ethernet Adapter", kind: "virtual", bridge: "no", up: true, ipv4: "192.168.56.1", gateway: "", mac: "0a:00:27:00:00:0a", note: "A virtual adapter (Hyper-V, VPN, Bluetooth, VM host-only...). It isn't connected to your real network." },
-  { id: "{9E00-TS}", name: "Tailscale", description: "Tailscale Tunnel", kind: "tunnel", bridge: "no", up: true, ipv4: "100.64.0.7", gateway: "", mac: "00:00:00:00:00:00", note: "A VPN or tunnel carries IP packets only, not Ethernet frames." },
+  { id: "{9E00-TS}", name: "Tailscale", description: "Tailscale Tunnel", kind: "tunnel", bridge: "no", up: true, ipv4: "100.106.47.41", gateway: "", mac: "00:00:00:00:00:00", note: "A VPN or tunnel carries IP packets only, not Ethernet frames." },
 ];
 const NET = { mode: "nat", adapter: "", applied: "nat", npcap: false, forwards: [], testFail: false };
 const netRunning = () => ["ready", "desktop", "no-desktop", "profiles", "app-installing", "paused"].includes(state());
@@ -285,6 +312,67 @@ function api(req, res, url, body) {
   if (p === "/api/files/start") { if (!macUp()) return json(res, { ok: false, error: "macOS isn't running. Start it first; WSM does not start it for this." }, 409); MAC.files = true; return json(res, filesJson()); }
   if (p === "/api/files/stop") { MAC.files = false; return json(res, filesJson()); }
   if (p === "/api/terminal/open") return json(res, { ok: true, via: MAC.terminalVia });
+  // Running Mac apps (wsm/mac_apps_model.hpp), WSM Companion (companion_model.hpp), guest payload (guest_bundle.cpp).
+  if (p === "/api/mac/apps" && m === "GET") {
+    if (!macUp()) return json(res, { known: false, updated_ms: 0, apps: [] });
+    return json(res, { known: true, updated_ms: now(), apps: MACAPPS.apps.map((a) => ({ ...a, can_quit: !MACAPPS.protect.has(a.bundle) })) });
+  }
+  { const mv = p.match(/^\/api\/mac\/apps\/(activate|hide|quit|sync)$/);
+    if (mv) {
+      if (m !== "POST") return json(res, { ok: false, error: "method" }, 405);
+      if (!macUp()) return json(res, { ok: false, error: "mac not connected" }, 503);
+      if (mv[1] === "sync") return json(res, { ok: true });
+      let b = ""; try { b = JSON.parse(body).bundle || ""; } catch { return json(res, { ok: false, error: "bad json" }, 400); }
+      if (mv[1] === "quit" && MACAPPS.protect.has(b)) return json(res, { ok: false, error: "protected" }, 400);
+      const a = MACAPPS.apps.find((x) => x.bundle === b);
+      if (!a && mv[1] !== "activate") return json(res, { ok: false, error: "not running" }, 404);
+      if (a && mv[1] === "hide") a.hidden = true;
+      if (a && mv[1] === "activate") { MACAPPS.apps.forEach((x) => (x.active = false)); a.active = true; a.hidden = false; }
+      if (a && mv[1] === "quit") MACAPPS.apps = MACAPPS.apps.filter((x) => x !== a);
+      return json(res, { ok: true });
+    }
+  }
+  if (p === "/api/companion/log") return json(res, { now_ms: Date.now(), log: COMPANION.log });
+  if (p === "/api/companion/push") { if (m !== "POST") return json(res, { ok: false }, 405); return json(res, { ok: macUp() }, macUp() ? 200 : 503); }
+  if (p === "/api/companion/snapshot") return json(res, { v: 1, host: { name: "DESKTOP-WSM" }, apps: [], windows: [], folders: {} });
+  // Mac > Settings (docs/wsm-menu.md): what `wsmg settings --json` would say, through wsmd's checks.
+  if (p === "/api/guest/settings") {
+    if (m !== "GET" && m !== "POST") return json(res, { ok: false, error: "GET or POST" }, 405);
+    if (!macUp()) return json(res, { ok: false, error: "macOS is not running" }, 409);
+    if (!GUEST.installed) return json(res, { ok: false, error: "WSM's tools are not installed on the Mac yet (the guest payload installs them when macOS connects)" }, 409);
+    let output;
+    if (m === "POST") {
+      let b = {}; try { b = JSON.parse(body); } catch { return json(res, { ok: false, error: "the body must be a JSON object" }, 400); }
+      if (b.action) {
+        if (!MACSET_ACTIONS.some(a => a.id === b.action)) return json(res, { ok: false, error: `settings: unknown action '${b.action}'` }, 400);
+        output = b.action === "doctor"
+          ? "ok   version      0.3.0\nok   manifest\nok   payload hashes\nok   ~/bin/wsmg\nwarn agents        notify is off\nok   signatures"
+          : "restarted: apps companion";
+      } else {
+        const s = MACSET.find(x => x.id === b.id);
+        if (!s) return json(res, { ok: false, error: `settings: unknown setting '${b.id}'` }, 400);
+        if (s.value === "unavailable") return json(res, { ok: false, error: `settings: ${b.id} is not available in this build` }, 409);
+        const ok = s.kind === "choice" ? s.choices.includes(b.value) : b.value === "on" || b.value === "off";
+        if (!ok) return json(res, { ok: false, error: `settings: ${b.id} takes ${s.kind === "choice" ? s.choices.join(", ") : "on or off"}` }, 400);
+        s.value = b.value; output = "";
+      }
+    }
+    return json(res, { ok: true, ...(output !== undefined ? { output } : {}), settings: MACSET, actions: MACSET_ACTIONS });
+  }
+  if (p === "/api/guest/status") {
+    if (GUEST.busy && now() - GUEST.busy > 2500) { GUEST.busy = 0; GUEST.checked = Date.now(); if (GUEST.job !== "check") { GUEST.installed = "0.3.0"; GUEST.last = { ran: true, exit_code: 0, message: "installed wsm-guest 0.3.0" }; } }
+    const reachable = macUp(), same = GUEST.installed === "0.3.0";
+    const action = !reachable ? "guest_unreachable" : !GUEST.installed || !same ? "install" : "none";
+    return json(res, { host_version: "0.2.6", bundle: { version: "0.3.0", content_id: "c0ffee", min_host_version: "0.2.6" },
+      guest: reachable ? (GUEST.installed ? { reachable: true, installed: true, version: GUEST.installed, content_id: same ? "c0ffee" : "beef", previous: same ? "0.2.9" : null, built: true, agents: ["apps", "notify"] } : { reachable: true, installed: false }) : { reachable: false, installed: false },
+      action: GUEST.checked ? action : "unknown", reason: GUEST.checked ? "" : "not checked yet", last: GUEST.last, busy: !!GUEST.busy, checked_ms: GUEST.checked });
+  }
+  if (p === "/api/guest/check" || p === "/api/guest/update") {
+    if (m !== "POST") return json(res, { ok: false, error: "method" }, 405);
+    if (GUEST.busy) return json(res, { ok: false, error: "busy" }, 409);
+    GUEST.busy = now(); GUEST.job = p.endsWith("check") ? "check" : "update";
+    return json(res, { ok: true }, 202);
+  }
   if (p === "/api/dev/status") {
     const up = macUp(); if (MAC.devRefreshing && now() - MAC.devRefreshing > 1200) { MAC.devRefreshing = 0; MAC.devCheckedAt = now(); }
     if (up && !MAC.devCheckedAt && !MAC.devRefreshing) MAC.devRefreshing = now();
