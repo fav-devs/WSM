@@ -22,7 +22,7 @@ CFLAGS="-std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -fsanitize=ad
 if ! echo 'int main(void){return 0;}' | $CC $CFLAGS -x c - -o "$TMP/probe" 2>/dev/null; then
     CFLAGS="-std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function"
 fi
-COMMON="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c $SRC/common/wsm_hostcmd.c $SRC/common/wsm_apps.c $SRC/common/wsm_clip.c $SRC/common/wsm_ui.c"
+COMMON="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c $SRC/common/wsm_hostcmd.c $SRC/common/wsm_apps.c $SRC/common/wsm_clip.c $SRC/common/wsm_ui.c $SRC/common/wsm_motion.c -lm"
 NOTIFY="$SRC/notify/wsm_bplist.c $SRC/notify/wsm_notify_core.c $SRC/notify/wsm_notify_tap.c"
 
 step "fixtures are up to date"
@@ -51,6 +51,10 @@ run "$TMP/test_clip" "$TMP"
 # shellcheck disable=SC2086
 run $CC $CFLAGS -o "$TMP/test_ui" "$HERE/test_ui.c" $COMMON
 run "$TMP/test_ui" "$TMP"
+
+# shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/test_motion" "$HERE/test_motion.c" "$SRC/common/wsm_motion.c" -lm
+run "$TMP/test_motion"
 
 # shellcheck disable=SC2086
 run $CC $CFLAGS -o "$TMP/test_sim" "$HERE/test_sim.c" "$SRC/common/wsm_sim.c" "$SRC/common/wsm_json.c" -lm
