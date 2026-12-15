@@ -1,0 +1,102 @@
+# Changelog
+
+## Since the fork (after 0.2.6)
+
+This repository started from the upstream WSM 0.2.6 release ([mxhm11cr/WSM](https://github.com/mxhm11cr/WSM),
+commit `92e4b99`). Everything below was added on top of it and merged into the `feature/all` integration
+branch: about 276 commits so far. It is grouped by area, not listed commit by commit. `git log
+origin/main..origin/feature/all` has the full history.
+
+Most of this work is **not yet released** and much of it has not run on a real Windows PC with a Mac guest. The
+[status table](../README.md#status) says what was tested where.
+
+### Manager
+
+- New native **WinUI 3 Manager** (`src/wsm-manager-winui`, .NET 9, Windows App SDK, Windows Community Toolkit
+  settings cards) with a NavigationView shell, Mica, light and dark themes, a Ctrl+K command palette, and pages for
+  Apps, General, Desktop, Files, Network, Snapshots, Performance, Notifications, Links, Devices, Developer and Configuration.
+- The **WebView2/HTML Manager was removed**, and so was `wsmd`'s UI file serving. Every feature it had is mapped
+  to the WinUI app in [webview-removal-parity.md](webview-removal-parity.md). WebView2 is no longer needed to build or run WSM.
+- `scripts/smoke-winui.ps1` checks that the Manager starts and every page draws, against the real daemon or
+  `tools/mock-wsmd`. `tests/manager-winui/check.sh` type-checks it off Windows.
+
+### Windows and the whole Mac
+
+- **Per-window capture** with the `wsm_winshot` helper (changed-row frames, adaptive polling), on by default.
+- **Window resize sync**: Snap and Maximize resize the Mac window; placement goes through Accessibility in one step,
+  snapped tiles are kept, and sheets and dialogs stay with their window ([window-resize.md](window-resize.md)).
+- Unicode and IME text input; multi-resolution icons everywhere; optional sharper scaling for fractional DPI.
+- **Desktop mode**: the whole macOS desktop in one window or full screen, with hotkey, tray entry, CLI and scale
+  modes ([desktop-mode.md](desktop-mode.md)).
+- **Full session**: a separate macOS account signed in full screen, started from the Start menu, with a DPAPI-protected
+  password and a menu in the Mac to go back to Windows apps ([full-session.md](full-session.md)).
+
+### Apps and configuration
+
+- **`wsm.toml`**: one declarative file for the whole setup, with validate, diff, apply (journal and rollback), export,
+  a JSON Schema, `wsm config` and a Configuration page ([wsmfile.md](wsmfile.md)).
+- **App library**: a *Mac Apps* folder in the Start menu kept in sync with the installed apps, "Add to WSM" for
+  `.dmg`/`.pkg`/`.app` in Explorer, inspection before install, and scheduled app updates from Homebrew, the App
+  Store, Sparkle feeds or download URLs, with backup and rollback ([app-library.md](app-library.md)).
+
+### Files and storage
+
+- **Mac files in Explorer** (`wsmfs`): the Mac home folder as cloud-file placeholders over SFTP ([mac-files.md](mac-files.md)).
+- **Native shared folder**: WSM's own macOS file-system kext (`WsmFsClient.kext`) and a shared-memory PCI device in QEMU
+  (`wsm-fs-pci`) serve a Windows folder, or every fixed drive, to the Mac at near-local speed, without network
+  sharing ([native-storage.md](native-storage.md)). The study also measured virtio-fs, NFS and sync designs.
+- **Snapshots**: restore points, clones, switching the active Mac, and verified, resumable export/import of
+  backups ([snapshots.md](snapshots.md)).
+
+### Windows integration
+
+- **Tray** with VM state, pause/resume, start/stop, files and snapshots; **global hotkeys** (show/hide all Mac
+  windows, quick launcher, pause/resume) ([hotkeys.md](hotkeys.md)).
+- **Host resource caps**: live CPU cap, priority and EcoQoS on QEMU ([host-resources.md](host-resources.md)).
+- **Resource profiles**: lean for app windows, larger for the desktop ([resource-profiles.md](resource-profiles.md)).
+- Taskbar and Alt+Tab thumbnails, drag and drop at the pointer position, dragging files out of Mac apps, clipboard
+  images and rich text, Mac download progress and Dock badges on taskbar buttons, a jump list for windowless Mac apps.
+- **Notifications** from the Mac as Windows toasts, and **link handoff** both ways with rules
+  ([notifications.md](notifications.md), [link-router.md](link-router.md)).
+- **Networking**: port forwards, and a LAN address for the Mac through `wsm-netbridge` and Npcap ([networking.md](networking.md)).
+
+### Inside the Mac
+
+- **`wsmg`**: one versioned, self-updating guest payload with rollback that replaces about twenty separately copied
+  scripts ([guest-bundle.md](guest-bundle.md)).
+- **Running Mac apps** mirrored in the tray, including windowless ones; **WSM Companion**, a menu-bar app that shows
+  Windows from the Mac; one place for the Mac's WSM switches ([mac-apps-mirroring.md](mac-apps-mirroring.md),
+  [companion.md](companion.md), [wsm-menu.md](wsm-menu.md)).
+- **Unattended first boot** (account, locale, SSH, agent) and **unattended privacy grants** for WSM's own helpers
+  ([unattended-setup.md](unattended-setup.md), [unattended-grants.md](unattended-grants.md)).
+
+### Devices
+
+- **WSM bus**: a multi-channel shared-memory transport (`wsm-bus-pci` + `WsmBus.kext`) ([wsm-bus.md](wsm-bus.md)).
+- On top of it: **WSM Speakers / Microphone** (a macOS HAL plug-in bridged to WASAPI), a **USB webcam** fed by Media
+  Foundation, keyboards, mice and **game controllers** as Mac HID devices, and **dedicated USB devices** with automatic
+  return ([virtual-devices.md](virtual-devices.md)).
+- **GPU selection** (experimental) and a diagnosis of the AMD Radeon fault, reported upstream ([amd-gpu.md](amd-gpu.md)).
+
+### Command line and agents
+
+- `wsm` as a macOS shell in any terminal, `wsm exec`, path translation, power verbs, a Windows Terminal profile
+  ([mac-shell.md](mac-shell.md)).
+- `wsm mcp`: an MCP server for AI agents, behind switches, with an activity log ([agents.md](agents.md)).
+
+### Build and quality
+
+- Linux CI job for the guest test suite (pinned ShellCheck), portable host-model tests
+  (`tests/run-host-model-tests.sh`), bus tests (`tests/bus/run.sh`), Windows-stub compile checks.
+- Release packaging ships the WinUI Manager self-contained, the guest payload and `wsm-netbridge`, with accurate notices.
+- New logo and brand assets (`assets/brand`).
+
+### Not merged yet
+
+- `feature/adaptive-memory`: a memory policy engine for the guest.
+- `feature/amd-gpu`: two documentation updates. The AMD fault is an upstream metal2vulkan bug, and AMD works on a
+  newer upstream runtime nightly. Not yet verified with WSM's shipped runtime.
+
+## 0.2.6 and earlier
+
+See the upstream project's [releases](https://github.com/mxhm11cr/WSM/releases).

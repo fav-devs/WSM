@@ -11,7 +11,7 @@
 
 Settings live in `runtime\config\hotkeys.json` (`{"show-hide":"Ctrl+Alt+H",...}`; empty string = off). The Desktop
 chord stays in `runtime\config\desktop-hotkey`. API: `GET /api/settings/hotkeys`, `POST /api/settings/hotkeys`
-`{"action":"launcher","chord":"Ctrl+Alt+Space"}` (`""` = off, `"default"` = reset). Manager: Settings > Keyboard shortcuts.
+`{"action":"launcher","chord":"Ctrl+Alt+Space"}` (`""` = off, `"default"` = reset). Manager: General > Keyboard shortcuts.
 
 Conflicts, two kinds:
 - **Between WSM actions** (same chord, any spelling): refused with `409 "<chord> is already used by <action>"`; `GET` lists

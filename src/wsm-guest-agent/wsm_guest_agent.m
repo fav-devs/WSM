@@ -20,6 +20,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -27,6 +28,17 @@
 #include <string.h>
 #include "wsm_bridge.h"
 #include "link_router/wsm_link_open.h"
+
+typedef CGImageRef (*CGWindowListCreateImageFn)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption);
+
+static CGImageRef capture_window_image(CGWindowID wid) {
+    static CGWindowListCreateImageFn fn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ fn = (CGWindowListCreateImageFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage"); });
+    if (!fn) return NULL;
+    return fn(CGRectNull, kCGWindowListOptionIncludingWindow, wid,
+              kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution);
+}
 
 #define WSM_MAGIC 0x57534D31u
 #define WSM_PROTO_VERSION 1u
@@ -200,13 +212,9 @@ static void sync_visible_windows(int fd) {
         if (titleLen > 0) [buf appendBytes:titleUtf8 length:titleLen];
         send_frame(fd, 2 /* Window */, 0x0102 /* WindowUpdated */, buf.bytes, (uint32_t)buf.length);
 
-        // Capture per-window image as BGRA32 (zero-desktop-chrome, rootless)
-        CGImageRef img = CGWindowListCreateImage(
-            CGRectNull,
-            kCGWindowListOptionIncludingWindow,
-            (CGWindowID)wid,
-            kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution
-        );
+        // Capture per-window image as BGRA32 (zero-desktop-chrome, rootless).
+        // CGWindowListCreateImage is obsoleted in the macOS 15 SDK; resolve it with dlsym.
+        CGImageRef img = capture_window_image((CGWindowID)wid);
         if (img) {
             uint32_t w = (uint32_t)CGImageGetWidth(img);
             uint32_t h = (uint32_t)CGImageGetHeight(img);
