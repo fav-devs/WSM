@@ -1,5 +1,8 @@
 # Unattended TCC grants (Screen Recording, Accessibility, Post Event, Full Disk Access)
 
+> The SIP switch this page describes (`wsm-sip.sh`, `scripts/wsm-oc-csr.py`, `wsmg sip`) is held back
+> from the merge into main pending the owner's decision; `wsm-grants.sh` and the fallback routes are included.
+
 Status: guest scripts implemented and tested on Linux with mocked macOS tools
 (`tests/guest/test-grants.sh`, `test-sip.sh`, `test_fat_csr.py`). **Nothing here has run in a macOS guest
 yet.** The Windows host side (the sequence below) is to be written by the host agent. Never run any of
