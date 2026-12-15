@@ -17,12 +17,14 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <random>
 #include <set>
 #include <span>
 #include <string>
 #include <vector>
 
+#include "att_server.hpp"
 #include "ble_backend.hpp"
 #include "hci.hpp"
 
@@ -82,6 +84,14 @@ public:
                 i++;
             }
         }
+        for (auto& [h, c] : conns_) {
+            if (c.req && now_ >= c.deadline) {   // Windows never answered: fail the ATT request, not the link
+                c.req = 0;
+                att::Pdus pdus;
+                c.att->complete(att::kUnlikelyError, {}, pdus);
+                send_att(c, pdus);
+            }
+        }
         flush_completed();
     }
 
@@ -89,15 +99,108 @@ public:
     // An advertisement Windows received. Reported to macOS while it scans, like a radio would.
     void on_advertisement(const Advertisement& a, uint64_t now_ms) {
         now_ = now_ms;
+        if (last_rssi_.size() > 1024) last_rssi_.clear();
+        last_rssi_[a.addr] = a.rssi;
         if (scan_on_) report(a);
+        // initiating with the accept list: connect to the first listed device heard advertising connectably,
+        // as a radio would
+        if (init_.active && init_.accept_list && !init_.token && (a.adv_type == 0 || a.adv_type == 1) && accept_list_.count(a.addr) &&
+            !connected_to(a.addr))
+            start_attempt(a.addr);
+    }
+    // A connect() finished: status 0 with the device's GATT database, or an HCI error.
+    void on_connected(uint64_t token, uint8_t st, const GattTree& tree, uint64_t now_ms) {
+        now_ = now_ms;
+        if (cancelled_.erase(token) || !init_.active || init_.token != token) {
+            if (st == hci::kOk) be_.disconnect(token);   // nobody wants it any more
+            return;
+        }
+        init_.token = 0;
+        if (st != hci::kOk) {
+            // a radio keeps trying until the host cancels: so do we
+            if (init_.accept_list) {
+                update_backend_scan();   // wait for the next advertisement of a listed device
+            } else {
+                const uint32_t id = next_timer_id_++;
+                add_timer(2000, id, [this] {
+                    if (init_.active && !init_.token) start_attempt(init_.peer);
+                });
+            }
+            return;
+        }
+        Conn c;
+        c.handle = alloc_handle();
+        c.token = token;
+        c.peer = init_.peer;
+        c.interval = init_.interval;
+        c.latency = init_.latency;
+        c.timeout = init_.timeout;
+        c.att = std::make_unique<att::Server>(tree, cfg_.att_mtu);
+        const uint16_t h = c.handle;
+        conns_.emplace(h, std::move(c));
+        const Conn& cc = conns_.at(h);
+        init_ = {};
+        update_backend_scan();
+        stats_.connections++;
+        le_event(hci::kLeConnectionComplete, hci::Writer().u8(hci::kOk).u16(h).u8(0).u8(cc.peer.type).u48(cc.peer.value)
+                                                 .u16(cc.interval).u16(cc.latency).u16(cc.timeout).u8(0).b);
+    }
+    // Windows lost or closed a connection.
+    void on_disconnected(uint64_t token, uint8_t reason, uint64_t now_ms) {
+        now_ = now_ms;
+        for (auto it = conns_.begin(); it != conns_.end(); ++it) {
+            if (it->second.token != token) continue;
+            event(hci::kEvDisconnectionComplete, hci::Writer().u8(hci::kOk).u16(it->first).u8(reason).b);
+            conns_.erase(it);
+            return;
+        }
+    }
+    // A read/write/subscribe finished: att_error 0, or an ATT error code; `value` for reads.
+    void on_gatt_result(uint64_t token, uint32_t req, uint8_t att_error, const std::vector<uint8_t>& value, uint64_t now_ms) {
+        now_ = now_ms;
+        Conn* c = by_token(token);
+        if (!c || req == 0 || c->req != req) return;   // late (timed out) or for a write command
+        c->req = 0;
+        att::Pdus pdus;
+        c->att->complete(att_error, value, pdus);
+        send_att(*c, pdus);
+    }
+    // A notification or indication Windows received for a characteristic macOS subscribed to.
+    void on_value(uint64_t token, uint32_t char_ref, const std::vector<uint8_t>& value, uint64_t now_ms) {
+        now_ = now_ms;
+        Conn* c = by_token(token);
+        if (!c) return;
+        att::Pdus pdus;
+        c->att->on_value(char_ref, value, pdus);
+        send_att(*c, pdus);
     }
 
     // ---- output ----
     std::deque<hci::Packet>& out() { return out_; }
     const ControllerStats& stats() const { return stats_; }
     bool scanning() const { return scan_on_; }
+    size_t connection_count() const { return conns_.size(); }
+    bool initiating() const { return init_.active; }
 
 private:
+    struct Conn {
+        uint16_t handle = 0;
+        uint64_t token = 0;
+        Address peer;
+        uint16_t interval = 0x0018, latency = 0, timeout = 0x0048;
+        std::unique_ptr<att::Server> att;
+        std::vector<uint8_t> rx;        // L2CAP frame being reassembled from macOS's ACL fragments
+        uint32_t req = 0;               // backend request the ATT server waits for (0 none)
+        uint64_t deadline = 0;
+        uint16_t completed = 0;         // ACL packets from macOS since the last Number Of Completed Packets
+    };
+    struct Initiating {
+        bool active = false, accept_list = false;
+        Address peer;
+        uint64_t token = 0;             // the backend attempt running (0 none)
+        uint16_t interval = 0x0018, latency = 0, timeout = 0x0048;
+    };
+
     struct Timer {
         uint64_t due;
         uint32_t id;
@@ -123,6 +226,12 @@ private:
         accept_list_.clear();
         timers_.clear();
         inquiry_timer_ = 0;
+        for (auto& [h, c] : conns_) be_.disconnect(c.token);
+        conns_.clear();
+        if (init_.token) be_.disconnect(init_.token);
+        init_ = {};
+        cancelled_.clear();
+        update_backend_scan();
         stats_.resets++;
     }
 
@@ -583,7 +692,7 @@ private:
         update_backend_scan();
     }
     void update_backend_scan() {
-        const bool want = scan_on_;
+        const bool want = scan_on_ || (init_.active && init_.accept_list && !init_.token);
         const bool active = scan_on_ && scan_active_;
         if (want == backend_scanning_ && active == backend_active_) return;
         backend_scanning_ = want;
@@ -591,25 +700,257 @@ private:
         be_.scan(want, active);
     }
 
-    // ---- connections (stage 3) ----
+    // ---- connections ----
+    Conn* by_token(uint64_t token) {
+        for (auto& [h, c] : conns_)
+            if (c.token == token) return &c;
+        return nullptr;
+    }
+    Conn* by_handle(uint16_t h) {
+        auto it = conns_.find(h);
+        return it == conns_.end() ? nullptr : &it->second;
+    }
+    bool connected_to(const Address& a) const {
+        for (const auto& [h, c] : conns_)
+            if (c.peer == a) return true;
+        return false;
+    }
+    uint16_t alloc_handle() {
+        for (int i = 0; i < 0x0EFF; i++) {
+            const uint16_t h = next_handle_;
+            next_handle_ = static_cast<uint16_t>(next_handle_ >= 0x0EFF ? 0x0040 : next_handle_ + 1);
+            if (!conns_.count(h)) return h;
+        }
+        return 0x0040;
+    }
+    void start_attempt(const Address& a) {
+        init_.token = next_token_++;
+        init_.peer = a;
+        update_backend_scan();
+        be_.connect(init_.token, a);
+    }
+
     void le_create_connection(hci::Reader& r) {
-        status(hci::kLeCreateConnection, hci::kUnsupportedFeature);
-        (void)r;
+        r.u16();   // scan interval
+        r.u16();   // scan window
+        const uint8_t policy = r.u8();
+        Address peer;
+        peer.type = r.u8();
+        peer.value = r.u48();
+        r.u8();    // own address type
+        r.u16();   // interval min
+        const uint16_t interval = r.u16(), latency = r.u16(), timeout = r.u16();
+        r.u16();
+        r.u16();   // CE lengths
+        if (!r.ok() || policy > 1 || (policy == 0 && peer.type > 1)) {
+            status(hci::kLeCreateConnection, hci::kInvalidParams);
+            return;
+        }
+        if (init_.active) {
+            status(hci::kLeCreateConnection, hci::kDisallowed);
+            return;
+        }
+        if (policy == 0 && connected_to(peer)) {
+            status(hci::kLeCreateConnection, hci::kConnectionExists);
+            return;
+        }
+        status(hci::kLeCreateConnection, hci::kOk);
+        init_ = {};
+        init_.active = true;
+        init_.accept_list = policy == 1;
+        init_.interval = interval;
+        init_.latency = latency;
+        init_.timeout = timeout;
+        if (policy == 0) start_attempt(peer);
+        else update_backend_scan();
     }
-    void le_create_connection_cancel() { complete_status(hci::kLeCreateConnectionCancel, hci::kDisallowed); }
+
+    void le_create_connection_cancel() {
+        if (!init_.active) {
+            complete_status(hci::kLeCreateConnectionCancel, hci::kDisallowed);
+            return;
+        }
+        if (init_.token) {
+            cancelled_.insert(init_.token);
+            be_.disconnect(init_.token);
+        }
+        const Address peer = init_.peer;
+        init_ = {};
+        update_backend_scan();
+        complete_status(hci::kLeCreateConnectionCancel, hci::kOk);
+        le_event(hci::kLeConnectionComplete,
+                 hci::Writer().u8(hci::kUnknownConnection).u16(0).u8(0).u8(peer.type).u48(peer.value).u16(0).u16(0).u16(0).u8(0).b);
+    }
+
     void connection_command(uint16_t opcode, hci::Reader& r) {
-        (void)r;
-        status(opcode, hci::kUnknownConnection);
-    }
-    void connection_query(uint16_t opcode, hci::Reader& r) {
+        using namespace hci;
         const uint16_t h = r.u16();
-        complete(opcode, hci::Writer().u8(hci::kUnknownConnection).u16(h).b);
+        Conn* c = by_handle(h);
+        if (!r.ok() || !c) {
+            status(opcode, r.ok() ? kUnknownConnection : kInvalidParams);
+            return;
+        }
+        switch (opcode) {
+        case kDisconnect: {
+            r.u8();   // the reason macOS gives is for the peer; Windows closes its side
+            status(opcode, kOk);
+            be_.disconnect(c->token);
+            conns_.erase(h);
+            event(kEvDisconnectionComplete, Writer().u8(kOk).u16(h).u8(kLocalHostTerminated).b);
+            return;
+        }
+        case kLeConnectionUpdate: {
+            // Windows chooses the connection parameters; macOS is told its wish was granted
+            r.u16();
+            const uint16_t max = r.u16(), lat = r.u16(), to = r.u16();
+            if (!r.ok()) {
+                status(opcode, kInvalidParams);
+                return;
+            }
+            status(opcode, kOk);
+            c->interval = max;
+            c->latency = lat;
+            c->timeout = to;
+            le_event(kLeConnectionUpdateComplete, Writer().u8(kOk).u16(h).u16(max).u16(lat).u16(to).b);
+            return;
+        }
+        case kLeReadRemoteFeatures:
+            status(opcode, kOk);
+            le_event(kLeRemoteFeaturesComplete, Writer().u8(kOk).u16(h).u64(0x01).b);
+            return;
+        case kReadRemoteVersion:
+            status(opcode, kOk);
+            event(kEvRemoteVersionComplete, Writer().u8(kOk).u16(h).u8(6).u16(0xFFFF).u16(0).b);
+            return;
+        case kLeSetPhy:
+            status(opcode, kOk);
+            le_event(kLePhyUpdateComplete, Writer().u8(kOk).u16(h).u8(1).u8(1).b);
+            return;
+        }
     }
+
+    void connection_query(uint16_t opcode, hci::Reader& r) {
+        using namespace hci;
+        const uint16_t h = r.u16();
+        const Conn* c = by_handle(h);
+        const uint8_t st = c ? kOk : kUnknownConnection;
+        Writer w;
+        w.u8(st).u16(h);
+        switch (opcode) {
+        case kReadRssi: {
+            int8_t rssi = -60;
+            if (c) {
+                auto it = last_rssi_.find(c->peer);
+                if (it != last_rssi_.end() && it->second != 127) rssi = it->second;
+            }
+            w.i8(rssi);
+            break;
+        }
+        case kReadTxPowerLevel: w.i8(0); break;
+        case kLeReadChannelMap: w.bytes(std::array<uint8_t, 5>{0xFF, 0xFF, 0xFF, 0xFF, 0x1F}); break;
+        case kLeReadPhy: w.u8(1).u8(1); break;
+        case kReadLinkSupervisionTimeout: w.u16(c ? c->timeout : 0); break;
+        default: break;   // LE Set Data Length, Write Link Supervision Timeout: status and handle
+        }
+        complete(opcode, w.b);
+    }
+
+    // ---- ACL and L2CAP ----
     void acl_from_host(std::span<const uint8_t> p) {
         stats_.acl_from_host++;
-        (void)p;
+        hci::Reader r(p);
+        const uint16_t hdr = r.u16(), len = r.u16();
+        const auto payload = r.take(len);
+        if (!r.ok()) return;
+        Conn* c = by_handle(hdr & 0x0FFF);
+        if (!c) return;   // a link that is gone: dropped (its buffers were freed by Disconnection Complete)
+        c->completed++;
+        const uint8_t pb = (hdr >> 12) & 3;
+        if (pb == 0 || pb == 2) {        // first fragment
+            c->rx.assign(payload.begin(), payload.end());
+        } else if (pb == 1 && !c->rx.empty()) {
+            c->rx.insert(c->rx.end(), payload.begin(), payload.end());
+        } else {
+            return;
+        }
+        if (c->rx.size() < 4) return;
+        const size_t need = 4u + (c->rx[0] | c->rx[1] << 8);
+        if (need > 4u + 1024u) {         // larger than any ATT/signalling PDU this controller accepts
+            c->rx.clear();
+            return;
+        }
+        if (c->rx.size() < need) return;
+        const uint16_t cid = static_cast<uint16_t>(c->rx[2] | c->rx[3] << 8);
+        const std::vector<uint8_t> pdu(c->rx.begin() + 4, c->rx.begin() + static_cast<std::ptrdiff_t>(need));
+        c->rx.clear();
+        l2cap(*c, cid, pdu);
     }
-    void flush_completed() {}
+
+    void l2cap(Conn& c, uint16_t cid, const std::vector<uint8_t>& pdu) {
+        if (cid == 0x0004) {   // ATT
+            att::Pdus out;
+            att::Op op;
+            c.att->on_pdu(pdu, out, op);
+            send_att(c, out);
+            if (op.type == att::Op::Type::None) return;
+            if (op.type == att::Op::Type::WriteCmd) {
+                be_.write(c.token, 0, op.ref, std::move(op.value), false);
+                return;
+            }
+            c.req = next_req_++;
+            if (next_req_ == 0) next_req_ = 1;
+            c.deadline = now_ + 25000;   // under ATT's 30 s transaction timeout
+            if (op.type == att::Op::Type::Read) be_.read(c.token, c.req, op.ref);
+            else if (op.type == att::Op::Type::Write) be_.write(c.token, c.req, op.ref, std::move(op.value), true);
+            else be_.subscribe(c.token, c.req, op.ref, op.cccd);
+        } else if (cid == 0x0005) {   // LE signalling
+            if (pdu.size() < 4) return;
+            const uint8_t code = pdu[0], id = pdu[1];
+            if (code == 0x01 || code == 0x13 || code == 0x15 || code == 0x07) return;   // rejects and responses
+            if (code == 0x14)   // LE credit based connection: no L2CAP channels through Windows
+                send_l2cap(c, 0x0005, {0x15, id, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x00});
+            else
+                send_l2cap(c, 0x0005, {0x01, id, 2, 0, 0x00, 0x00});   // command not understood
+        } else if (cid == 0x0006) {   // SMP: Windows does any pairing, with its own UI (docs)
+            if (!pdu.empty() && pdu[0] == 0x01) send_l2cap(c, 0x0006, {0x05, 0x05});   // Pairing Failed: not supported
+        }
+    }
+
+    void send_att(Conn& c, const att::Pdus& pdus) {
+        for (const auto& p : pdus) send_l2cap(c, 0x0004, p);
+    }
+
+    void send_l2cap(Conn& c, uint16_t cid, const std::vector<uint8_t>& payload) {
+        std::vector<uint8_t> frame = {static_cast<uint8_t>(payload.size()), static_cast<uint8_t>(payload.size() >> 8),
+                                      static_cast<uint8_t>(cid), static_cast<uint8_t>(cid >> 8)};
+        frame.insert(frame.end(), payload.begin(), payload.end());
+        const size_t max = std::max<size_t>(cfg_.acl_mtu, 27);
+        for (size_t off = 0; off < frame.size(); off += max) {
+            const size_t n = std::min(max, frame.size() - off);
+            const uint16_t hdr = static_cast<uint16_t>(c.handle | (off == 0 ? 0x2000 : 0x1000));   // PB: first / continuing
+            hci::Packet p{hci::kAclPacket, {static_cast<uint8_t>(hdr), static_cast<uint8_t>(hdr >> 8), static_cast<uint8_t>(n),
+                                            static_cast<uint8_t>(n >> 8)}};
+            p.data.insert(p.data.end(), frame.begin() + static_cast<std::ptrdiff_t>(off), frame.begin() + static_cast<std::ptrdiff_t>(off + n));
+            out_.push_back(std::move(p));
+            stats_.acl_to_host++;
+        }
+    }
+
+    // Number Of Completed Packets for what macOS sent: its ACL buffers are free again.
+    void flush_completed() {
+        hci::Writer w;
+        uint8_t n = 0;
+        w.u8(0);
+        for (auto& [h, c] : conns_) {
+            if (!c.completed) continue;
+            w.u16(h).u16(c.completed);
+            c.completed = 0;
+            n++;
+        }
+        if (!n) return;
+        w.b[0] = n;
+        event(hci::kEvNumCompletedPackets, w.b);
+    }
 
     ControllerConfig cfg_;
     BleBackend& be_;
@@ -632,6 +973,14 @@ private:
     bool backend_scanning_ = false, backend_active_ = false;
     std::set<std::pair<Address, uint8_t>> seen_;
     std::set<Address> accept_list_;
+    std::map<Address, int8_t> last_rssi_;
+
+    std::map<uint16_t, Conn> conns_;
+    Initiating init_;
+    std::set<uint64_t> cancelled_;      // attempts macOS cancelled; their late success is closed again
+    uint64_t next_token_ = 1;
+    uint16_t next_handle_ = 0x0040;
+    uint32_t next_req_ = 1;
 };
 
 } // namespace wsm::devices::bt
