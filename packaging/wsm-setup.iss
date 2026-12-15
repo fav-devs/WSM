@@ -129,7 +129,7 @@ begin
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
     Services := Locator.ConnectServer('', 'root\CIMV2');
     Processes := Services.ExecQuery('SELECT ExecutablePath, ProcessId FROM Win32_Process WHERE ' +
-      'Name="wsmd.exe" OR Name="WsmManager.exe" OR Name="wsm.exe" OR Name="wsmlaunch.exe"');
+      'Name="wsmd.exe" OR Name="WsmManager.exe" OR Name="wsm.exe" OR Name="wsmlaunch.exe" OR Name="wsm-netbridge.exe"');
     for I := 0 to Processes.Count - 1 do begin
       Process := Processes.ItemIndex(I);
       if not VarIsNull(Process.ExecutablePath) then begin
