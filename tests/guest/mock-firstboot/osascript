@@ -1,0 +1,6 @@
+#!/bin/sh
+# Mock: the JXA OpenDirectory call. $MOCK_OSASCRIPT=ok makes it succeed (records what it got
+# through the environment); otherwise it fails like a missing framework, so the fallback runs.
+sh "$(dirname "$0")/_log" osascript "$1" "$2" "(script, $(printf '%s' "$4" | wc -c | tr -d ' ') bytes)"
+[ "${MOCK_OSASCRIPT:-}" = ok ] || exit 1
+sh "$(dirname "$0")/_log" "osascript-env user=$WSM_USER shadow_b64_len=${#WSM_SHADOW_B64}"

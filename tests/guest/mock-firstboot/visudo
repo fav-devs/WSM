@@ -1,0 +1,4 @@
+#!/bin/sh
+# Mock: visudo -cf <file> accepts exactly "<user> ALL=(ALL) NOPASSWD: ALL".
+sh "$(dirname "$0")/_log" visudo "$@"
+grep -Eqx '[a-z][a-z0-9_-]* ALL=\(ALL\) NOPASSWD: ALL' "$2"

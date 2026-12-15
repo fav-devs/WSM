@@ -1,0 +1,4 @@
+#!/bin/sh
+# Mock: compiles a requirement text (stdin) to a stand-in blob: "fade0c00" magic + the text.
+[ "$1" = -r- ] && [ "$2" = -b ] || exit 2
+{ printf '\372\336\014\000'; cat; } > "$3"
