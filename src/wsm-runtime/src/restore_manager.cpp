@@ -398,8 +398,9 @@ bool SnapshotManager::do_restore(uint32_t seq, std::string& err) {
     if (!copy_sidecars_out(kDefaultDir, seq, err)) return false;
     // Leaked clusters (from a crash) are harmless but wasted space; real corruption (exit 2) is reported.
     const int rc = run("check -r leaks -q \"" + disk + "\"", &out, 0);
-    if (rc == 2) { err = "The disk image check found errors after the restore: " + tail(out); return false; }
+    // The point was applied, so there is nothing left to redo: a journal kept here would refuse the Mac at every start.
     clear_journal();
+    if (rc == 2) { err = "The disk image check found errors after the restore. Restore the \"Before restore\" point or another one. " + tail(out); return false; }
     return true;
 }
 
@@ -665,7 +666,8 @@ void SnapshotManager::recover(std::string& note) {
             std::error_code ec;
             const int step = rp::activate_resume_step(fs::exists(vm_path(j.a), ec), fs::exists(vm_path(j.b), ec), fs::exists(vm_path(j.c), ec));
             if (step < 0) { note = "An interrupted Mac switch looked inconsistent and was left as it is."; clear_journal(); return; }
-            if (step == 0) { clear_journal(); note = "A Mac switch had finished."; return; }
+            // Both renames are done, but the crash may have come before vm.toml was pointed at the new folder.
+            if (step == 0) { if (do_activate(j.a, j.b, j.c, 3, err)) { clear_journal(); note = "A Mac switch had finished."; } return; }
             ok = do_activate(j.a, j.b, j.c, step, err);
             note = "Finished an interrupted Mac switch.";
             if (ok) { clear_journal(); return; }

@@ -159,8 +159,8 @@ bool change_runtime_password_with_runner(const std::string& root, const std::str
         "sudo -n /usr/sbin/chown root:wheel \"$dest\" || exit 13\n"
         // macOS 26: an account with a SecureToken refuses the root-only form (eDSAuthFailed). With the old password the change is
         // accepted and the token stays valid; the root form remains for a saved password that no longer matches.
-        "if [ \"$old_ok\" = 1 ]; then sudo -n /usr/bin/dscl . -passwd /Users/wsm \"$old\" \"$new\" || exit 15\n"
-        "else sudo -n /usr/bin/dscl . -passwd /Users/wsm \"$new\" || exit 15; fi\n"
+        "if [ \"$old_ok\" = 1 ]; then sudo -n /usr/bin/dscl . -passwd /Users/wsm \"$old\" \"$new\" || exit 14\n"
+        "else sudo -n /usr/bin/dscl . -passwd /Users/wsm \"$new\" || exit 16; fi\n"
         "if ! sudo -n /bin/mv -f \"$dest\" /private/etc/kcpassword; then\n"
         "  [ \"$old_ok\" = 1 ] && sudo -n /usr/bin/dscl . -passwd /Users/wsm \"$new\" \"$old\" && exit 14\n"
         "  exit 15\nfi\n"
@@ -170,9 +170,10 @@ bool change_runtime_password_with_runner(const std::string& root, const std::str
         "exit 0\n";
     const int rc = runner(root, script);
     if (rc != 0) {
-        if (rc >= 11 && rc <= 14) {
+        if ((rc >= 11 && rc <= 14) || rc == 16) {
             std::error_code ec; std::filesystem::remove(pending, ec);
-            error = rc == 12 ? "The runtime account can't make changes right now. Restart the runtime and try again."
+            error = rc == 16 ? "macOS refused the change because WSM's saved password no longer matches the Mac's. Change it inside macOS, in System Settings > Users & Groups."
+                  : rc == 12 ? "The runtime account can't make changes right now. Restart the runtime and try again."
                              : "The password could not be changed. Start the runtime and try again.";
         } else {
             error = "The connection to the runtime was interrupted. WSM will check which password macOS accepted the next time you open or change it.";
