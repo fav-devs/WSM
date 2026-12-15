@@ -16,7 +16,7 @@ public sealed partial class DeveloperPage : Page
         InitializeComponent();
         poll.Tick += async (_, _) => await Refresh();
     }
-    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Refresh();
+    protected override async void OnNavigatedTo(NavigationEventArgs e) { await Refresh(); await RefreshAgents(); }
     protected override void OnNavigatedFrom(NavigationEventArgs e) => poll.Stop();
 
     async Task Refresh()
@@ -90,6 +90,80 @@ public sealed partial class DeveloperPage : Page
         await MacTools.CheckDevTools();
         await Refresh();
     }
+    // ---------- AI agents (Agents.cs) ----------
+    bool rendering;
+    string termAction = "install";
+
+    async Task RefreshAgents()
+    {
+        var r = await Api.Get("/api/agent/settings");
+        var v = r.Offline ? null : Agents.Settings(r.Json);
+        AgentPermsCard.Items.Clear();
+        McpCopyButton.IsEnabled = TermProfileButton.IsEnabled = v != null;
+        if (v == null)
+        {
+            AgentBadge.Set(r.Offline ? "No connection" : "Not in this version", r.Offline ? "bad" : "neutral");
+            AgentLogNote.Text = r.Offline ? Wsm.NoService : "Not available in this version of WSM.";
+            AgentLogCard.Items.Clear();
+            return;
+        }
+        McpCommandText.Text = v.McpCommand;
+        ToolTipService.SetToolTip(McpCommandText, v.McpCommand);
+        termAction = v.TerminalInstalled ? "remove" : "install";
+        TermProfileText.Text = v.TerminalInstalled ? "Remove from Windows Terminal" : "Add to Windows Terminal";
+        var master = v.Permissions.FirstOrDefault(p => p.Key == "mcp");
+        AgentBadge.Set(master is { On: false } ? "Off" : "On", master is { On: false } ? "neutral" : "good");
+        rendering = true;
+        try
+        {
+            foreach (var p in v.Permissions)
+            {
+                var sw = new ToggleSwitch { IsOn = p.On, Tag = p.Key, IsEnabled = p.Enabled, OnContent = "On", OffContent = "Off" };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(sw, p.Title);
+                sw.Toggled += AgentSwitch_Toggled;
+                AgentPermsCard.Items.Add(new SettingsCard { Header = p.Title, Description = p.Detail, Content = sw, IsEnabled = p.Enabled });
+            }
+        }
+        finally { rendering = false; }
+        await RefreshAgentLog();
+    }
+
+    async Task RefreshAgentLog()
+    {
+        var r = await Api.Get("/api/agent/activity?n=30");
+        AgentLogCard.Items.Clear();
+        if (!r.Ok) { AgentLogNote.Text = r.Offline ? Wsm.NoService : "Couldn't read the activity log."; return; }
+        var items = Agents.Activity(r.Json, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        AgentLogNote.Text = Agents.ActivityNote(items.Count);
+        foreach (var a in items)
+            AgentLogCard.Items.Add(new SettingsCard
+            {
+                Header = a.Title, Description = a.Detail,
+                Content = a.Ok ? null : new Badge { Text = "Failed", Tone = "bad" },
+            });
+        AgentLogCard.IsEnabled = items.Count > 0;
+    }
+
+    async void AgentSwitch_Toggled(object s, RoutedEventArgs e)
+    {
+        if (rendering || s is not ToggleSwitch { Tag: string key } t) return;
+        t.IsEnabled = false;
+        var r = await Api.Post("/api/agent/settings", Agents.Toggle(key, t.IsOn));
+        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "That didn't save.", InfoBarSeverity.Error);
+        await RefreshAgents();
+    }
+    async void TermProfile_Click(object s, RoutedEventArgs e)
+    {
+        TermProfileButton.IsEnabled = false;
+        var action = termAction;
+        var r = await Api.Post("/api/agent/terminal", new JsonObject { ["action"] = action });
+        if (r.Ok) Ui.Toast(Agents.TerminalDone(action), InfoBarSeverity.Success);
+        else Ui.Toast(r.Offline ? Wsm.NoService : r.Error ?? "That didn't work.", InfoBarSeverity.Error);
+        await RefreshAgents();
+    }
+    void McpCopy_Click(object s, RoutedEventArgs e) => Ui.Copy(McpCommandText.Text, "Command copied. Paste it in a terminal.");
+    async void AgentLogRefresh_Click(object s, RoutedEventArgs e) => await RefreshAgentLog();
+
     void CopySsh_Click(object s, RoutedEventArgs e) => Ui.Copy("ssh wsm", "SSH command copied.");
     async void Terminal_Click(object s, RoutedEventArgs e) => await MacTools.OpenTerminal();
 }

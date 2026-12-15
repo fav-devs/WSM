@@ -584,12 +584,13 @@ payload:   install [--from DIR] [--host-version V] [--expect-content-id ID] [--n
            build [--out DIR] | commands
 helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | system-icons OUT.tar
            app-check APP | install-app FILE ICONDIR | shrink [--leftovers-only] | sim-tune
-           fullsession-account | grants ARGS | signing ARGS | sign-file FILE ID
+           fullsession-account | grants ARGS | sip ARGS | signing ARGS | sign-file FILE ID
            firstboot | stage-firstboot ARGS | network-setup ARGS
            notify ARGS (install-notify.sh) | notify-tap ARGS (wsm_notify) | link ARGS (install-link-router.sh)
            pump | bridge | drain | cmd CMD [ARG] | route URL | emit-url URL
            open-on-windows PATH | launch-on-windows app|window|file|folder|url TARGET
            winshot ARGS | apps [--watch|--json] | menubar | session ARGS | dropper X Y FILE..
+           ui tree|click|type|key|screenshot ARGS   (agents: the screen, through the Aqua helper)
            companion [open|quit|status]
 EOF
 }
@@ -600,7 +601,8 @@ main() {
     pd=""
     case "$c" in
         help|-h|--help) usage ;;
-        commands) usage | sed -n 's/^[a-z]*: *//p' | tr '|' '\n' | awk '{print $1}' | grep -E '^[a-z-]+$' | sort -u ;;
+        commands)   # the dispatch entries of main() below
+            sed -nE '/^main\(\) \{/,/^\}/s/^        ([a-z][a-z|-]*)\)([ ;].*)?$/\1/p' "$0" | tr '|' '\n' | grep -E '^[a-z]' | grep -vx 'help' | sort -u ;;
         version) v=$(my_version)
                  if [ "${1:-}" = --json ]; then printf '{"version":"%s"}\n' "$v"; else say "$v"; fi ;;
         install) cmd_install "$@" ;;
@@ -626,6 +628,7 @@ main() {
         fullsession-account) script /bin/sh src/wsm-guest/agent/wsm-fullsession-account.sh "$@" ;;
         # --- sh scripts
         grants) script /bin/sh src/wsm-guest-agent/grants/wsm-grants.sh "$@" ;;
+        sip) script /bin/sh src/wsm-guest-agent/grants/wsm-sip.sh "$@" ;;
         signing) script /bin/sh src/wsm-guest-agent/grants/wsm-signing.sh "$@" ;;
         sign-file) script /bin/sh src/wsm-guest-agent/grants/wsm-sign-file.sh "$@" ;;
         firstboot) script /bin/sh src/wsm-guest/firstboot/wsm-firstboot.sh "$@" ;;
@@ -647,6 +650,7 @@ main() {
             case "${1:-}" in --watch) a=watch; shift ;; --json) shift ;; esac
             h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" "$a" "$@" ;;
         menubar) h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" menubar "$@" ;;
+        ui) h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" ui "$@" ;;
         apps-raw) h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" "$@" ;;
         session) h=$(helper "$BIN/wsm_session" wsm_session) || exit 127; exec "$h" "$@" ;;
         dropper) h=$(helper "$CACHES/wsm_dropper" wsm_dropper) || exit 127; exec "$h" "$@" ;;
