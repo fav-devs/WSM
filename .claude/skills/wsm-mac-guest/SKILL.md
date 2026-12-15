@@ -11,11 +11,21 @@ the versioned guest payload and is run, installed, checked and rolled back throu
 ## Rules
 1. **No loose files.** Do not `scp` a binary or script to the Mac and run it by path. Source goes under
    `src/wsm-guest/` or `src/wsm-guest-agent/`; `scripts/build-guest-bundle.py` puts it in the payload.
-2. **Compiled helpers** are built by `src/wsm-guest-agent/build-all.sh` (add a `want <name>` block, sign with the stable
-   `com.wsm.<name>` identifier), listed in `published_list` in `src/wsm-guest/wsmg/wsmg` (TCC keys grants on the real path,
-   so they are published at stable paths such as `~/bin/<name>`), and added to the `wsmg doctor` build check.
+2. **Compiled modules are modes of ONE executable, `wsm-agent`**, never new executables. macOS TCC grants (Screen
+   Recording, Accessibility, Post Event, Full Disk Access) belong to one signed executable (path + designated
+   requirement), so every compiled WSM module that may need a permission lives in `~/bin/wsm-agent` (signed
+   `com.wsm.agent`), and the owner grants each permission once. To add a module: write it as `int <mode>_main(int argc,
+   const char **argv)` (no `main`), add a row to `kModes` + the dispatch in `src/wsm-guest-agent/wsm_agent_main.m`, add its
+   sources to the `wsm-agent` compile line in `src/wsm-guest-agent/build-all.sh`, give it a `wsmg <subcommand>` that execs
+   `agent_run <mode> ...` (`wsmg agent <mode>` works at once), document it in the modes table of docs/guest-bundle.md.
+   A LaunchAgent or daemon runs `~/bin/wsm-agent <mode> ...` ITSELF: a script that execs it does not carry the grants
+   (TCC checks the real executable). The old names (`wsm_winshot`, `wsm_apps`, `wsm_notify`, `wsm_netwatch`, `wsm-winbus`,
+   `wsm-guest-agent`) are forwarding shims for people and older callers only. `grants/grants.conf` stays one client.
+   Genuinely separate programs are the exception (wsm-memd: root daemon with its own core; `.app` bundles), and only for
+   code that needs no TCC grant; say why in the commit.
 3. **Entry point = a `wsmg` subcommand** (`wsmg netwatch`, `wsmg winshot`, ...): add the case in the dispatcher, the line in
    `usage()`, and the legacy shim mapping in `build-guest-bundle.py` only if an old file name must keep working.
+   The subcommand execs the mode through `agent_run` (published `~/bin/wsm-agent`).
    Privilege lives in the subcommand (`netwatch` does `sudo -n` itself), not in the host's command string.
 4. **The host calls `~/bin/wsmg <subcommand>`** (or `wsmg` over `guest_exec`), never a path inside the payload or a bare
    binary. A fallback to the old path is acceptable only while an older payload may still be installed.
@@ -27,7 +37,7 @@ the versioned guest payload and is run, installed, checked and rolled back throu
    tunnels them to the PC (docs/networking.md, "Loopback ports"). Do not add per-app forwards for them.
 
 ## Checklist for a new Mac-side piece
-- source in the repo, built by `build-all.sh`, in `published_list`, in `wsmg doctor`
+- source in the repo, a mode of `wsm-agent` (built by `build-all.sh`, published as `~/bin/wsm-agent`; `wsmg doctor` checks it)
 - a `wsmg <subcommand>` and a line in `wsmg help`
 - docs: a row in the commands table of docs/guest-bundle.md
 - tests: `tests/guest/test-wsmg.sh` (POSIX sh, mock tools in `tests/guest/mock-wsmg/`)

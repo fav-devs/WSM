@@ -249,7 +249,7 @@ static void sync_visible_windows(int fd) {
     CFRelease(list);
 }
 
-int main(int argc, const char *argv[]) {
+int guest_main(int argc, const char *argv[]) {
     if (argc >= 2 && (!strcmp(argv[1], "pump") || !strcmp(argv[1], "bridge") || !strcmp(argv[1], "drain") || !strcmp(argv[1], "cmd") ||
                       !strcmp(argv[1], "open-on-windows") || !strcmp(argv[1], "launch-on-windows"))) {
         wsm_link_install_bridge_hook();
