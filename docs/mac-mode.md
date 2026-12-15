@@ -36,7 +36,8 @@ automated by WSM.
 **Goal:** stop Defender's file-scan filter from taxing the guest's disk I/O, and
 (optionally) stop real-time scanning while the machine is being used as a Mac.
 
-**Tool:** [`scripts/Set-MacModeDefender.ps1`](../scripts/Set-MacModeDefender.ps1).
+**Tool:** `scripts/Set-MacModeDefender.ps1` (held back from the merge into main pending the owner's
+decision; the steps below need it).
 Run elevated. `-Action Status` (default) changes nothing.
 
 ### Two layers, smallest blast radius first
