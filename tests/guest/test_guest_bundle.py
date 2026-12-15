@@ -90,7 +90,7 @@ check(all(b'"$d/wsmg"' in z.read(top + s) for s in shims), "every shim runs wsmg
 paths = [f["path"] for f in files]
 for src in ("src/wsm-guest-agent/wsm_agent_main.m", "src/wsm-guest-agent/wsm_winshot.m", "src/wsm-guest-agent/wsm_apps.m",
             "src/wsm-guest-agent/wsm_netwatch.m", "src/wsm-guest-agent/wsm_guest_agent.m", "src/wsm-guest-agent/notify/wsm_notify.m",
-            "src/wsm-guest-agent/window/wsm_winbus_mac.c"):
+            "src/wsm-guest-agent/window/wsm_winbus_mac.c", "src/wsm-guest-agent/wsm_sim.m", "src/wsm-guest-agent/common/wsm_sim.c"):
     check(src in paths, "payload has " + src)
 check(b"wsmg\" agent " in z.read(top + "shims/wsm-agent"), "shims/wsm-agent runs `wsmg agent`")
 gconf = z.read(top + "src/wsm-guest-agent/grants/grants.conf").decode()
