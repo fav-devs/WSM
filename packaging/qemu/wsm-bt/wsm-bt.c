@@ -71,6 +71,7 @@ struct WsmBtState {
     USBEndpoint *ep_evt, *ep_acl_in, *ep_acl_out;
     bool out_blocked;                /* bulk OUT NAKed because the h2c ring was full */
     QEMUTimer *alive, *retry;
+    QEMUTimer *connect;              /* no link at realize: look for it once a second, plugged in when it appears */
 
     /* descriptors (per instance: the identity is a property) */
     USBDescEndpoint eps0[3];
@@ -373,12 +374,100 @@ static bool parse_identity(WsmBtState *s, Error **errp)
     return true;
 }
 
+/* Close what wsm_bt_open_link() opened (a link that was half there). */
+static void wsm_bt_close_link(WsmBtState *s)
+{
+    if (s->link) {
+        UnmapViewOfFile(s->link);
+        s->link = NULL;
+    }
+    if (s->ev_ctrl) {
+        CloseHandle(s->ev_ctrl);
+        s->ev_ctrl = NULL;
+    }
+    if (s->ev_dev) {
+        CloseHandle(s->ev_dev);
+        s->ev_dev = NULL;
+    }
+    if (s->map) {
+        CloseHandle(s->map);
+        s->map = NULL;
+    }
+}
+
+/* Open wsmd's link: the section and its two events. NULL on success, else why not (all of it closed again). */
+static const char *wsm_bt_open_link(WsmBtState *s)
+{
+    char section[160];
+    MEMORY_BASIC_INFORMATION mi;
+
+    snprintf(section, sizeof(section), "Local\\WSM.Bt.%s.shm", s->name);
+    s->map = OpenFileMappingA(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, section);
+    if (!s->map) {
+        return "no Bluetooth link (wsmd creates it when Bluetooth is enabled for this VM)";
+    }
+    s->link = MapViewOfFile(s->map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
+    if (!s->link || !VirtualQuery(s->link, &mi, sizeof(mi))) {
+        wsm_bt_close_link(s);
+        return "the Bluetooth link cannot be mapped";
+    }
+    s->link_size = mi.RegionSize;
+    if (!wsmbt_check(s->link, s->link_size)) {
+        wsm_bt_close_link(s);
+        return "the Bluetooth link is not valid (another layout?)";
+    }
+    snprintf(section, sizeof(section), "Local\\WSM.Bt.%s.ctrl", s->name);
+    s->ev_ctrl = OpenEventA(EVENT_MODIFY_STATE, FALSE, section);
+    snprintf(section, sizeof(section), "Local\\WSM.Bt.%s.dev", s->name);
+    s->ev_dev = OpenEventA(SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, section);
+    if (!s->ev_ctrl || !s->ev_dev) {
+        wsm_bt_close_link(s);
+        return "the Bluetooth link's events are missing";
+    }
+    return NULL;
+}
+
+/* The link is open: start moving HCI packets. */
+static void wsm_bt_go(WsmBtState *s)
+{
+    /* serial = the controller's address, as on real Broadcom dongles (the descriptors point at s->serial) */
+    const uint8_t *a = hdr(s)->bd_addr;
+    snprintf(s->serial, sizeof(s->serial), "%02X%02X%02X%02X%02X%02X", a[5], a[4], a[3], a[2], a[1], a[0]);
+    btusb_init(&s->core, s->link);
+    if (qemu_add_wait_object(s->ev_dev, on_dev_event, s) == 0) {
+        s->waiting = true;
+    } else {
+        warn_report("wsm-bt: no main-loop wait slot left; polling the Bluetooth link once a second");
+    }
+    s->retry = timer_new_ms(QEMU_CLOCK_REALTIME, wsm_bt_retry, s);
+    s->alive = timer_new_ms(QEMU_CLOCK_REALTIME, wsm_bt_alive, s);
+    wsm_bt_alive(s);
+}
+
+/* Started without the link: the dongle stays unplugged, and is plugged in as soon as wsmd makes the link. */
+static void wsm_bt_connect(void *opaque)
+{
+    WsmBtState *s = opaque;
+    Error *err = NULL;
+
+    if (wsm_bt_open_link(s)) {
+        timer_mod(s->connect, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 1000);
+        return;
+    }
+    wsm_bt_go(s);
+    usb_device_attach(&s->dev, &err);
+    if (err) {
+        error_prepend(&err, "wsm-bt: the Bluetooth link appeared but the dongle cannot be plugged in: ");
+        warn_report_err(err);
+        return;
+    }
+    info_report("wsm-bt: Bluetooth link Local\\WSM.Bt.%s.shm found: the dongle is plugged in", s->name);
+}
+
 static void wsm_bt_realize(USBDevice *dev, Error **errp)
 {
     WsmBtState *s = WSM_BT(dev);
-    char section[160];
-    MEMORY_BASIC_INFORMATION mi;
-    const uint8_t *a;
+    const char *why;
     size_t k;
 
     if (!s->name || !*s->name || strlen(s->name) > 64) {
@@ -394,48 +483,24 @@ static void wsm_bt_realize(USBDevice *dev, Error **errp)
     if (!parse_identity(s, errp)) {
         return;
     }
-    snprintf(section, sizeof(section), "Local\\WSM.Bt.%s.shm", s->name);
-    s->map = OpenFileMappingA(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, section);
-    if (!s->map) {
-        error_setg(errp, "wsm-bt: no Bluetooth link %s (wsmd creates it when Bluetooth is enabled for this VM)", section);
-        return;
-    }
-    s->link = MapViewOfFile(s->map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, 0);
-    if (!s->link || !VirtualQuery(s->link, &mi, sizeof(mi))) {
-        error_setg(errp, "wsm-bt: cannot map %s", section);
-        return;
-    }
-    s->link_size = mi.RegionSize;
-    if (!wsmbt_check(s->link, s->link_size)) {
-        error_setg(errp, "wsm-bt: Bluetooth link %s is not valid", section);
-        return;
-    }
-    snprintf(section, sizeof(section), "Local\\WSM.Bt.%s.ctrl", s->name);
-    s->ev_ctrl = OpenEventA(EVENT_MODIFY_STATE, FALSE, section);
-    snprintf(section, sizeof(section), "Local\\WSM.Bt.%s.dev", s->name);
-    s->ev_dev = OpenEventA(SYNCHRONIZE | EVENT_MODIFY_STATE, FALSE, section);
-    if (!s->ev_ctrl || !s->ev_dev) {
-        error_setg(errp, "wsm-bt: the Bluetooth link's events are missing");
-        return;
-    }
-    /* serial = the controller's address, as on real Broadcom dongles */
-    a = hdr(s)->bd_addr;
-    snprintf(s->serial, sizeof(s->serial), "%02X%02X%02X%02X%02X%02X", a[5], a[4], a[3], a[2], a[1], a[0]);
+    pstrcpy(s->serial, sizeof(s->serial), "000000000000");   /* until the link gives the address */
     build_descriptors(s);
-    btusb_init(&s->core, s->link);
     dev->usb_desc = &s->desc;
     usb_desc_init(dev);
     s->ep_evt = usb_ep_get(dev, USB_TOKEN_IN, BTUSB_EP_EVT & 0x0f);
     s->ep_acl_in = usb_ep_get(dev, USB_TOKEN_IN, BTUSB_EP_ACL_IN & 0x0f);
     s->ep_acl_out = usb_ep_get(dev, USB_TOKEN_OUT, BTUSB_EP_ACL_OUT & 0x0f);
-    if (qemu_add_wait_object(s->ev_dev, on_dev_event, s) == 0) {
-        s->waiting = true;
-    } else {
-        warn_report("wsm-bt: no main-loop wait slot left; polling the Bluetooth link once a second");
+    why = wsm_bt_open_link(s);
+    if (why) {
+        /* Never keep macOS from starting over Bluetooth: start without the dongle and plug it in later. */
+        warn_report("wsm-bt: %s: Local\\WSM.Bt.%s.shm; macOS starts without the dongle, which is plugged in when "
+                    "the link appears", why, s->name);
+        dev->auto_attach = 0;
+        s->connect = timer_new_ms(QEMU_CLOCK_REALTIME, wsm_bt_connect, s);
+        timer_mod(s->connect, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 1000);
+        return;
     }
-    s->retry = timer_new_ms(QEMU_CLOCK_REALTIME, wsm_bt_retry, s);
-    s->alive = timer_new_ms(QEMU_CLOCK_REALTIME, wsm_bt_alive, s);
-    wsm_bt_alive(s);
+    wsm_bt_go(s);
 }
 
 static void wsm_bt_unrealize(USBDevice *dev)
@@ -453,23 +518,14 @@ static void wsm_bt_unrealize(USBDevice *dev)
         timer_free(s->retry);
         s->retry = NULL;
     }
+    if (s->connect) {
+        timer_free(s->connect);
+        s->connect = NULL;
+    }
     if (s->link) {
         qatomic_set(&hdr(s)->dev_alive, 0);
-        UnmapViewOfFile(s->link);
-        s->link = NULL;
     }
-    if (s->ev_ctrl) {
-        CloseHandle(s->ev_ctrl);
-        s->ev_ctrl = NULL;
-    }
-    if (s->ev_dev) {
-        CloseHandle(s->ev_dev);
-        s->ev_dev = NULL;
-    }
-    if (s->map) {
-        CloseHandle(s->map);
-        s->map = NULL;
-    }
+    wsm_bt_close_link(s);
 }
 
 static const Property wsm_bt_properties[] = {

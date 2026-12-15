@@ -202,6 +202,15 @@ macOS bluetoothd ── USB (HCI) ── QEMU wsm-bt ── shared memory ──
   rings of H4 records) and two auto-reset events, `Local\WSM.Bt.<vm>.ctrl` (QEMU → wsmd) and `.dev` (wsmd → QEMU).
   wsmd creates them before QEMU starts and reuses a valid section after a wsmd restart. QEMU NAKs its IN endpoints
   while the ring is empty and wakes the endpoint when the event fires. Corrupt ring state is reset, never trusted.
+- **The link never stops the Mac from starting.** wsmd keeps the link from the start until QEMU has run and then
+  been stopped for 15 s, or for 3 minutes if QEMU never comes (`link_lifetime.hpp`; the camera mailbox follows the same
+  rule). Before, the first 2-second "not running" check after the start closed it before QEMU opened it, and QEMU
+  failed with "no Bluetooth link". If the link is missing anyway, `wsm-bt` starts unplugged (a warning in QEMU's log)
+  and plugs the dongle in as soon as the link appears. While macOS runs with `wsm-bt` and wsmd has no link (wsmd
+  restarted, or QEMU started without it), wsmd makes it once. `runtime.log` says each time: "virtual devices: Bluetooth
+  link Local\WSM.Bt.<vm>.shm ready for this start", "... ready while macOS runs (kept the one QEMU still had)", "... not
+  made for this start: CreateFileMappingW failed (Windows error 5) (macOS runs without the Bluetooth dongle)", "links
+  closed (macOS stopped)".
   Both sides publish a heartbeat; a USB reset from macOS is counted in the header and resets the controller.
 - **Controller emulator** (`hci_controller.hpp`, pure C++, unit-tested) lives in wsmd, one thread per VM
   (`bt_host.cpp`), and its radio is **WinRT** (`bt_winrt.cpp`): `BluetoothLEAdvertisementWatcher` for scanning,
