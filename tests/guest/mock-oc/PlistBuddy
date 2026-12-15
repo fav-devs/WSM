@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Stand-in for macOS /usr/libexec/PlistBuddy (the subset WSM's OpenCore scripts use), on plistlib:
+  PlistBuddy -c "Print [:path]" | "Add :path TYPE [value]" | "Set :path value" | "Delete :path" FILE
+Paths are ':'-separated; array entries are numbers; Add with a number under an array inserts there. TYPE: string,
+bool, integer, data, dict, array. Exit 1 with a message like the real tool's when an entry is missing or exists."""
+import plistlib
+import sys
+
+
+def fail(msg):
+    print(msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def parts(p):
+    if not p.startswith(":"):
+        fail("Invalid path: " + p)
+    return [x for x in p[1:].split(":") if x != ""]
+
+
+def step(node, key):
+    if isinstance(node, list):
+        i = int(key)
+        if not 0 <= i < len(node):
+            raise KeyError(key)
+        return node[i]
+    if isinstance(node, dict):
+        return node[key]
+    raise KeyError(key)
+
+
+def walk(root, ps):
+    node = root
+    for k in ps:
+        node = step(node, k)
+    return node
+
+
+def show(v, ind=0):
+    pad = " " * ind
+    if isinstance(v, dict):
+        out = "Dict {\n"
+        for k, x in v.items():
+            out += pad + "    " + k + " = " + show(x, ind + 4) + "\n"
+        return out + pad + "}"
+    if isinstance(v, list):
+        return "Array {\n" + "".join(pad + "    " + show(x, ind + 4) + "\n" for x in v) + pad + "}"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, bytes):
+        return v.decode("latin-1")
+    return str(v)
+
+
+def main():
+    if len(sys.argv) != 4 or sys.argv[1] != "-c":
+        fail("usage: PlistBuddy -c CMD FILE")
+    cmd, path = sys.argv[2], sys.argv[3]
+    with open(path, "rb") as f:
+        raw = f.read()
+    fmt = plistlib.FMT_BINARY if raw.startswith(b"bplist") else plistlib.FMT_XML
+    root = plistlib.loads(raw)
+    words = cmd.split(" ")
+    verb = words[0]
+    try:
+        if verb == "Print":
+            v = walk(root, parts(words[1])) if len(words) > 1 else root
+            if isinstance(v, bytes):
+                sys.stdout.buffer.write(v + b"\n")
+            else:
+                print(show(v))
+            return
+        ps = parts(words[1])
+        parent = walk(root, ps[:-1])
+        last = ps[-1]
+        if verb == "Add":
+            typ = words[2]
+            val = " ".join(words[3:])
+            conv = {"string": lambda s: s, "bool": lambda s: s == "true", "integer": int, "data": lambda s: s.encode(),
+                    "dict": lambda s: {}, "array": lambda s: []}
+            if typ not in conv:
+                fail("Unrecognized Type: " + typ)
+            if isinstance(parent, list):
+                parent.insert(int(last), conv[typ](val))
+            else:
+                if last in parent:
+                    fail("Add: \":%s\" Entry Already Exists" % ":".join(ps))
+                parent[last] = conv[typ](val)
+        elif verb == "Set":
+            step(parent, last)
+            val = " ".join(words[2:])
+            if isinstance(parent, list):
+                parent[int(last)] = val
+            else:
+                parent[last] = val
+        elif verb == "Delete":
+            step(parent, last)
+            if isinstance(parent, list):
+                del parent[int(last)]
+            else:
+                del parent[last]
+        else:
+            fail("Unrecognized Command: " + verb)
+    except (KeyError, ValueError, IndexError):
+        fail('%s: Entry, "%s", Does Not Exist' % (verb, words[1] if len(words) > 1 else ""))
+    with open(path, "wb") as f:
+        plistlib.dump(root, f, fmt=fmt, sort_keys=False)
+
+
+main()

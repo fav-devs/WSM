@@ -57,7 +57,13 @@ struct wsmbt_hdr {
     uint32_t dev_resets;             /* QEMU: USB resets of the dongle (wsmd drops packets queued for the old session) */
     uint32_t dropped_h2c;            /* QEMU: packets it could not queue (ring full) */
     uint32_t dropped_c2h;            /* wsmd: packets it could not queue */
-    uint32_t reserved[21];
+    /* QEMU, for diagnosis (what macOS's USB side did; 0 in devices that predate them): */
+    uint32_t usb_cmds;               /* HCI commands taken from the control endpoint */
+    uint32_t usb_stalls;             /* control requests the device refused (STALL) */
+    uint32_t last_stall[2];          /* the last refused request's setup packet: bmRequestType, bRequest, wValue (lo);
+                                        wIndex, wLength (hi), little endian */
+    uint32_t usb_config;             /* the configuration macOS selected (0 = never configured) */
+    uint32_t reserved[16];
     struct wsmbt_ring_idx ring[2];   /* WSMBT_H2C, WSMBT_C2H */
 };
 

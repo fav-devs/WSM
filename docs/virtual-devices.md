@@ -186,13 +186,18 @@ macOS bluetoothd ── USB (HCI) ── QEMU wsm-bt ── shared memory ──
 ```
 
 - **QEMU `wsm-bt`** (`packaging/qemu/wsm-bt/`) is a full-speed USB Bluetooth dongle on `xhci.0`: class E0/01/01,
-  HCI commands on the control endpoint, events on interrupt IN 0x81, ACL on bulk 0x02/0x82, the usual empty
-  isochronous alternates on interface 1. It holds no Bluetooth logic. QEMU's old `usb-bt-dongle`, which emulated a
+  HCI commands on the control endpoint (a class request with any bRequest: Linux sends 0, macOS 12+ sends 0xE0),
+  events on interrupt IN 0x81, ACL on bulk 0x02/0x82, the usual empty isochronous alternates on interface 1. It holds no Bluetooth logic. QEMU's old `usb-bt-dongle`, which emulated a
   controller inside QEMU, was removed in QEMU 5.0 and never had LE.
 - **Identity** (`identity`): `bcm20702` (default) presents 0A5C:21E8, a Broadcom BCM20702A0 USB dongle of the kind
-  macOS has driven out of the box for years, with HCI/LMP version 6 (Bluetooth 4.0), manufacturer 15 (Broadcom).
-  `generic` presents 1234:5742 with manufacturer 0xFFFF, for comparison if macOS treats the Broadcom identity
-  specially. No firmware is uploaded: there is none to upload.
+  macOS has driven out of the box for years, with HCI/LMP version 6 (Bluetooth 4.0), manufacturer 15 (Broadcom),
+  and answers the Broadcom vendor commands (0xFCxx) a BCM20702 in ROM answers. `apple` presents 05AC:8281 ("Apple
+  Inc.", "Bluetooth USB Host Controller", a Broadcom module of the kind built into older Macs), `intel` 8087:0029
+  (manufacturer 2), `generic` 1234:5742 with manufacturer 0xFFFF. No firmware is uploaded: there is none to upload.
+- **Layout** (`layout`): `bluetooth` (E0/01/01 at device level; the default for `bcm20702`, `intel`, `generic`),
+  `broadcom` (vendor class FF/01/01 at device and interface level plus a vendor interface 2 and a DFU interface 3,
+  like real BCM20702 dongles and Apple's modules; the default for `apple`), or `composite` (class 0 at device level,
+  E0/01/01 on the interfaces). See [when macOS does not take the dongle](#bluetooth-when-macos-does-not-take-the-dongle).
 - **Link** (`wsm_bt_link.h`): a section `Local\WSM.Bt.<vm>.shm` (a 4 KiB header plus two 64 KiB single-producer
   rings of H4 records) and two auto-reset events, `Local\WSM.Bt.<vm>.ctrl` (QEMU → wsmd) and `.dev` (wsmd → QEMU).
   wsmd creates them before QEMU starts and reuses a valid section after a wsmd restart. QEMU NAKs its IN endpoints
@@ -204,11 +209,13 @@ macOS bluetoothd ── USB (HCI) ── QEMU wsm-bt ── shared memory ──
 - **BD_ADDR** is derived from the VM name (FNV-1a, a public-looking address with the top bits cleared), stable across
   restarts; it is also the dongle's USB serial number.
 
-Settings: `"bluetooth": {"mode": "off" | "virtual", "identity": "bcm20702" | "generic"}` in
+Settings: `"bluetooth": {"mode": "off" | "virtual", "identity": "bcm20702" | "apple" | "intel" | "generic",
+"layout": "" | "bluetooth" | "broadcom" | "composite"}` (`""`: the identity's default) in
 `POST /api/settings/devices` (stored in `devices.json`). Like the camera it is a QEMU device: it applies at the next
 cold start. Not yet on the Manager's Devices page nor in `wsm.toml` (`[devices]`); set it through the API for now.
-`GET /api/settings/devices` (`status.devices`) shows the controller's line: macOS heartbeat, unknown commands macOS
-sent (with their opcodes), scanning, advertisement and connection counts, and Windows' last remark ("Bluetooth is
+`GET /api/settings/devices` (`status.devices`) shows the controller's line: macOS heartbeat, HCI commands, unknown
+commands macOS sent (with their opcodes), vendor commands answered, what the USB side saw ("USB: configuration 1, 12
+HCI commands, 0 refused requests", or the last refused setup packet), scanning, advertisement and connection counts, and Windows' last remark ("Bluetooth is
 turned off in Windows", a GATT service Windows keeps, ...).
 
 ### What the emulated controller does, stage by stage
@@ -239,12 +246,14 @@ How stage 3 maps ATT onto Windows, and the consequences:
 - **Stage 1 is the uncertain one, and it decides everything else.** It has not run on a Mac. What can go wrong:
   - **macOS may not accept a non-Apple controller.** Since macOS 12, `bluetoothd` itself checks the controller;
     Hackintosh users with real BCM20702 dongles need **BlueToolFixup** (a Lilu plug-in from acidanthera's
-    BrcmPatchRAM, injected by OpenCore like WsmFs) and sometimes boot arguments such as `-btlfxallowanyaddr`. The
-    WSM VM may need the same. BrcmPatchRAM itself (firmware upload) is not needed. If `bluetoothd` still exits with
-    no BlueToolFixup, that is the first thing to try.
-  - **Broadcom vendor commands** (0xFCxx) that macOS sends to a Broadcom identity are answered "Unknown HCI Command",
-    as a controller without them would. If `bluetoothd` insists on one, the status line names its opcode and the
-    emulator can learn to answer it; that needs one run on a Mac.
+    BrcmPatchRAM, injected by OpenCore) and two NVRAM keys. The WSM VM very likely needs the same; see
+    [shipping BlueToolFixup](#shipping-bluetoolfixup-step-by-step). BrcmPatchRAM itself (firmware upload) is not
+    needed.
+  - **Broadcom vendor commands** (0xFCxx) that a BCM20702 in ROM answers are answered (Write BD_ADDR, the firmware
+    download commands as no-ops, Read Verbose Config, Read USB Product, ...); any other is "Unknown HCI Command" and
+    the status line names its opcode.
+  - The first run on a Mac (macOS 26) enumerated the dongle but macOS sent no HCI command; the cause and what changed
+    are [below](#bluetooth-when-macos-does-not-take-the-dongle).
   - Whether a working controller also ends the **guest kernel panics** is a hypothesis: the panics happened in the
     crash loop, which a controller removes. If they continue with a controller present, they are a separate bug.
 - **Stage 2** follows once stage 1 works. Windows decides the scan timing (macOS's interval/window are accepted and
@@ -266,6 +275,143 @@ How stage 3 maps ATT onto Windows, and the consequences:
 
 Alternative for a Mac that must have *real* Bluetooth: give it a spare Broadcom USB dongle with the dedicated device
 flow above (Continuity still fails: no AWDL).
+
+## Bluetooth: when macOS does not take the dongle
+
+**The first run on a Mac** (macOS 26, `bluetooth.mode=virtual`, identity `bcm20702`, a cold start):
+
+- The dongle enumerates: `ioreg` shows `BCM20702A0`, 0A5C:21E8, `bDeviceClass` 224 / `bDeviceSubClass` 1, an
+  `IOUSBHostDevice` "registered, matched, active". IOBluetoothFamily 9.0.0 is loaded and an
+  `IOBluetoothHCIController` exists.
+- The device has **no child nodes**: no `IOUSBHostInterface`, no Bluetooth transport. Nothing set a configuration.
+- wsmd's status line: "0 commands, not scanning". **macOS never sent an HCI command** that reached wsmd.
+- `bluetoothd` still exits with code 1 every 20–30 s.
+- `system_profiler SPBluetoothDataType` shows "Chipset BCM_4350C2, Transport UART, Vendor 0x004C, Address NULL,
+  State Off". That is the **built-in controller the SMBIOS model promises** (WSM's Macs are iMac20,1, whose Bluetooth
+  is a UART module), not the dongle. It is what `bluetoothd` reports when it finds no hardware.
+- `IOServiceDEXTEntitlements` = `com.apple.developer.driverkit.transport.usb` is on the device. That property is on
+  **every** `IOUSBHostDevice` since macOS 10.15 (it says which entitlement a DriverKit driver would need). It is no
+  sign that Bluetooth moved to a dext.
+
+**Likeliest causes, ranked.** This is from public sources only (Apple's open-source IOUSBHostFamily headers,
+acidanthera's BrcmPatchRAM/BlueToolFixup and OpenIntelWireless' IntelBluetoothFirmware/IntelBTPatcher, Linux btusb,
+OpenCore Legacy Patcher). Nothing here has been run on a Mac yet.
+
+| # | Cause | Evidence | What changed | Confidence |
+|---|---|---|---|---|
+| 1 | **The HCI command request was refused.** Since macOS 12 the USB transport sends HCI commands as a class request to interface 0 with **bRequest 0xE0** (IntelBTPatcher replays Apple's request in exactly that form). wsm-bt took only bRequest 0 (what Linux sends and the spec suggests) and STALLed everything else. A transport whose first HCI Reset fails gives up and detaches, which leaves no child nodes. | 0 commands at wsmd; no children; `bluetoothd` exit 1 | wsm-bt takes a class OUT request to the device or interface 0 with **any** bRequest as an HCI command. It counts USB-level HCI commands and STALLs, and remembers the last refused setup packet. The status line shows "USB: configuration 1, 12 HCI commands, 0 refused requests" or "USB: not configured, …, 3 refused requests (last: 21 e0 0000 0000 0003)". | high: it explains every symptom, but it is inferred from source |
+| 2 | **No transport matches a device-level E0/01/01.** Real BCM20702A0 dongles and Apple's own Broadcom modules are **vendor class FF/01/01** at device level (Linux btusb matches `0a5c`/`05ac` with `ff,01,01`). If the macOS 26 transport's personalities match only that, or only on interfaces, nothing claims our device, nothing sets a configuration, and no children appear. | no children | `layout=broadcom` (FF/01/01, plus vendor interface 2 and DFU interface 3, like the real dongle) and `layout=composite` (class 0: macOS's composite driver sets the configuration and the E0/01/01 interfaces get matched one by one). `wsmg bluetooth diag` prints the Bluetooth transports' IOKit personalities, which settles this. | medium |
+| 3 | **`bluetoothd`/BlueTool reject a third-party controller.** Since macOS 12 much of the stack is in user space. `bluetoothd` and BlueTool check the vendor (0x0A5C/Broadcom only), the chipset, the board-id and the address. They also look for the internal controller the model has (UART on iMac20,1). Every Hackintosh with a USB dongle needs BlueToolFixup (2.7.2+ on macOS 26) and two NVRAM keys. Even with the USB side fixed, this alone keeps `bluetoothd` exiting. | `bluetoothd` exit 1; the UART placeholder | `wsmg bluetooth nvram`, `install` and [the plan below](#shipping-bluetoolfixup-step-by-step) | high that it will be needed after 1–2 |
+| 4 | **Firmware-download expectations.** BlueTool's automatic firmware update and BrcmPatchRAM's flow use Broadcom vendor commands (Download Minidriver 0xFC2E, Write RAM 0xFC4C, Launch RAM 0xFC4E, Read Verbose Config 0xFC79, Read USB Product 0xFC5A, ...). Unknown commands answered "Unknown HCI Command" can make it give up. | none yet (no command arrived) | answered as a BCM20702 in ROM would (download commands succeed as no-ops); a DFU interface that reports appIDLE in `layout=broadcom` | medium-low |
+| 5 | **A VID/PID allowlist.** BrcmBluetoothInjector (a codeless kext that only adds matching personalities) has been obsolete since macOS 12, so the kernel side matches on class, not on a list. The vendor check that does exist is in `bluetoothd` (cause 3). | BrcmPatchRAM README | identities `apple` (05AC:8281, `layout=broadcom`) and `intel` (8087:0029) to compare | low |
+| 6 | **A DriverKit transport.** | the dext entitlement property (generic, see above) | none needed; `wsmg bluetooth diag` lists system and driver extensions | low |
+| 7 | **bcdDevice, strings, serial number.** | | identities use the real devices' values | negligible |
+
+BlueToolFixup's patches are in user space only (`bluetoothd`, BlueTool). It adds no IOKit matching, so it cannot fix
+causes 1 or 2. The USB side has to bind first. Lilu and BlueToolFixup are not needed for the dongle to enumerate.
+
+**What to run, in this order.** Each step is one cold start; stop at the first that works.
+
+1. **Rebuild QEMU (wsm-bt) and wsmd** from `feature/all`, and change nothing else. Read the status line in
+   `GET /api/settings/devices`:
+   - "USB: configuration 1, N HCI commands" with N > 0: the USB side works (cause 1). Go to step 2 if `bluetoothd`
+     still exits.
+   - "USB: configuration 1, 0 HCI commands": an interface driver bound but sent nothing. Run `wsmg bluetooth diag` and
+     send the result.
+   - "USB: not configured, 0 HCI commands, 0 refused requests": nothing matched (cause 2). Run `wsmg bluetooth diag`, then try
+     `"layout": "broadcom"`, then `"layout": "composite"`.
+   - "… refused requests (last: …)": macOS sent a request wsm-bt does not know. The setup packet is in the line.
+2. **The NVRAM keys alone**: `wsmg bluetooth nvram`, then restart the Mac. This is the cheapest
+   experiment, and it touches neither OpenCore nor kexts. (`-btlfxnvramcheck` is no substitute on macOS 26: it only
+   works on 14 and older.)
+3. **Lilu + BlueToolFixup**: build a guest payload with the two kexts in its `bin/` (`build-guest-bundle.py
+   --prebuilt`, step 3 of the plan below), let the host `wsmg install` it, then `wsmg bluetooth install` and a cold
+   start.
+4. **`wsmg bluetooth install --boardid`** if `bluetoothd`'s log complains about the board or platform (`-btlfxboardid`, off by default on
+   macOS 14+). Add `-btlfxallowanyaddr` to boot-args if it complains about the address.
+5. **Other identities**: `"identity": "apple"` (Apple's own VID, `layout=broadcom`), then `"intel"`.
+
+The diagnostics run in the Mac as the admin user and are read-only:
+
+```bash
+wsmg bluetooth diag 30
+```
+
+`wsmg bluetooth diag` runs the payload's `src/wsm-guest/agent/wsm-bt-diag.sh`. The argument is the number of minutes of
+logs to collect. It writes
+`/tmp/wsm-bt-diag-<time>/` and a `.tgz` of it:
+
+| File | Contents |
+|---|---|
+| `system.txt` | the macOS version, `csrutil`, model and board-id, boot-args, the Bluetooth NVRAM keys |
+| `usb.txt`, `usb-full.txt` | `ioreg -r -n BCM20702A0 -l -w0` (and the other identities' names), every `IOUSBHostDevice`, the IOUSB plane |
+| `stack.txt` | `IOBluetooth*` objects, the transports' personalities, `kmutil`/`kextstat`, `systemextensionsctl list`, `launchctl print system/com.apple.bluetoothd`, `system_profiler SPBluetoothDataType` |
+| `logs-*.txt` | `log show` for subsystem `com.apple.bluetooth`, for `bluetoothd`/BlueTool, for the kernel with "IOUSB"/"Bluetooth", for Lilu/btlfx, and for launchd's respawns |
+| `crashes.txt` | `bluetoothd` crash reports and panic reports |
+| OpenCore (with passwordless sudo) | Kernel > Add (order, enabled), the Bluetooth NVRAM keys, boot-args, the SMBIOS model, OpenCore's version |
+
+It never collects the serial number, MLB, ROM or UUIDs.
+
+To check that the QEMU devices compile, without Windows: `sh packaging/qemu/check/check-devices.sh <a configured QEMU
+build dir>` compiles `wsm-bt.c` and `wsm-uvc.c` against that QEMU's headers, with a stand-in `windows.h`. It catches
+errors such as the missing `qemu/cutils.h` include.
+
+### Shipping BlueToolFixup, step by step
+
+The aim is to do it the way WsmBus.kext ships: a prebuilt kext in the guest payload, put into OpenCore from inside the
+Mac by `inject-kext.sh`, version-pinned, and off unless Bluetooth is.
+
+1. **Prove it by hand on the dev VM first** (the steps above). Run `wsmg bluetooth diag` before and after. Do not ship
+   anything until `bluetoothd` stays up with it.
+2. **Pin the versions** in `packaging/qemu/wsm-bt/oc-kexts.lock`. BlueToolFixup **2.7.3** (2.7.2 is the first
+   release with `bluetoothd` patches for macOS 26; `wsmg bluetooth install` refuses anything older). Pin Lilu at the newest
+   release that lists macOS 26; `wsmg bluetooth install` refuses anything older than 1.5.4, BlueToolFixup's minimum. Whoever
+   downloads a release zip first records its SHA-256 in the lock file. Every later build verifies it, and a version
+   bump repeats step 1. From BrcmPatchRAM's zip only `BlueToolFixup.kext` is used: not BrcmPatchRAM3 or
+   BrcmFirmwareData (no firmware to upload), and **not BrcmBluetoothInjector**, which must not be combined with
+   BlueToolFixup on macOS 12+.
+3. **Build the payload with them**: put `BlueToolFixup.kext` (and `Lilu.kext`) into the `--prebuilt` directory of
+   `scripts/build-guest-bundle.py`, so they ship as `bin/` next to `bin/WsmBus.kext`. `wsm-bt-opencore.sh`
+   and `wsm-bt-diag.sh` are in the payload already, behind `wsmg bluetooth` (AGENTS.md: everything in the Mac goes through
+   wsmg).
+4. **Install from inside the Mac**: `wsmg bluetooth install [--boardid]` (no folder: the payload's `bin/`). Later
+   the host can call it after `wsmg install` when `bluetooth.mode=virtual`, as it does `wsmg memory kext install`. It
+   runs the payload's `wsm-bt-opencore.sh` as root (`sudo -n`), which:
+   - backs up `config.plist`;
+   - adds Lilu through `inject-kext.sh`, but only if OpenCore has no Lilu (the reims-ctl image may already carry
+     one, which is kept untouched);
+   - appends BlueToolFixup **after** Lilu (OpenCore loads Kernel > Add in order, and plug-ins come after Lilu);
+   - writes `bluetoothExternalDongleFailed` = `00` and `bluetoothInternalControllerInfo` = 14 zero bytes under
+     `NVRAM > Add > 7C436110-AB2A-4BBB-A880-FE41995C9F82`, and lists both under `NVRAM > Delete`, so that OpenCore
+     sets them at every boot (OpenCore Legacy Patcher's recipe for third-party Bluetooth);
+   - with `--boardid`, adds `-btlfxboardid` to boot-args.
+
+   `wsmg bluetooth status` shows all of it. `wsmg bluetooth remove` undoes all of it: it removes a Lilu only if
+   `inject-kext.sh` added it (the `com.wsm.dev` comment).
+5. **Why not the OpenCore config builder**: the image is built by reims-ctl (`update-opencore`), which takes no
+   kexts from WSM. So WSM injects from inside the Mac, as it does for WsmBus.kext. The consequence: **a reims-ctl
+   `update-opencore` rebuild drops the entries**, and `wsmg bluetooth install` has to run again afterwards (as
+   `wsmg memory kext install` does). Making reims-ctl take an "extra kexts" list would end that, but it is
+   reims-ctl's change to make.
+6. **SIP and signatures**:
+   - OpenCore injects kexts into the kernel collection at boot. They need no Developer ID signature, no
+     notarization, no approval in System Settings, and **SIP stays on** (`csr-active-config` is not touched).
+   - Lilu patches `bluetoothd` and BlueTool **in memory**, through the kernel's code-signing page validation. No file
+     on the sealed system volume changes, so the seal holds and macOS updates install normally.
+   - The SMBIOS (iMac20,1) stays. `ExtendBTFeatureFlags`, which OpenCore Legacy Patcher also sets, only matters for
+     Continuity features the VM cannot have, so it is not needed.
+7. **Rollback**:
+   - `-btlfxoff` in boot-args turns BlueToolFixup off; `-liluoff` turns Lilu and all its plug-ins off. Either can
+     be typed at the OpenCore picker if the Mac does not boot.
+   - `wsmg bluetooth remove`, or the `config.plist` backup, undoes everything.
+   - With Bluetooth set to `off`, `wsmg trim` disables `bluetoothd` again. It keeps `bluetoothd` only while a USB
+     Bluetooth controller is attached.
+8. **Licences**: BlueToolFixup is **GPL-2.0**. Shipping its binary means shipping or offering the matching source
+   (the BrcmPatchRAM tag), with `LICENSES/third-party/GPL-2.0.txt`, which is already there for QEMU. Lilu is
+   BSD-3-Clause: its licence text goes into `LICENSES/third-party/` when it ships.
+9. **macOS updates**: BlueToolFixup's patches are byte patterns in `bluetoothd`. A macOS update can stop them
+   matching, and the Mac then behaves as without them (`bluetoothd` exits again; no panic from the patch itself).
+   Check each new macOS on the dev VM, and move the lock file to the BrcmPatchRAM release that supports it.
 
 ## Wi-Fi
 
@@ -409,7 +555,7 @@ owner's daily Mac or daily WSM VM. Stop at the first failure and collect `logs\r
 | Input | `devices/input/*.hpp`, `src/devices/raw_input.cpp` | `bus/kext/WsmBusHIDDevice.*` | `wsm_input_tests` |
 | USB | `devices/usb/dedicated.hpp`, `src/usb_dedicated_backend.hpp` | | `wsm_usb_dedicated_tests` |
 | Wi-Fi | `devices/status/host_status.hpp`, `src/devices/wifi_status.cpp` | | `wsm_status_tests` |
-| Bluetooth | `devices/bluetooth/` (`hci.hpp`, `hci_controller.hpp`, `att_server.hpp`, `ble_backend.hpp`, `bt_link.hpp`, `wsm_bt_link.h`, `bt_config.hpp`), `src/devices/bt_host.cpp`, `src/devices/bt_winrt.cpp`, `packaging/qemu/wsm-bt/` | none (macOS's own stack) | `wsm_bt_tests` (controller, ATT, L2CAP), `wsm_bt_guest_tests` (USB side, rings) |
+| Bluetooth | `devices/bluetooth/` (`hci.hpp`, `hci_controller.hpp`, `att_server.hpp`, `ble_backend.hpp`, `bt_link.hpp`, `wsm_bt_link.h`, `bt_config.hpp`), `src/devices/bt_host.cpp`, `src/devices/bt_winrt.cpp`, `packaging/qemu/wsm-bt/` (`wsm-bt.c`, `btusb_core.*`), `packaging/qemu/check/check-devices.sh` | macOS's own stack; `wsmg bluetooth` (`src/wsm-guest/agent/wsm-bt-diag.sh`, `wsm-bt-opencore.sh`; `packaging/qemu/wsm-bt/oc-kexts.lock`); `wsm-trim.sh` keeps `bluetoothd` with a controller | `wsm_bt_tests` (controller, ATT, L2CAP, Broadcom vendor commands), `wsm_bt_guest_tests` (USB side, DFU, rings), `wsm_device_settings_tests`, `tests/guest/test-bt-opencore.sh`, `test-wsmg.sh` |
 
 Run: `sh tests/bus/run.sh` (gcc + ASan/UBSan; `CC=clang CXX=clang++` also works but skips two suites, because the
 shared `mini_json.hpp` does not build with clang and libstdc++ 13). The Windows CMake build adds every suite as a

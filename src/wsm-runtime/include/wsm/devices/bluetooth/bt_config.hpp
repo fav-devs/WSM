@@ -4,6 +4,7 @@
 // stable per VM, so macOS keeps the same Bluetooth address across restarts. Pure C++20 (tests/bus/wsm_bt_tests.cpp).
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 
 #include "hci_controller.hpp"
@@ -25,16 +26,44 @@ inline std::array<uint8_t, 6> bd_addr_for(const std::string& vm_name) {
     return a;
 }
 
-// identity = "bcm20702" (default) or "generic", as wsm-bt's identity= property.
+// identity = "bcm20702" (default), "apple", "intel" or "generic", as wsm-bt's identity= property. Broadcom and Apple
+// report a BCM20702 (Apple's modules of that era are Broadcom chips); Intel reports Intel (2), so the host takes its
+// Intel path; generic reports "not assigned".
 inline ControllerConfig controller_config(const std::string& identity, const std::string& vm_name) {
     ControllerConfig c;
     c.bd_addr = bd_addr_for(vm_name);
-    if (identity == "generic") {
+    if (identity == "apple") {
+        c.usb_vid = 0x05AC;
+        c.usb_pid = 0x8281;
+    } else if (identity == "intel") {
+        c.usb_vid = 0x8087;
+        c.usb_pid = 0x0029;
+        c.manufacturer = 2;
+        c.hci_revision = 0x0100;
+        c.lmp_subversion = 0x0100;
+    } else if (identity == "generic") {
+        c.usb_vid = 0x1234;
+        c.usb_pid = 0x5742;
         c.manufacturer = 0xFFFF;   // "not assigned": no vendor-specific setup is tried by the host
         c.lmp_subversion = 0x0001;
         c.hci_revision = 0x0001;
     }
     return c;
+}
+
+// What macOS's USB side did with the dongle, from the link header's diagnosis fields (QEMU fills them): whether it
+// configured the device, how many HCI commands came over the control endpoint, and the last control request the device
+// refused, as its setup packet (bmRequestType bRequest wValue wIndex wLength, hex).
+inline std::string usb_diag(uint32_t usb_cmds, uint32_t usb_stalls, uint32_t stall_lo, uint32_t stall_hi, uint32_t config) {
+    std::string s = config ? "USB: configuration " + std::to_string(config) : std::string("USB: not configured");
+    s += ", " + std::to_string(usb_cmds) + " HCI commands";
+    if (usb_stalls) {
+        char b[96];
+        std::snprintf(b, sizeof(b), ", %u refused requests (last: %02x %02x %04x %04x %04x)", usb_stalls, stall_lo & 0xFF,
+                      (stall_lo >> 8) & 0xFF, stall_lo >> 16, stall_hi & 0xFFFF, stall_hi >> 16);
+        s += b;
+    }
+    return s;
 }
 
 } // namespace wsm::devices::bt

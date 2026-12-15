@@ -4,7 +4,8 @@
  * connections, GATT) runs in wsmd (src/wsm-runtime/include/wsm/devices/bluetooth/hci_controller.hpp).
  *
  * USB transport of HCI (Bluetooth Core, Vol 4 Part B):
- *   control endpoint, class request bRequest 0   one HCI command per transfer       macOS -> controller
+ *   control endpoint, class OUT request          one HCI command per transfer       macOS -> controller
+ *     (to the device or to interface 0, any bRequest: the spec says 0, macOS 12+ sends 0xE0)
  *   bulk OUT 0x02                                 ACL data, split at any byte          macOS -> controller
  *   interrupt IN 0x81                             HCI events                           controller -> macOS
  *   bulk IN 0x82                                  ACL data                             controller -> macOS
@@ -24,6 +25,9 @@ extern "C" {
 #define BTUSB_EP_ACL_OUT 0x02
 #define BTUSB_EP_SCO_IN 0x83
 #define BTUSB_EP_SCO_OUT 0x03
+#define BTUSB_EP_VND_IN 0x84         /* layout "broadcom": the vendor interface's endpoints, never used */
+#define BTUSB_EP_VND_OUT 0x04
+#define BTUSB_DFU_IFACE 3            /* layout "broadcom": the DFU (runtime) interface */
 #define BTUSB_ACL_MAX (4u + 1021u)   /* the ACL size the controller announces (Read Buffer Size), plus the header */
 
 /* bulk OUT reassembly: ACL packets may arrive split across transfers, or several in one */
@@ -49,7 +53,13 @@ struct btusb_core {
 typedef void (*btusb_emit_fn)(void *opaque, const uint8_t *packet, uint32_t n);
 
 /* Is this control request an HCI command (class request 0 to the device or to interface 0)? */
-int btusb_is_hci_command(uint8_t bmRequestType, uint8_t bRequest);
+int btusb_is_hci_command(uint8_t bmRequestType, uint16_t wIndex);
+/* A class request to the DFU runtime interface (layout "broadcom"): fills `data` (at most `max` bytes) and returns its
+   length, 0 for an accepted OUT request, -1 to STALL. The device stays in appIDLE: firmware is never downloaded. */
+int btusb_dfu_request(uint8_t bmRequestType, uint8_t bRequest, uint8_t *data, uint32_t max);
+/* The 8-byte setup packet of a control request as the two words of wsmbt_hdr.last_stall. */
+void btusb_setup_words(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue, uint16_t wIndex, uint16_t wLength,
+                       uint32_t out[2]);
 /* A whole HCI command from the control endpoint: 0 if well formed (opcode, length byte matches), else -1. */
 int btusb_cmd_check(const uint8_t *d, uint32_t n);
 /* Feed bulk OUT bytes; emit() is called once per complete ACL packet (header included). */

@@ -70,6 +70,26 @@ elif ! nc_disabled; then                    # off (the default): trimmed, as bef
     launchctl disable gui/$U/$NC_JOB 2>/dev/null; sudo -n launchctl disable user/$U/$NC_JOB 2>/dev/null
     sudo -n launchctl bootout gui/$U/$NC_JOB 2>/dev/null
 fi
+# Bluetooth (docs/virtual-devices.md): with no controller in the VM, bluetoothd exits at once and launchd
+# restarts it every ~30 s, and it kernel-panicked the guest twice (pmap_page_protect in bluetoothd's
+# vm_fault), so it is trimmed. With a USB Bluetooth controller (WSM's virtual dongle wsm-bt, or one given
+# to the Mac) it is kept. Handled here, before the up-to-date check, so turning Bluetooth on or off in
+# WSM takes effect at the next connect.
+BT_JOB=com.apple.bluetoothd
+bt_present() { ioreg -p IOUSB -l -w0 2>/dev/null |
+               grep -q -E '"bDeviceClass" = 224|"USB Product Name" = "(BCM20702A0|Bluetooth USB Host Controller|WSM Bluetooth)"'; }
+bt_disabled() { launchctl print-disabled system 2>/dev/null | grep -q "\"$BT_JOB\" => disabled"; }
+if bt_present; then
+    if bt_disabled; then
+        sudo -n launchctl enable system/$BT_JOB 2>/dev/null
+        bt_plist=$(grep -l "<string>$BT_JOB</string>" /System/Library/LaunchDaemons/*.plist 2>/dev/null | head -n 1)
+        [[ -n "$bt_plist" ]] && sudo -n launchctl bootstrap system "$bt_plist" 2>/dev/null
+        echo "trim: a Bluetooth controller is attached, bluetoothd kept"
+    fi
+elif ! bt_disabled; then                    # no controller: trimmed
+    sudo -n launchctl disable system/$BT_JOB 2>/dev/null
+    sudo -n launchctl bootout system/$BT_JOB 2>/dev/null
+fi
 # The stamp alone isn't proof: launchd writes its override database lazily, so a runtime that
 # was powered off right after trimming kept the stamp but lost the disables (seen: 10 of ~140).
 # Re-apply whenever a sentinel job is no longer disabled.
@@ -124,9 +144,6 @@ system_jobs=(
   com.apple.icloud.findmydeviced com.apple.icloud.searchpartyd com.apple.backupd com.apple.backupd-helper
   com.apple.InstallerDiagnostics.installerdiagd com.apple.InstallerDiagnostics.installerdiagwatcher
   com.apple.wifip2pd com.apple.wifivelocityd com.apple.biometrickitd com.apple.inputanalyticsd com.apple.mediaanalysisd
-  # No Bluetooth controller in the VM: bluetoothd exits at once and launchd restarts it every ~30 s,
-  # and it kernel-panicked the guest twice (pmap_page_protect in bluetoothd's vm_fault).
-  com.apple.bluetoothd
 )
 
 # The App Store and Apple ID: kept on (WSM offers the App Store), and switched back on for

@@ -131,7 +131,18 @@ struct BtHost::Impl {
             }
             line += ")";
         }
-        line += ctl.scanning() ? ", scanning" : ", not scanning";
+        if (!s.vendor_opcodes.empty()) {
+            line += " (vendor:";
+            for (uint16_t op : s.vendor_opcodes) {
+                char o[8];
+                std::snprintf(o, sizeof(o), " %04x", op);
+                line += o;
+            }
+            line += ")";
+        }
+        line += "; " + usb_diag(link.load(&wsmbt_hdr::usb_cmds), link.load(&wsmbt_hdr::usb_stalls), link.load_stall(0),
+                                link.load_stall(1), link.load(&wsmbt_hdr::usb_config));
+        line += ctl.scanning() ? "; scanning" : "; not scanning";
         line += ", " + std::to_string(s.adv_reports) + " advertisements, " + std::to_string(s.connections) + " connections";
         std::lock_guard<std::mutex> lk(mu);
         if (!note.empty()) line += "; Windows: " + note;

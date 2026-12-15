@@ -2,10 +2,21 @@
  * wsm-bt.c - "WSM Bluetooth": a USB Bluetooth dongle inside the VM whose controller is emulated by wsmd
  * (docs/virtual-devices.md, "Bluetooth").
  *
- *   -device qemu-xhci -device wsm-bt,bus=xhci.0,name=<vm>[,identity=bcm20702|generic][,vid=0x....,pid=0x....]
+ *   -device qemu-xhci -device wsm-bt,bus=xhci.0,name=<vm>[,identity=bcm20702|apple|intel|generic]
+ *           [,layout=bluetooth|broadcom|composite][,vid=0x....,pid=0x....]
  *
- * Windows keeps its own Bluetooth radio. macOS sees a USB HCI controller (class E0/01/01, full speed, the endpoint layout
- * of every USB dongle) and its Bluetooth stack drives it like real hardware. This device only carries HCI packets: every
+ * Windows keeps its own Bluetooth radio. macOS sees a USB HCI controller (full speed, the endpoint layout of every USB
+ * dongle) and its Bluetooth stack drives it like real hardware.
+ *
+ * layout (the identity picks a default):
+ *   bluetooth  class E0/01/01 on the device and the HCI interfaces (the Bluetooth spec; Intel, Realtek, CSR dongles)
+ *   broadcom   vendor class FF/01/01 on the device and the HCI interfaces, plus a vendor interface (FF/FF/FF, two
+ *              bulk endpoints) and a DFU runtime interface (FE/01/01): the shape of a real BCM20702A0 dongle and of
+ *              Apple's own USB Bluetooth modules
+ *   composite  class 0 on the device (the class only on the interfaces), so a composite driver configures it
+ *
+ * Diagnosis: every HCI command taken and every control request refused (with its setup packet) is counted in the
+ * link's header; wsmd shows them in its status line. This device only carries HCI packets: every
  * command, LE scan, connection and GATT exchange is answered by wsmd's controller emulator, which talks to Windows'
  * Bluetooth through WinRT. The packets cross the link "Local\WSM.Bt.<name>.shm" (wsm_bt_link.h), which wsmd creates
  * before starting QEMU; the device refuses to start without it.
@@ -38,13 +49,18 @@
 #define TYPE_WSM_BT "wsm-bt"
 OBJECT_DECLARE_SIMPLE_TYPE(WsmBtState, WSM_BT)
 
-#define N_IFACES 7   /* interface 0 (HCI), interface 1 alternates 0..5 (SCO, unused) */
+#define N_IFACES 9   /* interface 0 (HCI), interface 1 alternates 0..5 (SCO, unused), [2 vendor, 3 DFU] */
+
+enum { LAYOUT_BLUETOOTH, LAYOUT_BROADCOM, LAYOUT_COMPOSITE };
 
 struct WsmBtState {
     USBDevice dev;
     char *name;
     char *identity;
+    char *layout_name;
     uint32_t vid, pid;
+    int layout;
+    uint16_t bcd_device;
 
     HANDLE map, ev_ctrl, ev_dev;
     uint8_t *link;
@@ -59,49 +75,73 @@ struct WsmBtState {
     /* descriptors (per instance: the identity is a property) */
     USBDescEndpoint eps0[3];
     USBDescEndpoint eps_sco[6][2];
+    USBDescEndpoint eps_vnd[2];
+    USBDescOther dfu_func;
     USBDescIface ifaces[N_IFACES];
     USBDescConfig conf;
     USBDescDevice desc_full;
     USBDesc desc;
     const char *strings[4];
+    uint32_t last_config;
     char manufacturer[32], product[32], serial[16];
 };
 
 enum { STR_MANUFACTURER = 1, STR_PRODUCT, STR_SERIALNUMBER };
 
+/* DFU functional descriptor (DFU 1.1): no download, no upload, will not detach by itself */
+static const uint8_t dfu_functional[9] = { 9, 0x21, 0x00, 0x88, 0x13, 0x40, 0x00, 0x10, 0x01 };
+
 static void build_descriptors(WsmBtState *s)
 {
     static const uint16_t sco_size[6] = { 0, 9, 17, 25, 33, 49 };   /* the alternates of every USB Bluetooth dongle */
-    int i;
+    const bool brcm = s->layout == LAYOUT_BROADCOM;
+    const uint8_t cls = brcm ? 0xFF : 0xE0;                           /* the HCI interfaces' class */
+    int i, n = 0;
     s->eps0[0] = (USBDescEndpoint){ .bEndpointAddress = BTUSB_EP_EVT, .bmAttributes = USB_ENDPOINT_XFER_INT,
                                      .wMaxPacketSize = 16, .bInterval = 1 };
     s->eps0[1] = (USBDescEndpoint){ .bEndpointAddress = BTUSB_EP_ACL_IN, .bmAttributes = USB_ENDPOINT_XFER_BULK,
                                      .wMaxPacketSize = 64 };
     s->eps0[2] = (USBDescEndpoint){ .bEndpointAddress = BTUSB_EP_ACL_OUT, .bmAttributes = USB_ENDPOINT_XFER_BULK,
                                      .wMaxPacketSize = 64 };
-    s->ifaces[0] = (USBDescIface){ .bInterfaceNumber = 0, .bNumEndpoints = 3, .bInterfaceClass = 0xE0,
-                                   .bInterfaceSubClass = 0x01, .bInterfaceProtocol = 0x01, .eps = s->eps0 };
+    s->ifaces[n++] = (USBDescIface){ .bInterfaceNumber = 0, .bNumEndpoints = 3, .bInterfaceClass = cls,
+                                     .bInterfaceSubClass = 0x01, .bInterfaceProtocol = 0x01, .eps = s->eps0 };
     for (i = 0; i < 6; i++) {
         s->eps_sco[i][0] = (USBDescEndpoint){ .bEndpointAddress = BTUSB_EP_SCO_IN, .bmAttributes = USB_ENDPOINT_XFER_ISOC,
                                                .wMaxPacketSize = sco_size[i], .bInterval = 1 };
         s->eps_sco[i][1] = (USBDescEndpoint){ .bEndpointAddress = BTUSB_EP_SCO_OUT, .bmAttributes = USB_ENDPOINT_XFER_ISOC,
                                                .wMaxPacketSize = sco_size[i], .bInterval = 1 };
-        s->ifaces[1 + i] = (USBDescIface){ .bInterfaceNumber = 1, .bAlternateSetting = (uint8_t)i, .bNumEndpoints = 2,
-                                           .bInterfaceClass = 0xE0, .bInterfaceSubClass = 0x01,
-                                           .bInterfaceProtocol = 0x01, .eps = s->eps_sco[i] };
+        s->ifaces[n++] = (USBDescIface){ .bInterfaceNumber = 1, .bAlternateSetting = (uint8_t)i, .bNumEndpoints = 2,
+                                         .bInterfaceClass = cls, .bInterfaceSubClass = 0x01,
+                                         .bInterfaceProtocol = 0x01, .eps = s->eps_sco[i] };
     }
-    s->conf = (USBDescConfig){ .bNumInterfaces = 2, .bConfigurationValue = 1,
+    if (brcm) {
+        s->eps_vnd[0] = (USBDescEndpoint){ .bEndpointAddress = BTUSB_EP_VND_IN, .bmAttributes = USB_ENDPOINT_XFER_BULK,
+                                            .wMaxPacketSize = 32 };
+        s->eps_vnd[1] = (USBDescEndpoint){ .bEndpointAddress = BTUSB_EP_VND_OUT, .bmAttributes = USB_ENDPOINT_XFER_BULK,
+                                            .wMaxPacketSize = 32 };
+        s->ifaces[n++] = (USBDescIface){ .bInterfaceNumber = 2, .bNumEndpoints = 2, .bInterfaceClass = 0xFF,
+                                         .bInterfaceSubClass = 0xFF, .bInterfaceProtocol = 0xFF, .eps = s->eps_vnd };
+        s->dfu_func = (USBDescOther){ .length = sizeof(dfu_functional), .data = dfu_functional };
+        s->ifaces[n++] = (USBDescIface){ .bInterfaceNumber = BTUSB_DFU_IFACE, .bInterfaceClass = 0xFE,
+                                         .bInterfaceSubClass = 0x01, .bInterfaceProtocol = 0x01, .ndesc = 1,
+                                         .descs = &s->dfu_func };
+    }
+    s->conf = (USBDescConfig){ .bNumInterfaces = brcm ? 4 : 2, .bConfigurationValue = 1,
                                .bmAttributes = USB_CFG_ATT_ONE | USB_CFG_ATT_SELFPOWER, .bMaxPower = 0,
-                               .nif = N_IFACES, .ifs = s->ifaces };
-    s->desc_full = (USBDescDevice){ .bcdUSB = 0x0200, .bDeviceClass = 0xE0, .bDeviceSubClass = 0x01,
-                                    .bDeviceProtocol = 0x01, .bMaxPacketSize0 = 64, .bNumConfigurations = 1,
-                                    .confs = &s->conf };
+                               .nif = (uint8_t)n, .ifs = s->ifaces };
+    s->desc_full = (USBDescDevice){ .bcdUSB = 0x0200, .bMaxPacketSize0 = 64, .bNumConfigurations = 1, .confs = &s->conf };
+    if (s->layout != LAYOUT_COMPOSITE) {
+        s->desc_full.bDeviceClass = cls;
+        s->desc_full.bDeviceSubClass = 0x01;
+        s->desc_full.bDeviceProtocol = 0x01;
+    }
     s->strings[STR_MANUFACTURER] = s->manufacturer;
     s->strings[STR_PRODUCT] = s->product;
     s->strings[STR_SERIALNUMBER] = s->serial;
     s->desc = (USBDesc){
-        .id = { .idVendor = (uint16_t)s->vid, .idProduct = (uint16_t)s->pid, .bcdDevice = 0x0112,
-                .iManufacturer = STR_MANUFACTURER, .iProduct = STR_PRODUCT, .iSerialNumber = STR_SERIALNUMBER },
+        .id = { .idVendor = (uint16_t)s->vid, .idProduct = (uint16_t)s->pid, .bcdDevice = s->bcd_device,
+                .iManufacturer = s->manufacturer[0] ? STR_MANUFACTURER : 0,
+                .iProduct = s->product[0] ? STR_PRODUCT : 0, .iSerialNumber = STR_SERIALNUMBER },
         .full = &s->desc_full,
         .str = s->strings,
     };
@@ -137,19 +177,46 @@ static void emit_acl(void *opaque, const uint8_t *p, uint32_t n)
     push_h2c(opaque, WSMBT_ACL, p, n);
 }
 
+/* A refused control request: counted, and its setup packet kept for wsmd's status line. Standard GET_DESCRIPTOR
+   refusals (device qualifier, BOS, ... of a full-speed device) are normal and left out. */
+static void stall(WsmBtState *s, USBPacket *p, int request, int value, int index, int length)
+{
+    uint32_t w[2];
+    if (((request >> 8) & 0x60) == 0 && (request & 0xff) == USB_REQ_GET_DESCRIPTOR) {
+        p->status = USB_RET_STALL;
+        return;
+    }
+    btusb_setup_words((uint8_t)(request >> 8), (uint8_t)request, (uint16_t)value, (uint16_t)index, (uint16_t)length, w);
+    qatomic_set(&hdr(s)->last_stall[0], w[0]);
+    qatomic_set(&hdr(s)->last_stall[1], w[1]);
+    qatomic_inc(&hdr(s)->usb_stalls);
+    p->status = USB_RET_STALL;
+}
+
 static void wsm_bt_handle_control(USBDevice *dev, USBPacket *p, int request, int value, int index, int length,
                                   uint8_t *data)
 {
     WsmBtState *s = WSM_BT(dev);
+    const uint8_t type = (uint8_t)(request >> 8);
     int ret = usb_desc_handle_control(dev, p, request, value, index, length, data);
     if (ret >= 0) {
         return;
     }
-    if (btusb_is_hci_command((uint8_t)(request >> 8), (uint8_t)request)) {
+    if (s->layout == LAYOUT_BROADCOM && (type & 0x7f) == 0x21 && (index & 0xff) == BTUSB_DFU_IFACE) {
+        ret = btusb_dfu_request(type, (uint8_t)request, data, (uint32_t)length);
+        if (ret < 0) {
+            stall(s, p, request, value, index, length);
+        } else {
+            p->actual_length = ret;
+        }
+        return;
+    }
+    if (btusb_is_hci_command(type, (uint16_t)index)) {
         if (btusb_cmd_check(data, (uint32_t)length) != 0) {
-            p->status = USB_RET_STALL;
+            stall(s, p, request, value, index, length);
             return;
         }
+        qatomic_inc(&hdr(s)->usb_cmds);
         push_h2c(s, WSMBT_CMD, data, (uint32_t)length);
         p->actual_length = 0;
         return;
@@ -167,7 +234,7 @@ static void wsm_bt_handle_control(USBDevice *dev, USBPacket *p, int request, int
         p->actual_length = 0;
         return;
     }
-    p->status = USB_RET_STALL;
+    stall(s, p, request, value, index, length);
 }
 
 static void wsm_bt_handle_data(USBDevice *dev, USBPacket *p)
@@ -206,7 +273,11 @@ static void wsm_bt_handle_data(USBDevice *dev, USBPacket *p)
     case BTUSB_EP_SCO_IN:
         return;                        /* no SCO: an empty iso packet */
     case BTUSB_EP_SCO_OUT:
+    case BTUSB_EP_VND_OUT:
         p->actual_length = (int)p->iov.size;   /* dropped */
+        return;
+    case BTUSB_EP_VND_IN:
+        p->status = USB_RET_NAK;               /* the vendor interface never has anything to say */
         return;
     }
     p->status = USB_RET_STALL;
@@ -229,6 +300,10 @@ static void wsm_bt_alive(void *opaque)
 {
     WsmBtState *s = opaque;
     qatomic_inc(&hdr(s)->dev_alive);
+    if ((uint32_t)s->dev.configuration != s->last_config) {   /* 0 until macOS picks the configuration */
+        s->last_config = (uint32_t)s->dev.configuration;
+        qatomic_set(&hdr(s)->usb_config, s->last_config);
+    }
     kick(s);                           /* a lost doorbell costs at most a second */
     timer_mod(s->alive, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 1000);
 }
@@ -243,23 +318,53 @@ static void wsm_bt_handle_reset(USBDevice *dev)
     }
 }
 
+/* The USB identities (wsmd's bt_config.hpp reports the matching controller in Read Local Version). */
+static const struct {
+    const char *name;
+    uint16_t vid, pid, bcd;
+    const char *manufacturer, *product;
+    int layout;
+} identities[] = {
+    /* a Broadcom BCM20702A0 USB dongle (Bluetooth 4.0), the chip family of Apple's 2011-2015 Macs */
+    { "bcm20702", 0x0A5C, 0x21E8, 0x0112, "Broadcom Corp", "BCM20702A0", LAYOUT_BLUETOOTH },
+    /* Apple's own USB Bluetooth module of that era (Mac mini 2011, BCM20702): Apple's vendor id */
+    { "apple", 0x05AC, 0x8281, 0x0150, "Apple Inc.", "Bluetooth USB Host Controller", LAYOUT_BROADCOM },
+    /* an Intel AX200 (8087:0029): the third-party controller macOS 12+ users run most, through BlueToolFixup */
+    { "intel", 0x8087, 0x0029, 0x0001, "", "", LAYOUT_BLUETOOTH },
+    /* QEMU's test vendor id, 'WB' */
+    { "generic", 0x1234, 0x5742, 0x0112, "WSM", "WSM Bluetooth", LAYOUT_BLUETOOTH },
+};
+
 static bool parse_identity(WsmBtState *s, Error **errp)
 {
     const char *id = s->identity && *s->identity ? s->identity : "bcm20702";
-    if (!strcmp(id, "bcm20702")) {
-        /* the Broadcom BCM20702A0 USB dongle: the chip family Apple shipped in Macs, driven by macOS without firmware */
-        if (!s->vid) s->vid = 0x0A5C;
-        if (!s->pid) s->pid = 0x21E8;
-        pstrcpy(s->manufacturer, sizeof(s->manufacturer), "Broadcom Corp");
-        pstrcpy(s->product, sizeof(s->product), "BCM20702A0");
-    } else if (!strcmp(id, "generic")) {
-        if (!s->vid) s->vid = 0x1234;  /* QEMU's test vendor id, 'WB' */
-        if (!s->pid) s->pid = 0x5742;
-        pstrcpy(s->manufacturer, sizeof(s->manufacturer), "WSM");
-        pstrcpy(s->product, sizeof(s->product), "WSM Bluetooth");
-    } else {
-        error_setg(errp, "wsm-bt: identity must be bcm20702 or generic");
+    size_t i;
+    for (i = 0; i < ARRAY_SIZE(identities); i++) {
+        if (!strcmp(id, identities[i].name)) {
+            break;
+        }
+    }
+    if (i == ARRAY_SIZE(identities)) {
+        error_setg(errp, "wsm-bt: identity must be bcm20702, apple, intel or generic");
         return false;
+    }
+    if (!s->vid) s->vid = identities[i].vid;
+    if (!s->pid) s->pid = identities[i].pid;
+    s->bcd_device = identities[i].bcd;
+    pstrcpy(s->manufacturer, sizeof(s->manufacturer), identities[i].manufacturer);
+    pstrcpy(s->product, sizeof(s->product), identities[i].product);
+    s->layout = identities[i].layout;
+    if (s->layout_name && *s->layout_name) {
+        if (!strcmp(s->layout_name, "bluetooth")) {
+            s->layout = LAYOUT_BLUETOOTH;
+        } else if (!strcmp(s->layout_name, "broadcom")) {
+            s->layout = LAYOUT_BROADCOM;
+        } else if (!strcmp(s->layout_name, "composite")) {
+            s->layout = LAYOUT_COMPOSITE;
+        } else {
+            error_setg(errp, "wsm-bt: layout must be bluetooth, broadcom or composite");
+            return false;
+        }
     }
     if (s->vid > 0xFFFF || s->pid > 0xFFFF) {
         error_setg(errp, "wsm-bt: vid and pid are 16-bit");
@@ -370,6 +475,7 @@ static void wsm_bt_unrealize(USBDevice *dev)
 static const Property wsm_bt_properties[] = {
     DEFINE_PROP_STRING("name", WsmBtState, name),
     DEFINE_PROP_STRING("identity", WsmBtState, identity),
+    DEFINE_PROP_STRING("layout", WsmBtState, layout_name),
     DEFINE_PROP_UINT32("vid", WsmBtState, vid, 0),
     DEFINE_PROP_UINT32("pid", WsmBtState, pid, 0),
 };

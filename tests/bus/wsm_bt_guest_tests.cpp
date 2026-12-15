@@ -34,18 +34,44 @@ std::vector<uint8_t> pattern(uint32_t n, uint8_t seed) {
 }
 
 void test_commands_and_requests() {
-    CHECK(btusb_is_hci_command(0x20, 0));    // class, device: the Bluetooth spec
-    CHECK(btusb_is_hci_command(0x21, 0));    // class, interface: accepted too
+    CHECK(btusb_is_hci_command(0x20, 0));    // class, device: the Bluetooth spec (bRequest 0)
+    CHECK(btusb_is_hci_command(0x21, 0));    // class, interface 0: what macOS 12+ sends (with bRequest 0xE0)
+    CHECK(btusb_is_hci_command(0x20, 7));    // device recipient: wIndex does not matter
+    CHECK(!btusb_is_hci_command(0x21, 3));   // class request to another interface (the DFU one)
     CHECK(!btusb_is_hci_command(0xA0, 0));   // IN
-    CHECK(!btusb_is_hci_command(0x20, 1));
+    CHECK(!btusb_is_hci_command(0xA1, 0));
     CHECK(!btusb_is_hci_command(0x40, 0));   // vendor
+    CHECK(!btusb_is_hci_command(0x41, 0));
     CHECK(!btusb_is_hci_command(0x22, 0));   // endpoint recipient
+    CHECK(!btusb_is_hci_command(0x00, 0));   // standard
     const uint8_t reset[] = {0x03, 0x0C, 0x00};
     CHECK_EQ(btusb_cmd_check(reset, 3), 0);
     const uint8_t name[] = {0x13, 0x0C, 0x02, 'a', 'b'};
     CHECK_EQ(btusb_cmd_check(name, 5), 0);
     CHECK_EQ(btusb_cmd_check(name, 4), -1);  // length byte says 2, one byte missing
     CHECK_EQ(btusb_cmd_check(reset, 2), -1);
+}
+
+void test_dfu_and_setup_words() {
+    uint8_t d[8] = {};
+    CHECK_EQ(btusb_dfu_request(0xA1, 3, d, sizeof(d)), 6);   // GETSTATUS: OK, appIDLE
+    CHECK(d[0] == 0 && d[4] == 0);
+    CHECK_EQ(btusb_dfu_request(0xA1, 3, d, 5), -1);          // too short a buffer
+    CHECK_EQ(btusb_dfu_request(0xA1, 5, d, 1), 1);           // GETSTATE
+    CHECK_EQ(d[0], uint8_t{0});
+    CHECK_EQ(btusb_dfu_request(0x21, 0, d, 0), -1);          // DETACH: no firmware download, ever
+    CHECK_EQ(btusb_dfu_request(0x21, 1, d, 0), -1);          // DNLOAD
+    CHECK_EQ(btusb_dfu_request(0xA1, 2, d, 8), -1);          // UPLOAD
+    CHECK_EQ(btusb_dfu_request(0x21, 4, d, 0), 0);           // CLRSTATUS
+    CHECK_EQ(btusb_dfu_request(0x21, 6, d, 0), 0);           // ABORT
+    CHECK_EQ(btusb_dfu_request(0x41, 4, d, 0), -1);          // vendor, not DFU
+    uint32_t w[2];
+    btusb_setup_words(0x21, 0xE0, 0, 0, 3, w);                // macOS's HCI Reset
+    CHECK_EQ(w[0], 0x0000E021u);
+    CHECK_EQ(w[1], 0x00030000u);
+    btusb_setup_words(0x80, 6, 0x0600, 0x0409, 10, w);
+    CHECK_EQ(w[0], 0x06000680u);
+    CHECK_EQ(w[1], 0x000A0409u);
 }
 
 struct Emitted {
@@ -257,6 +283,7 @@ void test_threads() {
 
 int main() {
     test_commands_and_requests();
+    test_dfu_and_setup_words();
     test_acl_reassembly();
     test_ring_c_and_cpp();
     test_ring_corruption();
