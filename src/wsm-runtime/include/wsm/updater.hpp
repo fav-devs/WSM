@@ -1,9 +1,9 @@
 #pragma once
 // Updates for WSM itself.
 //
-// Once a day (and when Settings asks) the newest release of github.com/mxhm11cr/WSM is read.
+// Once a day (and when Settings asks) the newest release of github.com/fav-devs/WSM is read.
 // Installing an update:
-//   - WSM installed with winget: `winget upgrade --id mxhm11cr.WSM` (winget verifies the
+//   - WSM installed with winget: `winget upgrade --id fav-devs.WSM` (winget verifies the
 //     installer against its manifest);
 //   - otherwise the release's WSM-Setup-<version>.exe is downloaded, its size and (when GitHub
 //     publishes one) SHA-256 digest are checked, and it runs silently as an upgrade of this

@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE
 #include "wsm_link.h"
 #include "../common/wsm_json.h"
 #include <errno.h>

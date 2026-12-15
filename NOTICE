@@ -17,3 +17,9 @@ macOS, application interfaces shown in screenshots/videos, trademarks and
 community-contributed media are not licensed as WSM source code by this
 notice. Their respective owners retain their rights. WSM is independent
 of Apple and Microsoft; attribution does not imply endorsement.
+
+This repository (https://github.com/fav-devs/WSM) started from the WSM 0.2.6
+release by mxhm11cr (https://github.com/mxhm11cr/WSM) and contains
+modifications and additions by its contributors since then:
+Copyright 2026 fav-devs and WSM contributors. The original copyright and
+attribution above are retained.

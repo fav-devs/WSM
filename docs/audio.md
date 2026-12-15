@@ -39,7 +39,7 @@ sound card on its own PCI slot (`0x7` is the output card, `0x9` is the optional 
 sound devices; pick the new one as the input in System Settings > Sound > Input.
 
 Implemented behind a setting, **off by default**: `runtime\config\audio-input` marker file, `GET/POST /api/settings/audio-input` (`on` / `off`), and the
-switch Settings > Windows integration > Microphone for macOS. `RuntimeHost` adds the arguments to the extra-args string next to the LAN card's
+microphone switch on the Manager's Devices page. `RuntimeHost` adds the arguments to the extra-args string next to the LAN card's
 (`set_audio_args_provider`), only at a cold start of macOS, and with the setting off the string is byte for byte what it was. Nothing is applied to a
 running VM and nothing was changed in the owner's `vm.toml`. Pure pieces tested by `wsm_audio_input_tests`.
 
