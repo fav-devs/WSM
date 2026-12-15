@@ -243,7 +243,6 @@ In the payload, each old name is a shim, `shims/<old name>`, that runs `wsmg <su
 | `src/wsm-guest/agent/wsm-sim-tune.sh` | `wsmg sim-tune` | copy + run -> `~/bin/wsmg sim-tune` |
 | `src/wsm-guest/agent/wsm-fullsession-account.sh` | `wsmg fullsession-account` | |
 | `src/wsm-guest-agent/grants/wsm-grants.sh` | `wsmg grants ARGS` | |
-| `src/wsm-guest-agent/grants/wsm-sip.sh` | `wsmg sip ARGS` | |
 | `src/wsm-guest-agent/grants/wsm-signing.sh` | `wsmg signing ARGS` | |
 | `src/wsm-guest-agent/grants/wsm-sign-file.sh` | `wsmg sign-file FILE ID` | |
 | `src/wsm-guest/firstboot/wsm-firstboot.sh` | `wsmg firstboot` | |
