@@ -317,7 +317,7 @@ OpenCore Legacy Patcher). Nothing here has been run on a Mac yet.
 | 1 | **The HCI command request was refused.** Since macOS 12 the USB transport sends HCI commands as a class request to interface 0 with **bRequest 0xE0** (IntelBTPatcher replays Apple's request in exactly that form). wsm-bt took only bRequest 0 (what Linux sends and the spec suggests) and STALLed everything else. A transport whose first HCI Reset fails gives up and detaches, which leaves no child nodes. | 0 commands at wsmd; no children; `bluetoothd` exit 1 | wsm-bt takes a class OUT request to the device or interface 0 with **any** bRequest as an HCI command. It counts USB-level HCI commands and STALLs, and remembers the last refused setup packet. The status line shows "USB: configuration 1, 12 HCI commands, 0 refused requests" or "USB: not configured, …, 3 refused requests (last: 21 e0 0000 0000 0003)". | high: it explains every symptom, but it is inferred from source |
 | 2 | **No transport matches a device-level E0/01/01.** Real BCM20702A0 dongles and Apple's own Broadcom modules are **vendor class FF/01/01** at device level (Linux btusb matches `0a5c`/`05ac` with `ff,01,01`). If the macOS 26 transport's personalities match only that, or only on interfaces, nothing claims our device, nothing sets a configuration, and no children appear. | no children | `layout=broadcom` (FF/01/01, plus vendor interface 2 and DFU interface 3, like the real dongle) and `layout=composite` (class 0: macOS's composite driver sets the configuration and the E0/01/01 interfaces get matched one by one). `wsmg bluetooth diag` prints the Bluetooth transports' IOKit personalities, which settles this. | medium |
 | 3 | **`bluetoothd`/BlueTool reject a third-party controller.** Since macOS 12 much of the stack is in user space. `bluetoothd` and BlueTool check the vendor (0x0A5C/Broadcom only), the chipset, the board-id and the address. They also look for the internal controller the model has (UART on iMac20,1). Every Hackintosh with a USB dongle needs BlueToolFixup (2.7.2+ on macOS 26) and two NVRAM keys. Even with the USB side fixed, this alone keeps `bluetoothd` exiting. | `bluetoothd` exit 1; the UART placeholder | `wsmg bluetooth nvram`, `install` and [the plan below](#shipping-bluetoolfixup-step-by-step) | high that it will be needed after 1–2 |
-| 4 | **Firmware-download expectations.** BlueTool's automatic firmware update and BrcmPatchRAM's flow use Broadcom vendor commands (Download Minidriver 0xFC2E, Write RAM 0xFC4C, Launch RAM 0xFC4E, Read Verbose Config 0xFC79, Read USB Product 0xFC5A, ...). Unknown commands answered "Unknown HCI Command" can make it give up. | none yet (no command arrived) | answered as a BCM20702 in ROM would (download commands succeed as no-ops); a DFU interface that reports appIDLE in `layout=broadcom` | medium-low |
+| 4 | **Firmware-download expectations.** BlueTool's automatic firmware update and BrcmPatchRAM's flow use Broadcom vendor commands (Download Minidriver 0xFC2E, Write RAM 0xFC4C, Launch RAM 0xFC4E, Read Verbose Config 0xFC79, Read USB Product 0xFC5A, Read FW Info 0xFCFE, ...). Unknown commands answered "Unknown HCI Command" can make it give up. | none yet (no command arrived) | answered as a BCM20702 in ROM would (download commands succeed as no-ops); a DFU interface that reports appIDLE in `layout=broadcom` | medium-low |
 | 5 | **A VID/PID allowlist.** BrcmBluetoothInjector (a codeless kext that only adds matching personalities) has been obsolete since macOS 12, so the kernel side matches on class, not on a list. The vendor check that does exist is in `bluetoothd` (cause 3). | BrcmPatchRAM README | identities `apple` (05AC:8281, `layout=broadcom`) and `intel` (8087:0029) to compare | low |
 | 6 | **A DriverKit transport.** | the dext entitlement property (generic, see above) | none needed; `wsmg bluetooth diag` lists system and driver extensions | low |
 | 7 | **bcdDevice, strings, serial number.** | | identities use the real devices' values | negligible |
@@ -479,6 +479,44 @@ it. The product string matters for the internal path only.
 **The fix.** Use a layout with a Bluetooth class at device level: `"layout": ""` (the identity's own, `bluetooth`, E0/01/01)
 or `"broadcom"` (FF/01/01). `composite` never works on macOS 12+. `wsmg bluetooth ports` now prints the dongle's
 `bDeviceClass` and says whether bluetoothd takes it.
+
+### Where bluetoothd's init stopped: Read FW Info 0xFCFE (disassembly, macOS 26.7.3)
+
+**What the run showed.** With layout `bluetooth` (class E0), bluetoothd took the dongle with both `bcm20702` and
+`apple`: 87 and 105 HCI commands. But it was relaunched every 10 s or so, the address stayed NULL and the state Off.
+About 3 commands per launch: Reset, 0xFC79 (answered) and 0xFCFE (Unknown HCI Command).
+
+**What the code does.** The stack init (`MobileBluetooth/Stack`) is a table of steps (0x100aad2c8). Each step sends
+one command, and its callback either moves on to the next step or, on any status other than 0, logs "%s failed" and
+ends the init with that status. Then bluetoothd gives up and launchd relaunches it. For a Broadcom chip the order is:
+1. Write BD_ADDR, Init Done, Set Random Seed: only for some chipsets (skipped here).
+2. **HCI Reset** (0x0C03).
+3. **Read Verbose Config Version Info, 0xFC79** (`_BCM_ReadVerboseConfigVersionInfo`): the reply is status, chip id
+   (u8), u8, u16, u16. The chip id sets bluetoothd's internal chipset: 63 (0x3F, BCM20702) gives chipset 2, shown as
+   "BCM_4350C2". 0x49, 0x5C, 0x50, 0x66, 0x7E, 0x85, ... give others; an unknown id gives 1.
+4. **Read FW Info, 0xFCFE** (`_BCM_ReadFWInfo(uint8 infoType)`, step `initVSCmdReadFWInfoCurrentUHEModeCB`),
+   sent with infoType 4. The reply must be status 0, then infoType 4, a byte (unused), and a value of **2**. Any other
+   value logs "Bluetooth Controller in UHE mode", a wrong type logs "wrong infoType", and a non-zero status logs "VSC
+   Read FW Info For Read UHE Mode failed". Each of them ends the init. **This is where it stopped**: wsmd answered
+   Unknown HCI Command (status 1).
+5. Lighthouse Control / Set Lighthouse Parameters (vendor commands): only for chipsets 14 to 19, so they are skipped
+   for chipset 2.
+6. The standard part: Read Stored Link Key (a failure is tolerated), Read Local Version, Read Local Supported
+   Commands, Read BD_ADDR, Read Local (Extended) Features, LE Read Local Features, Set Event Mask (+ Page 2), LE Set
+   Event Mask, Write Simple Pairing Mode, Write LE Host Supported, LE Read Buffer Size (v2 when it is supported), LE
+   Read Maximum Data Length, LE Read Supported States, LE Read Filter Accept List Size, Read Buffer Size, LE Set Host
+   Feature and LE Set Default Subrate (only when Supported Commands lists them), Host Buffer Size, Set Controller To
+   Host Flow Control, Write Default Erroneous Data Reporting.
+
+0xFCFE also appears in bluetoothd's "Command Disallowed" counter, among the opcodes that are not counted (with 0x0804,
+0xFD4D and 0xFE06). Apple's own chips use other vendor sets (`srs_vsc.c` and `aci_vsc.c`, for example
+`_SRS_ReadVerboseConfigVersionInfo` is 0xFDD0); they are not used for a Broadcom chipset.
+
+**The fix.** wsmd answers 0xFCFE with type 4 as `00 04 01 02` (status 0, type 4, length 1, value 2 = normal mode)
+and any other type as status 0 with an empty value. `tests/bus/wsm_bt_tests.cpp` (`test_macos_init`) replays the order
+above for `bcm20702` and `apple` and requires status 0 at every step. The status line now ends its command part with
+`(last: ...)`: the last 12 opcodes, oldest first. If an init stops again, the last opcode there is the step that
+failed.
 
 ### Shipping BlueToolFixup, step by step
 
