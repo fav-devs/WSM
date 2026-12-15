@@ -1004,6 +1004,7 @@ int main(int argc, char** argv) {
 
     std::atomic<bool> app_scan_busy{false};
     std::atomic<uint64_t> foreground_requests{0};
+    std::atomic<int64_t> command_seen{0};   // a `wsm exec`/shell is attached: it says so every 30 s
 
     // Keeps the runtime warm, like a phone keeps apps in memory: boot it in the background once
     // (so the first app opens in seconds, not minutes), and pause it (vCPUs stopped, no CPU use)
@@ -1107,7 +1108,8 @@ int main(int argc, char** argv) {
                                        qemu_cores_now.load() < quiet_cores_limit && fg_pid_idle != GetCurrentProcessId();
             bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running,
                         streamer.desktop_ready(), quiet_windows ? 0 : streamer.window_count(),
-                        installer.busy() || provisioner.busy() || app_scan_busy.load() || streamer.launching() || wake_proxy.busy_within(10 * 60 * 1000),
+                        installer.busy() || provisioner.busy() || app_scan_busy.load() || streamer.launching() || wake_proxy.busy_within(10 * 60 * 1000) ||
+                            static_cast<int64_t>(GetTickCount64()) - command_seen.load() < 120000,
                         quiet_windows ? INT64_MAX / 2 : now - streamer.last_activity_ms()) &&
                         std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running") &&
@@ -1756,7 +1758,13 @@ int main(int argc, char** argv) {
         const std::string problem = wsm::bus::mem::merge_settings(memory_settings, read_file_text(memory_file));
         if (!problem.empty()) std::cerr << "[wsmd] memory.json ignored: " << problem << "\n";
     }
-    device_host.set_memory_settings(memory_settings);
+    std::atomic<bool> build_hold{false};
+    const auto apply_memory = [&] {   // the user's settings, minus adaptive memory while a build runs (memory_mu held)
+        wsm::bus::mem::Settings s = memory_settings;
+        if (build_hold.load()) s.adaptive = false;
+        device_host.set_memory_settings(s);
+    };
+    apply_memory();
     device_host.set_qemu_pid_provider([&runtime] { return runtime.memory_qemu_pid(); });   // the release check reads QEMU's memory
     device_host.set_bus_name_provider([&runtime] { return runtime.bus_device_name(); });  // the name= QEMU's bus really has
     runtime.set_devices_args_provider([&] {
@@ -1805,7 +1813,7 @@ int main(int argc, char** argv) {
         memory_settings.release = "off";
         memory_settings.off_reason = why;
         std::ofstream(memory_file, std::ios::trunc) << wsm::bus::mem::settings_json(memory_settings) << "\n";
-        device_host.set_memory_settings(memory_settings);
+        apply_memory();
         std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app)
             << "adaptive memory: release turned off: " << why << " (wsm memory release auto to try again)\n";
     };
@@ -1824,6 +1832,34 @@ int main(int argc, char** argv) {
             GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid);
             device_host.set_vm_focused(fg_pid == GetCurrentProcessId());
             Sleep(100);
+        }
+    }).detach();
+
+    // While a build runs, the balloon is let out; it goes back two minutes after the last compiler. Not when Windows
+    // itself is short of memory.
+    std::thread([&] {
+        int quiet = 0;
+        while (g_running.load()) {
+            Sleep(10000);
+            bool hold = build_hold.load();
+            MEMORYSTATUSEX ms{};
+            ms.dwLength = sizeof(ms);
+            const bool pc_low = GlobalMemoryStatusEx(&ms) && wsm::bus::mem::host_low(ms.ullTotalPhys >> 20, ms.ullAvailPhys >> 20);
+            if (runtime.status().state != wsm::runtime::RtState::Running || pc_low) {
+                hold = false;
+            } else if (streamer.watching()) {
+                std::string found;
+                if (streamer.quick(wsm::runtime::kGuestBuildingCommand, &found, 8000, false) == 0) {
+                    if (found.find_first_of("0123456789") != std::string::npos) { hold = true; quiet = 0; }
+                    else if (hold && ++quiet >= 12) hold = false;
+                }   // no answer (a very busy Mac): leave it as it is
+            }
+            if (hold == build_hold.load()) continue;
+            std::lock_guard<std::mutex> lk(memory_mu);
+            build_hold.store(hold);
+            apply_memory();
+            std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app)
+                << (hold ? "adaptive memory: held off while the Mac builds\n" : "adaptive memory: back after the build\n");
         }
     }).detach();
 
@@ -2027,6 +2063,10 @@ int main(int argc, char** argv) {
 
     auto fast_lane = [&](const std::string& method, const std::string& path, const std::string& req) -> std::optional<std::string> {
         if (method == "GET" && path == "/api/vm/status") return http_response(200, "OK", vm_status_json());
+        if (method == "POST" && path == "/api/vm/busy") {
+            command_seen.store(static_cast<int64_t>(GetTickCount64()));
+            return http_response(200, "OK", "{\"ok\":true}");
+        }
         if (method == "GET" && path == "/api/provision/status") return http_response(200, "OK", provision.to_json());
         if (method == "GET" && path == "/api/windows") return http_response(200, "OK", windows_json());
         if (method == "POST" && path == "/api/dialog/pick-app") {
@@ -2261,7 +2301,7 @@ int main(int argc, char** argv) {
                     if (problem.empty()) {
                         memory_settings = next;
                         std::ofstream(memory_file, std::ios::trunc) << wsm::bus::mem::settings_json(memory_settings) << "\n";
-                        device_host.set_memory_settings(memory_settings);
+                        apply_memory();
                     }
                 }
                 if (!problem.empty()) {
