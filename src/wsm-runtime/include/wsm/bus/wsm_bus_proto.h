@@ -202,6 +202,7 @@ enum wsmbus_dev_class {        /* wsmbus_chan_desc.dev_class; payload protocols 
     WSMBUS_CLASS_HID       = 4,   /* Windows keyboard/mouse/gamepad -> Mac virtual HID device */
     WSMBUS_CLASS_STATUS    = 5,   /* host status for the Companion (Wi-Fi SSID/signal, battery...) */
     WSMBUS_CLASS_BLE       = 6,   /* reserved: BLE GATT bridge (study only, docs/virtual-devices.md) */
+    WSMBUS_CLASS_WINDOW    = 7,   /* Mac window pictures -> Windows (window mode): wsm_winshot's stream, no ssh */
     WSMBUS_CLASS_TEST      = 15,  /* loopback / echo used by tests and `wsm bus selftest` */
 };
 

@@ -6,6 +6,10 @@
 //   format 0: whole BGRA frame, payload = stride * height, stride = width * 4
 //   format 1: control text (window_id 0), payload = UTF-8 bytes
 //   format 2: partial frame: payload = 16 + w*h*4, first 16 bytes = x, y, w, h (u32), then the rect's rows
+//   format 3: whole frame, LZ4 (raw block): payload = 4 (u32 raw size = stride * height) + compressed bytes
+//   format 4: partial frame, LZ4: payload = 16 (x, y, w, h) + 4 (raw size = w*h*4) + compressed rows
+//             (formats 3 and 4 only after the host sent "PROTO 3"; UI pixels shrink 5-20x, which is what
+//             the ssh tunnel and its encryption had to carry uncompressed before)
 //   width = height = stride = payload = 0 with format 0: the window can no longer be captured
 #include <cstddef>
 #include <cstdint>
@@ -21,6 +25,42 @@ constexpr uint32_t kMaxPayload = 64u * 1024 * 1024;     // hard cap on any frame
 constexpr uint32_t kMaxControl = 64u * 1024;
 constexpr uint32_t kMaxDimension = 16384;
 
+// LZ4 raw block decoder (the format of Apple's COMPRESSION_LZ4_RAW). Writes exactly `out_len` bytes or
+// fails; every read and back-reference is bounds checked (the data comes from the guest).
+inline bool lz4_decode_block(const uint8_t* in, size_t in_len, uint8_t* out, size_t out_len) {
+    const uint8_t* ip = in;
+    const uint8_t* const iend = in + in_len;
+    uint8_t* op = out;
+    uint8_t* const oend = out + out_len;
+    while (ip < iend) {
+        const unsigned token = *ip++;
+        size_t lit = token >> 4;
+        if (lit == 15) {
+            unsigned b;
+            do { if (ip >= iend) return false; b = *ip++; lit += b; } while (b == 255);
+        }
+        if (static_cast<size_t>(iend - ip) < lit || static_cast<size_t>(oend - op) < lit) return false;
+        std::memcpy(op, ip, lit);
+        ip += lit; op += lit;
+        if (ip == iend) break;                              // the last sequence has literals only
+        if (iend - ip < 2) return false;
+        const size_t off = static_cast<size_t>(ip[0]) | (static_cast<size_t>(ip[1]) << 8);
+        ip += 2;
+        if (off == 0 || off > static_cast<size_t>(op - out)) return false;
+        size_t ml = token & 15u;
+        if (ml == 15) {
+            unsigned b;
+            do { if (ip >= iend) return false; b = *ip++; ml += b; } while (b == 255);
+        }
+        ml += 4;
+        if (static_cast<size_t>(oend - op) < ml) return false;
+        const uint8_t* m = op - off;
+        if (off >= ml) { std::memcpy(op, m, ml); op += ml; }
+        else for (size_t i = 0; i < ml; ++i) *op++ = m[i];  // overlapping copy (runs of one colour)
+    }
+    return op == oend;
+}
+
 struct Event {
     enum Kind { Control, Full, Partial, Gone } kind = Control;
     uint32_t wid = 0, width = 0, height = 0, seq = 0;
@@ -28,6 +68,8 @@ struct Event {
     std::string text;                                  // Control
     const uint8_t* px = nullptr;                       // Full / Partial: BGRA rows, tight (valid during the call)
     size_t px_len = 0;
+    size_t wire_len = 0;                               // payload bytes on the wire (compressed size for LZ4 frames)
+    bool compressed = false;
 };
 
 class FrameDecoder {
@@ -53,11 +95,17 @@ public:
                 return fail("bad full frame header");
             if (format == 2 && (width == 0 || height == 0 || width > kMaxDimension || height > kMaxDimension || payload < 16))
                 return fail("bad partial frame header");
-            if (format > 2) return fail("unknown format");
+            if (format == 3 && (width == 0 || height == 0 || width > kMaxDimension || height > kMaxDimension ||
+                                stride != width * 4u || payload < 4))
+                return fail("bad compressed frame header");
+            if (format == 4 && (width == 0 || height == 0 || width > kMaxDimension || height > kMaxDimension || payload < 20))
+                return fail("bad compressed partial frame header");
+            if (format > 4) return fail("unknown format");
             if (avail < 32u + payload) break;           // wait for the rest
             const uint8_t* body = buf_.data() + pos_ + 32;
             Event e;
             e.wid = wid; e.width = width; e.height = height; e.seq = seq;
+            e.wire_len = payload;
             if (format == 1) {
                 if (payload > kMaxControl) return fail("control frame too large");
                 e.kind = Event::Control;
@@ -80,6 +128,24 @@ public:
                     static_cast<uint64_t>(payload) != 16u + static_cast<uint64_t>(e.w) * e.h * 4u)
                     return fail("inconsistent partial frame");
                 e.kind = Event::Partial; e.px = body + 16; e.px_len = payload - 16;
+            } else if (format == 3) {
+                uint32_t raw = 0;
+                std::memcpy(&raw, body, 4);
+                if (static_cast<uint64_t>(raw) != static_cast<uint64_t>(width) * height * 4u || raw > kMaxPayload)
+                    return fail("inconsistent compressed frame");
+                out_.resize(raw);
+                if (!lz4_decode_block(body + 4, payload - 4, out_.data(), raw)) return fail("bad LZ4 data");
+                e.kind = Event::Full; e.px = out_.data(); e.px_len = raw; e.compressed = true;
+            } else if (format == 4) {
+                uint32_t r[5];
+                std::memcpy(r, body, 20);
+                e.x = r[0]; e.y = r[1]; e.w = r[2]; e.h = r[3];
+                if (e.w == 0 || e.h == 0 || static_cast<uint64_t>(e.x) + e.w > width || static_cast<uint64_t>(e.y) + e.h > height ||
+                    static_cast<uint64_t>(r[4]) != static_cast<uint64_t>(e.w) * e.h * 4u || r[4] > kMaxPayload)
+                    return fail("inconsistent compressed partial frame");
+                out_.resize(r[4]);
+                if (!lz4_decode_block(body + 20, payload - 20, out_.data(), r[4])) return fail("bad LZ4 data");
+                e.kind = Event::Partial; e.px = out_.data(); e.px_len = r[4]; e.compressed = true;
             } else {
                 return fail("unknown format");
             }
@@ -96,6 +162,7 @@ public:
 private:
     bool fail(const char* why) { error_ = why; return false; }
     std::vector<uint8_t> buf_;
+    std::vector<uint8_t> out_;                         // decompressed pixels of the current LZ4 frame (capacity kept)
     size_t pos_ = 0;
     std::string error_;
 };

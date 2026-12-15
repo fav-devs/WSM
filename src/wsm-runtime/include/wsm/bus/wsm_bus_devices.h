@@ -127,11 +127,42 @@ enum wsmbus_hid_frame {
  */
 enum wsmbus_status_frame { WSMBUS_STATUS_JSON = 1 };
 
+/* ===== window pictures (WSMBUS_CLASS_WINDOW) ====================================================================
+ * Window mode without the ssh tunnel (docs/window-bus.md). The channel is a pipe for the existing wsm_winshot serve
+ * protocol (src/wsm-runtime/include/wsm/winshot_protocol.hpp): the same bytes that crossed TCP, in ring frames. Nothing
+ * of the picture format changes, so the host's FrameDecoder and the guest helper are reused as they are.
+ * In the guest, wsm-winbus (src/wsm-guest-agent/window/) opens the channel and relays it to wsm_winshot's 127.0.0.1 port.
+ *   h2g: WIN_RESET (aux = session: start of a host session; the relay drops any older connection to wsm_winshot)
+ *        WIN_BYTES (aux = session; payload = command bytes: "PROTO 3\n", "SUB ...\n", "PLACE ...\n")
+ *   g2h: WIN_BYTES (aux = session; payload = the helper's output: HELLO, frames, STAT, PLACE answers)
+ *        WIN_RESET (aux = session: the relay's connection to wsm_winshot for that session ended, or could not open)
+ * A frame whose aux is not the receiver's current session is stale and skipped. Both directions are reliable streams:
+ * a producer waits for room (the frame protocol has partial frames that need their base, so nothing may be dropped).
+ */
+struct wsmbus_window_desc {      /* DEV_ANNOUNCE descriptor */
+    uint32_t version;            /* 1 */
+    uint32_t flags;              /* WSMBUS_WIN_DESC_* */
+    uint32_t max_chunk;          /* largest WIN_BYTES payload the host sends or wants (0 = ring max) */
+    uint32_t reserved;
+};
+#define WSMBUS_WIN_DESC_LZ4 1u   /* the host decodes LZ4 frames (winshot PROTO 3) */
+
+struct wsmbus_window_open {      /* OPEN params */
+    uint32_t version;            /* 1 */
+    uint32_t relay_port;         /* the guest port the relay forwards to (informational: logs, `wsm bus`) */
+};
+enum wsmbus_window_frame {
+    WSMBUS_WIN_BYTES = 1,
+    WSMBUS_WIN_RESET = 2,
+};
+
 #ifdef __cplusplus
 static_assert(sizeof(struct wsmbus_audio_desc) == 80, "audio desc");
 static_assert(sizeof(struct wsmbus_audio_open) == 16, "audio open");
 static_assert(sizeof(struct wsmbus_cam_format) == 16, "cam format");
 static_assert(sizeof(struct wsmbus_cam_frame) == 24, "cam frame");
 static_assert(sizeof(struct wsmbus_hid_desc) == 32, "hid desc");
+static_assert(sizeof(struct wsmbus_window_desc) == 16, "window desc");
+static_assert(sizeof(struct wsmbus_window_open) == 8, "window open");
 #endif
 #endif /* WSM_BUS_DEVICES_H */

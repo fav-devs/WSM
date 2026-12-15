@@ -23,6 +23,7 @@
 #include "wsm/runtime_host.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/notify_api.hpp"
+#include "wsm/guest_display_api.hpp"
 #include "wsmfile_service.hpp"
 #include "app_library_wiring.hpp"
 #include "wsm/notify_service.hpp"
@@ -1882,6 +1883,8 @@ int main(int argc, char** argv) {
         body << "\"state\":\"" << state << "\",\"working_set_mb\":" << rt.working_set_mb
              << ",\"pid\":" << rt.pid
              << ",\"qmp_reachable\":" << (rt.qmp_reachable ? "true" : "false")
+             << ",\"qmp_socket\":\"" << json_escape_str(rt.qmp_socket) << "\""
+             << ",\"qmp_from\":\"" << json_escape_str(rt.qmp_from) << "\""
              << ",\"guest_connected\":" << (streamer.watching() ? "true" : "false")
              << ",\"open_windows\":" << streamer.window_count();
         return body.str();
@@ -2097,6 +2100,18 @@ int main(int argc, char** argv) {
                 resp = http_response(na_code, na_code == 200 ? "OK" : "Error", na_json);
             } else if (gx) {
                 resp = http_response(gx->first, status_text(gx->first), gx->second);
+            } else if (path == "/api/vm/guest-display" || path == "/api/settings/guest-display") {
+                // Settings > Mac display (docs/window-mode-resize.md); applies at the next start of macOS.
+                std::string toml;
+                { std::ifstream f(runtime.vm_dir() + "\vm.toml", std::ios::binary); std::stringstream ss; ss << f.rdbuf(); toml = ss.str(); }
+                int c = 0; std::string j;
+                wsm::runtime::gd::handle_api(method, path, extract_http_body(req), wsm_root, toml, wsm::runtime::gd::windows_monitors(), c, j);
+                resp = http_response(c, status_text(c), j);
+            } else if (method == "GET" && path == "/api/window-stats") {
+                // Window mode pipeline statistics (docs/window-mode-resize.md): collection runs for `?keep=` seconds (default 30).
+                int keep = 30;
+                if (auto k = query.find("keep="); k != std::string::npos) keep = std::atoi(query.c_str() + k + 5);
+                resp = http_response(200, "OK", streamer.window_stats_json(keep > 0 ? keep : 30));
             } else if (path == "/api/settings/devices" && (method == "GET" || method == "POST")) {
                 std::lock_guard<std::mutex> lk(devices_mu);
                 std::string problem;
@@ -2163,7 +2178,15 @@ int main(int argc, char** argv) {
                 } else {
                     std::string js = wsm::bus::mem::settings_json(memory_settings);
                     js.pop_back();
-                    resp = http_response(200, "OK", "{\"ok\":true," + js.substr(1) + note + ",\"state\":" + device_host.memory_json() + "}");
+                    // QMP is QEMU's control socket: when wsmd cannot reach it the bus still opens (it follows QEMU's
+                    // process), but this says where wsmd looked, so a "bus not open" can be told apart from a lost QMP.
+                    std::string qmp_from;
+                    const std::string qmp_sock = wsm::runtime::locate_qmp_socket(runtime.vm_dir(), &qmp_from);
+                    const std::string qmp = ",\"qmp\":{\"socket\":" + wsm::runtime::mj::quote(qmp_sock) + ",\"from\":" +
+                                            wsm::runtime::mj::quote(qmp_from) + ",\"reachable\":" +
+                                            (qmp_reachable_cache.load() ? "true" : "false") + ",\"qemu_pid\":" +
+                                            std::to_string(qemu_pid_cache.load()) + "}";
+                    resp = http_response(200, "OK", "{\"ok\":true," + js.substr(1) + note + qmp + ",\"state\":" + device_host.memory_json() + "}");
                 }
             } else if (method == "GET" && path == "/api/devices/endpoints") {
                 resp = http_response(200, "OK", wsm::devices::DeviceHost::endpoints_json());
@@ -2212,7 +2235,7 @@ int main(int argc, char** argv) {
                             "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-host\",\"bus\":\"xhci.0\",\"id\":\"" + qid + "\",\"hostbus\":" + std::to_string(bus) + ",\"hostaddr\":" + std::to_string(address) + ",\"vendorid\":" + std::to_string(vendor) + ",\"productid\":" + std::to_string(product) + "}}" :
                             "{\"execute\":\"device_del\",\"arguments\":{\"id\":\"" + qid + "\"}}";
                         std::string result;
-                        wsm::core::QmpUnixClient qmp(wsm_root + "\\runtime\\reims-ctl\\vms\\wsm-default\\qmp.sock");
+                        wsm::core::QmpUnixClient qmp(runtime.qmp_socket());
                         bool ok = qmp.execute(command, result, 10000) && result.find("\"return\"") != std::string::npos;
                         if (!ok && attach) {
                             // Bus/address as QEMU's libusb backend sees them may still differ (a
@@ -3283,16 +3306,6 @@ int main(int argc, char** argv) {
             closesocket(client);
             continue;
         }
-                // QMP is QEMU's control socket: when wsmd cannot reach it the bus still opens (it follows QEMU's
-                // process), but this says where wsmd looked, so a "bus not open" can be told apart from a lost QMP.
-                std::string qmp_from;
-                const std::string qmp_sock = wsm::runtime::locate_qmp_socket(runtime.vm_dir(), &qmp_from);
-                const std::string qmp = ",\"qmp\":{\"socket\":" + wsm::runtime::mj::quote(qmp_sock) + ",\"from\":" +
-                                        wsm::runtime::mj::quote(qmp_from) + ",\"reachable\":" +
-                                        (qmp_reachable_cache.load() ? "true" : "false") + ",\"qemu_pid\":" +
-                                        std::to_string(qemu_pid_cache.load()) + "}";
-                 << ",\"qmp_socket\":\"" << json_escape_str(rt.qmp_socket) << "\""
-                 << ",\"qmp_from\":\"" << json_escape_str(rt.qmp_from) << "\""
         ++in_flight;
         std::thread([&, client] {
             bool change = false;

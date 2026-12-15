@@ -20,6 +20,7 @@ the webcam, over a virtual USB device in QEMU.
 | Keyboards, mice, controllers | native HID devices | Raw Input / XInput → bus HID → `WsmBusHIDDevice` | WsmBus.kext (OpenCore-injected, like WsmFs) | off |
 | A spare USB device (Bluetooth dongle...) | the real device | dedicated flow: `usb-host` via UsbDk, with guard rails | none | per device |
 | Wi-Fi | nothing (cosmetic status only) | bus STATUS JSON | no consumer yet | off |
+| Window pictures (window mode) | nothing new: the same windows, without the ssh tunnel | bus WINDOW ← `wsm-winbus` ← `wsm_winshot` ([window-bus.md](window-bus.md)) | `wsm-winbus` LaunchAgent (`wsmg agents enable winbus`) | announced when the bus is up; used when the agent runs |
 
 Settings: the Manager's **Devices** page, `wsm.toml` [`[devices]`](wsmfile.md#devices), or
 `GET/POST /api/settings/devices` (stored in `runtime\config\devices.json`). Audio, camera and Wi-Fi status apply at
@@ -227,8 +228,10 @@ Protocol sketch (class `WSMBUS_CLASS_BLE` = 6 is reserved in `wsm_bus_devices.h`
   (`host_status.hpp`).
 - On Windows 11 24H2+ the SSID needs location permission. wsmd then sends `ssid_hidden_by_privacy` and the signal
   only.
-- **No Mac consumer exists yet.** There is no Companion app in this repository (docs/companion.md does not exist). The
-  intended consumer is a menu-bar status item ("PC Wi-Fi: Home · 82%"). `wsmbusctl list` shows the channel.
+- **No Mac consumer reads it yet.** The natural place is the WSM Companion menu-bar app
+  ([companion.md](companion.md)), whose status panel already shows host facts sent over the guest-host channel. It
+  could add "PC Wi-Fi: Home · 82%" by reading the STATUS channel through libwsmbus. Not done here: the Companion
+  arrived on `feature/all` after this work. `wsmbusctl list` shows the channel.
 - WSM does not and will not ship a fake 802.11 driver. macOS would show a Wi-Fi interface that cannot join anything.
 
 ## Building

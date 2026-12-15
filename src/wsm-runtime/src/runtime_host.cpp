@@ -1,6 +1,7 @@
 #include "wsm/gpu_select.hpp"
 #include "wsm/child_processes.hpp"
 #include "wsm/runtime_host.hpp"
+#include "wsm/guest_display_api.hpp"
 #include "wsm/qmp_unix.hpp"
 #include "wsm/qemu_extra_args.hpp"
 #include "wsm/extra_args_merge.hpp"
@@ -379,7 +380,13 @@ void RuntimeHost::apply_profile() {
     const std::string mic = audio_args_ ? audio_args_() : std::string();
     // WSM bus / UVC camera: only devices this QEMU has (DeviceHost checks), so a stock QEMU still starts.
     const std::string dev = devices_args_ ? devices_args_() : std::string();
+    // The Mac's screen size (Settings > Mac display; docs/window-mode-resize.md): by default the largest Windows
+    // monitor's, so window mode is 1:1 there instead of a 1920x1080 picture scaled up. Applied at a VM start.
+    const gd::Choice disp = gd::resolve(gd::load(root_, all), gd::windows_monitors());
+    const std::string disp_args = gd::extra_args(disp);
     if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || !qmploc::has_own_qmp(all, vm_dir_) || sd::args_need_update(all, second) ||
+    if (gd::args_need_update(all, disp))
+        std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "Mac display: " << (disp.width ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string("device default")) << " (" << disp.why << ")\n";
         all.find("l2-cache-size=32M") == std::string::npos ||
         net::has_lan_card(all) != !lan.empty() ||
         audio::has_mic_card(all) != !mic.empty() ||

@@ -4,6 +4,8 @@
 //
 // An ssh -L tunnel (127.0.0.1:<free port> -> guest 127.0.0.1:4445) carries a TCP connection that
 // speaks the wsm_winshot serve protocol: text commands in, frames out (winshot_protocol.hpp).
+// When the guest runs wsm-winbus, the same protocol runs over the WSM bus instead (docs/window-bus.md):
+// preferred whenever the bus's window channel is open; ssh stays the fallback. WSM_WINSHOT_BUS=0 turns it off.
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -38,7 +40,15 @@ public:
     // Empty when serving(wid); otherwise why the crop path is used for it (diagnostics).
     std::string why_not(uint32_t wid) const;
 
-    struct Frame { int w = 0, h = 0; uint32_t seq = 0; std::vector<uint8_t> bgra; };
+    struct Frame {
+        int w = 0, h = 0; uint32_t seq = 0; std::vector<uint8_t> bgra;
+        // Measurements (WSM_WINDOW_STATS, `wsm window-stats`), for the frames merged since the last take.
+        double transfer_ms = 0;          // first byte -> last byte of the newest frame on this host
+        double arrived_ms = 0;           // when it was complete (steady clock, ms): queue time = take - arrived
+        double capture_ms = -1, encode_ms = -1;   // guest side (STAT messages, after STATS 1), -1 = unknown
+        uint64_t wire_bytes = 0, raw_bytes = 0;   // received since the last take (compressed / pixels)
+        int merged = 0;                  // frames received since the last take (more than 1: the host was slower)
+    };
     // Copies the window's current picture if it changed since the last take. Returns false when
     // there is nothing new (or the window is not served).
     bool take(uint32_t wid, Frame& out);
@@ -49,6 +59,10 @@ public:
     // Sends one protocol command line to the helper (letters, digits, space, '_', '.', '-' only).
     // Used for DISPLAY <w> <h> / DISPLAY RESTORE (guest resolution in Desktop mode).
     bool send_command(const std::string& line);
+    // Ask the helper for its per-frame capture/encode times (STATS 1/0; kept across reconnects).
+    void set_stats(bool on);
+    // The helper compresses frames (PROTO 3 accepted: its HELLO says "lz4").
+    bool compressed() const noexcept { return lz4_.load(); }
 
     // The helper may set window frames: its HELLO says "ax=granted" (Accessibility for wsm_winshot).
     bool ax() const noexcept { return usable_.load() && ax_.load(); }
@@ -64,6 +78,8 @@ public:
 private:
     struct Slot { Frame frame; uint32_t taken_seq = 0; bool fresh = false; bool ok = false; };
     void run();
+    bool session(const std::function<int(uint8_t*, size_t)>& in);
+    bool run_bus_session();
     bool open_tunnel(uint16_t& port);
     void close_tunnel();
     bool send_line(const std::string& line);
@@ -84,8 +100,16 @@ private:
     std::vector<uint32_t> wanted_;
     std::string last_sub_;
     std::mutex send_mu_;
+    std::function<bool(const char*, size_t)> out_;   // writes to the helper (socket or bus session), send_mu_
+    std::atomic<bool> via_bus_{false};
+    int bus_fails_ = 0;                // bus sessions in a row without HELLO (receive thread only)
+    bool bus_tried_ = false;           // the first look for the bus waits for it a little (receive thread only)
+    int backoff_ = 1000;               // receive thread only
     std::string hello_;
     std::atomic<bool> ax_{false};
+    std::atomic<bool> lz4_{false};
+    std::atomic<bool> no_lz4_{false};      // LZ4 data failed to decode once: ask for PROTO 2 from then on
+    std::atomic<bool> stats_{false};
     // PLACE: one request in flight (place_mu_); its answer arrives on the receive thread (mu_, place_cv_).
     std::mutex place_mu_;
     std::condition_variable place_cv_;
