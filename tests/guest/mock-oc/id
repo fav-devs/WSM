@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for id: the tests run "as root"
+[ "${1:-}" = -u ] && { echo 0; exit 0; }
+exec /usr/bin/id "$@"

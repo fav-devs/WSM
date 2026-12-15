@@ -1,0 +1,9 @@
+#!/bin/sh
+# Stand-in for nvram: variables are lines "name<TAB>value" in $MOCK_NVRAM.
+touch "$MOCK_NVRAM"
+case "$1" in
+-p) cat "$MOCK_NVRAM" ;;
+-d) grep -v "^$2	" "$MOCK_NVRAM" > "$MOCK_NVRAM.new" || true; mv "$MOCK_NVRAM.new" "$MOCK_NVRAM" ;;
+*=*) n=${1%%=*}; v=${1#*=}; grep -v "^$n	" "$MOCK_NVRAM" > "$MOCK_NVRAM.new" || true; printf '%s\t%s\n' "$n" "$v" >> "$MOCK_NVRAM.new"; mv "$MOCK_NVRAM.new" "$MOCK_NVRAM" ;;
+*) grep "^$1	" "$MOCK_NVRAM" || exit 1 ;;
+esac

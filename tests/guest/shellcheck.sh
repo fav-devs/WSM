@@ -21,6 +21,8 @@ files=$(cd "$R" && ls \
     packaging/qemu/wsm-uvc/add-to-tree.sh \
     packaging/qemu/wsm-bt/add-to-tree.sh \
     packaging/qemu/wsm-bt/bt-diag.sh \
+    packaging/qemu/wsm-bt/oc-bluetooth.sh \
+    tests/guest/mock-oc/[a-z]* \
     packaging/qemu/check/check-devices.sh \
     tests/bus/*.sh \
     tests/memory/*.sh \
