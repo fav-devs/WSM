@@ -194,6 +194,11 @@ macOS bluetoothd ── USB (HCI) ── QEMU wsm-bt ── shared memory ──
   and answers the Broadcom vendor commands (0xFCxx) a BCM20702 in ROM answers. `apple` presents 05AC:8281 ("Apple
   Inc.", "Bluetooth USB Host Controller", a Broadcom module of the kind built into older Macs), `intel` 8087:0029
   (manufacturer 2), `generic` 1234:5742 with manufacturer 0xFFFF. No firmware is uploaded: there is none to upload.
+- **Name** (`product`): the USB product string, which macOS uses as the device's IORegistry name. `bcm20702`, `apple`
+  and `intel` are all called "Bluetooth USB Host Controller", because `bluetoothd` on macOS 12+ looks a built-in USB
+  controller up by that name ([third run](#bluetoothd-looks-the-controller-up-by-name-third-run-on-a-mac-macos-2673)).
+  `generic` is "WSM Bluetooth". `product` overrides it, e.g. `"BCM20702A0"`, the chip's own name that `bcm20702` used
+  before.
 - **Layout** (`layout`): `bluetooth` (E0/01/01 at device level; the default for `bcm20702`, `intel`, `generic`),
   `broadcom` (vendor class FF/01/01 at device and interface level plus a vendor interface 2 and a DFU interface 3,
   like real BCM20702 dongles and Apple's modules; the default for `apple`), or `composite` (class 0 at device level,
@@ -219,7 +224,8 @@ macOS bluetoothd ── USB (HCI) ── QEMU wsm-bt ── shared memory ──
   restarts; it is also the dongle's USB serial number.
 
 Settings: `"bluetooth": {"mode": "off" | "virtual", "identity": "bcm20702" | "apple" | "intel" | "generic",
-"layout": "" | "bluetooth" | "broadcom" | "composite"}` (`""`: the identity's default) in
+"layout": "" | "bluetooth" | "broadcom" | "composite", "product": "" | NAME}` (`""`: the identity's default; NAME is
+at most 31 of `A-Z a-z 0-9 . _ -`, because it is one QEMU argument word) in
 `POST /api/settings/devices` (stored in `devices.json`). Like the camera it is a QEMU device: it applies at the next
 cold start. Not yet on the Manager's Devices page nor in `wsm.toml` (`[devices]`); set it through the API for now.
 `GET /api/settings/devices` (`status.devices`) shows the controller's line: macOS heartbeat, HCI commands, unknown
@@ -338,6 +344,9 @@ causes 1 or 2. The USB side has to bind first. Lilu and BlueToolFixup are not ne
    start.
 4. **The internal-port USB map**: `wsmg bluetooth usbmap` (`install` does it when the dongle is attached), then a
    restart. Needed on macOS 12+: see [the next section](#macos-12-wants-an-internal-port-second-run-on-a-mac-macos-2673).
+   The dongle must also be called "Bluetooth USB Host Controller", which a QEMU built from `feature/all` after the
+   [third run](#bluetoothd-looks-the-controller-up-by-name-third-run-on-a-mac-macos-2673) does. `wsmg bluetooth ports`
+   says whether it is.
 5. **`wsmg bluetooth install --boardid`** if `bluetoothd`'s log complains about the board or platform (`-btlfxboardid`, off by default on
    macOS 14+). Add `-btlfxallowanyaddr` to boot-args if it complains about the address.
 6. **Other identities**: `"identity": "apple"` (Apple's own VID, `layout=broadcom`), then `"intel"`.
@@ -356,6 +365,8 @@ logs to collect. It writes
 |---|---|
 | `system.txt` | the macOS version, `csrutil`, model and board-id, boot-args, the Bluetooth NVRAM keys |
 | `usb.txt`, `usb-full.txt` | `ioreg -r -n BCM20702A0 -l -w0` (and the other identities' names), every `IOUSBHostDevice`, the IOUSB plane |
+| `ports.txt` | `wsmg bluetooth ports` (every xHCI port's number and type, the dongle's name and port), the port and controller nodes |
+| `bluetoothd.txt` | the strings near `bluetoothd`'s USB controller lookup (names, classes, keys), and the USB plane's Bluetooth names |
 | `stack.txt` | `IOBluetooth*` objects, the transports' personalities, `kmutil`/`kextstat`, `systemextensionsctl list`, `launchctl print system/com.apple.bluetoothd`, `system_profiler SPBluetoothDataType` |
 | `logs-*.txt` | `log show` for subsystem `com.apple.bluetooth`, for `bluetoothd`/BlueTool, for the kernel with "IOUSB"/"Bluetooth", for Lilu/btlfx, and for launchd's respawns |
 | `crashes.txt` | `bluetoothd` crash reports and panic reports |
@@ -406,10 +417,38 @@ port, not the device. This is reasoned from public sources and the log above, an
 
 If the dongle moves to another port (other USB devices added to the VM), run `wsmg bluetooth usbmap` again.
 
-If `bluetoothd` still logs "Can't obtain vendorID and productID" with the port internal, the next suspects are:
-1. **The device's name.** "Bluetooth USB Host Controller" is the product name of Apple's internal modules. Try
-   `"identity": "apple"`, then `wsmg bluetooth usbmap` again, since the device changes.
-2. **Its vendor.** BlueToolFixup accepts Broadcom's 0x0A5C; the apple identity is Apple's 0x05AC.
+The third run showed the internal port alone is not enough: see the next section.
+
+### bluetoothd looks the controller up by name (third run on a Mac, macOS 26.7.3)
+
+**What the run showed.** With `WsmUSBMap.kext` loaded, `wsmg bluetooth ports` reports the dongle's port as internal
+(255), so the map matched. `bluetoothd`'s log did not change ("Use internal Bluetooth USB Host Controller", then
+"Can't obtain vendorID and productID", once a second), the Address is still NULL and wsm-bt saw 0 HCI commands.
+(`wsm-bt-usbmap.sh` also had two `cond ? a : b` printf arguments that BSD awk rejects; they are parenthesised now.)
+
+**What that means.** "Use internal Bluetooth USB Host Controller" is literal: on the internal-controller path (the one
+`-btlfxboardid` selects, which is what turned Transport from UART into USB) `bm3_usb` looks for the IORegistry entry
+**named** "Bluetooth USB Host Controller" and reads `idVendor`/`idProduct` from it. That is the product string of
+Apple's built-in USB modules. A USB device's registry name is its product string, and wsm-bt's `bcm20702` identity
+said "BCM20702A0", so the lookup found nothing. The evidence:
+- IntelBluetoothFirmware, the driver most macOS 12+ USB Bluetooth users run, renames its device for exactly this:
+  `if (version_major >= 21) m_pDevice->setName("Bluetooth USB Host Controller");` ("Monterey+") after it loads the
+  firmware.
+- No kernel personality is involved. Since macOS 12 `IOBluetoothFamily` has no USB transport for Bluetooth controllers
+  (BrcmBluetoothInjector, which injected one, does nothing there), and `bluetoothd` opens the USB device from user
+  space. That `IOUSBHostInterface@0/@1` and `AppleUSBHostCompositeDevice` are the only children is normal. `wsmg
+  bluetooth diag` lists the shipped transports' personalities (`stack.txt`) and the strings near bluetoothd's lookup
+  (`bluetoothd.txt`) to confirm both on the Mac.
+
+**The fix.** wsm-bt's `bcm20702` (and `intel`) identities now carry the product string "Bluetooth USB Host
+Controller", keeping Broadcom's 0A5C:21E8, which BlueToolFixup's vendor patch expects. That needs the rebuilt QEMU.
+`bluetooth.product` sets another name (`"BCM20702A0"` gives the old one back). `wsmg bluetooth ports` prints the
+dongle's name and says whether it is the one bluetoothd looks for. The USB map stays: the device is found by
+vendor and product id, so the map does not change with the name.
+
+If the name and the internal port are both right and bluetoothd still cannot get the ids, send `bluetoothd.txt` from
+`wsmg bluetooth diag`. The next suspect is a property the lookup also matches on. If it gets the ids and fails later,
+the HCI counters in wsmd's status line show how far it got.
 
 ### Shipping BlueToolFixup, step by step
 
