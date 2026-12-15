@@ -237,7 +237,9 @@ void MultiDisplay::run() {
     std::string err;
     if (!plug(err)) { set_state("failed", err); return; }
     set_state("waiting-displays");
-    if (!wait_displays(12000, err)) { set_state("failed", err); return; }
+    // A failure after plug() takes the heads out again: else macOS keeps displays nobody sees (windows and menus can open
+    // there) until Desktop mode closes. No window exists yet on these paths.
+    if (!wait_displays(12000, err)) { set_state("failed", err); unplug(); return; }
     set_state("arranging");
     do_arrange();
     if (!alive()) return;
@@ -266,7 +268,7 @@ void MultiDisplay::run() {
             h->source->start();
             for (int i = 0; i < 60 && alive() && !h->source->frame_size(w, ht); ++i) Sleep(100);
         }
-        if (w <= 0) { if (alive()) set_state("failed", "no frame from head " + std::to_string(h->head)); return; }
+        if (w <= 0) { if (alive()) { set_state("failed", "no frame from head " + std::to_string(h->head)); unplug(); } return; }
         log("head " + std::to_string(h->head) + ": first frame " + std::to_string(w) + "x" + std::to_string(ht));
     }
     if (!alive()) return;
