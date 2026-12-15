@@ -1,9 +1,12 @@
 #include "wsm/child_processes.hpp"
 #include "wsm/window_streamer.hpp"
+#include "wsm/winshot_client.hpp"
+#include "wsm/text_input.hpp"
 #include "wsm/setup_assistant.hpp"
 #include "wsm/ssh_private_key.hpp"
 #include "wsm/ssh_tools.hpp"
 #include "wsm/qmp_unix.hpp"
+#include "wsm/window_sync.hpp"
 #include "wsm/runtime_desktop.hpp"
 #include "wsm/window_pixels.hpp"
 #include "wsm/input_batches.hpp"
@@ -30,6 +33,7 @@
 #include <cstdlib>
 #include <cctype>
 #include <set>
+#include <optional>
 
 namespace wsm::runtime {
 
@@ -256,10 +260,19 @@ WindowStreamer::WindowStreamer(compositor::RootlessCompositor& compositor, std::
 
 WindowStreamer::~WindowStreamer() { stop(); }
 
-std::string WindowStreamer::ssh_base() const {
+std::string WindowStreamer::ssh_options() const {
     return ssh_tool_command("ssh") + " -i " + quote_arg(ssh_private_key_path(root_)) +
            " -p " + std::to_string(runtime_ssh_port(root_)) + " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o LogLevel=ERROR"
-           " -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 wsm@127.0.0.1 ";
+           " -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 ";
+}
+
+std::string WindowStreamer::ssh_base() const { return ssh_options() + "wsm@127.0.0.1 "; }
+
+std::string WindowStreamer::ssh_tunnel_command(uint16_t local_port) const {
+    char v[8]{};
+    const int remote = GetEnvironmentVariableA("WSM_WINSHOT_PORT", v, sizeof(v)) > 0 ? std::atoi(v) : 4445;
+    return ssh_options() + "-N -o ExitOnForwardFailure=yes -L 127.0.0.1:" + std::to_string(local_port) +
+           ":127.0.0.1:" + std::to_string(remote > 0 ? remote : 4445) + " wsm@127.0.0.1";
 }
 
 int WindowStreamer::guest_exec(const std::string& command, std::string* out, uint32_t timeout_ms,
@@ -659,6 +672,17 @@ void WindowStreamer::prewarm_apps() {
 void WindowStreamer::start() {
     if (running_.exchange(true)) return;
     std::filesystem::create_directories(root_ + "\\cache\\tmp");
+    {
+        char v[4]{};
+        // On by default (falls back per window to crop-and-mask when the guest helper is absent); WSM_WINSHOT=0 turns it off.
+        if (!(GetEnvironmentVariableA("WSM_WINSHOT", v, sizeof(v)) > 0 && v[0] == '0')) {
+            winshot_ = std::make_unique<WinshotClient>(
+                [this](uint16_t port) { return ssh_tunnel_command(port); },
+                [this] { cap_kick_.store(true); cap_cv_.notify_one(); },
+                [this](const std::string& m) { std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n"; });
+            winshot_->start();
+        }
+    }
     watch_thread_ = std::thread(&WindowStreamer::watch_loop, this);
     capture_thread_ = std::thread(&WindowStreamer::capture_loop, this);
     menubar_thread_ = std::thread(&WindowStreamer::menubar_loop, this);
@@ -670,6 +694,7 @@ void WindowStreamer::start() {
 
 void WindowStreamer::stop() {
     if (!running_.exchange(false)) return;
+    if (winshot_) winshot_->stop();
     if (watch_proc_) TerminateProcess(static_cast<HANDLE>(watch_proc_), 0);
     in_cv_.notify_all();
     if (vnc_sock_ != static_cast<uintptr_t>(INVALID_SOCKET)) closesocket(static_cast<SOCKET>(vnc_sock_));
@@ -1002,6 +1027,12 @@ void WindowStreamer::apply_window_list(const std::string& list) {
             }
         }
         seen[g.wid] = g;
+    }
+
+    if (winshot_) {
+        std::vector<uint32_t> wids;
+        for (auto& [wid, g] : seen) if (app_layer(g.layer) && wid != kMenuBarWid) wids.push_back(wid);
+        winshot_->set_windows(wids);
     }
 
     std::vector<uint32_t> gone;
@@ -1370,6 +1401,15 @@ void WindowStreamer::capture_loop() {
     // parts are filled from here, so another app's pixels can never get stuck in a window.
     std::map<uint32_t, std::vector<uint8_t>> clean;
     std::set<uint32_t> redo;                          // shown while unsettled: render again once settled
+    // WSM_WINSHOT diagnostics: which path each window is on and why (logged on change / every ~5 s).
+    std::map<uint32_t, bool> ws_on;                   // window -> currently served by winshot
+    std::map<uint32_t, std::string> ws_note;          // window -> "winshot" / reason it is on the crop path
+    std::map<uint32_t, uint64_t> ws_taken;            // frames presented from winshot per window
+    std::string ws_last_line;
+    int64_t ws_last_log = 0;
+    auto ws_log = [this](const std::string& m) {
+        std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n";
+    };
     int64_t last_full = 0;
     while (running_.load()) {
         std::vector<GuestWin> list;
@@ -1488,6 +1528,31 @@ void WindowStreamer::capture_loop() {
         struct Out { uint32_t wid; int pw, ph, y0, y1; bool full; std::vector<uint8_t> px; double radius = 24; };
         std::vector<Out> outs;
         for (const GuestWin& g : list) {
+            // Per-window capture (WSM_WINSHOT=1): the guest helper delivers this window's own pixels,
+            // so nothing from windows on top of it can appear and no masking is needed. Windows it
+            // does not serve (helper down, permission denied, no frame yet) use the crop path below.
+            if (winshot_) {
+                const std::string why = winshot_->why_not(g.wid);
+                const bool on = why.empty();
+                auto pit = ws_on.find(g.wid);
+                if (pit == ws_on.end() || pit->second != on) {
+                    ws_log("winshot: window " + std::to_string(g.wid) + " (" + g.owner + " " + std::to_string(g.w) + "x" +
+                           std::to_string(g.h) + ") -> " + (on ? "winshot frames" : "crop-and-mask path: " + why));
+                    ws_on[g.wid] = on;
+                }
+                ws_note[g.wid] = on ? "winshot" : why;
+            }
+            if (winshot_ && winshot_->serving(g.wid)) {
+                WinshotClient::Frame wf;
+                if (!winshot_->take(g.wid, wf)) { ws_note[g.wid] = "winshot, no new frame"; continue; }   // unchanged: the last frame stays up
+                ++ws_taken[g.wid];
+                ws_note[g.wid] = "winshot, frame taken";
+                Out o{g.wid, wf.w, wf.h, 0, wf.h - 1, true, std::move(wf.bgra)};
+                o.radius = full.count(g.wid) ? 0.0 : (app_layer(g.layer) ? 24.0 : 8.0) * std::min(sx, sy);
+                for (size_t i = 3; i < o.px.size(); i += 4) o.px[i] = 255;
+                outs.push_back(std::move(o));
+                continue;
+            }
             int px = static_cast<int>(g.x * sx), py = static_cast<int>(g.y * sy);
             int pw = static_cast<int>(g.w * sx), ph = static_cast<int>(g.h * sy);
             if (px < 0) { pw += px; px = 0; }
@@ -1578,6 +1643,16 @@ void WindowStreamer::capture_loop() {
             outs.push_back(std::move(o));
         }
         if (fb_lock.owns_lock()) fb_lock.unlock();  // the VNC thread may write again
+        if (winshot_ && now_ms() - ws_last_log >= 5000) {
+            ws_last_log = now_ms();
+            std::string line = "winshot: " + winshot_->status() + " | windows:";
+            for (const GuestWin& g : list) {
+                auto n = ws_note.find(g.wid);
+                line += " [" + std::to_string(g.wid) + " " + g.owner + ": " + (n == ws_note.end() ? "?" : n->second) +
+                        ", presented=" + std::to_string(ws_taken[g.wid]) + "]";
+            }
+            if (line != ws_last_line) { ws_last_line = line; ws_log(line); }   // only when something changed
+        }
 
         for (Out& o : outs) {
             const size_t stride = static_cast<size_t>(o.pw) * 4;
@@ -1638,6 +1713,33 @@ void WindowStreamer::capture_loop() {
             }
         }
     }
+}
+
+bool WindowStreamer::on_text(uint64_t window_id, const std::string& utf8) {
+    if ((window_id & kIdBase) == 0) return false;
+    if (utf8.empty()) return true;
+    const text::Plan plan = text::plan_text(utf8);
+    if (plan.all_keys) {                                    // plain US characters: normal key events
+        for (const std::string& e : plan.events) queue_events(e);
+        return true;
+    }
+    // The whole run goes to the helper so the characters stay in order (key events and the helper's
+    // injection travel on different paths).
+    if (winshot_ && winshot_->send_text(utf8)) {
+        last_input_ms_.store(now_ms());
+        last_activity_ms_.store(now_ms());
+        return true;
+    }
+    static std::atomic<bool> warned{false};
+    if (!warned.exchange(true))
+        std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+            << "text input: non-US characters need the wsm_winshot helper (WSM_WINSHOT=1, Accessibility granted); typing only the US-keyboard characters\n";
+    for (char32_t c : text::utf8_to_codepoints(utf8)) {
+        text::KeyStroke k;
+        if (!text::us_keystroke(c, k)) continue;
+        for (const std::string& e : text::stroke_events(k)) queue_events(e);
+    }
+    return true;
 }
 
 void WindowStreamer::queue_events(const std::string& events_json, bool urgent) {
@@ -2277,16 +2379,6 @@ void WindowStreamer::drag_place(const Place& p) {
         out = it->second;
         return true;
     };
-    auto wait_for = [&](auto done) {
-        for (int i = 0; i < 30; ++i) {
-            Sleep(50);
-            GuestWin c;
-            if (!current(c)) return false;
-            g = c;
-            if (done(c)) return true;
-        }
-        return true;
-    };
     const std::string down = "E{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}";
     const std::string up = "E{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}";
     constexpr int kSteps = 8;
@@ -2344,34 +2436,54 @@ void WindowStreamer::drag_place(const Place& p) {
             }
         return std::nullopt;
     };
-    // Edges that grow the window first, then those that shrink it: the app's minimum size is
-    // never hit on the way, and the target lies on the screen.
-    for (int pass = 0; pass < 2; ++pass) {
-        const bool grow = pass == 0;
-        if (g.x != p.x && (p.x < g.x) == grow) {
-            if (auto y = free_on_edge(g.x, -1, g.y, g.y + g.h)) {
-                edge_drag(g.x, *y, p.x, *y);
-                wait_for([&](const GuestWin& c) { return std::abs(c.x - p.x) <= 2; });
-            }
+    // Closed loop (window_sync.hpp): drag one edge, wait until the window has stopped moving, measure
+    // it again and plan the next drag from what is really there. The old one-shot sequence trusted
+    // its first reading: one stolen press, an animation or a half-finished drag left the window at
+    // a size nobody asked for (green button: black bars; restore: a 220 pt tall Safari).
+    // An edge that stops moving is at the app's minimum/maximum (or the screen's edge): not retried.
+    auto settle = [&](GuestWin& out) {
+        GuestWin prev{};
+        int stable = 0;
+        for (int i = 0; i < 30; ++i) {
+            Sleep(60);
+            GuestWin c;
+            if (!current(c)) return false;
+            stable = (i > 0 && c.x == prev.x && c.y == prev.y && c.w == prev.w && c.h == prev.h) ? stable + 1 : 0;
+            prev = c;
+            if (stable >= 2) break;
         }
-        if (g.y != p.y && (p.y < g.y) == grow) {
-            if (auto x = free_on_edge(-1, g.y, g.x, g.x + g.w)) {
-                edge_drag(*x, g.y, *x, p.y);
-                wait_for([&](const GuestWin& c) { return std::abs(c.y - p.y) <= 2; });
-            }
+        out = prev;
+        return true;
+    };
+    const sync::Rect target{p.x, p.y, tr - p.x, tb - p.y};
+    sync::EdgePlanner planner(target, 2, 12);
+    for (;;) {
+        if (!settle(g)) return;
+        const auto move = planner.next({g.x, g.y, g.w, g.h});
+        if (!move) break;
+        std::optional<int> along;
+        switch (move->edge) {
+            case sync::Edge::Left:
+                if ((along = free_on_edge(g.x, -1, g.y, g.y + g.h))) edge_drag(g.x, *along, move->to, *along);
+                break;
+            case sync::Edge::Top:
+                if ((along = free_on_edge(-1, g.y, g.x, g.x + g.w))) edge_drag(*along, g.y, *along, move->to);
+                break;
+            case sync::Edge::Right:
+                if ((along = free_on_edge(g.x + g.w - 1, -1, g.y, g.y + g.h))) edge_drag(g.x + g.w - 1, *along, move->to - 1, *along);
+                break;
+            case sync::Edge::Bottom:
+                if ((along = free_on_edge(-1, g.y + g.h - 1, g.x, g.x + g.w))) edge_drag(*along, g.y + g.h - 1, *along, move->to - 1);
+                break;
         }
-        if (std::abs(g.x + g.w - tr) > 2 && (tr > g.x + g.w) == grow) {
-            if (auto y = free_on_edge(g.x + g.w - 1, -1, g.y, g.y + g.h)) {
-                edge_drag(g.x + g.w - 1, *y, tr - 1, *y);
-                wait_for([&](const GuestWin& c) { return std::abs(c.x + c.w - tr) <= 2; });
-            }
-        }
-        if (std::abs(g.y + g.h - tb) > 2 && (tb > g.y + g.h) == grow) {
-            if (auto x = free_on_edge(-1, g.y + g.h - 1, g.x, g.x + g.w)) {
-                edge_drag(*x, g.y + g.h - 1, *x, tb - 1);
-                wait_for([&](const GuestWin& c) { return std::abs(c.y + c.h - tb) <= 2; });
-            }
-        }
+    }
+    {
+        sync::SizeLimits learned;
+        planner.learn_limits({g.x, g.y, g.w, g.h}, learned);
+        std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+            << "place " << p.wid << ": want " << target.x << "," << target.y << " " << target.w << "x" << target.h
+            << ", got " << g.x << "," << g.y << " " << g.w << "x" << g.h << " after " << planner.rounds() << " drags"
+            << (learned.any() ? " (app limit reached)" : "") << "\n";
     }
     last_press_ms_ = now_ms();   // fast frames while the app redraws
     std::lock_guard<std::mutex> lk(mu_);

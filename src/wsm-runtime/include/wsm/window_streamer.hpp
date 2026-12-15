@@ -20,6 +20,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <mutex>
 #include <string>
@@ -27,6 +28,8 @@
 #include <vector>
 
 namespace wsm::runtime {
+
+class WinshotClient;
 
 class WindowStreamer {
 public:
@@ -41,6 +44,9 @@ public:
     bool on_mouse_button(const proto::InputMouseButtonEvent& ev);
     bool on_scroll(const proto::InputScrollEvent& ev);
     bool on_key(const proto::InputKeyEvent& ev);
+    // Text that is not a physical key (VK_PACKET/IME/emoji, UTF-8): US-typeable runs go out as key
+    // events; anything else through the guest helper (TYPE, needs its Accessibility grant).
+    bool on_text(uint64_t window_id, const std::string& utf8);
     void debug_key(const std::string& qcode);   // diagnostics: a key press through the real input path
     bool on_window_action(const proto::WindowActionEvent& ev);
     // Why an opened app shows no window (#155): "<reason> <detail>" from wsm-app-check.sh, or empty.
@@ -170,6 +176,10 @@ public:
     void on_focus_lost();
 private:
     std::string ssh_base() const;
+    std::string ssh_options() const;                     // everything before the host
+    std::string ssh_tunnel_command(uint16_t local_port) const;   // ssh -N -L for wsm_winshot
+    // Opt-in per-window capture from the guest helper (WSM_WINSHOT=1), docs/per-window-capture.md.
+    std::unique_ptr<WinshotClient> winshot_;
     int scp(const std::string& from, const std::string& to, uint32_t timeout_ms) const;
 
     compositor::RootlessCompositor& compositor_;

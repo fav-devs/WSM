@@ -36,6 +36,9 @@ struct InputCallbacks {
     std::function<int(uint64_t window_id, int x, int y)> hit_caption;
     // Files dropped from File Explorer onto an app window (full Windows paths, UTF-16).
     std::function<void(uint64_t window_id, const std::vector<std::wstring>& paths)> on_files_dropped;
+    // Text that is not a physical key press: SendInput with KEYEVENTF_UNICODE (VK_PACKET), IME
+    // results, emoji, non-US layouts. UTF-8, whole code points (surrogate pairs already joined).
+    std::function<void(uint64_t window_id, const std::string& utf8)> on_text;
     // The user drags an edge of an app window (Windows' size loop). phase 0 = start, 1 = moved,
     // 2 = released; edge = WMSZ_* (left, right, bottom and the bottom corners); x/y/w/h = the
     // window's new rectangle in runtime points (Windows pixels / UI scale). The runtime resizes
