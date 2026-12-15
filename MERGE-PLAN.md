@@ -9,6 +9,9 @@ neither rewritten nor force-pushed, nothing was pushed to `main`, and no pull re
 - **Range.** `main` `92e4b99a7` .. `feature/all` `e5a2828fd`, which includes the Bluetooth work. It holds **371 commits plus
   54 merge commits** (about 1,180 files, +133k / −3.5k lines), not the "about 63" first estimated. The local copy of
   `feature/all` was behind `origin/feature/all`; it was fast-forwarded only, never rewritten.
+- **Split point.** The split covers `feature/all` at `e5a2828fd`, as it was when this work started. `feature/all` has
+  moved on since (now `668f3d5d9`): 27 newer commits, mostly Bluetooth follow-ups, `wsm build`, keep-awake leases
+  and `wsm sim`. They are **not** in any unit; see "Newer commits on feature/all" at the end.
 - **30 units, not 24.** With six times the expected commits, 24 units would have meant several units of 60+
   commits mixing unrelated features. 30 keeps each unit to one feature area. The largest by files are 13 (138 files),
   15 (101), then 12, 22 and 19 (85–88).
@@ -30,6 +33,12 @@ neither rewritten nor force-pushed, nothing was pushed to `main`, and no pull re
   on every pull request into `main`, or by hand on any `merge/*` branch: Actions → WSM CI → Run workflow.
 
 ## How to merge
+
+> **Outdated branches on the remote: ignore or delete them.** An earlier numbering left six branches on GitHub:
+> `merge/23-wsmd-api-lifecycle`, `merge/24-mac-mode-presenter`, `merge/25-window-mode`, `merge/27-loopback-wake`,
+> `merge/28-wsm-agent-binary` and `merge/29-host-resources-idle`. They are superseded by the branches in the table
+> below. This session cannot delete remote branches, so remove them by hand.
+
 
 1. Merge in numeric order: `merge/01-*`, then `merge/02-*`, and so on. A unit cannot go in before the ones below it.
 2. For each unit, open a pull request from `merge/NN-*` into `main`. Once the previous units are in `main`, the PR shows
@@ -1036,3 +1045,40 @@ The runs were per unit, on the unit's own tree.
   - anything that needs real hardware or a running VM.
 
   Those need the manual WSM testing that CI's own comment asks for.
+
+## Newer commits on feature/all (not covered)
+
+These 27 commits reached `feature/all` after the split point `e5a2828fd`, while this work was running. None of them is
+in a `merge/*` branch. They can go in as further units on top of `merge/30-bluetooth`, split the same way, once
+`feature/all` settles. Several of them change files of earlier units, for example `wsmd.cpp`, the guest bundle and
+`wsmg`.
+
+| Commit | Subject |
+|---|---|
+| `84b84f0` | qemu wsm-bt: start unplugged when the link is missing, plug in when it appears |
+| `026ea19` | bluetooth: BtHost::create() says why it failed; the section logic is testable |
+| `553292b` | wsmd: keep the Bluetooth link and camera mailbox until QEMU has come and gone |
+| `368a3e1` | Adaptive memory: hold the balloon off as soon as a keep-awake lease exists (build starts starved otherwise) |
+| `789f785` | guest: the Bluetooth scripts move to src/wsm-guest/agent as wsm-bt-*.sh |
+| `d9317c9` | wsmg bluetooth: the Bluetooth scripts go through wsmg |
+| `f75f0f4` | docs: Bluetooth, when macOS does not take the dongle; shipping BlueToolFixup |
+| `b93ac46` | guest bundle: carry bt-diag.sh and oc-bluetooth.sh; oc-kexts.lock pins BlueToolFixup |
+| `1fb1eb3` | guest trim: keep bluetoothd when a USB Bluetooth controller is attached |
+| `7a5438d` | wsm-bt: oc-bluetooth.sh puts Lilu + BlueToolFixup and the Bluetooth NVRAM keys in OpenCore |
+| `862b34e` | qemu: check-devices.sh compile-checks wsm-bt and wsm-uvc on Linux |
+| `2338634` | wsm-bt: bt-diag.sh, read-only Bluetooth diagnostics to run in the Mac |
+| `0754e79` | bluetooth: answer Broadcom vendor commands as a BCM20702 in ROM would |
+| `38a4342` | wsm-bt: apple and intel identities; bluetooth, broadcom and composite layouts |
+| `2f5a372` | wsm-bt: take HCI commands with any bRequest; record what macOS's USB side does |
+| `814e993` | test_guest_bundle: the payload carries the sim mode's sources |
+| `4d1abdb` | docs: wsm sim (iOS Simulator automation), permissions, and the payload tables |
+| `1839e37` | wsm sim on Windows: a thin wrapper over wsmg sim, plus screenshot and fps |
+| `a14014f` | wsm-agent sim: the iOS Simulator as a mode of wsm-agent, and wsmg sim |
+| `3872344` | wsm_sim pure part: simctl JSON, device choice, window match, device points to screen points |
+| `74b3fd0` | wsm_apps ui: windows and drag ops, --window raise, keycode typing, shared client round trip |
+| `a2f403a` | qemu: wsm-bt and wsm-uvc include qemu/cutils.h for pstrcpy |
+| `a3f2d23` | AGENTS.md: all Mac communication goes through wsmg / wsm-agent; exceptions need the user's yes |
+| `3d1d5e8` | wsm build: room for any date in local_time (-Wformat-truncation at -O0/-O2) |
+| `8077117` | wsm build: MacBuild builds in the Mac with live stage times, deltas and diagnostics |
+| `e599978` | wsmd: keep-awake leases (/api/vm/busy) that the idle pause respects |
+| `ef2d40d` | QEMU wsm-bt and wsm-uvc: include qemu/cutils.h for pstrcpy (they did not compile) |
