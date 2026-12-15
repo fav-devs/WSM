@@ -5,7 +5,10 @@
  *   -device qemu-xhci -device wsm-bt,bus=xhci.0,name=<vm>[,identity=bcm20702|generic][,vid=0x....,pid=0x....]
  *
  * Windows keeps its own Bluetooth radio. macOS sees a USB HCI controller (class E0/01/01, full speed, the endpoint layout
- * of every USB dongle) and its Bluetooth stack drives it like real hardware. This device only carries HCI packets: every
+ * of every USB dongle) and its Bluetooth stack drives it like real hardware.
+ *
+ * Diagnosis: every HCI command taken and every control request refused (with its setup packet) is counted in the
+ * link's header; wsmd shows them in its status line. This device only carries HCI packets: every
  * command, LE scan, connection and GATT exchange is answered by wsmd's controller emulator, which talks to Windows'
  * Bluetooth through WinRT. The packets cross the link "Local\WSM.Bt.<name>.shm" (wsm_bt_link.h), which wsmd creates
  * before starting QEMU; the device refuses to start without it.
@@ -64,6 +67,7 @@ struct WsmBtState {
     USBDescDevice desc_full;
     USBDesc desc;
     const char *strings[4];
+    uint32_t last_config;
     char manufacturer[32], product[32], serial[16];
 };
 
@@ -137,19 +141,37 @@ static void emit_acl(void *opaque, const uint8_t *p, uint32_t n)
     push_h2c(opaque, WSMBT_ACL, p, n);
 }
 
+/* A refused control request: counted, and its setup packet kept for wsmd's status line. Standard GET_DESCRIPTOR
+   refusals (device qualifier, BOS, ... of a full-speed device) are normal and left out. */
+static void stall(WsmBtState *s, USBPacket *p, int request, int value, int index, int length)
+{
+    uint32_t w[2];
+    if (((request >> 8) & 0x60) == 0 && (request & 0xff) == USB_REQ_GET_DESCRIPTOR) {
+        p->status = USB_RET_STALL;
+        return;
+    }
+    btusb_setup_words((uint8_t)(request >> 8), (uint8_t)request, (uint16_t)value, (uint16_t)index, (uint16_t)length, w);
+    qatomic_set(&hdr(s)->last_stall[0], w[0]);
+    qatomic_set(&hdr(s)->last_stall[1], w[1]);
+    qatomic_inc(&hdr(s)->usb_stalls);
+    p->status = USB_RET_STALL;
+}
+
 static void wsm_bt_handle_control(USBDevice *dev, USBPacket *p, int request, int value, int index, int length,
                                   uint8_t *data)
 {
     WsmBtState *s = WSM_BT(dev);
+    const uint8_t type = (uint8_t)(request >> 8);
     int ret = usb_desc_handle_control(dev, p, request, value, index, length, data);
     if (ret >= 0) {
         return;
     }
-    if (btusb_is_hci_command((uint8_t)(request >> 8), (uint8_t)request)) {
+    if (btusb_is_hci_command(type, (uint16_t)index)) {
         if (btusb_cmd_check(data, (uint32_t)length) != 0) {
-            p->status = USB_RET_STALL;
+            stall(s, p, request, value, index, length);
             return;
         }
+        qatomic_inc(&hdr(s)->usb_cmds);
         push_h2c(s, WSMBT_CMD, data, (uint32_t)length);
         p->actual_length = 0;
         return;
@@ -167,7 +189,7 @@ static void wsm_bt_handle_control(USBDevice *dev, USBPacket *p, int request, int
         p->actual_length = 0;
         return;
     }
-    p->status = USB_RET_STALL;
+    stall(s, p, request, value, index, length);
 }
 
 static void wsm_bt_handle_data(USBDevice *dev, USBPacket *p)
@@ -229,6 +251,10 @@ static void wsm_bt_alive(void *opaque)
 {
     WsmBtState *s = opaque;
     qatomic_inc(&hdr(s)->dev_alive);
+    if ((uint32_t)s->dev.configuration != s->last_config) {   /* 0 until macOS picks the configuration */
+        s->last_config = (uint32_t)s->dev.configuration;
+        qatomic_set(&hdr(s)->usb_config, s->last_config);
+    }
     kick(s);                           /* a lost doorbell costs at most a second */
     timer_mod(s->alive, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 1000);
 }

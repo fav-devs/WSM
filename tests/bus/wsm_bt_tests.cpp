@@ -767,6 +767,14 @@ void test_l2cap_fragmentation_to_host() {
     CHECK_EQ(l2[4], att::kReadRsp);
 }
 
+void test_usb_diag() {
+    CHECK(usb_diag(0, 0, 0, 0, 0) == "USB: not configured, 0 HCI commands");
+    // macOS's HCI Reset refused by a device that only took bRequest 0: the failure this text is for
+    CHECK(usb_diag(0, 3, 0x0000E021u, 0x00030000u, 0) ==
+          "USB: not configured, 0 HCI commands, 3 refused requests (last: 21 e0 0000 0000 0003)");
+    CHECK(usb_diag(42, 0, 0, 0, 1) == "USB: configuration 1, 42 HCI commands");
+}
+
 void test_config() {
     auto a = bd_addr_for("wsm-default"), b = bd_addr_for("wsm-default"), c = bd_addr_for("other-vm");
     CHECK(a == b);                       // stable across starts: macOS keeps its Bluetooth address
@@ -788,6 +796,7 @@ int main() {
     test_config();
     test_le_scan();
     test_adv_masks_and_truncation();
+    test_usb_diag();
     test_att_layout();
     test_connect_direct();
     test_connect_accept_list_and_cancel();

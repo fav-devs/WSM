@@ -3,10 +3,41 @@
 
 #include <string.h>
 
-int btusb_is_hci_command(uint8_t bmRequestType, uint8_t bRequest)
+int btusb_is_hci_command(uint8_t bmRequestType, uint16_t wIndex)
 {
-    /* host-to-device, class; recipient device (Bluetooth spec) or interface (some hosts) */
-    return (bmRequestType & 0x80) == 0 && (bmRequestType & 0x60) == 0x20 && (bmRequestType & 0x1f) <= 1 && bRequest == 0;
+    /* Host-to-device, class; recipient the device (Bluetooth spec) or the HCI interface 0 (macOS: 0x21). bRequest is
+       not checked: the spec says 0, but macOS 12+ sends 0xE0, and real controllers ignore it. */
+    if ((bmRequestType & 0x80) != 0 || (bmRequestType & 0x60) != 0x20) return 0;
+    if ((bmRequestType & 0x1f) == 0) return 1;
+    return (bmRequestType & 0x1f) == 1 && (wIndex & 0xff) == 0;
+}
+
+int btusb_dfu_request(uint8_t bmRequestType, uint8_t bRequest, uint8_t *data, uint32_t max)
+{
+    enum { DETACH = 0, DNLOAD = 1, UPLOAD = 2, GETSTATUS = 3, CLRSTATUS = 4, GETSTATE = 5, ABORT = 6, APP_IDLE = 0 };
+    if ((bmRequestType & 0x7f) != 0x21) return -1;                   /* class, interface */
+    if (bmRequestType & 0x80) {
+        if (bRequest == GETSTATUS && max >= 6) {
+            data[0] = 0;                                              /* OK */
+            data[1] = data[2] = data[3] = 0;                          /* poll timeout */
+            data[4] = APP_IDLE;
+            data[5] = 0;                                              /* iString */
+            return 6;
+        }
+        if (bRequest == GETSTATE && max >= 1) {
+            data[0] = APP_IDLE;
+            return 1;
+        }
+        return -1;
+    }
+    return bRequest == CLRSTATUS || bRequest == ABORT ? 0 : -1;      /* no DETACH: no firmware download */
+}
+
+void btusb_setup_words(uint8_t bmRequestType, uint8_t bRequest, uint16_t wValue, uint16_t wIndex, uint16_t wLength,
+                       uint32_t out[2])
+{
+    out[0] = (uint32_t)bmRequestType | (uint32_t)bRequest << 8 | (uint32_t)wValue << 16;
+    out[1] = (uint32_t)wIndex | (uint32_t)wLength << 16;
 }
 
 int btusb_cmd_check(const uint8_t *d, uint32_t n)

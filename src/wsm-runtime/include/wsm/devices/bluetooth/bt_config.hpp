@@ -4,6 +4,7 @@
 // stable per VM, so macOS keeps the same Bluetooth address across restarts. Pure C++20 (tests/bus/wsm_bt_tests.cpp).
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 
 #include "hci_controller.hpp"
@@ -35,6 +36,21 @@ inline ControllerConfig controller_config(const std::string& identity, const std
         c.hci_revision = 0x0001;
     }
     return c;
+}
+
+// What macOS's USB side did with the dongle, from the link header's diagnosis fields (QEMU fills them): whether it
+// configured the device, how many HCI commands came over the control endpoint, and the last control request the device
+// refused, as its setup packet (bmRequestType bRequest wValue wIndex wLength, hex).
+inline std::string usb_diag(uint32_t usb_cmds, uint32_t usb_stalls, uint32_t stall_lo, uint32_t stall_hi, uint32_t config) {
+    std::string s = config ? "USB: configuration " + std::to_string(config) : std::string("USB: not configured");
+    s += ", " + std::to_string(usb_cmds) + " HCI commands";
+    if (usb_stalls) {
+        char b[96];
+        std::snprintf(b, sizeof(b), ", %u refused requests (last: %02x %02x %04x %04x %04x)", usb_stalls, stall_lo & 0xFF,
+                      (stall_lo >> 8) & 0xFF, stall_lo >> 16, stall_hi & 0xFFFF, stall_hi >> 16);
+        s += b;
+    }
+    return s;
 }
 
 } // namespace wsm::devices::bt

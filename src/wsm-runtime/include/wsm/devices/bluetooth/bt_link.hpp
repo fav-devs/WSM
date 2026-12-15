@@ -109,6 +109,10 @@ public:
     uint32_t load(uint32_t wsmbt_hdr::*field) const {
         return std::atomic_ref<uint32_t>(hdr()->*field).load(std::memory_order_acquire);
     }
+    // last_stall[i], the setup packet of the last control request QEMU refused
+    uint32_t load_stall(int i) const {
+        return std::atomic_ref<uint32_t>(hdr()->last_stall[i & 1]).load(std::memory_order_acquire);
+    }
     void bump(uint32_t wsmbt_hdr::*field) { std::atomic_ref<uint32_t>(hdr()->*field).fetch_add(1, std::memory_order_acq_rel); }
 
 private:
