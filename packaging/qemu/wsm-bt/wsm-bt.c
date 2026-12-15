@@ -14,6 +14,8 @@
  *              bulk endpoints) and a DFU runtime interface (FE/01/01): the shape of a real BCM20702A0 dongle and of
  *              Apple's own USB Bluetooth modules
  *   composite  class 0 on the device (the class only on the interfaces), so a composite driver configures it
+ *              (an experiment: bluetoothd on macOS 12+ skips a device whose class is not E0, EF or FF, so it never
+ *              takes this one)
  *
  * product: the USB product string, which macOS uses as the device's IORegistry name. On macOS 12+ bluetoothd (bm3_usb)
  * finds a USB controller it treats as built in by that name, "Bluetooth USB Host Controller" (what Apple's own modules

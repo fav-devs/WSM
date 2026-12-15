@@ -116,6 +116,10 @@ expect "install with no dongle: no map" [ "$(q "[k['BundlePath'] for k in c['Ker
 expect "status names the dongle's port" sh -c 'bash "$1" status | grep -q "wsm-bt dongle: BCM20702A0 on port 10, not internal"' _ "$S"
 # bluetoothd (macOS 12+) looks for the internal controller by name: the port list says whether the dongle has it
 expect "ports: the chip's name is not what bluetoothd looks for" sh -c 'bash "$1" list | grep -q "wsm-bt dongle name: BCM20702A0: bluetoothd looks for"' _ "$R/src/wsm-guest/agent/wsm-bt-usbmap.sh"
+# bluetoothd skips a device whose bDeviceClass is not E0/EF/FF (wsm-bt's composite layout has 0)
+expect "ports: class E0 is taken" sh -c 'bash "$1" list | grep -q "wsm-bt dongle class: 224: one bluetoothd takes"' _ "$R/src/wsm-guest/agent/wsm-bt-usbmap.sh"
+sed 's/"bDeviceClass" = 224/"bDeviceClass" = 0/' "$WSM_BT_IOREG_FILE" > "$T/ioreg-class0.txt"
+expect "ports: class 0 (composite) is skipped" sh -c 'WSM_BT_IOREG_FILE=$2 bash "$1" list | grep -q "wsm-bt dongle class: 0: bluetoothd skips it"' _ "$R/src/wsm-guest/agent/wsm-bt-usbmap.sh" "$T/ioreg-class0.txt"
 sed 's/BCM20702A0@/Bluetooth USB Host Controller@/' "$WSM_BT_IOREG_FILE" > "$T/ioreg-named.txt"
 expect "ports: Bluetooth USB Host Controller is" sh -c 'WSM_BT_IOREG_FILE=$2 bash "$1" list | grep -q "wsm-bt dongle name: Bluetooth USB Host Controller: what bluetoothd looks for"' _ "$R/src/wsm-guest/agent/wsm-bt-usbmap.sh" "$T/ioreg-named.txt"
 

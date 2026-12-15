@@ -27,7 +27,7 @@ model() { if [ -n "${WSM_BT_MODEL:-}" ]; then echo "$WSM_BT_MODEL"; else sysctl 
 # The IORegistry as records, one per line, tab-separated:
 #   C <id> <name> <class>                                     an xHCI controller
 #   P <id> <controller id> <name> <class> <port> <type> <locationID>   a port of one
-#   D <id> <port id> <name> <vendor> <product> <locationID> <non-removable>   a USB device on a root port
+#   D <id> <port id> <name> <vendor> <product> <locationID> <non-removable> <bDeviceClass>   a USB device on a root port
 # An unknown value is "-" (never empty: read with a tab IFS would merge the tabs around it).
 parse() {
     awk '
@@ -42,7 +42,7 @@ parse() {
         if (cur == 0) return
         if (isctl[cur]) printf "C\t%d\t%s\t%s\n", cur, nm[cur], cl[cur]
         else if (isport[cur] && ctl[cur]) printf "P\t%d\t%d\t%s\t%s\t%s\t%s\t%s\n", cur, ctl[cur], nm[cur], cl[cur], orq(pnum[cur]), orq(ptype[cur]), orq(loc[cur])
-        else if (vid[cur] != "" && isport[par[cur]]) printf "D\t%d\t%d\t%s\t%s\t%s\t%s\t%s\n", cur, par[cur], nm[cur], vid[cur], orq(pid[cur]), orq(loc[cur]), orq(nonrem[cur])
+        else if (vid[cur] != "" && isport[par[cur]]) printf "D\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n", cur, par[cur], nm[cur], vid[cur], orq(pid[cur]), orq(loc[cur]), orq(nonrem[cur]), orq(dcls[cur])
     }
     /\+-o / {
         flush()
@@ -56,7 +56,7 @@ parse() {
         isctl[n] = (cl[n] ~ /XHCI/ && !isport[n] && cl[n] !~ /Device$/)
         p = par[n]; ctl[n] = 0
         if (isport[n] && isctl[p]) ctl[n] = p
-        pnum[n] = ""; ptype[n] = ""; loc[n] = ""; vid[n] = ""; pid[n] = ""; nonrem[n] = ""
+        pnum[n] = ""; ptype[n] = ""; loc[n] = ""; vid[n] = ""; pid[n] = ""; nonrem[n] = ""; dcls[n] = ""
         next
     }
     cur > 0 && /" = / {
@@ -69,6 +69,7 @@ parse() {
         else if (key == "locationID") loc[cur] = val + 0
         else if (key == "idVendor") vid[cur] = val + 0
         else if (key == "idProduct") pid[cur] = val + 0
+        else if (key == "bDeviceClass") dcls[cur] = val + 0
         else if (key == "non-removable") { gsub(/"/, "", val); nonrem[cur] = val }
     }
     END { flush() }'
@@ -100,6 +101,13 @@ list)
                     printf "  port %-3s %-28s %s  location 0x%08x\n", $6, $4 " (" $5 ")", t, $8 }
         $1 == "D" { printf "    device %s %04x:%04x on location 0x%08x%s\n", $4, $5, $6, $7, ($8 == "-" ? "" : ", non-removable " $8) }'
     if [ -n "$dongle" ]; then
+        # bluetoothd (macOS 26, bm3_usb: GetProductAndVendorID and Found_USB_Dongle) skips every USB device whose
+        # bDeviceClass is not 0xE0 (wireless), 0xEF (miscellaneous) or 0xFF (vendor): wsm-bt's composite layout has 0
+        dcls=$(printf '%s' "$dongle" | cut -f9)
+        case "$dcls" in
+        224 | 239 | 255) echo "wsm-bt dongle class: $dcls: one bluetoothd takes (0xE0, 0xEF or 0xFF)" ;;
+        *) echo "wsm-bt dongle class: $dcls: bluetoothd skips it (it takes only 0xE0, 0xEF or 0xFF); set bluetooth.layout to \"\" or bluetooth, not composite" ;;
+        esac
         # bluetoothd (bm3_usb, macOS 12+) finds the internal controller by its registry name, the USB product string
         dname=$(printf '%s' "$dongle" | cut -f4)
         if [ "$dname" = "Bluetooth USB Host Controller" ]; then
@@ -109,7 +117,7 @@ list)
         fi
         pid_=$(printf '%s' "$dongle" | cut -f3)
         printf '%s\n' "$records" | awk -F'\t' -v id="$pid_" -v n="$(printf '%s' "$dongle" | cut -f4)" '$1 == "P" && $2 == id {
-            printf "wsm-bt dongle: %s on port %s, %s\n", n, $6, ($7 == 255 ? "internal (255): what bluetoothd needs" : "not internal (type " ($7 == "-" ? "?" : $7) "): bluetoothd ignores it; wsmg bluetooth usbmap") }'
+            printf "wsm-bt dongle: %s on port %s, %s\n", n, $6, ($7 == 255 ? "internal (255)" : "not internal (type " ($7 == "-" ? "?" : $7) "): wsmg bluetooth usbmap marks it built in") }'
     else
         echo "wsm-bt dongle: not attached"
     fi
