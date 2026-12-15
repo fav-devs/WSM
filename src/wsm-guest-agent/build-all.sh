@@ -6,7 +6,7 @@
 #   sh build-all.sh [--out <dir>] [--only <name,...>] [--dry-run]
 #
 # Outputs (in --out, default ./build): wsm-guest-agent, wsm_notify, wsm_winshot, wsm_apps, wsm_dropper,
-# wsm_session, wsm-memd, "WSM Link Router.app", "WSM Companion.app".
+# wsm_session, wsm_netwatch, wsm-memd, "WSM Link Router.app", "WSM Companion.app".
 # One helper that does not build (an older SDK without ScreenCaptureKit, say) does not stop the others:
 # the failures are listed at the end and the exit code is 1. wsm-guest-agent is the one that matters
 # most (the host's window reporter runs `wsm-guest-agent pump`).
@@ -52,6 +52,11 @@ if want wsm_winshot; then
         -framework UniformTypeIdentifiers -framework ScreenCaptureKit -framework ApplicationServices \
         -framework CoreMedia -framework CoreVideo -lcompression; then sign "$OUT/wsm_winshot" com.wsm.winshot
     else fail wsm_winshot; fi
+fi
+# shellcheck disable=SC2086
+if want wsm_netwatch; then
+    if run clang $CFLAGS "$HERE/wsm_netwatch.m" -o "$OUT/wsm_netwatch" -framework Foundation; then sign "$OUT/wsm_netwatch" com.wsm.netwatch
+    else fail wsm_netwatch; fi
 fi
 # shellcheck disable=SC2086
 if want wsm_apps; then

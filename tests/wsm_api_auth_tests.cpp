@@ -82,6 +82,7 @@ int main() {
         CHECK(api_events::head().find("text/event-stream") != std::string::npos);
         CHECK(api_events::head().find("Content-Length") == std::string::npos);
         CHECK(api_events::state_json("{\"state\":\"ready\"}", "", "") == "{\"vm\":{\"state\":\"ready\"},\"setup\":null,\"windows\":[]}");
+        CHECK(api_events::state_json("{}", "", "", "[{\"port\":3773}]") == "{\"vm\":{},\"setup\":null,\"windows\":[],\"loopback\":[{\"port\":3773}]}");
     }
 
     // ---- the hub

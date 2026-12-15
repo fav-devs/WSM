@@ -1,7 +1,8 @@
 #pragma once
 // GET /api/events (docs/architecture.md, "Talking to wsmd"): a Server-Sent Events stream that pushes wsmd's state
 // instead of the Manager polling for it.
-//   event: state   {"vm":{…GET /api/vm/status…},"setup":{…/api/provision/status…},"windows":[…/api/windows…]}
+//   event: state   {"vm":{…GET /api/vm/status…},"setup":{…/api/provision/status…},"windows":[…/api/windows…],
+//                   "loopback":[{"port","state","note"}…]}   (the Mac's loopback listeners tunnelled to this PC, docs/networking.md)
 //                  whenever it changes (wsmd's worker looks every second, and at once after a change request)
 //   event: ping    {"status_age_ms":N} every 2 s when nothing changed: "still alive, state as last sent"
 // The stream's own thread never takes the API lock, so pings keep coming while a slow request holds it: a client
@@ -101,9 +102,10 @@ inline std::string head() {
 inline std::string ping(int64_t age_ms) { return message("ping", "{\"status_age_ms\":" + std::to_string(age_ms) + "}"); }
 
 // The state event's payload from the three answers the Manager used to poll for.
-inline std::string state_json(const std::string& vm, const std::string& setup, const std::string& windows) {
+inline std::string state_json(const std::string& vm, const std::string& setup, const std::string& windows, const std::string& loopback = "") {
     return "{\"vm\":" + (vm.empty() ? std::string("null") : vm) + ",\"setup\":" + (setup.empty() ? std::string("null") : setup) +
-           ",\"windows\":" + (windows.empty() ? std::string("[]") : windows) + "}";
+           ",\"windows\":" + (windows.empty() ? std::string("[]") : windows) +
+           (loopback.empty() ? std::string() : ",\"loopback\":" + loopback) + "}";
 }
 
 }  // namespace wsm::api_events
