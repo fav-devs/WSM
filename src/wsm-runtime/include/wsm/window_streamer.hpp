@@ -12,6 +12,7 @@
 // Limits (honest): frame rate is bounded by screendump (~5-10 fps); windows that overlap
 // inside the runtime show whatever is on top there; the macOS menu bar is not mirrored yet.
 #include "wsm/compositor.hpp"
+#include "wsm/guest_tool.hpp"
 #include "wsm/desktop_input.hpp"
 #include "wsm/desktop_window.hpp"
 #include "wsm/protocol.hpp"
@@ -86,6 +87,15 @@ public:
     // Runs a shell command inside the runtime as the runtime user. Returns exit code.
     int guest_exec(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 60000,
                    const std::function<void(const std::string&)>& on_line = {}) const;
+    // Runs a guest script tool (wsm/guest_tool.hpp): `~/bin/wsmg <sub> ARGS` when the guest payload is
+    // installed (checked once per connection), else the copied src\wsm-guest\agent script, as before; a
+    // wsmg run that finds no wsmg falls back to the script. args are shell-quoted by the caller; wrap, if
+    // set, turns the final command into the one sent (a base64 pipe, a cleanup tail). Returns the exit
+    // code, or kToolCopyFailed when the fallback script could not be copied.
+    static constexpr int kToolCopyFailed = -2;
+    int run_guest_tool(const guesttool::Tool& tool, const std::string& args, std::string* out = nullptr,
+                       uint32_t timeout_ms = 60000, const std::function<void(const std::string&)>& on_line = {},
+                       const std::string& prefix = {}, const std::function<std::string(const std::string&)>& wrap = {});
     // Runs a short command over the persistent shell session (fast path). Returns exit code.
     int quick(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 15000,
               bool counts_as_activity = true);
@@ -96,6 +106,9 @@ public:
     // set_guest_clipboard puts Windows' clipboard text on the Mac pasteboard.
     void set_on_guest_clipboard(std::function<void(const std::string&)> f) { on_guest_clipboard_ = std::move(f); }
     void set_guest_clipboard(const std::string& text);
+    // Images and rich text (docs/clipboard.md, ClipTransfer) set the text of a copy along with the other
+    // formats: recorded here so the same text coming back on the C line, or going out again, is not resent.
+    void note_clipboard_text(const std::string& text, bool to_mac);
     // When the clipboard last crossed, in ms since the Unix epoch (0 = not since WSM started). Windows -> Mac, Mac -> Windows.
     int64_t clipboard_to_mac_ms() const { return clip_to_mac_ms_.load(); }
     int64_t clipboard_from_mac_ms() const { return clip_from_mac_ms_.load(); }
@@ -104,7 +117,8 @@ public:
     void set_on_guest_event(std::function<void(char kind, const std::string& payload)> f) { on_guest_event_ = std::move(f); }
     // Host -> guest command (`OPENURL <b64>`, `NOTIFY_ACK <id>`): appended as a line to
     // ~/Library/Caches/WSM/host-commands in the guest (docs/notifications.md). False if the Mac isn't up.
-    bool send_guest_command(const std::string& line);
+    // max_len: 4096 for commands; up to 61440 for "W <b64>" (docs/companion.md; the guest reads 64 KiB lines).
+    bool send_guest_command(const std::string& line, size_t max_len = 4096);
     // The Windows drives in macOS at ~/Windows (WebDavServer's URL); mounted each time the runtime
     // comes up, unmounted when switched off. Safe to call any time.
     void set_share(const std::string& url, bool on);
@@ -120,6 +134,16 @@ public:
     // Monotonic ms (steady_clock) of the last command, copy or input sent to the runtime.
     int64_t last_activity_ms() const noexcept { return last_activity_ms_.load(); }
     size_t window_count() const;
+    // (bundle id, window id) of each Mac app window shown on Windows (the running-apps model's counts).
+    std::vector<std::pair<std::string, uint32_t>> window_bundles() const;
+    // The Mac app's Dock badge on this window's taskbar button (macapps::BadgeTracker decides; "" clears).
+    void set_window_badge(uint64_t wid, const std::string& text, const std::string& description) {
+        compositor_.set_window_badge(kIdBase | wid, text, description);
+    }
+    // A Mac download's progress on this window's taskbar button (macprogress::Tracker decides).
+    void set_window_progress(uint64_t wid, int state, int permille) {
+        compositor_.set_window_progress(kIdBase | wid, state, permille);
+    }
     std::string debug_json() const;   // runtime windows as the streamer sees them (diagnostics)
     bool debug_dump_frame(uint32_t wid, const std::string& path);  // last presented frame, .bmp
     uint64_t frames_presented() const noexcept { return frames_.load(); }
@@ -248,6 +272,7 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> watching_{false};
+    std::atomic<int> wsmg_state_{-1};   // ~/bin/wsmg in the guest: -1 not checked this connection, 0 no, 1 yes
     std::atomic<bool> setup_active_{false};
     std::atomic<bool> setup_detection_known_{false};
     std::atomic<bool> setup_needs_attention_{false};
