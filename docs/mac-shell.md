@@ -40,7 +40,9 @@ stdin and stdout are a console; force it with `--tty` or turn it off with `--no-
 stdin is passed through, so `type data.csv | wsm -- sort` works.
 
 `wsm exec` starts macOS when it is shut down and wakes it when it is resting, then waits (up to 5 minutes)
-until commands work. With `--no-start` it exits with 3 instead.
+until commands work. With `--no-start` it exits with 3 instead. While the command runs, `wsm exec` holds a
+keep-awake lease, so WSM doesn't pause an idle-looking Mac in the middle of a long command
+([wsm-build.md](wsm-build.md#keeping-the-mac-awake)). For Expo builds with MacBuild, see [`wsm build`](wsm-build.md).
 
 ### Windows variables: WSMENV
 

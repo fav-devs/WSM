@@ -1,4 +1,5 @@
 #include "wsm/child_processes.hpp"
+#include "wsm/busy_leases.hpp"
 #include "wsm/api_auth.hpp"
 #include "wsm/api_events.hpp"
 #include "wsm/tray_icon.hpp"
@@ -1004,7 +1005,10 @@ int main(int argc, char** argv) {
 
     std::atomic<bool> app_scan_busy{false};
     std::atomic<uint64_t> foreground_requests{0};
-    std::atomic<int64_t> command_seen{0};   // a `wsm exec`/shell is attached: it says so every 30 s
+    // Keep-awake leases (POST /api/vm/busy): `wsm build` and `wsm exec` hold one while they run, so a long build over
+    // ssh is not paused as idle. Times are GetTickCount64 ms.
+    wsm::runtime::BusyLeases busy_leases;
+    auto leased = [&] { return busy_leases.active(static_cast<int64_t>(GetTickCount64())); };
 
     // Keeps the runtime warm, like a phone keeps apps in memory: boot it in the background once
     // (so the first app opens in seconds, not minutes), and pause it (vCPUs stopped, no CPU use)
@@ -1109,7 +1113,7 @@ int main(int argc, char** argv) {
             bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running,
                         streamer.desktop_ready(), quiet_windows ? 0 : streamer.window_count(),
                         installer.busy() || provisioner.busy() || app_scan_busy.load() || streamer.launching() || wake_proxy.busy_within(10 * 60 * 1000) ||
-                            static_cast<int64_t>(GetTickCount64()) - command_seen.load() < 120000,
+                            leased(),
                         quiet_windows ? INT64_MAX / 2 : now - streamer.last_activity_ms()) &&
                         std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running") &&
@@ -1148,7 +1152,7 @@ int main(int argc, char** argv) {
                                    qb.find("\"detect_zeroes\":\"on\"") != std::string::npos);
                     if (zeroes) streamer.run_guest_tool(wsm::runtime::guesttool::kShrink, "", nullptr, 40 * 60 * 1000);
                     if (wsm::runtime::maintenance_can_shutdown(activity, foreground_requests.load(),
-                            streamer.desktop_ready(), streamer.window_count(), installer.busy() || provisioner.busy() || streamer.launching())) {
+                            streamer.desktop_ready(), streamer.window_count(), installer.busy() || provisioner.busy() || streamer.launching() || leased())) {
                         if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
                         runtime.shutdown(e);
                         uint64_t b0 = 0, b1 = 0;
@@ -2063,10 +2067,6 @@ int main(int argc, char** argv) {
 
     auto fast_lane = [&](const std::string& method, const std::string& path, const std::string& req) -> std::optional<std::string> {
         if (method == "GET" && path == "/api/vm/status") return http_response(200, "OK", vm_status_json());
-        if (method == "POST" && path == "/api/vm/busy") {
-            command_seen.store(static_cast<int64_t>(GetTickCount64()));
-            return http_response(200, "OK", "{\"ok\":true}");
-        }
         if (method == "GET" && path == "/api/provision/status") return http_response(200, "OK", provision.to_json());
         if (method == "GET" && path == "/api/windows") return http_response(200, "OK", windows_json());
         if (method == "POST" && path == "/api/dialog/pick-app") {
@@ -2998,6 +2998,25 @@ int main(int argc, char** argv) {
                 } else {
                     resp = http_response(500, "Internal Server Error",
                                          "{\"ok\":false,\"error\":\"" + json_escape_str(start_err) + "\"}");
+                }
+            } else if (path == "/api/vm/busy" && (method == "GET" || method == "POST")) {
+                // Keep-awake leases (docs/wsm-build.md). POST {"id":"build-42","reason":"wsm build notes","ttl_s":120}
+                // takes or renews one; ttl_s 0 releases it. Both answer the lease list.
+                const int64_t tnow = static_cast<int64_t>(GetTickCount64());
+                std::string problem;
+                if (method == "POST") {
+                    const std::string body = extract_http_body(req);
+                    wsm::runtime::mj::Value v;
+                    if (!wsm::runtime::mj::parse(body, v) || !v.is_obj()) problem = "expected a JSON object";
+                    else if (!busy_leases.renew(v.str("id"), v.str("reason"), static_cast<int64_t>(v.num("ttl_s", 120) * 1000), tnow))
+                        problem = "bad id (letters, digits, . _ -; at most 64) or too many leases";
+                }
+                if (!problem.empty()) resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(problem) + "\"}");
+                else {
+                    // memory_hold: adaptive memory is held off while the Mac builds (wsm build reports it).
+                    std::string j = busy_leases.json(tnow);
+                    if (j.size() > 1 && j.back() == '}') j.insert(j.size() - 1, std::string(j.find(':') != std::string::npos ? "," : "") + "\"memory_hold\":" + (build_hold.load() ? "true" : "false"));
+                    resp = http_response(200, "OK", j);
                 }
             } else if (method == "POST" && path == "/api/vm/sleep") {
                 // Pause: no CPU use, apps open again in seconds.
