@@ -81,7 +81,7 @@ const COMPANION = { log: [
 ] };
 const GUEST = { installed: "0.2.9", busy: 0, job: "", checked: Date.now() - 3600000, last: null };
 
-const S = { second: { enabled: false, monitor: -1, width: 0, height: 0 }, notify: { enabled: false, respect_focus_assist: true, show_body: true, rate_per_minute: 20, rate_per_app_per_minute: 6, apps: [] }, links: { rules: [{ match: "github.com", target: "mac" }, { match: "*.corp.example", target: "windows" }], default: "windows", mac_to_windows: false, ask_first: [] }, scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
+const S = { second: { mode: "off", count: 1, main_monitor: 0, displays: [{ monitor: -1, width: 0, height: 0 }, { monitor: -1, width: 0, height: 0 }] }, notify: { enabled: false, respect_focus_assist: true, show_body: true, rate_per_minute: 20, rate_per_app_per_minute: 6, apps: [] }, links: { rules: [{ match: "github.com", target: "mac" }, { match: "*.corp.example", target: "windows" }], default: "windows", mac_to_windows: false, ask_first: [] }, scenario: "ready", started: now(), speed: 1, pin: null, plan: "", toggles: { auto: false, idle: false, update_auto: true, share: true },
   res: { cpus: 4, memory_mib: 5120 }, scale: "auto", password: "correct horse", failInstall: false, jobs: 0, appJob: null, update: { available: false, checking: false, checked_at: Math.floor(now() / 1000) - 7200 } };
 
 // Resource profiles (GET /api/vm/profile, /api/settings/resource-profiles; POST /api/desktop may answer 409 restart_required / 202).
@@ -217,14 +217,14 @@ const json = (res, obj, code = 200) => { res.writeHead(code, { "Content-Type": "
 const ICON_SVG = (c, l) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="13" fill="${c}"/><text x="32" y="42" text-anchor="middle" font-family="Segoe UI,Arial" font-size="28" font-weight="700" fill="#fff">${l}</text></svg>`;
 
 // ---- Settings > Network (shapes follow src/wsm-runtime/src/network_service.cpp; rules mirror net_config.hpp)
-// This PC's adapters (a typical laptop): Wi-Fi up, Ethernet unplugged, the rest virtual.
+// This PC's adapters as on the owner's machine: Wi-Fi up, Ethernet unplugged, the rest virtual.
 const NET_ADAPTERS = [
   { id: "{8A3F-WIFI}", name: "Wi-Fi", description: "Intel(R) Dual Band Wireless-AC 8260", kind: "wifi", bridge: "macnat", up: true, ipv4: "10.0.0.205", gateway: "10.0.0.1", mac: "a4:34:d9:00:11:22",
     note: "Wi-Fi can't carry a second MAC address. WSM shares this PC's address for the Mac (IPv4 only); it usually works, but some routers and access points with client isolation won't pass it." },
   { id: "{5C21-ETH2}", name: "Ethernet 2", description: "Intel(R) Ethernet Connection (7) I219-V", kind: "ethernet", bridge: "transparent", up: false, ipv4: "", gateway: "", mac: "d8:cb:8a:00:33:44", note: "Not connected right now. Plug in the cable first." },
   { id: "{77D0-HV}", name: "vEthernet (Default Switch)", description: "Hyper-V Virtual Ethernet Adapter", kind: "virtual", bridge: "no", up: true, ipv4: "172.18.160.1", gateway: "", mac: "00:15:5d:00:00:01", note: "A virtual adapter (Hyper-V, VPN, Bluetooth, VM host-only...). It isn't connected to your real network." },
   { id: "{12AB-VBOX}", name: "Ethernet 3", description: "VirtualBox Host-Only Ethernet Adapter", kind: "virtual", bridge: "no", up: true, ipv4: "192.168.56.1", gateway: "", mac: "0a:00:27:00:00:0a", note: "A virtual adapter (Hyper-V, VPN, Bluetooth, VM host-only...). It isn't connected to your real network." },
-  { id: "{9E00-TS}", name: "Tailscale", description: "Tailscale Tunnel", kind: "tunnel", bridge: "no", up: true, ipv4: "100.64.0.7", gateway: "", mac: "00:00:00:00:00:00", note: "A VPN or tunnel carries IP packets only, not Ethernet frames." },
+  { id: "{9E00-TS}", name: "Tailscale", description: "Tailscale Tunnel", kind: "tunnel", bridge: "no", up: true, ipv4: "100.106.47.41", gateway: "", mac: "00:00:00:00:00:00", note: "A VPN or tunnel carries IP packets only, not Ethernet frames." },
 ];
 const NET = { mode: "nat", adapter: "", applied: "nat", npcap: false, forwards: [], testFail: false };
 const netRunning = () => ["ready", "desktop", "no-desktop", "profiles", "app-installing", "paused"].includes(state());
@@ -525,8 +525,23 @@ function api(req, res, url, body) {
     if (m === "POST") { if (body === "on" || body === "off") S.notify.enabled = body === "on"; else { try { Object.assign(S.notify, JSON.parse(body)); } catch { return json(res, { ok: false, error: "bad settings" }, 400); } } return json(res, { ok: true, settings: S.notify }); }
     return json(res, S.notify);
   }
-  if (p === "/api/settings/second-display") { if (m === "POST") { try { Object.assign(S.second, JSON.parse(body)); } catch { return json(res, { ok: false }, 400); } } return json(res, { ok: true, restart_needed: m === "POST", settings: S.second }); }
   if (p === "/api/notify/test" && m === "POST") return json(res, { ok: true });
+  if (p === "/api/settings/second-display") {   // docs/multi-display.md: real extra Mac displays for Desktop mode
+    if (m === "POST") {
+      try {
+        const b = JSON.parse(body);
+        if (b.mode !== undefined && !["off", "auto", "on"].includes(b.mode)) return json(res, { ok: false, error: "mode must be off, auto or on" }, 400);
+        if (b.count !== undefined) S.second.count = Math.min(2, Math.max(1, Number(b.count) | 0));
+        if (b.mode !== undefined) S.second.mode = b.mode;
+        if (b.main_monitor !== undefined) S.second.main_monitor = Math.min(15, Math.max(-1, Number(b.main_monitor) | 0));
+        if (Array.isArray(b.displays)) b.displays.slice(0, 2).forEach((d, i) => { S.second.displays[i] = { monitor: d.monitor ?? -1, width: d.width ?? 0, height: d.height ?? 0 }; });
+      } catch { return json(res, { ok: false }, 400); }
+    }
+    const want = S.second.mode === "off" ? 0 : S.second.count;
+    return json(res, { ok: true, settings: S.second, restart_needed: want > 0 && !S.second.vnc, vnc: { head2: !!S.second.vnc, head3: false },
+      monitors: [{ x: 0, y: 0, width: 2560, height: 1440, scale: 1, primary: true }, { x: 2560, y: 0, width: 1920, height: 1080, scale: 1, primary: false }, { x: 4480, y: 0, width: 1920, height: 1080, scale: 1, primary: false }],
+      plan: { main: 0, monitors: [1, 2].slice(0, want), sizes: ["1920x1080", "1920x1080"].slice(0, want) }, state: null });
+  }
   if (p === "/api/settings/links") {
     if (m === "POST") { try { Object.assign(S.links, JSON.parse(body)); } catch { return json(res, { ok: false, error: "bad settings" }, 400); } return json(res, { ok: true, settings: S.links }); }
     return json(res, S.links);

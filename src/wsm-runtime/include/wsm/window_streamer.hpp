@@ -15,6 +15,7 @@
 #include "wsm/guest_tool.hpp"
 #include "wsm/desktop_input.hpp"
 #include "wsm/desktop_window.hpp"
+#include "wsm/multi_display.hpp"
 #include "wsm/protocol.hpp"
 #include "wsm/window_offsets.hpp"
 #include "wsm/window_resize.hpp"
@@ -32,9 +33,12 @@
 #include <thread>
 #include <vector>
 
+namespace wsm::core { class QmpSession; }
+
 namespace wsm::runtime {
 
 class WinshotClient;
+class CanvasController;
 
 class WindowStreamer {
 public:
@@ -67,6 +71,7 @@ public:
         std::string span;                 // "" | "all" | "0,2": one window across several monitors
         bool toolbar = true;              // fullscreen toolbar
         bool exclusive = false;           // Mac Mode: borderless independent-flip present (tearing), bypasses DWM composition
+        bool extra_displays = true;       // use the extra Mac displays of runtime/config/second-display.json (docs/multi-display.md); ignored with a span
         bool full_session = false;        // the full macOS session (docs/full-session.md): no rootless guest prep, no wsm session needed
     };
     bool desktop_open(const DesktopOptions& options, std::string& err);
@@ -78,12 +83,16 @@ public:
     void set_full_session(bool on);
     bool full_session() const noexcept { return full_session_.load(); }
     std::string desktop_state_json() const;
+    std::string multi_state_json() const;     // the extra displays of Desktop mode: "null" while there are none
     void debug_key(const std::string& qcode);   // diagnostics: a key press through the real input path
     bool on_window_action(const proto::WindowActionEvent& ev);
     // Why an opened app shows no window (#155): "<reason> <detail>" from wsm-app-check.sh, or empty.
     std::string check_app(const std::string& bundle_path);
     // Empty title-bar area (uniform pixels near the top) drags natively on Windows.
     int hit_caption(uint64_t window_id, int x, int y);
+    // A click on a host-drawn traffic light (compositor): 0 close, 1 minimise (the Mac window too), 3 restore. Queued for the
+    // traffic-light thread (docs/window-mode-path.md Q3).
+    void on_traffic_light(uint64_t window_id, int action);
 
     // Opens an app inside the runtime by bundle identifier (falls back to a path/name).
     bool launch_app(const std::string& bundle_id_or_path, std::string& err);
@@ -148,6 +157,8 @@ public:
         compositor_.set_window_progress(kIdBase | wid, state, permille);
     }
     std::string debug_json() const;   // runtime windows as the streamer sees them (diagnostics)
+    // Canvas display state (GET /api/settings/canvas-display adds it): {"state":...} or null when it does not exist.
+    std::string canvas_state_json() const;
     bool debug_dump_frame(uint32_t wid, const std::string& path);  // last presented frame, .bmp
     uint64_t frames_presented() const noexcept { return frames_.load(); }
     // Per-window pipeline statistics (docs/window-mode-resize.md): fps, guest capture/encode, transfer,
@@ -177,8 +188,6 @@ private:
         uint64_t last_hash = 0;
         int64_t changed_ms = 0;   // last geometry change in the runtime
         int z = 0;                // stacking order in the runtime (higher = in front)
-        int min_x = 49, min_y = 26;   // macOS minimize ("yellow") button centre, client px
-        int zoom_x = 72, zoom_y = 26; // zoom ("green") button centre
         bool created = false;
         int missing = 0;
         bool menubar_child = false;   // a menu opened from WSM's menu bar: placed under it
@@ -191,6 +200,17 @@ private:
     void watch_loop();
     void setup_assistant_loop();
     void capture_loop();
+    // Traffic lights: asks the helper (CHROME) for the AX rects of the windows marked dirty and hands them to the compositor,
+    // and runs the queued WINBTN presses. One thread, because every answer takes an AX round trip.
+    void chrome_loop();
+    void chrome_mark(uint32_t wid, int delay_ms = 0);
+    std::thread chrome_thread_;
+    std::mutex chrome_mu_;
+    std::condition_variable chrome_cv_;
+    std::map<uint32_t, int64_t> chrome_due_;               // wid -> when to ask (chrome_mu_)
+    std::map<uint32_t, int> chrome_tries_;                 // wid -> failed asks in a row
+    std::set<uint32_t> chrome_nobtn_;                      // windows already logged as "no AX buttons"
+    std::deque<std::pair<uint32_t, std::string>> press_q_; // WINBTN presses (chrome_mu_)
     void menubar_loop();
     // Screendumps on their own thread while the user interacts: the next frame is captured
     // while the current one is cropped and presented (was strictly one after the other:
@@ -271,11 +291,22 @@ private:
     void desktop_sync_guest();
     void desk_key(uint32_t vk, bool down, bool repeat);
     void desk_button(int button, bool down, int ax, int ay);
+    void desk_button_only(int button, bool down);      // the button event, the pointer was routed already (multi display)
+    bool multi_route(int head, int ax, int ay, bool urgent);
+    std::shared_ptr<MultiDisplay> multi_ptr() const;
+    mutable std::mutex multi_mu_;
+    std::shared_ptr<MultiDisplay> multi_;
     void forward_text(const std::string& utf8);
     std::string ssh_options() const;                     // everything before the host
     std::string ssh_tunnel_command(uint16_t local_port) const;   // ssh -N -L for wsm_winshot
     // Opt-in per-window capture from the guest helper (WSM_WINSHOT=1), docs/per-window-capture.md.
     std::unique_ptr<WinshotClient> winshot_;
+    // Canvas display (docs/canvas-display.md): off by default; idle (no plug, no thread work) while its setting is off.
+    // Created with winshot_ (it needs the helper). Lock order: mu_ may be held when calling it; it never calls back.
+    std::unique_ptr<CanvasController> canvas_;
+    void canvas_update_locked();                          // caller holds mu_: hands the window list to canvas_
+    // QMP on wsm-cap.sock, shared by the head-0 screendumps (dump_loop) and the canvas (qom-get/set, head-1 dumps).
+    std::shared_ptr<wsm::core::QmpSession> cap_qmp_;
     int scp(const std::string& from, const std::string& to, uint32_t timeout_ms) const;
 
     compositor::RootlessCompositor& compositor_;
@@ -310,6 +341,8 @@ private:
     // Caller holds mu_. The window's offset ({0, 0} while nothing is known for its app).
     std::pair<int, int> offset_of(const GuestWin& g);
     static bool own_offset(const GuestWin& g) { return app_layer(g.layer) && !g.toolbar_popup && !g.menubar_child; }
+    resize::DragGuard drag_guard_;                        // the pointer drag holds the Mac's button (mu_)
+    void release_resize_drag(const char* why, bool force);
     uint64_t resize_window_ = 0;                          // edge drag in progress (mu_)
     int64_t resize_end_ms_ = 0;                           // last edge drag ended (mu_)
     // Windows sized the window itself (Snap, Maximize, the window menu; #154) or it went into
@@ -367,6 +400,7 @@ private:
     uint32_t held_buttons_ = 0;
     void release_held_input(bool all, const std::string& except_key = {}, int except_button = -1);
     std::atomic<bool> kick_watch_{false};
+    std::atomic<int64_t> lost_since_{0};   // when the reporter was lost; windows stay up for kLostGraceMs meanwhile (watch_loop)
     std::atomic<int64_t> stack_changed_ms_{0};   // last change of which windows are where in the stack
     std::string stack_sig_;                       // (guarded by mu_)
     std::string trim_report_;   // last output of the runtime profile script

@@ -44,6 +44,7 @@ public:
     // Called for every notification the host is finished with (shown or dropped): sends NOTIFY_ACK <id>.
     void set_ack(std::function<void(const std::string& id)> f) { ack_ = std::move(f); }
 
+    const std::string& root() const { return root_; }
     nt::Settings settings() const;
     std::string settings_json() const;
     bool apply_settings_json(const std::string& body, std::string& err);   // POST /api/settings/notifications

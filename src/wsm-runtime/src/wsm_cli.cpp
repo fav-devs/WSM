@@ -52,6 +52,7 @@ static void print_usage() {
               << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"
               << "                          --modifiers windows|mac  --no-capture  --guest-cursor  --match-resolution  --status\n"
               << "                          --filter auto|nearest|bilinear|bicubic|lanczos  --sharpen 0..1  --span [all|0,2]\n"
+              << "                          --single  One Mac display even when extra displays are on (wsm display)\n"
               << "                          --exclusive (a.k.a. --mac-mode)  Full-screen independent-flip present, not composed by DWM (Mac Mode)\n"
               << "  wsm snapshot list|create|restore|delete   Restore points (the Mac must be shut down; see docs/snapshots.md)\n"
               << "                          create [--name N] [--notes T]   restore <id> [--no-safety]   delete <id>   (add --shutdown to stop the Mac first)\n"
@@ -63,6 +64,7 @@ static void print_usage() {
               << "  wsm storage create|attach|detach|format|status|cold-args  [path] [--size GiB] [--format raw|qcow2|vhdx]\n"
               << "                          Native dev disk the Mac mounts as a local APFS volume (experimental; docs/native-storage.md)\n"
               << "  wsm window-stats [--watch] [--keep S]   Window mode per-stage timings: fps, capture, transfer, present, resize round trip\n"
+              << "  wsm display [status|off|auto|on] [--count 1|2] [--main N] [--monitors a,b] [--size1 WxH] [--size2 WxH]   One real Mac display per Windows monitor in Desktop mode\n"
               << "  wsm guest-display [auto|device|1080p|1440p|4k|hidpi|WxH]   The Mac's screen size for window mode (next macOS start)\n"
               << "  wsm bench               Measure real DirectComposition full-frame & dirty-rect latency\n"
               << "  wsm compositor-verify   Verify hardware DirectComposition rootless surface\n"
@@ -355,6 +357,46 @@ int main(int argc, char** argv) {
         if (code == 200 && !body.empty()) std::cout << "Applies at the next start of macOS.\n";
         return code == 200 ? 0 : 1;
     }
+    if (cmd == "display") {   // docs/multi-display.md: real extra Mac displays for Desktop mode
+        // wsm display [status] | off | auto | on [--count 1|2] [--main N] [--monitors a,b] [--size1 WxH|auto] [--size2 WxH|auto]
+        std::string body, out;
+        std::string mode, mons, s1, s2, count, main_m;
+        for (int i = 2; i < argc; ++i) {
+            const std::string a = argv[i];
+            if (a == "off" || a == "auto" || a == "on") mode = a;
+            else if (a == "status") {}
+            else if (a == "--count" && i + 1 < argc) count = argv[++i];
+            else if (a == "--main" && i + 1 < argc) main_m = argv[++i];
+            else if (a == "--monitors" && i + 1 < argc) mons = argv[++i];
+            else if (a == "--size1" && i + 1 < argc) s1 = argv[++i];
+            else if (a == "--size2" && i + 1 < argc) s2 = argv[++i];
+            else { std::cerr << "wsm display: unknown option " << a << "\n"; return 2; }
+        }
+        auto size_json = [](const std::string& s, const std::string& mon) {
+            int w = 0, h = 0;
+            if (!s.empty() && s != "auto" && std::sscanf(s.c_str(), "%dx%d", &w, &h) != 2) return std::string();
+            return "{\"monitor\":" + (mon.empty() ? std::string("-1") : mon) + ",\"width\":" + std::to_string(w) + ",\"height\":" + std::to_string(h) + "}";
+        };
+        std::string m1, m2;
+        if (!mons.empty()) { const auto c = mons.find(','); m1 = mons.substr(0, c); if (c != std::string::npos) m2 = mons.substr(c + 1); }
+        if (!mode.empty() || !count.empty() || !main_m.empty() || !mons.empty() || !s1.empty() || !s2.empty()) {
+            body = "{";
+            auto add = [&](const std::string& kv) { body += (body.size() > 1 ? "," : "") + kv; };
+            if (!mode.empty()) add("\"mode\":\"" + mode + "\"");
+            if (!count.empty()) add("\"count\":" + count);
+            if (!main_m.empty()) add("\"main_monitor\":" + main_m);
+            if (!mons.empty() || !s1.empty() || !s2.empty()) {
+                const std::string e1 = size_json(s1, m1), e2 = size_json(s2, m2);
+                if (e1.empty() || e2.empty()) { std::cerr << "wsm display: a size is WIDTHxHEIGHT in pixels or auto\n"; return 2; }
+                add("\"displays\":[" + e1 + "," + e2 + "]");
+            }
+            body += "}";
+        }
+        const int code = daemon_call(body.empty() ? "GET" : "POST", "/api/settings/second-display", body, out);
+        std::cout << out << "\n";
+        if (code == 200 && !body.empty()) std::cout << "The VNC servers and sizes of the extra displays apply at the next start of macOS (see restart_needed).\n";
+        return code == 200 ? 0 : 1;
+    }
     if (cmd == "storage") return storage_command(argc, argv);
     if (cmd == "notify") return wsm::cli_extra::notify_command(argc, argv, daemon_call);
     if (cmd == "open-url") return wsm::cli_extra::open_url_command(argc, argv, daemon_call);
@@ -371,7 +413,7 @@ int main(int argc, char** argv) {
     if (cmd == "desktop") {
         // Talks to wsmd (http://127.0.0.1:17421/api/desktop, see docs/desktop-mode.md).
         std::string action = "open", monitor = "null", scale = "fit", modifiers = "windows", filter = "auto", sharpen = "0", span;
-        bool borderless = true, capture = true, guest_cursor = false, match = false, status = false, restart = false, exclusive = false;
+        bool borderless = true, capture = true, guest_cursor = false, match = false, status = false, restart = false, exclusive = false, extra = true;
         for (int i = 2; i < argc; ++i) {
             const std::string a = argv[i];
             if (a == "--monitor" && i + 1 < argc) monitor = argv[++i];
@@ -387,6 +429,7 @@ int main(int argc, char** argv) {
             else if (a == "--guest-cursor") guest_cursor = true;
             else if (a == "--match-resolution") match = true;
             else if (a == "--status") status = true;
+            else if (a == "--single") extra = false;   // one Mac display even when extra displays are on (docs/multi-display.md)
             else if (a == "--restart-for-profile") restart = true;
             else if (a == "--exclusive" || a == "--mac-mode") { exclusive = true; match = true; }   // Mac Mode: independent-flip, and match the monitor's resolution
             else { std::cerr << "wsm desktop: unknown option " << a << "\n"; return 2; }
@@ -406,7 +449,7 @@ int main(int argc, char** argv) {
                             "\",\"capture_keys\":" + (capture ? "true" : "false") + ",\"guest_cursor\":" + (guest_cursor ? "true" : "false") +
                             ",\"match_resolution\":" + (match ? "true" : "false") + ",\"filter\":\"" + filter + "\",\"sharpen\":" + sharpen +
                             ",\"span\":\"" + span + "\",\"restart_for_profile\":" + (restart ? "true" : "false") +
-                            ",\"exclusive\":" + (exclusive ? "true" : "false") + "}";
+                            ",\"exclusive\":" + (exclusive ? "true" : "false") + ",\"extra_displays\":" + (extra ? "true" : "false") + "}";
         const std::string req = std::string(status ? "GET" : "POST") + " /api/desktop HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
                                 wsm::api_auth::header_line(wsm::api_auth::read_token()) + "Content-Length: " +
                                 std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;

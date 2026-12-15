@@ -45,6 +45,7 @@ struct Monitor {
     int width = 0, height = 0;          // physical pixels
     float scale = 1.0f;                 // Windows display scaling (dpi / 96)
     bool primary = false;
+    int x = 0, y = 0;                   // top-left on the virtual desktop (physical pixels); only the arrangement uses it
 };
 
 struct Choice {

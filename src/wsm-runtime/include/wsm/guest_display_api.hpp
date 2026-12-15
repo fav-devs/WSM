@@ -62,8 +62,8 @@ inline std::vector<Monitor> windows_monitors() {
         Monitor m;
         DEVMODEW dm{}; dm.dmSize = sizeof(dm);
         const int lw = mi.rcMonitor.right - mi.rcMonitor.left, lh = mi.rcMonitor.bottom - mi.rcMonitor.top;
-        if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) { m.width = static_cast<int>(dm.dmPelsWidth); m.height = static_cast<int>(dm.dmPelsHeight); }
-        else { m.width = lw; m.height = lh; }
+        if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) { m.width = static_cast<int>(dm.dmPelsWidth); m.height = static_cast<int>(dm.dmPelsHeight); if (dm.dmFields & DM_POSITION) { m.x = dm.dmPosition.x; m.y = dm.dmPosition.y; } }
+        else { m.width = lw; m.height = lh; m.x = mi.rcMonitor.left; m.y = mi.rcMonitor.top; }
         float k = 1.0f;
         UINT dx = 0, dy = 0;
         if (c->dpi && c->dpi(hm, 0 /*MDT_EFFECTIVE_DPI*/, &dx, &dy) == S_OK && dx > 0) k = dx / 96.0f;

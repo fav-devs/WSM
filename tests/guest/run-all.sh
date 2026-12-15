@@ -56,6 +56,10 @@ run "$TMP/test_ui" "$TMP"
 run $CC $CFLAGS -o "$TMP/test_place" "$HERE/test_place.c"
 run "$TMP/test_place"
 
+# shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/test_canvas" "$HERE/test_canvas.c"
+run "$TMP/test_canvas"
+
 LINK="$SRC/link_router/wsm_link.c $SRC/link_router/wsm_link_open.c"
 # shellcheck disable=SC2086
 run $CC $CFLAGS -o "$TMP/test_link" "$HERE/test_link.c" $COMMON "$SRC/link_router/wsm_link.c"
@@ -76,9 +80,11 @@ for t in "$HERE"/test-*.sh; do
     run sh "$t" "$ROOT" "$TMP"
 done
 
-run python3 -I "$HERE/test_provision_image.py" "$ROOT" "$TMP"
 step "host tools (FAT image, OpenCore csr-active-config, provisioning payload)"
+run python3 -I "$HERE/test_fat_csr.py" "$ROOT" "$TMP"
+run python3 -I "$HERE/test_provision_image.py" "$ROOT" "$TMP"
 run python3 -I "$HERE/test_guest_bundle.py" "$ROOT" "$TMP"
+
 step "property lists and JSON parse"
 run python3 -I "$HERE/check_plists.py" "$ROOT"
 

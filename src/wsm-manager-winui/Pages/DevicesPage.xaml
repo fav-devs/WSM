@@ -6,17 +6,49 @@
   <local:PageShell Title="Devices">
     <StackPanel Style="{StaticResource CardStack}">
       <TextBlock Text="Displays" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
-      <tk:SettingsCard x:Name="SecondCard" Description="Applies the next time macOS starts.">
+      <!-- Real extra Mac displays for Desktop mode (docs/multi-display.md), off by default. Hidden on a wsmd without /api/settings/second-display. -->
+      <tk:SettingsCard x:Name="SecondCard" Visibility="Collapsed"
+                       Description="Desktop mode shows one real Mac display on each extra monitor (monitor 1 is the main Mac display, the next ones follow). Span all stays available. Applies the next time macOS starts.">
         <tk:SettingsCard.Header>
           <StackPanel Orientation="Horizontal" Spacing="8">
-            <TextBlock Text="Give macOS a second display"/>
+            <TextBlock Text="Extra Mac displays for Desktop mode"/>
             <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
           </StackPanel>
         </tk:SettingsCard.Header>
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7F4;"/></tk:SettingsCard.HeaderIcon>
         <StackPanel Orientation="Horizontal" Spacing="12">
           <local:Badge x:Name="SecondBadge" Text="Restart macOS" Tone="busy" Glyph="&#xE72C;" Visibility="Collapsed"/>
-          <ToggleSwitch x:Name="SecondSwitch" Toggled="Second_Toggled" AutomationProperties.Name="Give macOS a second display"/>
+          <TextBlock x:Name="SecondPlan" VerticalAlignment="Center" Opacity="0.7"/>
+          <ComboBox x:Name="SecondCount" SelectionChanged="Second_Changed" MinWidth="110" AutomationProperties.Name="Number of extra Mac displays">
+            <ComboBoxItem Tag="1" Content="1 extra"/>
+            <ComboBoxItem Tag="2" Content="2 extra"/>
+          </ComboBox>
+          <ComboBox x:Name="SecondMode" SelectionChanged="Second_Changed" MinWidth="110" AutomationProperties.Name="Extra Mac displays for Desktop mode">
+            <ComboBoxItem Tag="off" Content="Off"/>
+            <ComboBoxItem Tag="auto" Content="Auto"/>
+            <ComboBoxItem Tag="on" Content="On"/>
+          </ComboBox>
+        </StackPanel>
+      </tk:SettingsCard>
+
+      <!-- Window mode's canvas display (docs/canvas-display.md), off by default. Hidden on a wsmd without /api/settings/canvas-display. -->
+      <tk:SettingsCard x:Name="CanvasCard" Visibility="Collapsed"
+                       Description="Window mode arranges Mac windows side by side on a hidden second Mac display and shows each from there. Off keeps today's behaviour.">
+        <tk:SettingsCard.Header>
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="Canvas display for window mode"/>
+            <Border Style="{StaticResource Tag}"><TextBlock Text="Experimental" FontSize="12"/></Border>
+          </StackPanel>
+        </tk:SettingsCard.Header>
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE737;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="CanvasBadge" Text="Restart macOS for full speed" Tone="busy" Glyph="&#xE72C;" Visibility="Collapsed"/>
+          <TextBlock x:Name="CanvasState" VerticalAlignment="Center" Opacity="0.7"/>
+          <ComboBox x:Name="CanvasMode" SelectionChanged="Canvas_Changed" MinWidth="140" AutomationProperties.Name="Canvas display for window mode">
+            <ComboBoxItem Tag="off" Content="Off"/>
+            <ComboBoxItem Tag="auto" Content="Auto"/>
+            <ComboBoxItem Tag="on" Content="On"/>
+          </ComboBox>
         </StackPanel>
       </tk:SettingsCard>
 

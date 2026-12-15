@@ -221,4 +221,29 @@ inline std::string slowest_stage(const WindowStats& s) {
     return best;
 }
 
+
+// Guard for the pointer drag that mirrors a Windows edge drag onto the Mac window. The Mac's left button is held
+// down for the whole drag, so something must always let it go: the normal end (phase 2), but also a window that
+// vanished, a Windows size loop that ended without telling us, and a drag that outlived any sane time.
+enum class DragRelease { None, WindowGone, ButtonUp, TooLong };
+struct DragGuard {
+    static constexpr int64_t kButtonUpGraceMs = 400;   // physical button up this long without a drag step
+    static constexpr int64_t kMaxDragMs = 120000;      // nobody holds an edge for two minutes
+    bool active = false;
+    uint64_t window = 0;
+    int64_t started_ms = 0, last_ms = 0;
+
+    void begin(uint64_t wid, int64_t now) { active = true; window = wid; started_ms = last_ms = now; }
+    void touch(int64_t now) { if (active) last_ms = now; }
+    void end() { active = false; window = 0; }
+    // Called from a periodic tick. A holder who keeps the button down without moving is fine (no timeout on idle).
+    DragRelease check(int64_t now, bool window_alive, bool physical_button_down) const {
+        if (!active) return DragRelease::None;
+        if (!window_alive) return DragRelease::WindowGone;
+        if (!physical_button_down && now - last_ms > kButtonUpGraceMs) return DragRelease::ButtonUp;
+        if (now - started_ms > kMaxDragMs) return DragRelease::TooLong;
+        return DragRelease::None;
+    }
+};
+
 } // namespace wsm::resize
