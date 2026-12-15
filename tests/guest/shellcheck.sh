@@ -14,6 +14,12 @@ files=$(cd "$R" && ls \
     src/wsm-guest-agent/build-all.sh \
     src/wsm-guest/wsmg/wsmg \
     tests/guest/mock-wsmg/* \
+    src/wsm-guest-agent/audio/*.sh \
+    src/wsm-guest-agent/bus/kext/build.sh \
+    src/wsm-guest-agent/camera/extension/build.sh \
+    packaging/qemu/wsm-bus/add-to-tree.sh \
+    packaging/qemu/wsm-uvc/add-to-tree.sh \
+    tests/bus/*.sh \
     src/wsm-guest/firstboot/*.sh \
     src/wsm-guest/agent/wsm-guest-config.sh \
     src/wsm-guest/agent/wsm-lib-*.sh \

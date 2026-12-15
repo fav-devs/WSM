@@ -1,0 +1,9 @@
+# expect-error: 5:10 devices.usb.remember[0].device: must look like 0a12:0001
+# expect-error: 9:10 devices.usb.remember[1].choice: must be one of "ask", "mac", "windows" (got "linux")
+schema_version = 1
+[[devices.usb.remember]]
+device = "my bluetooth dongle"
+choice = "mac"
+[[devices.usb.remember]]
+device = "0a12:0001"
+choice = "linux"

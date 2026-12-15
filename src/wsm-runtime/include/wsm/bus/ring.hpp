@@ -28,6 +28,9 @@ constexpr uint32_t frame_bytes(uint32_t len) {
 constexpr uint32_t ring_bytes(uint32_t data_size) { return WSMBUS_RING_HDR + data_size; }
 constexpr bool is_pow2(uint32_t x) { return x && !(x & (x - 1)); }
 
+// A POD as the bytes of a frame payload.
+template <class T> std::span<const uint8_t> as_bytes(const T& v) { return {reinterpret_cast<const uint8_t*>(&v), sizeof(T)}; }
+
 struct Frame {
     wsmbus_frame hdr{};
     const uint8_t* payload = nullptr;   // points into the ring; valid until consume()
@@ -82,6 +85,8 @@ public:
     uint64_t frames() const { return r_ ? detail::load_rlx(r_->frames) : 0; }
 
     // ---- producer ----
+    // Bytes the producer may still queue (space and credit), frame headers and padding included.
+    uint64_t free_bytes() const { return room(detail::load_rlx(r_->head)); }
     uint32_t writable() const {
         uint64_t head = detail::load_rlx(r_->head), avail = room(head);
         uint32_t pos = static_cast<uint32_t>(head & (size_ - 1)), to_end = size_ - pos;

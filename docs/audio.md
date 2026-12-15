@@ -1,5 +1,11 @@
 # Audio: what is configured, what was measured, how to try the microphone
 
+> **Update (branch `feature/wsm-bus`):** the recommended route for Mac sound and microphone is now **WSM Speakers / WSM
+> Microphone**, a user-space HAL plug-in bridged to WASAPI over the WSM bus ([virtual-devices.md](virtual-devices.md#audio)).
+> It does not depend on a virtio-sound driver in macOS (which [camera-mic.md](camera-mic.md) says does not exist),
+> lets you choose the Windows devices, and opens the microphone only while a Mac app records. The virtio-sound
+> configuration below is unchanged and still available (`vm.audio_input`); do not turn both microphones on.
+
 Roadmap items 8 and 8b. Measured on the owner's PC with the installed QEMU (`qemu-system-x86_64.exe` 11.1.90 from
 `runtime\reims-ctl\qemu\current`), without starting or touching the macOS VM: the checks below ran throwaway QEMU processes with no disk
 (`-M q35 -accel tcg -S -display none -nodefaults`, `-qmp stdio`, then `quit`).
