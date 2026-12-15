@@ -1842,16 +1842,19 @@ int main(int argc, char** argv) {
     // While a build runs, the balloon is let out; it goes back two minutes after the last compiler. Not when Windows
     // itself is short of memory.
     std::thread([&] {
-        int quiet = 0;
+        int quiet = 0, tick = 0;
         while (g_running.load()) {
-            Sleep(10000);
+            Sleep(2000);   // a lease (wsm build / wsm exec) holds the balloon off within 2 s; compilers are looked for every 10 s
+            const bool probe = (++tick % 5) == 0;
             bool hold = build_hold.load();
             MEMORYSTATUSEX ms{};
             ms.dwLength = sizeof(ms);
             const bool pc_low = GlobalMemoryStatusEx(&ms) && wsm::bus::mem::host_low(ms.ullTotalPhys >> 20, ms.ullAvailPhys >> 20);
             if (runtime.status().state != wsm::runtime::RtState::Running || pc_low) {
                 hold = false;
-            } else if (streamer.watching()) {
+            } else if (leased()) {
+                hold = true; quiet = 0;   // a build or a command is attached: do not wait for the first compiler to show up
+            } else if (probe && streamer.watching()) {
                 std::string found;
                 if (streamer.quick(wsm::runtime::kGuestBuildingCommand, &found, 8000, false) == 0) {
                     if (found.find_first_of("0123456789") != std::string::npos) { hold = true; quiet = 0; }
