@@ -17,6 +17,7 @@
  * Built into QEMU by add-to-tree.sh (hw/usb). Windows hosts only (named sections); NOT compiled in the Linux CI.
  */
 #include "qemu/osdep.h"
+#include "qemu/cutils.h"
 #include "qemu/error-report.h"
 #include "qemu/module.h"
 #include "qemu/timer.h"
