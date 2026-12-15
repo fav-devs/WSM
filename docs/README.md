@@ -66,6 +66,6 @@ answer most questions. Each feature page says what was tested and what was not.
 | [Branding](branding.md) | Name and logo use, repository checklist |
 | [WebView2 removal parity](webview-removal-parity.md) | Where each feature of the old web Manager went |
 | [Manager feature roadmap](feature-roadmap-ui.md), [UI design](ui-design.md) | Manager planning notes |
-| [UI redesign test report](ui-redesign-test-report.md) | Historical, for the removed web Manager |
+| UI redesign test report | Historical, for the removed web Manager |
 | [wsmfs test report](mac-files-test-report.md) | Live test of Mac files in Explorer |
 | [AMD upstream issue draft](amd-gpu-upstream-issue.md) | Draft report for the upstream GPU project |
