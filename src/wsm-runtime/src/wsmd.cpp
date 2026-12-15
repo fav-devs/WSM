@@ -3047,9 +3047,13 @@ int main(int argc, char** argv) {
                 { std::istringstream vs(value); vs >> word >> mins; }
                 const bool has_mins = mins >= 1 && mins <= 1440;
                 const bool ok = (word == "off") || (word == "on" && (value.find(' ') == std::string::npos || has_mins)) || (word == "minutes" && has_mins);
-                if (ok && word != "off") {
+                // The marker is the on/off switch: "minutes" changes the time of an existing one and never turns shutdown on.
+                // Read the old minutes before the ofstream truncates the file ("on" alone keeps them).
+                const int keep = has_mins ? mins : idle_shutdown_minutes(wsm_root);
+                if (ok && word == "minutes" && !std::filesystem::exists(marker, iec)) {
+                } else if (ok && word != "off") {
                     std::filesystem::create_directories(wsm_root + "\\runtime\\config", iec);
-                    std::ofstream(marker) << "on " << (has_mins ? mins : idle_shutdown_minutes(wsm_root)) << "\n";
+                    std::ofstream(marker) << "on " << keep << "\n";
                 } else if (ok) std::filesystem::remove(marker, iec);
                 resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
             } else if (method == "GET" && path == "/api/settings/resources") {
