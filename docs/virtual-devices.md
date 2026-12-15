@@ -3,7 +3,8 @@
 Status: **implemented, tested on Linux only.** Nothing here has run on a Mac or on Windows yet. No Mac and no Windows
 machine were available, and the owner's Mac must not be touched. The pure parts (rings, protocol, resampler, drift
 control, camera formats, HID descriptors, input policy, the USB state machine, settings and the Wsmfile section) have
-unit tests that run on Linux. The Windows code compiles with mingw `-Werror`. The macOS code passes a syntax check
+unit tests that run on Linux. The Windows code compiles with mingw `-Werror` (the WinRT Bluetooth backend against a
+C++/WinRT projection generated from the Windows SDK metadata, see [Bluetooth](#bluetooth-a-shared-virtual-controller)). The macOS code passes a syntax check
 against the macOS 15.5 SDK headers (`tests/bus/macos-sdk-check.sh`). Everything is **off by default**.
 
 Until now WSM could only give a Mac a physical USB device by taking it away from Windows (driver swap, one OS at a
@@ -18,6 +19,7 @@ the webcam, over a virtual USB device in QEMU.
 | Webcam (default route) | a USB webcam ("WSM Camera") | QEMU `wsm-uvc` USB device ← Media Foundation | **none** (macOS's own UVC driver) | off |
 | Webcam (alternative) | a CoreMediaIO camera | bus CAMERA ← Media Foundation | WSM Camera.app + CMIO extension (needs signing or SIP off) | off |
 | Keyboards, mice, controllers | native HID devices | Raw Input / XInput → bus HID → `WsmBusHIDDevice` | WsmBus.kext (OpenCore-injected, like WsmFs) | off |
+| Bluetooth (LE) | a USB Bluetooth controller (BCM20702 identity) | QEMU `wsm-bt` USB device ↔ HCI controller emulated in wsmd ↔ WinRT `Windows.Devices.Bluetooth` | none (macOS's own Bluetooth stack); maybe BlueToolFixup, see below | off |
 | A spare USB device (Bluetooth dongle...) | the real device | dedicated flow: `usb-host` via UsbDk, with guard rails | none | per device |
 | Wi-Fi | nothing (cosmetic status only) | bus STATUS JSON | no consumer yet | off |
 | Window pictures (window mode) | nothing new: the same windows, without the ssh tunnel | bus WINDOW ← `wsm-winbus` ← `wsm_winshot` ([window-bus.md](window-bus.md)) | `wsm-winbus` LaunchAgent (`wsmg agents enable winbus`) | announced when the bus is up; used when the agent runs |
@@ -25,7 +27,7 @@ the webcam, over a virtual USB device in QEMU.
 Settings: the Manager's **Devices** page, `wsm.toml` [`[devices]`](wsmfile.md#devices), or
 `GET/POST /api/settings/devices` (stored in `runtime\config\devices.json`). Audio, camera and Wi-Fi status apply at
 the next macOS start, because they are QEMU devices added at cold boot. Input rules and USB choices apply at once.
-wsmd adds `-device wsm-bus-pci` / `-device wsm-uvc` only when the installed QEMU lists them (`-device help`), so a
+wsmd adds `-device wsm-bus-pci` / `-device wsm-uvc` / `-device wsm-bt` only when the installed QEMU lists them (`-device help`), so a
 stock QEMU still boots, and the skipped device is logged in `logs\runtime.log`.
 
 ## Audio
@@ -137,7 +139,9 @@ Route chosen: **the kext**. `IOHIDUserDevice` from user space needs the restrict
 
 ## USB and Bluetooth
 
-There is **no raw HCI passthrough**. The Bluetooth controller is either Windows's or the Mac's, never both.
+There is **no raw HCI passthrough**: a physical radio belongs to Windows or to the Mac, never both. Windows keeps its
+radio and the Mac gets an *emulated* one, see [Bluetooth](#bluetooth-a-shared-virtual-controller). The flow below is
+only for a spare device given to the Mac for good.
 
 ### Dedicated device flow
 
@@ -170,47 +174,98 @@ state machine and API on top of QEMU's `usb-host`.
 - **Prerequisite:** UsbDk installed (the backend sets `LIBUSB_OPTION_USE_USBDK`). Without it, every device shows
   "Refuse: no capture".
 
-### BLE bridge (study only; not implemented)
+## Bluetooth: a shared virtual controller
 
-Idea: Windows keeps its Bluetooth radio. WinRT (`Windows.Devices.Bluetooth`, `GattSession`) talks to BLE peripherals
-such as heart-rate straps, sensors, buttons and some keyboards. The Mac would get a virtual BLE controller.
+**Why.** With no Bluetooth controller, macOS's `bluetoothd` exits with code 1 and launchd restarts it about every
+30 s. In the WSM VM that loop has also kernel-panicked the guest twice (`pmap_page_protect` in a `bluetoothd`
+`vm_fault`). Passing the PC's Intel radio through would take Bluetooth away from Windows (and macOS does not drive
+Intel radios anyway), so the Mac gets a **virtual controller that shares Windows' radio**:
 
-**Feasibility:**
+```
+macOS bluetoothd ── USB (HCI) ── QEMU wsm-bt ── shared memory ── wsmd: HCI controller emulator ── WinRT ── Windows' radio
+```
 
-- **Low for "native" Bluetooth.** macOS's Bluetooth stack (bluetoothd) only drives real HCI controllers over USB or
-  UART. Emulating an HCI controller means a virtual USB Bluetooth dongle in QEMU that speaks HCI, plus a host that
-  translates HCI LE commands (scan, connect, ATT PDUs) into WinRT calls.
-  - That is a full LE link-layer emulation: connection parameters, pairing/SMP state and bonding keys, with
-    Windows's pairing UI in the middle.
-  - Months of work, with fragile timing.
-- **Practical alternative: an app-level bridge.** A Mac library or agent exposes "WSM BLE" GATT objects (scan
-  results, connect, read/write/notify) fed over a bus channel. Apps would have to use it instead of CoreBluetooth,
-  which is useful only for WSM's own tools.
+- **QEMU `wsm-bt`** (`packaging/qemu/wsm-bt/`) is a full-speed USB Bluetooth dongle on `xhci.0`: class E0/01/01,
+  HCI commands on the control endpoint, events on interrupt IN 0x81, ACL on bulk 0x02/0x82, the usual empty
+  isochronous alternates on interface 1. It holds no Bluetooth logic. QEMU's old `usb-bt-dongle`, which emulated a
+  controller inside QEMU, was removed in QEMU 5.0 and never had LE.
+- **Identity** (`identity`): `bcm20702` (default) presents 0A5C:21E8, a Broadcom BCM20702A0 USB dongle of the kind
+  macOS has driven out of the box for years, with HCI/LMP version 6 (Bluetooth 4.0), manufacturer 15 (Broadcom).
+  `generic` presents 1234:5742 with manufacturer 0xFFFF, for comparison if macOS treats the Broadcom identity
+  specially. No firmware is uploaded: there is none to upload.
+- **Link** (`wsm_bt_link.h`): a section `Local\WSM.Bt.<vm>.shm` (a 4 KiB header plus two 64 KiB single-producer
+  rings of H4 records) and two auto-reset events, `Local\WSM.Bt.<vm>.ctrl` (QEMU → wsmd) and `.dev` (wsmd → QEMU).
+  wsmd creates them before QEMU starts and reuses a valid section after a wsmd restart. QEMU NAKs its IN endpoints
+  while the ring is empty and wakes the endpoint when the event fires. Corrupt ring state is reset, never trusted.
+  Both sides publish a heartbeat; a USB reset from macOS is counted in the header and resets the controller.
+- **Controller emulator** (`hci_controller.hpp`, pure C++, unit-tested) lives in wsmd, one thread per VM
+  (`bt_host.cpp`), and its radio is **WinRT** (`bt_winrt.cpp`): `BluetoothLEAdvertisementWatcher` for scanning,
+  `BluetoothLEDevice` + `GattSession` for connections. Windows' own Bluetooth devices are untouched.
+- **BD_ADDR** is derived from the VM name (FNV-1a, a public-looking address with the top bits cleared), stable across
+  restarts; it is also the dongle's USB serial number.
 
-Protocol sketch (class `WSMBUS_CLASS_BLE` = 6 is reserved in `wsm_bus_devices.h`; one channel, little-endian frames,
-`handle` = Windows-side connection id):
+Settings: `"bluetooth": {"mode": "off" | "virtual", "identity": "bcm20702" | "generic"}` in
+`POST /api/settings/devices` (stored in `devices.json`). Like the camera it is a QEMU device: it applies at the next
+cold start. Not yet on the Manager's Devices page nor in `wsm.toml` (`[devices]`); set it through the API for now.
+`GET /api/settings/devices` (`status.devices`) shows the controller's line: macOS heartbeat, unknown commands macOS
+sent (with their opcodes), scanning, advertisement and connection counts, and Windows' last remark ("Bluetooth is
+turned off in Windows", a GATT service Windows keeps, ...).
 
-| Frame | Direction | Payload |
-|---|---|---|
-| `BLE_SCAN {on, filter_uuids[]}` | g→h | start/stop advertisement watching |
-| `BLE_ADV {addr, rssi, name, uuids[], mfg_data}` | h→g | one advertisement (rate-limited) |
-| `BLE_CONNECT {addr}` / `BLE_CONNECTED {handle, status}` | g→h / h→g | GattSession open (Windows pairs if needed, with its own UI) |
-| `BLE_DISCOVER {handle}` / `BLE_SERVICES {handle, [{svc_uuid, [{chr_uuid, props, attr_handle}]}]}` | g→h / h→g | GATT database |
-| `BLE_READ`, `BLE_WRITE {attr_handle, data, with_response}` / `BLE_RESULT {status, data}` | both | ATT read/write |
-| `BLE_SUBSCRIBE {attr_handle, on}` / `BLE_NOTIFY {attr_handle, data}` | g→h / h→g | notifications and indications |
-| `BLE_DISCONNECT {handle}` / `BLE_DISCONNECTED {handle, reason}` | both | |
+### What the emulated controller does, stage by stage
 
-**What cannot work, whatever is built:**
+| Stage | What the Mac gets | Built | Unit-tested | Run on a Mac |
+|---|---|---|---|---|
+| 1. A controller | `bluetoothd` brings it up: Reset, Read Local Version/Features/Supported Commands/BD_ADDR/Buffer Size, event masks, name, class of device, scan enable, LE features, LE buffer size, accept list, resolving list, LE Rand, LE Encrypt (real AES-128), Write LE Host Supported, ... Classic is a stub that finds nothing (Inquiry completes empty, Create Connection pages out). | yes | yes (`wsm_bt_tests`) | **no** |
+| 2. LE scanning | LE Set Scan Parameters/Enable start Windows' watcher (active or passive as macOS asks); each advertisement and scan response becomes an LE Advertising Report, with masks, duplicate filtering and the 31-byte legacy limit honoured. | yes | yes | **no** |
+| 3. Connect + GATT | LE Create Connection (direct, or accept list: Windows scans for a listed device and connects to the first that advertises, connectable), retries until macOS cancels, Disconnect both ways, Connection Update, Read Remote Features/Version, RSSI. Over ACL: L2CAP reassembly and fragmentation, Number Of Completed Packets, and an **ATT server that proxies GATT**: the device's database as Windows discovered it (uncached), with stable handles; reads (and Read Blob from a copy), writes, write commands, long writes (Prepare/Execute), and CCCD writes that subscribe through Windows, so notifications and indications reach the Mac. | yes | yes | **no** |
 
-- **Continuity** (Handoff, Universal Clipboard, Unlock with Apple Watch, iPhone Mirroring), **AirDrop** and
-  **Sidecar** need Apple's Bluetooth + Wi-Fi (AWDL) stack on Apple-supported radios, with the Mac's identity in
-  iCloud. Neither a BLE bridge nor a passed-through dongle provides AWDL.
-- **A2DP / HFP audio** (Bluetooth headphones) is Bluetooth Classic, not LE. Leave the headphones paired with Windows:
-  WSM Speakers/Microphone already route the Mac's sound to them.
-- **A dedicated USB Bluetooth dongle** (the flow above) gives the Mac a real controller. Only Broadcom chips with
-  Apple-supported firmware work natively.
-  - Most cheap dongles are Realtek or CSR and are not driven by macOS 12+.
-  - Continuity still fails on them (no AWDL Wi-Fi).
+How stage 3 maps ATT onto Windows, and the consequences:
+
+- **The GATT database is read when the connection opens**, before LE Connection Complete is sent. Connecting
+  therefore takes as long as Windows' discovery (often 1–5 s). Services Windows keeps for itself (HID over GATT and a
+  few others return AccessDenied) are left out; the status line says how many.
+- **Handles are WSM's, not the device's.** The Mac sees a compact, deterministic layout (same database, same
+  handles). A CCCD is added where a characteristic can notify or indicate but Windows did not list one.
+- **Errors**: a GATT protocol error from the device is passed as is; AccessDenied → Insufficient Authorization;
+  device unreachable → Unlikely Error; no answer within 25 s → Unlikely Error.
+- **Security is Windows'.** SMP Pairing Request is answered Pairing Not Supported and LE Start Encryption is refused.
+  A device that needs encryption must be **paired in Windows Settings first**; Windows then encrypts the link and the
+  Mac's reads just work. LE credit-based L2CAP channels are refused.
+- Windows holds the connection open (`MaintainConnection`) while the Mac has it; if Windows loses it, the Mac gets
+  Disconnection Complete (Connection Timeout).
+
+### Feasibility, honestly
+
+- **Stage 1 is the uncertain one, and it decides everything else.** It has not run on a Mac. What can go wrong:
+  - **macOS may not accept a non-Apple controller.** Since macOS 12, `bluetoothd` itself checks the controller;
+    Hackintosh users with real BCM20702 dongles need **BlueToolFixup** (a Lilu plug-in from acidanthera's
+    BrcmPatchRAM, injected by OpenCore like WsmFs) and sometimes boot arguments such as `-btlfxallowanyaddr`. The
+    WSM VM may need the same. BrcmPatchRAM itself (firmware upload) is not needed. If `bluetoothd` still exits with
+    no BlueToolFixup, that is the first thing to try.
+  - **Broadcom vendor commands** (0xFCxx) that macOS sends to a Broadcom identity are answered "Unknown HCI Command",
+    as a controller without them would. If `bluetoothd` insists on one, the status line names its opcode and the
+    emulator can learn to answer it; that needs one run on a Mac.
+  - Whether a working controller also ends the **guest kernel panics** is a hypothesis: the panics happened in the
+    crash loop, which a controller removes. If they continue with a controller present, they are a separate bug.
+- **Stage 2** follows once stage 1 works. Windows decides the scan timing (macOS's interval/window are accepted and
+  ignored) and only legacy advertising reaches the Mac (a Bluetooth 4.0 controller has no extended advertising).
+  macOS's Bluetooth settings list only some LE devices by design; a CoreBluetooth scanner app shows all of them.
+- **Stage 3** works for **ordinary GATT devices** (heart-rate straps, sensors, scales, lights, BLE serial modules,
+  development boards), with the limits above. It cannot give the Mac:
+  - **BLE keyboards, mice and game controllers (HID over GATT)**: Windows reserves the HID service. Keep them paired
+    with Windows and share them with [input sharing](#input-devices).
+  - **Pairing from the Mac**, bonding keys on the Mac, or anything that needs them (LE Secure Connections initiated by
+    macOS, privacy with the Mac's own IRK).
+  - **The Mac as a peripheral**: advertising commands are accepted and ignored, so nothing sees the Mac.
+- **Never, whatever is built:** **Continuity** (Handoff, Universal Clipboard, Unlock with Apple Watch, iPhone
+  Mirroring), **AirDrop** and **Sidecar** need Apple's Bluetooth + Wi-Fi (AWDL) stack on Apple radios with the Mac's
+  identity in iCloud. **Classic Bluetooth** is not emulated: headphones (A2DP/HFP) stay paired with Windows, and WSM
+  Speakers/Microphone route the Mac's sound to them.
+- The `WSMBUS_CLASS_BLE` = 6 class in `wsm_bus_devices.h` stays reserved and unused: an app-level BLE bridge over the
+  bus was the earlier idea, now replaced by the controller, which needs no Mac software.
+
+Alternative for a Mac that must have *real* Bluetooth: give it a spare Broadcom USB dongle with the dedicated device
+flow above (Continuity still fails: no AWDL).
 
 ## Wi-Fi
 
@@ -241,11 +296,16 @@ installing is separate.
 
 | Piece | Build | Install |
 |---|---|---|
-| QEMU with `wsm-bus-pci` + `wsm-uvc` | `packaging/qemu/virtio-fs-wsm/0-rebuild-all.sh` (calls `packaging/qemu/wsm-bus/add-to-tree.sh` and `packaging/qemu/wsm-uvc/add-to-tree.sh`) | replace the QEMU in `runtime\reims-ctl\qemu\current` (keep the old one) |
+| QEMU with `wsm-bus-pci` + `wsm-uvc` + `wsm-bt` | `packaging/qemu/virtio-fs-wsm/0-rebuild-all.sh` (calls `packaging/qemu/wsm-bus/add-to-tree.sh`, `packaging/qemu/wsm-uvc/add-to-tree.sh` and `packaging/qemu/wsm-bt/add-to-tree.sh`) | replace the QEMU in `runtime\reims-ctl\qemu\current` (keep the old one) |
 | WsmBus.kext, libwsmbus, wsmbusctl | `src/wsm-guest-agent/bus/kext/build.sh [ssh-host]` (fails on any non-public KPI import) | `inject-kext.sh WsmBus.kext` (an OpenCore Kernel > Add entry; remove it to uninstall) |
 | WSM Audio plug-in | `src/wsm-guest-agent/audio/build.sh [ssh-host]` (signed with "WSM Dev Signing" if the VM has it, ad hoc otherwise) | `sudo sh install.sh WSMAudio.driver.tgz` in the guest; `--remove` to undo |
 | WSM Camera.app (extension route only) | `src/wsm-guest-agent/camera/extension/build.sh [ssh-host]` | open the app once, allow the extension (SIP off or Developer ID) |
-| wsmd, CLI, Manager | the normal Windows CMake / MSBuild builds (`wsm-devices` static library) | the usual installer |
+| wsmd, CLI, Manager | the normal Windows CMake / MSBuild builds (`wsm-devices` static library; `bt_winrt.cpp` needs the Windows SDK's C++/WinRT headers and links `windowsapp`) | the usual installer |
+
+To type-check `bt_winrt.cpp` on Linux: build `cppwinrt` from github.com/microsoft/cppwinrt (its CMake build runs on
+Linux), run it on the `.winmd` files of the `Microsoft.Windows.SDK.Contracts` NuGet package
+(`cppwinrt -in ref/netstandard2.0 -out proj`), then
+`x86_64-w64-mingw32-g++-posix -std=c++20 -fsyntax-only -DNOMINMAX -Iproj -Isrc/wsm-runtime/include src/wsm-runtime/src/devices/bt_winrt.cpp`.
 
 ## First-run test plan (disposable dev VM only)
 
@@ -255,7 +315,7 @@ owner's daily Mac or daily WSM VM. Stop at the first failure and collect `logs\r
 
 1. **QEMU.**
    - Rebuild with both devices.
-   - `qemu-system-x86_64 -device help | findstr wsm` lists `wsm-bus-pci` and `wsm-uvc`.
+   - `qemu-system-x86_64 -device help | findstr wsm` lists `wsm-bus-pci`, `wsm-uvc` and `wsm-bt`.
    - Boot the test VM with **all devices off**: it must behave exactly as before.
 2. **Bus.**
    - Inject WsmBus.kext into the test VM's OpenCore and set `[devices] bus = true`.
@@ -290,9 +350,23 @@ owner's daily Mac or daily WSM VM. Stop at the first failure and collect `logs\r
    - Give a **spare** USB stick or Bluetooth dongle to macOS, then return it.
    - Set it to `remember mac` and restart macOS: it is given automatically, and it returns to Windows when macOS
      shuts down.
-7. **Wi-Fi status.** Turn it on, then check the STATUS channel with `wsmbusctl list`. The SSID may be hidden by
+7. **Bluetooth**, one stage at a time; stop at the first failure and keep the device status line and
+   `log show --last 5m --predicate 'process == "bluetoothd"'`.
+   - Stage 1: set `bluetooth.mode = "virtual"` and cold-start. `system_profiler SPUSBDataType` shows the dongle
+     (0A5C:21E8); `system_profiler SPBluetoothDataType` shows a controller with WSM's address; `pgrep bluetoothd`
+     keeps the same PID for 5 minutes (no restart loop); the status line shows the Mac's heartbeat and lists any
+     unknown commands. If `bluetoothd` still exits: inject BlueToolFixup (with Lilu) and retry, then try
+     `identity = "generic"`, and send back the unknown opcodes.
+   - Stage 2: with a BLE device advertising near the PC, a CoreBluetooth scanner (LightBlue, nRF Connect for Mac)
+     lists it with a plausible RSSI; the status line's advertisement count grows only while the Mac scans. Turn
+     Bluetooth off in Windows: the status line says so, and Windows' own devices behave as before throughout.
+   - Stage 3: connect to a heart-rate strap or a dev board from the scanner app: services and characteristics
+     appear, reads and writes work, notifications stream. Disconnect from the Mac, then walk the device out of range
+     and check that the Mac notices. A device that needs pairing: pair it in Windows Settings first.
+   - Throughout: a Windows Bluetooth mouse or headset keeps working.
+8. **Wi-Fi status.** Turn it on, then check the STATUS channel with `wsmbusctl list`. The SSID may be hidden by
    Windows location privacy.
-8. **Rollback.** Turn every device off and cold-start: the QEMU command line has no `wsm-` devices. Remove WsmBus.kext's
+9. **Rollback.** Turn every device off and cold-start: the QEMU command line has no `wsm-` devices. Remove WsmBus.kext's
    OpenCore entry and the audio plug-in (`install.sh --remove`), and macOS behaves as before.
 
 ## Risks
@@ -319,6 +393,9 @@ owner's daily Mac or daily WSM VM. Stop at the first failure and collect `logs\r
   channels stay inside the kext, and user processes cannot open them.
 - **Section security.** The bus and UVC sections live in `Local\` with the default DACL: any process of the same
   Windows user can read them. That is the same trust boundary as wsmd's loopback API.
+- **Bluetooth acceptance.** The emulated controller has never been brought up by a real `bluetoothd`; macOS may need
+  BlueToolFixup or an answer to a vendor command first (see [Feasibility](#feasibility-honestly)). The QEMU device was
+  checked against the current QEMU source's APIs, not built in the QEMU tree.
 - **Bandwidth.** UVC high-speed iso limits uncompressed video to about 640×480@30 YUY2. 720p and 1080p need a camera
   with MJPEG.
 
@@ -332,6 +409,7 @@ owner's daily Mac or daily WSM VM. Stop at the first failure and collect `logs\r
 | Input | `devices/input/*.hpp`, `src/devices/raw_input.cpp` | `bus/kext/WsmBusHIDDevice.*` | `wsm_input_tests` |
 | USB | `devices/usb/dedicated.hpp`, `src/usb_dedicated_backend.hpp` | | `wsm_usb_dedicated_tests` |
 | Wi-Fi | `devices/status/host_status.hpp`, `src/devices/wifi_status.cpp` | | `wsm_status_tests` |
+| Bluetooth | `devices/bluetooth/` (`hci.hpp`, `hci_controller.hpp`, `att_server.hpp`, `ble_backend.hpp`, `bt_link.hpp`, `wsm_bt_link.h`, `bt_config.hpp`), `src/devices/bt_host.cpp`, `src/devices/bt_winrt.cpp`, `packaging/qemu/wsm-bt/` | none (macOS's own stack) | `wsm_bt_tests` (controller, ATT, L2CAP), `wsm_bt_guest_tests` (USB side, rings) |
 
 Run: `sh tests/bus/run.sh` (gcc + ASan/UBSan; `CC=clang CXX=clang++` also works but skips two suites, because the
 shared `mini_json.hpp` does not build with clang and libstdc++ 13). The Windows CMake build adds every suite as a

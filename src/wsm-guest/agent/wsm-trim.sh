@@ -124,6 +124,9 @@ system_jobs=(
   com.apple.icloud.findmydeviced com.apple.icloud.searchpartyd com.apple.backupd com.apple.backupd-helper
   com.apple.InstallerDiagnostics.installerdiagd com.apple.InstallerDiagnostics.installerdiagwatcher
   com.apple.wifip2pd com.apple.wifivelocityd com.apple.biometrickitd com.apple.inputanalyticsd com.apple.mediaanalysisd
+  # No Bluetooth controller in the VM: bluetoothd exits at once and launchd restarts it every ~30 s,
+  # and it kernel-panicked the guest twice (pmap_page_protect in bluetoothd's vm_fault).
+  com.apple.bluetoothd
 )
 
 # The App Store and Apple ID: kept on (WSM offers the App Store), and switched back on for

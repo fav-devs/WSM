@@ -103,7 +103,7 @@ inline bool is_owned(const std::string& flag, const std::string& value) {
     if (flag == "-netdev") return has(value, "id=lan0");
     if (flag == "-drive") return has(value, "id=wsmpayload");
     if (flag == "-device")
-        return starts_with(value, "wsm-bus-pci") || starts_with(value, "wsm-uvc") || has(value, "id=lan0") || has(value, "id=audio1") ||
+        return starts_with(value, "wsm-bus-pci") || starts_with(value, "wsm-uvc") || starts_with(value, "wsm-bt,") || has(value, "id=lan0") || has(value, "id=audio1") ||
                has(value, "drive=wsmpayload");
     return false;
 }
