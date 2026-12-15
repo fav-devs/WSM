@@ -703,9 +703,12 @@ std::vector<uint8_t> FuseServer::Impl::handle(const uint8_t* req, size_t len) {
     }
     case WRITE: {
         if (!need(sizeof(WriteIn))) return reply(h.unique, E_INVAL);
-        if (readonly()) return reply(h.unique, E_ROFS);
         WriteIn in; std::memcpy(&in, arg, sizeof in);
         auto it = files.find(in.fh); if (it == files.end()) return reply(h.unique, E_BADF);
+        // WRITE carries a file handle, not a path: take the path from the handle (key "<lower rel>|w"). With rel left empty,
+        // drives/shares mode found no share for "" and refused every write while SETATTR still truncated the file.
+        { auto k = fhkey.find(in.fh); if (k != fhkey.end() && k->second.size() >= 2) rel = k->second.substr(0, k->second.size() - 2); }
+        if (readonly()) return reply(h.unique, E_ROFS);
         if (alen < sizeof in + in.size) return reply(h.unique, E_INVAL);
         OVERLAPPED ov{}; ov.Offset = static_cast<DWORD>(in.offset); ov.OffsetHigh = static_cast<DWORD>(in.offset >> 32);
         DWORD put = 0;
