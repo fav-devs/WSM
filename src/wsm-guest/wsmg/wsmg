@@ -1296,6 +1296,21 @@ script() {   # <shell> <path relative to the payload> [args...]
     [ -f "$pd/$rel" ] || die "missing $rel in $pd" 127
     exec "$sh_" "$pd/$rel" "$@"
 }
+# `wsm dev`'s Mac helper (docs/wsm-dev.md): a Node.js script in the payload. It needs no macOS permission, so it is not a
+# wsm-agent mode. Node is looked for where people install it (macbuild's ~/.local/bin, Homebrew), not only on the ssh PATH.
+DEV_NODE_MAJOR=22
+cmd_dev() {
+    pd=$(payload_dir)
+    js="$pd/src/wsm-guest/dev/wsm-dev.mjs"
+    [ -f "$js" ] || die "missing src/wsm-guest/dev/wsm-dev.mjs in $pd (wsmg doctor)" 127
+    PATH="${WSMG_DEV_PATH:-$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin}:$PATH"
+    export PATH
+    command -v node >/dev/null 2>&1 || die "wsm dev needs Node.js $DEV_NODE_MAJOR or newer in the Mac, and there is none (install it, or macbuild, which brings it)" 3
+    major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+    case "$major" in ''|*[!0-9]*) major=0 ;; esac
+    [ "$major" -ge "$DEV_NODE_MAJOR" ] || die "wsm dev needs Node.js $DEV_NODE_MAJOR or newer in the Mac (it has $(node -v 2>/dev/null || echo none))" 4
+    exec node "$js" "$@"
+}
 default_from() {   # adds --from <build dir> to installer args that take one, when not given
     case " $* " in *" --from "*) return 1 ;; esac
     case " $* " in *" --install "*) return 0 ;; esac
@@ -1329,6 +1344,7 @@ menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | 
                               netwatch winbus guest. `wsmg agent self-check` shows what it has been granted)
            ui tree|click|type|key|screenshot ARGS   (agents: the screen, through the Aqua helper)
            companion [open|quit|status]
+           dev session|metro|hmr-probe|probe|version ARGS   (wsm dev's Mac helper: sync, Metro, the dev client; Node.js 22+)
 EOF
 }
 
@@ -1416,6 +1432,7 @@ main() {
                         if pgrep -f "WSM Companion.app/Contents/MacOS" >/dev/null 2>&1; then say running; else say "not running"; fi ;;
                 *) die "usage: wsmg companion [open|quit|status]" 2 ;;
             esac ;;
+        dev) cmd_dev "$@" ;;
         *) usage >&2; die "unknown command: $c" 2 ;;
     esac
 }

@@ -1,6 +1,7 @@
 // `wsm dev`'s two halves against each other: the C++ requests and reply parser (wsm/dev_loop.hpp) talking to the real
-// Mac helper (src/wsm-guest/dev/wsm-dev.mjs) over pipes, as wsm.exe does over ssh. POSIX and Node 22+; skipped (exit 0)
-// without node. Args: <repo root> (tests/run-host-model-tests.sh passes it).
+// Mac helper (src/wsm-guest/dev/wsm-dev.mjs), started the way wsm.exe starts it over ssh (`wsmg dev session`, here the
+// checkout's wsmg), over pipes. POSIX and Node 22+; skipped (exit 0) without node. Args: <repo root>
+// (tests/run-host-model-tests.sh passes it).
 #include "wsm/dev_loop.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -43,8 +44,8 @@ int main(int argc, char** argv) {
         dup2(to_child[0], 0); dup2(from_child[1], 1);
         close(to_child[1]); close(from_child[0]);
         setenv("HOME", home.c_str(), 1);
-        const std::string helper = root + "/src/wsm-guest/dev/wsm-dev.mjs";
-        execlp("node", "node", helper.c_str(), "session", "--name", "app", static_cast<char*>(nullptr));
+        const std::string wsmg = root + "/src/wsm-guest/wsmg/wsmg";
+        execlp("sh", "sh", wsmg.c_str(), "dev", "session", "--name", "app", static_cast<char*>(nullptr));
         _exit(127);
     }
     close(to_child[0]); close(from_child[1]);
@@ -101,7 +102,7 @@ int main(int argc, char** argv) {
         else if (r.kind == '?' && r.text.empty() && feof(in)) break;
     }
     mj::Value v;
-    CHECK(mj::parse(answers[1], v) && v.boolean("ok", false) && static_cast<int>(v.num("version", 0)) == 1);
+    CHECK(mj::parse(answers[1], v) && v.boolean("ok", false) && static_cast<int>(v.num("version", 0)) == kHelperVersion);
     const Probe p = parse_probe(answers[2]);
     CHECK(p.ok && p.exists && p.package_json == false && p.dir == proj);
     CHECK(plan_install(p, false).step == InstallStep::Fail && plan_install(p, false).why == proj + " has no package.json");

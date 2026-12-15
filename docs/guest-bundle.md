@@ -97,6 +97,7 @@ warns that grants will not survive updates.
 | `fs status [--json]\|mount\|unmount` | The Windows drive over wsmfs (kext, PCI device, mount, LaunchDaemon) |
 | `memory status [--json]\|setup [--json] [--force]\|doctor [--json]\|kext [status\|install]\|enable\|disable\|set KEY VALUE\|config\|sample\|dry-run` | Adaptive memory: the `com.wsm.memd` LaunchDaemon (wsm-memd) that sizes WsmBus.kext's balloon. `setup` checks every piece and enables when all are OK (run by `wsmg install`); `kext install` puts the shipped WsmBus.kext into OpenCore; `enable`/`disable` need passwordless sudo; docs/adaptive-memory.md#setup |
 | `config`, `lib-inspect`, `lib-meta`, `lib-pkg`, `lib-update` | wsm.toml `[guest]` and the app library scripts, called by the host |
+| `dev session\|metro\|hmr-probe\|probe\|version ARGS` | `wsm dev`'s Mac helper (`src/wsm-guest/dev/wsm-dev.mjs`, Node.js; no macOS permission, so not a `wsm-agent` mode), run by `wsm.exe` over ssh. Finds Node 22+ in `~/.local/bin`, Homebrew or `/usr/local/bin` (`WSMG_DEV_PATH` replaces that list); exit 3 without Node, 4 when it is older, 127 when the helper is missing. Its long-running commands push lines and end when stdin closes; [wsm-dev.md](wsm-dev.md) |
 | `version [--json]`, `commands` | |
 
 ### Install steps (atomic, with rollback)
@@ -261,6 +262,7 @@ In the payload, each old name is a shim, `shims/<old name>`, that runs `wsmg <su
 | `~/bin/wsm-agent MODE ARGS` | `wsmg agent MODE ARGS` | |
 | `wsm_session`, `~/Library/Caches/WSM/wsm_dropper` | `wsmg session ARGS`, `wsmg dropper X Y FILE..` | |
 | (new) | `wsmg open-on-windows PATH`, `wsmg launch-on-windows KIND TARGET`, `wsmg companion open\|quit\|status` | |
+| (new) | `wsmg dev ARGS` (`wsm dev`'s Mac helper) | `wsm.exe` runs `[ -x "$HOME/bin/wsmg" ] \|\| exit 199; exec "$HOME/bin/wsmg" dev ...`; there is no copied fallback (an older payload is reported, and wsmd updates it) |
 | `src/wsm-guest/agent/wsm-guest-config.sh` | `wsmg config check\|apply` (operations on stdin) | copy to `~/Library/Caches/WSM/lib` + `sh .../wsm-guest-config.sh` -> `wsmg config` when it has the command |
 | `src/wsm-guest/agent/wsm-lib-{inspect,meta,pkg,update}.sh` | `wsmg lib-inspect\|lib-meta\|lib-pkg\|lib-update ARGS` | the same: `prefer_wsmg` in `wsm/app_library_api.hpp` |
 | `packaging/qemu/virtio-fs-wsm/real-mac/wsmfs-mount.sh` + its LaunchDaemon | `wsmg fs status\|mount\|unmount` | the daemon itself is still installed by `install-real-mac.ps1` |
@@ -296,6 +298,7 @@ Every file WSM runs inside a set-up Mac comes from the payload, so a new Mac get
 | wsmfs boot mount (script + LaunchDaemon) | yes | `wsmg fs` |
 | wsm-memd (adaptive memory) and the bus client it uses | yes (sources; built at install) | `wsmg memory` (root LaunchDaemon `com.wsm.memd`) |
 | WsmBus.kext (prebuilt `bin/WsmBus.kext`) and `inject-kext.sh` | yes (kext only with `--prebuilt`) | `wsmg memory kext` |
+| `wsm dev`'s Mac helper (`src/wsm-guest/dev/wsm-dev.mjs`) | yes | `wsmg dev` (with Node 22+; [wsm-dev.md](wsm-dev.md)) |
 
 Outside it on purpose:
 

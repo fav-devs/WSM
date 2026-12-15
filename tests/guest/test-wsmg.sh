@@ -441,6 +441,30 @@ expect "prebuilt payload passes doctor" sh "$H/bin/wsmg" doctor
 mkdir -p "$T/pb-bad/a b"; echo x > "$T/pb-bad/a b/c d"
 refuse "prebuilt: spaces below the top level refused" python3 -I "$R/scripts/build-guest-bundle.py" --root "$R" --version 0.3.4 --prebuilt "$T/pb-bad" --out "$T/out-bad"
 
+# wsm dev's Mac helper (wsmg dev): in the payload, run with Node 22+ found on wsmg's own PATH (docs/wsm-dev.md).
+expect "dev helper in the payload" grep -q '"path": "src/wsm-guest/dev/wsm-dev.mjs"' "$T/s1/guest-manifest.json"
+expect "dev in wsmg commands" sh -c 'sh "$1" commands | grep -qx dev' _ "$T/s1/wsmg"
+expect "dev in wsmg help" sh -c 'sh "$1" help | grep -q "dev session|metro"' _ "$T/s1/wsmg"
+mkdir -p "$T/node22" "$T/node18" "$T/nonode"
+for v in 22 18; do
+    printf '#!/bin/sh\nif [ "$1" = -p ]; then echo %s; exit 0; fi\nif [ "$1" = -v ]; then echo v%s.0.0; exit 0; fi\necho "node $*"\n' "$v" "$v" > "$T/node$v/node"
+    chmod +x "$T/node$v/node"
+done
+out=$(WSMG_DEV_PATH="$T/node22" sh "$T/s1/wsmg" dev session --name app)
+expect "dev runs the payload's helper with node" [ "$out" = "node $T/s1/src/wsm-guest/dev/wsm-dev.mjs session --name app" ]
+expect "dev: node too old: exit 4" rc_is 4 env WSMG_DEV_PATH="$T/node18" sh "$T/s1/wsmg" dev version
+out=$(WSMG_DEV_PATH="$T/node18" sh "$T/s1/wsmg" dev version 2>&1 || true)
+expect "dev: says which node it found" contains "$out" "it has v18.0.0"
+if ! PATH="$T/bin:/usr/bin:/bin" command -v node >/dev/null 2>&1; then
+    expect "dev: no node: exit 3" rc_is 3 env WSMG_DEV_PATH="$T/nonode" PATH="$T/bin:/usr/bin:/bin" sh "$T/s1/wsmg" dev version
+fi
+if command -v node >/dev/null 2>&1 && node -e 'process.exit(+process.versions.node.split(".")[0] >= 22 ? 0 : 1)'; then
+    expect "dev version with the real node" [ "$(sh "$T/s1/wsmg" dev version)" = 2 ]
+fi
+cp "$T/s1/src/wsm-guest/dev/wsm-dev.mjs" "$T/dev.keep" && rm "$T/s1/src/wsm-guest/dev/wsm-dev.mjs"
+expect "dev: missing helper: exit 127" rc_is 127 env WSMG_DEV_PATH="$T/node22" sh "$T/s1/wsmg" dev version
+mv "$T/dev.keep" "$T/s1/src/wsm-guest/dev/wsm-dev.mjs"
+
 # Uninstall.
 sh "$H/bin/wsmg" uninstall > /dev/null
 expect "payload removed" [ ! -e "$G" ]

@@ -3,6 +3,7 @@
 #include "agent_cli.hpp"
 
 #include "wsm/agent_policy.hpp"
+#include "wsm/api_auth.hpp"
 #include "wsm/dev_loop.hpp"
 #include "wsm/mac_shell.hpp"
 #include "wsm/mcp_server.hpp"

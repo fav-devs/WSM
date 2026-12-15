@@ -1,6 +1,6 @@
 // Tests for the Mac side of `wsm dev` (src/wsm-guest/dev/wsm-dev.mjs). Linux or macOS, Node 22+, no network:
 //   node --test tests/dev/*.test.mjs
-// xcrun, plutil and macbuild are small shell stand-ins on PATH; nothing outside a temp folder is touched.
+// xcrun, plutil, caffeinate and macbuild are small shell stand-ins on PATH; nothing outside a temp folder is touched.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -219,8 +219,14 @@ exit "\${FAKE_BUILD_RC:-0}"
 case "$2" in
   list) echo '{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-18-2":[{"udid":"U1","name":"iPhone 16","state":"Booted","isAvailable":true}]}}';;
   get_app_container) [ "$4" = com.x.app ] && exit 0; exit 1;;
+  spawn) [ "$4" = launchctl ] && cat "$HOME/launchctl.txt" 2>/dev/null; exit 0;;
   *) exit 0;;
 esac
+`, 0o755);
+  // caffeinate -i -w PID: returns when PID ends (the real one is woken by the kernel; this stand-in looks).
+  write(path.join(bin, 'caffeinate'), `#!/bin/sh
+while [ $# -gt 0 ]; do [ "$1" = -w ] && { pid=$2; shift; }; shift; done
+while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
 `, 0o755);
   return { h, proj, env: { HOME: h, PATH: `${bin}:${process.env.PATH}` } };
 }
@@ -294,12 +300,118 @@ test('session: rules, listing, writes, deletes, sync points and control', async 
   assert.ok(lines.includes('E refused ../escape.js'));
   assert.ok(lines.includes('E refused node_modules/x.js'));
   assert.ok(lines.some((l) => /^S 1 2 18 \d+$/.test(l)), out);
-  assert.ok(lines.some((l) => l.startsWith('R 9 {"ok":true,"version":1')));
+  assert.ok(lines.some((l) => l.startsWith(`R 9 {"ok":true,"version":${dev.VERSION}`)));
   assert.ok(lines.includes('R 10 {"ok":false,"error":"unknown verb nope"}'));
   assert.equal(fs.readFileSync(path.join(m.proj, 'src/App.js'), 'utf8'), 'export default 1;\n');
   assert.equal(fs.existsSync(path.join(m.proj, 'stale.js')), false);
   assert.equal(fs.existsSync(path.join(m.h, 'build/escape.js')), false);
   assert.equal(fs.existsSync(path.join(m.proj, 'node_modules/keep.js')), true);
+});
+
+test('appPid reads the simulator\'s launchctl list', () => {
+  const list = 'PID\tStatus\tLabel\n-\t0\tUIKitApplication:com.x.other[a1][rb-legacy]\n4321\t0\tUIKitApplication:com.x.app[9f2e][rb-legacy]\n';
+  assert.equal(dev.appPid(list, 'com.x.app'), 4321);
+  assert.equal(dev.appPid(list, 'com.x.other'), 0);
+  assert.equal(dev.appPid(list, 'com.x'), 0);
+  assert.equal(dev.appPid('', 'com.x.app'), 0);
+});
+
+test('readyCheck: checks on triggers, one at a time, until yes', async () => {
+  let calls = 0; let inFlight = 0; let maxInFlight = 0; let done = 0;
+  const answers = [false, false, true];
+  const trigger = dev.readyCheck(async () => {
+    calls++; inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((r) => setTimeout(r, 20));
+    inFlight--;
+    return answers.shift();
+  }, () => { done++; });
+  trigger(); trigger(); trigger();   // one check, and one more after it
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(calls, 2);
+  assert.equal(done, 0);
+  trigger();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(calls, 3);
+  assert.equal(done, 1);
+  trigger();
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(calls, 3);   // ready: no more checks
+  assert.equal(maxInFlight, 1);
+});
+
+test('session: an open is followed by the app\'s state, pushed', async () => {
+  const m = fakeMac();
+  const { spawn } = await import('node:child_process');
+  const app = spawn('sleep', ['30']);
+  write(path.join(m.h, '.local/share/wsm/dev/app.json'), JSON.stringify({ udid: 'U1', bundleId: 'com.x.app', schemes: ['exp+app'] }));
+  write(path.join(m.h, 'launchctl.txt'), `PID\tStatus\tLabel\n${app.pid}\t0\tUIKitApplication:com.x.app[1][rb-legacy]\n`);
+  const input = new PassThrough();
+  let out = '';
+  const done = dev.session({ name: 'app' }, { input, write: (s) => { out += s; }, env: { ...m.env, WSM_DEV_APP_START_MS: '500' } });
+  const waitFor = async (re) => { for (let i = 0; i < 100 && !re.test(out); i++) await new Promise((r) => setTimeout(r, 30)); assert.match(out, re); };
+  input.write('C 1 open {"udid":"U1","url":"http://10.0.2.2:8081"}\n');
+  await waitFor(/^R 1 \{"ok":true,"how":"link"\}$/m);
+  await waitFor(new RegExp(`^A running ${app.pid}$`, 'm'));
+  assert.doesNotMatch(out, /A stopped/);
+  app.kill();
+  await waitFor(/^A stopped$/m);
+  // Not running at all: "A stopped" once the start-up wait is over.
+  write(path.join(m.h, 'launchctl.txt'), 'PID\tStatus\tLabel\n');
+  out = '';
+  input.write('C 2 open {"udid":"U1","url":"http://10.0.2.2:8081"}\n');
+  await waitFor(/^A stopped$/m);
+  // A newer open replaces the watch: the old one says nothing.
+  const app2 = spawn('sleep', ['30']);
+  write(path.join(m.h, 'launchctl.txt'), `${app2.pid}\t0\tUIKitApplication:com.x.app[1][rb-legacy]\n`);
+  out = '';
+  input.write('C 3 open {"udid":"U1","url":"x"}\nC 4 open {"udid":"U1","url":"x"}\n');
+  await waitFor(new RegExp(`^A running ${app2.pid}$`, 'm'));
+  input.end();
+  await done;
+  app2.kill();
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal((out.match(/^A running/gm) || []).length, 1, out);
+  assert.doesNotMatch(out, /A stopped/);   // the session ended: no watch is left to report
+});
+
+test('build: follows a build an earlier session started, to its end', async () => {
+  const m = fakeMac();
+  const { spawn } = await import('node:child_process');
+  const p = dev.buildPaths('app', m.env);
+  fs.mkdirSync(path.dirname(p.log), { recursive: true });
+  const q = (x) => `'${x}'`;
+  const earlier = spawn('/bin/sh', ['-c', `echo one > ${q(p.log)}; sleep 0.3; echo two >> ${q(p.log)}; printf 'three' >> ${q(p.log)}; echo 0 > ${q(p.rc)}`]);
+  fs.writeFileSync(p.pid, `${earlier.pid}\n`);
+  const lines = [];
+  const r = await dev.build({ name: 'app', dir: m.proj, profile: 'sim' }, (l) => lines.push(l), m.env);
+  assert.deepEqual(r, { ok: true });
+  assert.deepEqual(lines, ['following the build that is already running', 'one', 'two', 'three']);
+  assert.equal(fs.existsSync(p.pid), false);
+});
+
+test('a session that ends leaves no tail or caffeinate behind (the build keeps running)', async (t) => {
+  const m = fakeMac();
+  const { spawn, spawnSync } = await import('node:child_process');
+  const p = dev.buildPaths('app', m.env);
+  fs.mkdirSync(path.dirname(p.log), { recursive: true });
+  fs.writeFileSync(p.log, 'step 1\n');
+  const build = spawn('sleep', ['30']);   // a build an earlier session started
+  fs.writeFileSync(p.pid, `${build.pid}\n`);
+  const helper = spawn(process.execPath, [HELPER, 'session', '--name', 'app'], { env: m.env, stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => { build.kill(); helper.kill(); spawnSync('pkill', ['-f', p.log]); });
+  let out = '';
+  helper.stdout.on('data', (b) => { out += b; });
+  helper.stdin.write('C 1 build {"profile":"sim"}\n');
+  for (let i = 0; i < 100 && !out.includes('O 1 step 1'); i++) await new Promise((r) => setTimeout(r, 30));
+  assert.match(out, /^O 1 following the build that is already running$/m);
+  assert.match(out, /^O 1 step 1$/m);
+  const left = () => spawnSync('pgrep', ['-f', p.log], { encoding: 'utf8' }).stdout.trim() + spawnSync('pgrep', ['-f', `-w ${build.pid}$`], { encoding: 'utf8' }).stdout.trim();
+  assert.notEqual(left(), '');   // tail -F and caffeinate -w are running
+  helper.stdin.end();
+  await new Promise((r) => helper.on('exit', r));
+  for (let i = 0; i < 50 && left() !== ''; i++) await new Promise((r) => setTimeout(r, 30));
+  assert.equal(left(), '');
+  assert.equal(build.exitCode, null);   // the build itself is not touched
 });
 
 test('the helper runs as a program: version and usage', async () => {

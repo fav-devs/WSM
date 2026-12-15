@@ -229,9 +229,9 @@ int main() {
         CHECK(next_action(nat) == Action::CheckNative);
         nat.building = true;
         CHECK(next_action(nat) == Action::None);
-        Health app = h; app.app_down_checks = 1;
-        CHECK(next_action(app) == Action::None);                // one miss can be a relaunch in progress
-        app.app_down_checks = 2;
+        Health app = h; app.app_down = true; app.app_reopen_wait = true;
+        CHECK(next_action(app) == Action::None);                // ended again soon after a reopen: the backoff first
+        app.app_reopen_wait = false;
         CHECK(next_action(app) == Action::OpenApp);
         app.open_app = false;
         CHECK(next_action(app) == Action::None);
@@ -293,10 +293,89 @@ int main() {
         CHECK(metro_bundled_line("iOS Bundled 412ms index.js (1 module)") && !metro_bundled_line("Waiting on http://localhost:8081"));
 
         const std::string h = helper_command({"session", "--name", "my app"});
-        CHECK(h.find("exec node \"$HOME/.local/share/wsm/dev/wsm-dev.mjs\" session --name 'my app'") != std::string::npos);
-        CHECK(h.rfind("PATH=\"$HOME/.local/bin:", 0) == 0);
+        CHECK(h == "[ -x \"$HOME/bin/wsmg\" ] || exit 199; exec \"$HOME/bin/wsmg\" dev session --name 'my app'");
         CHECK(session_args("app", "").size() == 3 && session_args("app", "~/x").back() == "~/x");
-        CHECK(upload_command().find("cat > \"$HOME/.local/share/wsm/dev/wsm-dev.mjs.tmp\"") != std::string::npos);
+
+        // The pushed app state.
+        const Reply a = parse_reply("A running 4321", false);
+        CHECK(a.kind == 'A' && a.text == "running 4321");
+        CHECK(parse_reply("A stopped", false).kind == 'A');
+        AppEvent ev = parse_app("running 4321");
+        CHECK(ev.ok && ev.running && ev.pid == 4321);
+        ev = parse_app("stopped");
+        CHECK(ev.ok && !ev.running);
+        CHECK(!parse_app("running").ok && !parse_app("running x").ok && !parse_app("bogus").ok && !parse_app("running 99999999999999").ok);
+    }
+
+    // The app watch: reopen at once after a long run, with the backoff after quick ends.
+    {
+        AppWatch w;
+        CHECK(!w.down() && !w.waiting(0));
+        w.on(parse_app("running 10"), 1000);
+        CHECK(!w.down() && w.pid == 10);
+        w.on(parse_app("stopped"), 2000);                       // ended after 1 s
+        CHECK(w.down());
+        w.reopening(2000);
+        CHECK(!w.down() && w.waiting(2500) && !w.waiting(3000)); // 1 s
+        w.on(parse_app("running 11"), 3000);
+        w.on(parse_app("stopped"), 3500);
+        w.reopening(3500);
+        CHECK(w.reopens == 2 && w.waiting(5400) && !w.waiting(5500));   // 2 s
+        w.on(parse_app("running 12"), 6000);
+        w.on(parse_app("stopped"), 6000 + kAppStableMs);         // ran a while: the count starts again
+        CHECK(w.reopens == 0 && w.down());
+        w.reopening(40000);
+        CHECK(w.reopens == 1 && !w.waiting(41000));
+        w.on(parse_app("bogus"), 50000);
+        CHECK(!w.known);
+        w.on(parse_app("stopped"), 50000);                      // "stopped" without a run (it never started)
+        w.opened();
+        CHECK(!w.down());
+    }
+
+    // The helper check (`wsmg dev version`).
+    {
+        CHECK(check_helper(0, "2\n", "").ok);
+        CHECK(check_helper(0, "7\n", "").ok);
+        CHECK(!check_helper(0, "1\n", "").ok && check_helper(0, "1\n", "").why.find("older than this wsm.exe") != std::string::npos);
+        CHECK(check_helper(0, "", "").why.find("no version") != std::string::npos);
+        CHECK(check_helper(199, "", "").why.find("aren't installed in the Mac yet") != std::string::npos);
+        const HelperCheck old = check_helper(2, "", "usage: wsmg <command> [args]\n...\nwsmg: unknown command: dev\n");
+        CHECK(!old.ok && old.why.find("no `wsmg dev`") != std::string::npos && old.why.find("Update") != std::string::npos);
+        const HelperCheck node = check_helper(4, "", "wsmg: wsm dev needs Node.js 22 or newer in the Mac (it has v18.19.0)\n");
+        CHECK(!node.ok && node.why == "wsm dev needs Node.js 22 or newer in the Mac (it has v18.19.0)");
+        CHECK(check_helper(3, "", "").why == "wsm dev needs Node.js 22 or newer in the Mac");
+        CHECK(check_helper(127, "", "wsmg: missing src/wsm-guest/dev/wsm-dev.mjs in /x\n").why.find("Reinstall") != std::string::npos);
+        CHECK(check_helper(255, "", "ssh: connect to host 127.0.0.1 port 10022: Connection refused\n").why.find("can't reach the Mac") == 0);
+        CHECK(check_helper(9, "", "boom\n").why == "the Mac helper failed (exit 9): boom");
+    }
+
+    // wsmd's event stream.
+    {
+        SseReader r;
+        CHECK(r.push("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n").empty() && r.status() == 0);
+        auto ev = r.push("\r\nretry: 2000\n\nevent: state\ndata: {\"vm\":{\"state\":\"ready\",\"guest_connected\":true}}\n\nevent: pi");
+        CHECK(r.status() == 200 && ev.size() == 1 && ev[0].event == "state");
+        CHECK(macshell::ready(vm_of_state(ev[0].data)));
+        ev = r.push("ng\r\ndata: {\"status_age_ms\":420}\r\n\r\n: a comment\n\ndata: a\ndata: b\n\n");
+        CHECK(ev.size() == 2 && ev[0].event == "ping" && ev[0].data == "{\"status_age_ms\":420}" && ev[1].event == "message" && ev[1].data == "a\nb");
+        SseReader old;
+        old.push("HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}");
+        CHECK(old.status() == 404);
+        SseReader junk;
+        junk.push("SSH-2.0-OpenSSH\r\n\r\n");
+        CHECK(junk.status() == -1);
+
+        const auto paused = vm_of_state("{\"vm\":{\"state\":\"paused\",\"guest_connected\":false},\"setup\":null,\"windows\":[]}");
+        CHECK(paused.ok && !macshell::ready(paused) && mac_state_name(true, paused) == "resting");
+        CHECK(!vm_of_state("{\"vm\":null}").ok && !vm_of_state("nope").ok);
+        CHECK(mac_state_name(false, paused) == "unknown");
+        macshell::VmStatus st; st.state = "stopped";
+        CHECK(mac_state_name(true, st) == "shut down");
+        st.state = "ready"; st.guest_connected = false;
+        CHECK(mac_state_name(true, st) == "connecting");        // macOS up, WSM's helper in it not yet
+        st.guest_connected = true;
+        CHECK(mac_state_name(true, st) == "ready");
     }
 
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }

@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "wsm/guest_tool.hpp"
 #include "wsm/mac_shell.hpp"
 #include "wsm/mini_json.hpp"
 
@@ -422,7 +423,8 @@ struct Health {
     bool session_alive = true;          // the ssh session to the Mac helper (sync + control)
     bool metro_alive = true;            // Metro's process (Windows) or its ssh session (Mac)
     bool metro_ready = false;           // Metro answered /status
-    int app_down_checks = 0;            // consecutive checks that found the app not running (0: running or unknown)
+    bool app_down = false;              // the Mac helper pushed "A stopped" for the app it last opened
+    bool app_reopen_wait = false;       // ... and the reopen backoff isn't over (AppWatch)
     bool building = false;              // a rebuild is running
     bool native_dirty = false;          // native-sensitive files changed since the last fingerprint check
     bool metro_dirty = false;           // metro/babel config changed
@@ -452,8 +454,8 @@ inline Action next_action(const Health& h) {
     if (!h.session_alive) return Action::RestartSession;
     if (!h.metro_alive || h.metro_dirty) return Action::RestartMetro;
     if (h.native_dirty && !h.building) return Action::CheckNative;
-    // Two checks in a row (a crash, or the person closed it): open it again once Metro can serve it.
-    if (h.open_app && h.metro_ready && !h.building && h.app_down_checks >= 2) return Action::OpenApp;
+    // The app ended (a crash, or the person closed it): open it again once Metro can serve it.
+    if (h.open_app && h.metro_ready && !h.building && h.app_down && !h.app_reopen_wait) return Action::OpenApp;
     return Action::None;
 }
 
@@ -464,6 +466,42 @@ inline int64_t backoff_ms(int attempt) {
     for (int i = 1; i < attempt && ms < 30000; ++i) ms *= 2;
     return std::min<int64_t>(ms, 30000);
 }
+
+// The app in the simulator, from the Mac helper's pushed lines: after each open it waits on the app's process and
+// says "A running <pid>", then "A stopped" when it ends. Nothing asks; the loop only hears.
+struct AppEvent { bool ok = false, running = false; int64_t pid = 0; };
+inline AppEvent parse_app(const std::string& text) {
+    AppEvent e;
+    if (text == "stopped") { e.ok = true; return e; }
+    if (text.rfind("running ", 0) == 0) {
+        const std::string n = text.substr(8);
+        if (!n.empty() && n.size() < 12 && n.find_first_not_of("0123456789") == std::string::npos) { e.ok = true; e.running = true; e.pid = std::stoll(n); }
+    }
+    return e;
+}
+// An app that ran this long and then ended is reopened at once; one that keeps ending sooner (crashing at start) is
+// reopened with the backoff, so a crash loop doesn't spin.
+constexpr int64_t kAppStableMs = 30000;
+struct AppWatch {
+    bool known = false, running = false;
+    int64_t pid = 0, since_ms = 0;
+    int reopens = 0;
+    int64_t reopen_at = 0;
+    void on(const AppEvent& e, int64_t now) {
+        if (!e.ok) return;
+        if (e.running) { running = true; pid = e.pid; since_ms = now; }
+        else {
+            if (running && now - since_ms >= kAppStableMs) reopens = 0;
+            running = false; pid = 0;
+        }
+        known = true;
+    }
+    bool down() const { return known && !running; }
+    bool waiting(int64_t now) const { return now < reopen_at; }
+    // We open it (start, reload, reconnect): what the helper says next is about this open.
+    void opened() { known = false; }
+    void reopening(int64_t now) { reopen_at = now + backoff_ms(++reopens); known = false; }
+};
 
 // What happens when native code changed (the fingerprint differs from the installed dev client's).
 enum class NativeStep { Nothing, Rebuild, WarnOnly };
@@ -500,18 +538,36 @@ inline std::string status_line(const StatusView& s, size_t width = 0) {
 
 // ---------------------------------------------------------------- talking to the Mac helper
 
-// The helper's home in the Mac, and the shell line that puts it there (its text arrives on stdin).
-constexpr const char* kHelperPath = "$HOME/.local/share/wsm/dev/wsm-dev.mjs";
-// Node from ~/.local/bin (where WSM's guest setup puts it), Homebrew, or the system; the login shell adds the rest.
-inline std::string guest_path_prefix() { return "PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; export PATH; "; }
-inline std::string upload_command() {
-    return "mkdir -p \"$HOME/.local/share/wsm/dev\" && cat > \"$HOME/.local/share/wsm/dev/wsm-dev.mjs.tmp\" && "
-           "mv -f \"$HOME/.local/share/wsm/dev/wsm-dev.mjs.tmp\" \"$HOME/.local/share/wsm/dev/wsm-dev.mjs\" && "
-           "{ " + guest_path_prefix() + "command -v node >/dev/null || { echo 'wsm dev: Node.js is not installed in the Mac' >&2; exit 3; }; "
-           "node -e 'process.exit(+process.versions.node.split(\".\")[0] >= 22 ? 0 : 4)' || { echo \"wsm dev: Node.js 22 or newer is needed in the Mac (it has $(node -v))\" >&2; exit 4; }; }";
-}
+// The helper is part of the guest payload (docs/guest-bundle.md): `~/bin/wsmg dev ARGS`, which finds Node 22+ itself.
+// Without wsmg the command exits 199, as every wsmg-first host command does (wsm/guest_tool.hpp).
+constexpr int kHelperVersion = 2;   // VERSION in wsm-dev.mjs this wsm.exe speaks
 inline std::string helper_command(const std::vector<std::string>& args) {
-    return guest_path_prefix() + "exec node \"" + std::string(kHelperPath) + "\" " + macshell::join_args(args);
+    return "[ -x \"$HOME/bin/wsmg\" ] || exit " + std::to_string(guesttool::kNoWsmg) + "; exec \"$HOME/bin/wsmg\" dev " + macshell::join_args(args);
+}
+// `wsmg dev version`, once per session start: is the Mac's payload new enough, and does it have Node?
+struct HelperCheck { bool ok = false; std::string why; };
+inline HelperCheck check_helper(int exit_code, const std::string& out, const std::string& err) {
+    HelperCheck h;
+    std::string e = err;
+    while (!e.empty() && (e.back() == '\n' || e.back() == '\r' || e.back() == ' ')) e.pop_back();
+    if (const size_t nl = e.find_last_of('\n'); nl != std::string::npos) e = e.substr(nl + 1);   // the last line says why
+    if (e.rfind("wsmg: ", 0) == 0) e = e.substr(6);
+    const std::string update = "WSM updates them about 30 s after the Mac connects; Manager > General > WSM tools in macOS shows it and has Update";
+    if (exit_code == guesttool::kNoWsmg) { h.why = "WSM's tools aren't installed in the Mac yet (no ~/bin/wsmg). " + update; return h; }
+    if (exit_code == 2 && err.find("unknown command: dev") != std::string::npos) {
+        h.why = "WSM's tools in the Mac are older than this wsm.exe (no `wsmg dev`). " + update;
+        return h;
+    }
+    if (exit_code == 3 || exit_code == 4) { h.why = e.empty() ? "wsm dev needs Node.js 22 or newer in the Mac" : e; return h; }
+    if (exit_code == 127) { h.why = "WSM's tools in the Mac are incomplete (" + (e.empty() ? std::string("exit 127") : e) + "): Manager > General > WSM tools in macOS > Reinstall, or `wsmg doctor` in the Mac"; return h; }
+    if (exit_code == macshell::kNoMac) { h.why = "can't reach the Mac over ssh" + (e.empty() ? std::string() : ": " + e); return h; }
+    if (exit_code != 0) { h.why = "the Mac helper failed (exit " + std::to_string(exit_code) + (e.empty() ? std::string(")") : "): " + e); return h; }
+    std::string v = out;
+    while (!v.empty() && (v.back() == '\n' || v.back() == '\r' || v.back() == ' ')) v.pop_back();
+    if (v.empty() || v.size() > 6 || v.find_first_not_of("0123456789") != std::string::npos) { h.why = "the Mac helper gave no version (" + v.substr(0, 60) + ")"; return h; }
+    if (std::stoi(v) < kHelperVersion) { h.why = "WSM's tools in the Mac are older than this wsm.exe (wsm dev helper " + v + ", needs " + std::to_string(kHelperVersion) + "). " + update; return h; }
+    h.ok = true;
+    return h;
 }
 inline std::vector<std::string> session_args(const std::string& project, const std::string& mac_dir) {
     std::vector<std::string> a = {"session", "--name", project};
@@ -538,9 +594,10 @@ inline std::string listing(const std::vector<Entry>& files) {
 
 // One line from the helper.
 struct Reply {
-    char kind = '?';         // N X (list headers), S (sync point), R (control answer), O (control output), E (error), P (a path in a list)
+    char kind = '?';         // N X (list headers), S (sync point), R (control answer), O (control output), E (error),
+                             // A (the app's state, pushed), P (a path in a list)
     int64_t id = 0;          // R/O: the request id; S: the sequence; N/X: the count
-    std::string text;        // R: the JSON; O/E: the text; P: the path
+    std::string text;        // R: the JSON; O/E/A: the text; P: the path
     int64_t files = 0, bytes = 0, ms = 0;   // S
 };
 // `in_list`: the reader is inside an N or X list, so a line is a path.
@@ -571,7 +628,7 @@ inline Reply parse_reply(const std::string& line_in, bool in_list) {
         r.text = pos < rest.size() ? rest.substr(pos + 1) : std::string();
         return r;
     }
-    if (k == 'E') { r.kind = 'E'; r.text = rest; return r; }
+    if (k == 'E' || k == 'A') { r.kind = k; r.text = rest; return r; }
     r.text = line;
     return r;
 }
@@ -587,6 +644,72 @@ inline int64_t parse_update(const std::string& line) {
 // The Metro output lines worth counting: one per bundle or hot update Expo prints.
 inline bool metro_bundled_line(const std::string& l) {
     return l.find("Bundled ") != std::string::npos || l.find("bundled ") != std::string::npos;
+}
+
+// ---------------------------------------------------------------- wsmd's event stream
+
+// GET /api/events (wsm/api_events.hpp): wsmd pushes its state when it changes and a ping every 2 s, so `wsm dev` hears
+// the Mac rest, sleep, wake and come back instead of asking. Feed it the bytes as they arrive (HTTP head included).
+struct SseEvent { std::string event, data; };
+class SseReader {
+public:
+    std::vector<SseEvent> push(const std::string& chunk) {
+        std::vector<SseEvent> out;
+        buf_ += chunk;
+        if (!head_done_) {
+            const size_t end = buf_.find("\r\n\r\n");
+            if (end == std::string::npos) { if (buf_.size() > 16384) { status_ = -1; buf_.clear(); } return out; }
+            status_ = buf_.rfind("HTTP/1.", 0) == 0 && buf_.size() > 12 ? std::atoi(buf_.c_str() + 9) : -1;
+            buf_.erase(0, end + 4);
+            head_done_ = true;
+        }
+        size_t nl;
+        while ((nl = buf_.find('\n')) != std::string::npos) {
+            std::string line = buf_.substr(0, nl);
+            buf_.erase(0, nl + 1);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) {
+                if (has_data_ || !event_.empty()) out.push_back({event_.empty() ? std::string("message") : event_, data_});
+                event_.clear(); data_.clear(); has_data_ = false;
+                continue;
+            }
+            if (line[0] == ':') continue;
+            const size_t colon = line.find(':');
+            const std::string field = line.substr(0, colon);
+            std::string value = colon == std::string::npos ? std::string() : line.substr(colon + 1);
+            if (!value.empty() && value[0] == ' ') value.erase(0, 1);
+            if (field == "event") event_ = value;
+            else if (field == "data") { if (has_data_) data_ += "\n"; data_ += value; has_data_ = true; }
+        }
+        if (buf_.size() > (1u << 22)) buf_.clear();   // a line that never ends: drop it
+        return out;
+    }
+    int status() const { return status_; }   // 0 until the head arrived; -1 for a head that isn't HTTP
+private:
+    bool head_done_ = false, has_data_ = false;
+    int status_ = 0;
+    std::string buf_, event_, data_;
+};
+// The VM part of a "state" event, as GET /api/vm/status gives it (ok=false: no VM document in it).
+inline macshell::VmStatus vm_of_state(const std::string& data) {
+    macshell::VmStatus st;
+    mj::Value v;
+    if (!mj::parse(data, v) || !v.is_obj()) return st;
+    const mj::Value* vm = v.get("vm");
+    if (!vm || !vm->is_obj()) return st;
+    st.state = vm->str("state");
+    st.ok = !st.state.empty();
+    st.guest_connected = vm->boolean("guest_connected", false);
+    return st;
+}
+// How the status line names the Mac's state.
+inline std::string mac_state_name(bool known, const macshell::VmStatus& st) {
+    if (!known) return "unknown";
+    if (macshell::ready(st)) return "ready";
+    if (st.state == "paused") return "resting";
+    if (st.state == "stopped") return "shut down";
+    if (st.state == "ready") return "connecting";   // macOS is up, WSM's helper in it not yet
+    return st.state.empty() ? "unknown" : st.state;
 }
 
 }  // namespace wsm::runtime::devloop

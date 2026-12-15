@@ -1,22 +1,16 @@
 // `wsm dev` and `wsm dev bench` (docs/wsm-dev.md): the Win32 plumbing. Included by agent_cli.cpp, whose ssh, console,
 // wake and keep-awake helpers it uses. Every decision is in wsm/dev_loop.hpp (tested on Linux in
-// tests/wsm_dev_loop_tests.cpp); the Mac side is src/wsm-guest/dev/wsm-dev.mjs (tests/dev/wsm-dev.test.mjs), embedded
-// here at build time and uploaded at the start of each session.
+// tests/wsm_dev_loop_tests.cpp); the Mac side is src/wsm-guest/dev/wsm-dev.mjs (tests/dev/wsm-dev.test.mjs), part of the
+// guest payload and run as `~/bin/wsmg dev ...` (docs/guest-bundle.md).
+//
+// Nothing here polls the Mac or wsmd: the Mac helper pushes (sync answers, the app's state, Metro's lines), wsmd pushes
+// its state on GET /api/events, and the loop sleeps until one of them, a file change, a key or a child's exit wakes it,
+// or until a deadline of its own (the 20 ms debounce, a restart's backoff).
 //
 // UNTESTED ON WINDOWS: written and type-checked (MinGW, -fsyntax-only) without a Windows PC or a Mac guest.
 // Included inside namespace wsm::agentcli: its headers (wsm/dev_loop.hpp, <condition_variable>, <map>, <mutex>, <optional>)
 // are at the top of agent_cli.cpp.
 namespace dl = wsm::runtime::devloop;
-
-// The Mac helper's text: generated from src/wsm-guest/dev/wsm-dev.mjs by embed_text.cmake (chunks: MSVC limits one literal).
-static std::string guest_helper_text() {
-    static const char* const parts[] = {
-#include "wsm_dev_guest_script.inc"
-    };
-    std::string s;
-    for (const char* p : parts) s += p;
-    return s;
-}
 
 static double precise_ms() {
     static const double freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return static_cast<double>(f.QuadPart); }();
@@ -28,10 +22,40 @@ static int64_t now_ms() { return static_cast<int64_t>(GetTickCount64()); }
 
 // ------------------------------------------------------------------ the console: messages above one status line
 
+// Every source of news sets g_dev_wake (auto-reset); Ctrl+C sets g_dev_quit_ev (manual-reset) and runs the quit hooks,
+// which wake whatever waits on a condition variable (a control call in the middle of a 24-minute build).
+static HANDLE g_dev_wake = nullptr;
+static HANDLE g_dev_quit_ev = nullptr;
 static std::atomic<bool> g_dev_quit{false};
+static std::mutex g_quit_mu;
+static std::map<const void*, std::function<void()>> g_quit_hooks;
+static void dev_wake() { if (g_dev_wake) SetEvent(g_dev_wake); }
+static void dev_events_init() {
+    if (!g_dev_wake) g_dev_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!g_dev_quit_ev) g_dev_quit_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+}
+static void on_dev_quit(const void* key, std::function<void()> f) {
+    std::lock_guard<std::mutex> g(g_quit_mu);
+    if (f) g_quit_hooks[key] = std::move(f);
+    else g_quit_hooks.erase(key);
+}
 static BOOL WINAPI dev_ctrl(DWORD type) {
-    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT || type == CTRL_CLOSE_EVENT) { g_dev_quit.store(true); return TRUE; }
+    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT || type == CTRL_CLOSE_EVENT) {
+        g_dev_quit.store(true);
+        if (g_dev_quit_ev) SetEvent(g_dev_quit_ev);
+        dev_wake();
+        std::lock_guard<std::mutex> g(g_quit_mu);
+        for (auto& [k, f] : g_quit_hooks) f();
+        return TRUE;
+    }
     return FALSE;
+}
+// Sleeps until something wakes the loop, Ctrl+C, or ms pass (ms < 0: no deadline).
+static void wait_wake(int64_t ms, const std::vector<HANDLE>& more = {}) {
+    std::vector<HANDLE> hs = {g_dev_wake, g_dev_quit_ev};
+    for (HANDLE h : more) if (h && hs.size() < MAXIMUM_WAIT_OBJECTS) hs.push_back(h);
+    const DWORD t = ms < 0 ? INFINITE : static_cast<DWORD>(std::min<int64_t>(ms, 24LL * 3600 * 1000));
+    WaitForMultipleObjects(static_cast<DWORD>(hs.size()), hs.data(), FALSE, t);
 }
 
 class Screen {
@@ -77,7 +101,7 @@ private:
 // ------------------------------------------------------------------ child processes with pipes
 
 // A child (ssh, or node.exe for Metro) in a job of its own, so stopping it also stops what it started (Metro's workers).
-// stdout and stderr arrive as lines on a reader thread.
+// stdout and stderr arrive as lines on a reader thread; when they end, on_end runs and the loop is woken.
 class Child {
 public:
     Child() = default;
@@ -86,7 +110,7 @@ public:
     ~Child() { stop(0); }
 
     bool start(const std::wstring& cmdline, const std::wstring& cwd, const std::wstring& env_block,
-               std::function<void(const std::string&)> on_line, std::string& error) {
+               std::function<void(const std::string&)> on_line, std::string& error, std::function<void()> on_end = {}) {
         stop(0);
         SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
         HANDLE in_r = nullptr, in_w = nullptr, out_r = nullptr, out_w = nullptr;
@@ -137,7 +161,7 @@ public:
         CloseHandle(pi.hThread);
         proc_ = pi.hProcess;
         in_w_ = in_w;
-        reader_ = std::thread([out_r, cb = std::move(on_line)] {
+        reader_ = std::thread([out_r, cb = std::move(on_line), end = std::move(on_end)] {
             std::string buf;
             char chunk[16384];
             DWORD n = 0;
@@ -153,6 +177,8 @@ public:
             }
             if (!buf.empty() && cb) cb(buf);
             CloseHandle(out_r);
+            if (end) end();
+            dev_wake();
         });
         return true;
     }
@@ -174,6 +200,7 @@ public:
     }
     bool alive() const { return proc_ && WaitForSingleObject(proc_, 0) == WAIT_TIMEOUT; }
     bool started() const { return proc_ != nullptr; }
+    HANDLE process() const { return proc_; }   // signalled when it ends: the loop waits on it
     // Closes stdin (ssh passes the EOF on, and the Mac helper stops what it runs), waits up to grace_ms, then ends the job.
     void stop(DWORD grace_ms) {
         close_stdin();
@@ -189,9 +216,10 @@ private:
     std::mutex wmu_;
 };
 
-static bool start_ssh(Child& child, const Ctx& c, const std::string& remote, std::function<void(const std::string&)> on_line, std::string& err) {
+static bool start_ssh(Child& child, const Ctx& c, const std::string& remote, std::function<void(const std::string&)> on_line, std::string& err,
+                      std::function<void()> on_end = {}) {
     if (c.ssh.empty()) { err = "the OpenSSH client is missing (Settings > System > Optional features > OpenSSH Client)"; return false; }
-    return child.start(ssh_command_line(c, ms::ssh_args(c.target, false, true, remote)), L"", L"", std::move(on_line), err);
+    return child.start(ssh_command_line(c, ms::ssh_args(c.target, false, true, remote)), L"", L"", std::move(on_line), err, std::move(on_end));
 }
 
 // ------------------------------------------------------------------ loopback HTTP and ports (Metro on Windows)
@@ -316,7 +344,8 @@ static std::vector<dl::Entry> walk_windows(const fs::path& root, const std::vect
     return out;
 }
 
-// ReadDirectoryChangesW over the project, from a thread; the loop takes a batch once nothing changed for `debounce` ms.
+// ReadDirectoryChangesW over the project, from a thread that wakes the loop; the loop takes a batch once nothing changed
+// for `debounce` ms.
 class Watcher {
 public:
     ~Watcher() { stop(); }
@@ -344,6 +373,12 @@ public:
         overflow_ = false;
         return true;
     }
+    // Milliseconds until take() has a batch; -1: nothing is pending.
+    int64_t due_in(int debounce_ms) {
+        std::lock_guard<std::mutex> l(mu_);
+        if (changed_.empty() && !overflow_) return -1;
+        return std::max<int64_t>(0, last_ + debounce_ms - now_ms());
+    }
 private:
     void run() {
         std::vector<DWORD> buf(16384);   // 64 KB, DWORD-aligned
@@ -358,20 +393,23 @@ private:
             const DWORD r = WaitForMultipleObjects(2, w, FALSE, INFINITE);
             if (r != WAIT_OBJECT_0) { CancelIoEx(dir_, &ov); GetOverlappedResult(dir_, &ov, &got, TRUE); break; }
             if (!GetOverlappedResult(dir_, &ov, &got, FALSE)) break;
-            std::lock_guard<std::mutex> l(mu_);
-            last_ = now_ms();
-            if (got == 0) { overflow_ = true; continue; }   // too many changes at once: the loop lists the tree again
-            const auto* base = reinterpret_cast<const unsigned char*>(buf.data());
-            for (size_t off = 0;;) {
-                const auto* fni = reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(base + off);
-                std::string rel = narrow(std::wstring(fni->FileName, fni->FileNameLength / sizeof(WCHAR)));
-                std::replace(rel.begin(), rel.end(), '\\', '/');
-                const bool created = fni->Action == FILE_ACTION_ADDED || fni->Action == FILE_ACTION_RENAMED_NEW_NAME;
-                bool& slot = changed_[rel];
-                slot = slot || created;
-                if (!fni->NextEntryOffset) break;
-                off += fni->NextEntryOffset;
+            {
+                std::lock_guard<std::mutex> l(mu_);
+                last_ = now_ms();
+                if (got == 0) overflow_ = true;   // too many changes at once: the loop lists the tree again
+                const auto* base = reinterpret_cast<const unsigned char*>(buf.data());
+                for (size_t off = 0; got != 0;) {
+                    const auto* fni = reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(base + off);
+                    std::string rel = narrow(std::wstring(fni->FileName, fni->FileNameLength / sizeof(WCHAR)));
+                    std::replace(rel.begin(), rel.end(), '\\', '/');
+                    const bool created = fni->Action == FILE_ACTION_ADDED || fni->Action == FILE_ACTION_RENAMED_NEW_NAME;
+                    bool& slot = changed_[rel];
+                    slot = slot || created;
+                    if (!fni->NextEntryOffset) break;
+                    off += fni->NextEntryOffset;
+                }
             }
+            dev_wake();
         }
         CloseHandle(ov.hEvent);
     }
@@ -385,17 +423,26 @@ private:
 
 // ------------------------------------------------------------------ the Mac helper's session
 
+// One ssh connection to `wsmg dev session`: the sync stream and the control calls, and the lines the helper pushes.
+// Every wait here is on a condition variable that the reader thread, the session's end and Ctrl+C notify.
 class Session {
 public:
+    Session() { on_dev_quit(this, [this] { notify(); }); }
+    ~Session() { on_dev_quit(this, {}); child_.stop(0); }
     bool start(const Ctx& c, const std::vector<std::string>& args, std::string& err) {
         {
             std::lock_guard<std::mutex> l(mu_);
             list_left_ = 0; list_kind_ = 0; lists_done_ = 0; need_.clear(); stale_.clear(); results_.clear(); outputs_.clear(); syncs_.clear();
+            ended_ = false;
         }
-        return start_ssh(child_, c, dl::helper_command(args), [this](const std::string& l) { on_line(l); }, err);
+        return start_ssh(child_, c, dl::helper_command(args), [this](const std::string& l) { on_line(l); }, err, [this] {
+            { std::lock_guard<std::mutex> l(mu_); ended_ = true; }
+            cv_.notify_all();
+        });
     }
     bool alive() const { return child_.alive(); }
-    void stop() { child_.stop(3000); cv_.notify_all(); }
+    HANDLE process() const { return child_.process(); }
+    void stop() { child_.stop(3000); notify(); }
     bool send(const std::string& s) { return child_.write(s); }
     bool send_file(const std::string& rel, const std::string& data, int64_t mtime) {
         return child_.write(dl::write_header(data.size(), mtime, rel) + data);
@@ -406,9 +453,7 @@ public:
         if (!send(dl::listing(files))) return false;
         std::unique_lock<std::mutex> l(mu_);
         const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-        while (lists_done_ < 2) {
-            if (!child_.alive() || cv_.wait_until(l, until) == std::cv_status::timeout) return false;
-        }
+        if (!cv_.wait_until(l, until, [&] { return lists_done_ >= 2 || ended_ || g_dev_quit.load(); }) || lists_done_ < 2) return false;
         need = need_; stale = stale_;
         return true;
     }
@@ -419,9 +464,7 @@ public:
         if (!send(dl::sync_line(seq))) return false;
         std::unique_lock<std::mutex> l(mu_);
         const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-        while (!syncs_.count(seq)) {
-            if (!child_.alive() || cv_.wait_until(l, until) == std::cv_status::timeout) return false;
-        }
+        if (!cv_.wait_until(l, until, [&] { return syncs_.count(seq) > 0 || ended_ || g_dev_quit.load(); }) || !syncs_.count(seq)) return false;
         if (reply) *reply = syncs_[seq];
         syncs_.erase(seq);
         return true;
@@ -437,9 +480,9 @@ public:
         if (!send(dl::control_line(id, verb, json))) return std::nullopt;
         std::unique_lock<std::mutex> l(mu_);
         const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-        while (!results_.count(id)) {
-            if (g_dev_quit.load() || !child_.alive() || std::chrono::steady_clock::now() >= until) { outputs_.erase(id); return std::nullopt; }
-            cv_.wait_for(l, std::chrono::milliseconds(500));
+        if (!cv_.wait_until(l, until, [&] { return results_.count(id) > 0 || ended_ || g_dev_quit.load(); }) || !results_.count(id)) {
+            outputs_.erase(id);
+            return std::nullopt;
         }
         const std::string text = results_[id];
         results_.erase(id);
@@ -449,9 +492,11 @@ public:
         return v;
     }
     std::function<void(const std::string&)> on_error;   // "E" lines
+    std::function<void(const std::string&)> on_app;     // "A" lines: the app's state after an open (running <pid> | stopped)
     std::function<void(const std::string&)> on_other;   // anything else (ssh's own messages)
 
 private:
+    void notify() { { std::lock_guard<std::mutex> l(mu_); } cv_.notify_all(); }
     void on_line(const std::string& line) {
         std::function<void(const std::string&)> cb;
         std::string arg;
@@ -472,6 +517,7 @@ private:
                 case 'R': results_[r.id] = r.text; break;
                 case 'O': if (outputs_.count(r.id)) { cb = outputs_[r.id]; arg = r.text; } break;
                 case 'E': cb = on_error; arg = r.text; break;
+                case 'A': cb = on_app; arg = r.text; break;
                 default: cb = on_other; arg = line; break;
             }
         }
@@ -484,6 +530,7 @@ private:
     char list_kind_ = 0;
     int64_t list_left_ = 0;
     int lists_done_ = 0;
+    bool ended_ = false;
     std::vector<std::string> need_, stale_;
     std::map<int64_t, std::string> results_;
     std::map<int64_t, std::function<void(const std::string&)>> outputs_;
@@ -491,12 +538,14 @@ private:
     int64_t next_id_ = 1, next_seq_ = 1;
 };
 
-static bool upload_helper(const Ctx& c, std::string& err) {
-    const auto r = run_captured(c, ms::ssh_args(c.target, false, true, dl::upload_command()), guest_helper_text(), 60, 1 << 16);
-    if (r.started && !r.timed_out && r.exit_code == 0) return true;
-    err = !r.err.empty() ? r.err : !r.error.empty() ? r.error : "could not copy wsm dev's helper into the Mac (exit " + std::to_string(r.exit_code) + ")";
-    while (!err.empty() && (err.back() == '\n' || err.back() == '\r')) err.pop_back();
-    return false;
+// `wsmg dev version`: the guest payload has the helper, at a version this wsm.exe speaks, and the Mac has Node 22+.
+static bool check_helper(const Ctx& c, std::string& err) {
+    const auto r = run_captured(c, ms::ssh_args(c.target, false, true, dl::helper_command({"version"})), "", 60, 1 << 16);
+    if (!r.started) { err = r.error.empty() ? "could not run ssh" : r.error; return false; }
+    if (r.timed_out) { err = "the Mac didn't answer in 60 s"; return false; }
+    const dl::HelperCheck h = dl::check_helper(r.exit_code, r.out, r.err);
+    if (!h.ok) err = h.why;
+    return h.ok;
 }
 
 // ------------------------------------------------------------------ syncing Windows -> the Mac copy
@@ -600,10 +649,17 @@ static std::vector<std::string> push_batch(Session& s, Sync& sy, const std::map<
 
 // ------------------------------------------------------------------ Metro, on either side
 
+// Metro's readiness comes from Metro: the Mac helper says READY, and on Windows each line Metro prints until then
+// triggers one look at /status (Expo prints "Waiting on http://..." once it listens).
 struct MetroRun {
+    MetroRun() : ready_ev(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
+    ~MetroRun() { proc.stop(0); if (ready_ev) CloseHandle(ready_ev); }
+    MetroRun(const MetroRun&) = delete;
+    MetroRun& operator=(const MetroRun&) = delete;
     dl::Metro where = dl::Metro::Windows;
     std::atomic<int> port{0};
     Child proc;
+    HANDLE ready_ev = nullptr;   // manual-reset: set while ready
     std::atomic<bool> ready{false}, exited{false};
     std::atomic<int64_t> bundles{0};
     std::mutex log_mu;
@@ -615,7 +671,8 @@ struct MetroRun {
         if (!l.empty()) last_line = l;
         if (dl::metro_bundled_line(l)) ++bundles;
     }
-    void stop() { proc.stop(where == dl::Metro::Mac ? 4000 : 0); ready = false; }
+    void set_ready() { if (!ready.exchange(true)) { if (ready_ev) SetEvent(ready_ev); dev_wake(); } }
+    void stop() { proc.stop(where == dl::Metro::Mac ? 4000 : 0); ready = false; if (ready_ev) ResetEvent(ready_ev); }
 };
 
 static std::wstring env_block_for_metro() {
@@ -652,6 +709,7 @@ static bool start_metro(MetroRun& m, const Ctx& c, dl::Metro where, const fs::pa
     m.stop();
     m.where = where;
     m.ready = false;
+    if (m.ready_ev) ResetEvent(m.ready_ev);
     m.exited = false;
     {
         std::lock_guard<std::mutex> g(m.log_mu);
@@ -668,35 +726,135 @@ static bool start_metro(MetroRun& m, const Ctx& c, dl::Metro where, const fs::pa
         const auto args = dl::windows_metro_args(expo, rn, m.port);
         if (args.empty()) { err = "no Expo or React Native CLI in " + narrow(src.wstring()) + "\\node_modules (install the dependencies first)"; return false; }
         const std::wstring cmd = widen(ms::win_quote(narrow(node)) + " " + ms::win_command_line(args));
-        return m.proc.start(cmd, src.wstring(), env_block_for_metro(), [&m](const std::string& l) { m.log_line(l); }, err);
+        return m.proc.start(cmd, src.wstring(), env_block_for_metro(), [&m](const std::string& l) {
+            m.log_line(l);
+            if (m.ready) return;
+            std::string body;
+            if (local_http_get(m.port, "/status", body, 1500) && body.find("packager-status:running") != std::string::npos) m.set_ready();
+        }, err);
     }
     std::vector<std::string> a = {"metro", "--name", project, "--port", std::to_string(port_from)};
     if (!mac_dir.empty()) { a.push_back("--dir"); a.push_back(mac_dir); }
     m.port = port_from;
     return start_ssh(m.proc, c, dl::helper_command(a), [&m](const std::string& l) {
-        if (l == "READY") m.ready = true;
+        if (l == "READY") m.set_ready();
         else if (l.rfind("PORT ", 0) == 0) m.port = std::atoi(l.c_str() + 5);
-        else if (l.rfind("EXIT", 0) == 0) { m.exited = true; m.log_line("metro: " + l); }
+        else if (l.rfind("EXIT", 0) == 0) { m.exited = true; m.log_line("metro: " + l); dev_wake(); }
         else m.log_line(l.rfind("M ", 0) == 0 ? l.substr(2) : l);
     }, err);
 }
 
-// Polls Windows Metro's /status; the Mac one says READY itself.
-static void refresh_metro_ready(MetroRun& m) {
-    if (m.where != dl::Metro::Windows || m.ready || !m.proc.alive()) return;
-    std::string body;
-    if (local_http_get(m.port, "/status", body, 1500) && body.find("packager-status:running") != std::string::npos) m.ready = true;
-}
+// Until Metro is ready, ends, or Ctrl+C.
 static bool wait_metro(MetroRun& m, int timeout_s) {
-    const int64_t end = now_ms() + timeout_s * 1000;
-    while (now_ms() < end && !g_dev_quit.load()) {
-        refresh_metro_ready(m);
-        if (m.ready) return true;
-        if (!m.proc.alive() || m.exited) return false;
-        Sleep(250);
-    }
-    return false;
+    if (m.ready) return true;
+    HANDLE hs[3] = {m.ready_ev, m.proc.process(), g_dev_quit_ev};
+    if (!hs[0] || !hs[1] || !hs[2]) return false;
+    WaitForMultipleObjects(3, hs, FALSE, static_cast<DWORD>(timeout_s) * 1000u);
+    return m.ready.load();
 }
+
+// ------------------------------------------------------------------ wsmd's state, pushed
+
+// GET /api/events (wsm/api_events.hpp): wsmd pushes its state when it changes and a ping every 2 s, so the loop hears
+// the Mac rest, sleep, wake, shut down and come back. Eight silent seconds mean wsmd is gone; the stream is opened again
+// after 1, 2, 4, 8, then every 10 s. An older wsmd without the stream (404) is asked for /api/vm/status every 2 s instead.
+class DaemonWatch {
+public:
+    struct View { bool daemon_up = false, known = false; ms::VmStatus vm; };
+    explicit DaemonWatch(const Ctx& c) : c_(c) {}
+    ~DaemonWatch() { stop(); }
+    void start() {
+        ms::VmStatus st;
+        bool up = false;
+        const bool got = get_status(c_, st, up);   // the state now, before the stream's first event
+        { std::lock_guard<std::mutex> g(mu_); v_ = {up, got, st}; }
+        stop_ev_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        t_ = std::thread([this] { run(); });
+    }
+    void stop() {
+        if (!stop_ev_) return;
+        SetEvent(stop_ev_);
+        { std::lock_guard<std::mutex> g(mu_); if (sock_ != INVALID_SOCKET) shutdown(sock_, SD_BOTH); }
+        if (t_.joinable()) t_.join();
+        CloseHandle(stop_ev_);
+        stop_ev_ = nullptr;
+    }
+    View view() { std::lock_guard<std::mutex> g(mu_); return v_; }
+    bool streaming() { std::lock_guard<std::mutex> g(mu_); return streaming_; }
+
+private:
+    static constexpr u_short kWsmdPort = 17421;
+    void set(bool up, bool known, const ms::VmStatus& vm) {
+        bool changed;
+        {
+            std::lock_guard<std::mutex> g(mu_);
+            changed = v_.daemon_up != up || v_.known != known || v_.vm.state != vm.state || v_.vm.guest_connected != vm.guest_connected;
+            v_.daemon_up = up; v_.known = known; v_.vm = vm;
+        }
+        if (changed) dev_wake();
+    }
+    bool stopping() const { return WaitForSingleObject(stop_ev_, 0) == WAIT_OBJECT_0; }
+    void run() {
+        int attempt = 0;
+        while (!stopping()) {
+            bool heard = false;
+            const int status = stream(heard);
+            if (status == 404) { legacy(); return; }
+            if (stopping()) return;
+            set(false, false, {});
+            if (heard) attempt = 0;
+            const DWORD wait = static_cast<DWORD>(std::min<int64_t>(dl::backoff_ms(++attempt), 10000));
+            if (WaitForSingleObject(stop_ev_, wait) == WAIT_OBJECT_0) return;
+        }
+    }
+    // One stream, until it ends. Returns its HTTP status (0: no connection).
+    int stream(bool& heard) {
+        wsa_once();
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s == INVALID_SOCKET) return 0;
+        DWORD silence = 8000;   // pings come every 2 s
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&silence), sizeof silence);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons(kWsmdPort);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) { closesocket(s); return 0; }
+        { std::lock_guard<std::mutex> g(mu_); sock_ = s; streaming_ = true; }
+        const std::string req = "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n" +
+                                wsm::api_auth::header_line(wsm::api_auth::read_token()) + "Connection: close\r\n\r\n";
+        dl::SseReader r;
+        if (send(s, req.data(), static_cast<int>(req.size()), 0) == static_cast<int>(req.size())) {
+            char buf[8192];
+            int n;
+            while (!stopping() && (n = recv(s, buf, sizeof buf, 0)) > 0) {
+                for (const auto& e : r.push(std::string(buf, static_cast<size_t>(n)))) {
+                    heard = true;
+                    if (e.event == "state") { const ms::VmStatus vm = dl::vm_of_state(e.data); set(true, vm.ok, vm); }
+                    else if (e.event == "ping") { const View v = view(); set(true, v.known, v.vm); }
+                }
+                if (r.status() != 0 && r.status() != 200) break;
+            }
+        }
+        { std::lock_guard<std::mutex> g(mu_); sock_ = INVALID_SOCKET; streaming_ = false; }
+        closesocket(s);
+        return r.status();
+    }
+    void legacy() {
+        do {
+            ms::VmStatus st;
+            bool up = false;
+            const bool got = get_status(c_, st, up);
+            set(up, got, st);
+        } while (WaitForSingleObject(stop_ev_, 2000) == WAIT_TIMEOUT);
+    }
+    const Ctx& c_;
+    std::thread t_;
+    HANDLE stop_ev_ = nullptr;
+    std::mutex mu_;
+    SOCKET sock_ = INVALID_SOCKET;
+    bool streaming_ = false;
+    View v_;
+};
 
 // ------------------------------------------------------------------ the dev client
 
@@ -815,7 +973,7 @@ static bool resolve_project(DevCtx& d, std::string& err) {
 }
 
 static bool start_session(Session& s, const Ctx& c, const DevCtx& d, Screen& scr, DevLog& log, std::string& err) {
-    if (!upload_helper(c, err)) return false;
+    if (!check_helper(c, err)) return false;
     s.on_error = [&scr, &log](const std::string& e) { log.line("mac: " + e); if (e.rfind("refused", 0) != 0) scr.say("mac: " + e); };
     s.on_other = [&log](const std::string& l) { log.line("ssh: " + l); };
     if (!s.start(c, dl::session_args(d.o.project, d.mac_dir), err)) return false;
@@ -846,6 +1004,8 @@ static int cmd_dev_run(const Ctx& c, DevCtx& d) {
     const Ready rd = ensure_ready(c, StartMode::Start, 300, is_console(STD_ERROR_HANDLE), why);
     if (rd != Ready::Yes) { err("wsm dev: " + why + "\n"); return exit_for(rd); }
     const KeepAwake awake(c);   // POST /api/vm/busy every 30 s: no idle pause while the loop runs
+    SetConsoleCtrlHandler(dev_ctrl, TRUE);
+    struct CtrlOff { ~CtrlOff() { SetConsoleCtrlHandler(dev_ctrl, FALSE); } } ctrl_off;
 
     // Where Metro runs.
     dl::MetroInput mi;
@@ -863,57 +1023,70 @@ static int cmd_dev_run(const Ctx& c, DevCtx& d) {
             "; Metro on " + (choice.metro == dl::Metro::Windows ? "Windows" : "the Mac") + ": " + choice.why);
     scr.say("logs: " + narrow(d.log_path.wstring()) + " and " + narrow(d.metro_log.wstring()) + "   keys: r reload, q quit");
 
+    // The app's state, pushed by the Mac helper after each open (it waits on the app's process).
+    std::mutex app_mu;
+    dl::AppWatch app;
     Session session;
+    session.on_app = [&](const std::string& text) {
+        { std::lock_guard<std::mutex> g(app_mu); app.on(dl::parse_app(text), now_ms()); }
+        dev_wake();
+    };
     std::string e;
-    if (!start_session(session, c, d, scr, log, e)) { err("wsm dev: " + e + "\n"); return ms::kFailed; }
+    auto stopped = [&] { scr.done(); out("stopped\n"); return ms::kOk; };
+    if (!start_session(session, c, d, scr, log, e)) { if (g_dev_quit.load()) return stopped(); err("wsm dev: " + e + "\n"); return ms::kFailed; }
     Sync sy;
     sy.src = d.src;
     if (!d.src.empty()) {
         sy.rules = load_rules(d.src);
         scr.status("syncing the project to the Mac copy...");
-        if (!full_sync(session, sy, d.o.prune, scr, e)) { err("wsm dev: " + e + "\n"); return ms::kFailed; }
+        if (!full_sync(session, sy, d.o.prune, scr, e)) { if (g_dev_quit.load()) return stopped(); err("wsm dev: " + e + "\n"); return ms::kFailed; }
     }
 
     dl::Probe probe;
-    if (!ensure_dev_client(session, d.o, probe, scr, log, e)) { scr.done(); err("wsm dev: " + e + "\n"); return ms::kFailed; }
+    if (!ensure_dev_client(session, d.o, probe, scr, log, e)) { if (g_dev_quit.load()) return stopped(); scr.done(); err("wsm dev: " + e + "\n"); return ms::kFailed; }
     std::string installed_fp = probe.fingerprint.empty() ? probe.installed_fingerprint : probe.fingerprint;
 
     MetroRun metro;
     scr.status("starting Metro...");
     if (!start_metro(metro, c, choice.metro, d.src, d.mac_dir, d.o.project, d.o.port, d.metro_log, e)) { err("wsm dev: Metro: " + e + "\n"); return ms::kFailed; }
     if (!wait_metro(metro, 300)) {
+        if (g_dev_quit.load()) { metro.stop(); return stopped(); }
         scr.done();
         err("wsm dev: Metro didn't start: " + metro.last_line + "\n  (log: " + narrow(d.metro_log.wstring()) + ")\n");
         return ms::kFailed;
     }
-    if (d.o.open && !open_app(session, probe, metro, e)) scr.say("couldn't open the app: " + e);
+    std::mutex probe_mu;   // probe, installed_fp, native_state
+    auto cur_probe = [&] { std::lock_guard<std::mutex> g(probe_mu); return probe; };
+    // Every open (start, reload, reconnect, after a rebuild): what the helper pushes next is about this one.
+    auto open_now = [&](const dl::Probe& p, std::string& oe) {
+        { std::lock_guard<std::mutex> g(app_mu); app.opened(); }
+        return open_app(session, p, metro, oe);
+    };
+    if (d.o.open && !open_now(probe, e)) { scr.say("couldn't open the app: " + e); e.clear(); }
 
+    DaemonWatch daemon(c);
+    daemon.start();
     Watcher watcher;
-    if (!d.src.empty() && !watcher.start(d.src, e)) scr.say("not watching for changes: " + e);
+    if (!d.src.empty() && !watcher.start(d.src, e)) { scr.say("not watching for changes: " + e); e.clear(); }
 
-    SetConsoleCtrlHandler(dev_ctrl, TRUE);
     const bool keys = is_console(STD_INPUT_HANDLE);
     HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
 
-    // The loop's state. Two helper threads use the session too: the worker (the slow native check: fingerprint, maybe a
-    // 24-minute build) and the app check (is the app still running in the simulator, every 6 s). The main thread
-    // syncs, watches health, restarts things and draws the status line; it never waits on either.
+    // The loop's state. One helper thread uses the session too: the worker (the slow native check: fingerprint, maybe a
+    // 24-minute build). The main thread syncs, follows what is pushed to it, restarts things and draws the status line;
+    // it never waits on the worker.
     dl::Health h;
     h.open_app = d.o.open;
-    int64_t next_check = 0, native_quiet_since = 0;
+    int64_t native_quiet_since = 0;
     int session_attempts = 0, metro_attempts = 0;
     int64_t session_retry_at = 0, metro_retry_at = 0;
-    std::atomic<bool> worker_busy{false}, app_check_busy{false};
-    std::atomic<int> app_down{0};
-    std::atomic<int64_t> next_app_check{now_ms() + 8000};
-    std::mutex probe_mu;   // probe, installed_fp, native_state
+    std::atomic<bool> worker_busy{false};
     std::string native_state = probe.fingerprint.empty() ? "unknown" : probe.fingerprint.substr(0, 7);
-    std::thread worker, app_check;
+    std::thread worker;
     bool deps_hint_shown = false;
     dl::StatusView view;
     view.project = d.o.project;
-    auto cur_probe = [&] { std::lock_guard<std::mutex> g(probe_mu); return probe; };
-    auto set_native = [&](const std::string& st) { std::lock_guard<std::mutex> g(probe_mu); native_state = st; };
+    auto set_native = [&](const std::string& st) { { std::lock_guard<std::mutex> g(probe_mu); native_state = st; } dev_wake(); };
 
     auto native_check = [&] {
         // The Mac copy's dependencies first if package.json or a lockfile changed (autolinking is in the fingerprint).
@@ -944,15 +1117,13 @@ static int cmd_dev_run(const Ctx& c, DevCtx& d) {
             native_state = p2.fingerprint.empty() ? "unknown" : p2.fingerprint.substr(0, 7);
         }
         std::string oe;
-        if (d.o.open && !open_app(session, p2, metro, oe)) scr.say("couldn't open the app: " + oe);
-    };
-    auto join_threads = [&] {
-        if (worker.joinable() && !worker_busy.load()) worker.join();
-        if (app_check.joinable() && !app_check_busy.load()) app_check.join();
+        if (d.o.open && !open_now(p2, oe)) scr.say("couldn't open the app: " + oe);
     };
 
     bool quit = false;
     while (!quit && !g_dev_quit.load()) {
+        const int64_t now = now_ms();
+        if (worker.joinable() && !worker_busy.load()) worker.join();
         // Keys: r reloads (opens the app at Metro's URL again), q quits.
         if (keys) {
             DWORD n = 0;
@@ -964,14 +1135,29 @@ static int cmd_dev_run(const Ctx& c, DevCtx& d) {
                 const wchar_t ch = rec.Event.KeyEvent.uChar.UnicodeChar;
                 if (ch == L'q' || ch == L'Q') quit = true;
                 else if ((ch == L'r' || ch == L'R') && session.alive() && metro.ready) {
-                    if (!open_app(session, cur_probe(), metro, e)) { scr.say("reload failed: " + e); e.clear(); }
+                    if (!open_now(cur_probe(), e)) { scr.say("reload failed: " + e); e.clear(); }
                 }
             }
+        }
+        // What wsmd and the processes say (pushed, or a handle the last wait woke on).
+        const DaemonWatch::View dv = daemon.view();
+        h.daemon_up = dv.daemon_up;
+        h.mac_ready = dv.known && ms::ready(dv.vm);
+        h.mac_state = dl::mac_state_name(dv.known, dv.vm);
+        if (!h.mac_ready) h.disconnected = true;
+        h.session_alive = session.alive();
+        h.metro_alive = metro.proc.alive() && !metro.exited;
+        h.metro_ready = metro.ready;
+        h.building = worker_busy.load();
+        {
+            std::lock_guard<std::mutex> g(app_mu);
+            h.app_down = app.down();
+            h.app_reopen_wait = app.waiting(now);
         }
         // Changes on Windows -> the Mac copy.
         std::map<std::string, bool> batch;
         bool overflow = false;
-        if (!d.src.empty() && session.alive() && h.mac_ready && watcher.take(20, batch, overflow)) {
+        if (!d.src.empty() && h.session_alive && h.mac_ready && watcher.take(20, batch, overflow)) {
             if (overflow) {
                 if (!full_sync(session, sy, false, scr, e)) { log.line("sync: " + e); e.clear(); }
                 h.native_dirty = true;
@@ -988,37 +1174,10 @@ static int cmd_dev_run(const Ctx& c, DevCtx& d) {
                 }
             }
         }
-        // Health, every 2 s.
-        if (now_ms() >= next_check) {
-            next_check = now_ms() + 2000;
-            join_threads();
-            ms::VmStatus st;
-            bool up = false;
-            const bool got = get_status(c, st, up);
-            h.daemon_up = up;
-            h.mac_ready = got && ms::ready(st);
-            h.mac_state = !got ? "unknown" : st.state == "paused" ? "resting" : st.state == "stopped" ? "shut down" : h.mac_ready ? "ready" : st.state;
-            if (!h.mac_ready) h.disconnected = true;
-            h.session_alive = session.alive();
-            h.metro_alive = metro.proc.alive() && !metro.exited;
-            refresh_metro_ready(metro);
-            h.metro_ready = metro.ready;
-            h.building = worker_busy.load();
-            h.app_down_checks = app_down.load();
-            if (h.mac_ready && h.session_alive && h.metro_ready && !h.building && d.o.open && !app_check_busy.load() && now_ms() >= next_app_check.load()) {
-                if (app_check.joinable()) app_check.join();
-                app_check_busy = true;
-                app_check = std::thread([&] {
-                    auto a = session.call("alive", "{\"udid\":" + mj::quote(cur_probe().sim_udid) + "}", 20000);
-                    if (a && a->boolean("ok", false)) app_down = a->boolean("running", false) ? 0 : app_down.load() + 1;
-                    next_app_check = now_ms() + 6000;
-                    app_check_busy = false;
-                });
-            }
-        }
         // A native change waits for 3 s of quiet: an install rewrites package.json and the lockfile one after the other.
         dl::Health act = h;
         act.native_dirty = h.native_dirty && now_ms() - native_quiet_since > 3000;
+        bool acted = false;   // something changed: look again at once instead of sleeping
         switch (dl::next_action(act)) {
             case dl::Action::None:
             case dl::Action::WaitWsm:
@@ -1027,11 +1186,11 @@ static int cmd_dev_run(const Ctx& c, DevCtx& d) {
             case dl::Action::Reconnect:
             case dl::Action::RestartSession: {
                 if (now_ms() < session_retry_at) break;
+                if (!session.alive() && worker_busy.load()) break;   // a dead session ends the worker's calls at once: it wakes us
+                acted = true;
                 bool restarted = false;
                 if (!session.alive()) {
-                    // A dead session ends the worker's and the app check's calls at once; wait for them, then start over.
-                    if (worker_busy.load() || app_check_busy.load()) break;
-                    join_threads();
+                    if (worker.joinable()) worker.join();
                     session_retry_at = now_ms() + dl::backoff_ms(++session_attempts);
                     scr.status("reconnecting to the Mac...");
                     session.stop();
@@ -1046,13 +1205,13 @@ static int cmd_dev_run(const Ctx& c, DevCtx& d) {
                 if (restarted && !d.src.empty()) { h.native_dirty = true; native_quiet_since = now_ms(); }   // changes may have been missed
                 if (restarted || was_away) {
                     scr.say(restarted ? "reconnected to the Mac" : "the Mac is back");
-                    app_down = 0;
-                    if (metro.proc.alive() && metro.ready && d.o.open && !open_app(session, cur_probe(), metro, e)) { scr.say("couldn't reopen the app: " + e); e.clear(); }
+                    if (metro.proc.alive() && metro.ready && d.o.open && !open_now(cur_probe(), e)) { scr.say("couldn't reopen the app: " + e); e.clear(); }
                 }
                 break;
             }
             case dl::Action::RestartMetro: {
                 if (now_ms() < metro_retry_at) break;
+                acted = true;
                 metro_retry_at = now_ms() + dl::backoff_ms(++metro_attempts);
                 if (!h.metro_dirty) scr.say("Metro stopped (" + metro.last_line + "); starting it again");
                 h.metro_dirty = false;
@@ -1063,31 +1222,33 @@ static int cmd_dev_run(const Ctx& c, DevCtx& d) {
                 }
                 if (wait_metro(metro, 300)) {
                     metro_attempts = 0;
-                    app_down = 0;
-                    if (d.o.open && !open_app(session, cur_probe(), metro, e)) { scr.say("couldn't reopen the app: " + e); e.clear(); }
+                    if (d.o.open && !open_now(cur_probe(), e)) { scr.say("couldn't reopen the app: " + e); e.clear(); }
                 }
-                h.metro_alive = metro.proc.alive();
                 break;
             }
             case dl::Action::CheckNative:
+                acted = true;
                 h.native_dirty = false;
                 if (worker.joinable()) worker.join();
                 worker_busy = true;
-                worker = std::thread([&] { native_check(); worker_busy = false; });
+                worker = std::thread([&] { native_check(); worker_busy = false; dev_wake(); });
                 break;
-            case dl::Action::OpenApp:
-                app_down = 0;
-                h.app_down_checks = 0;
-                next_app_check = now_ms() + 10000;
+            case dl::Action::OpenApp: {
+                acted = true;
+                { std::lock_guard<std::mutex> g(app_mu); app.reopening(now_ms()); }
                 if (!open_app(session, cur_probe(), metro, e)) { scr.say("couldn't reopen the app: " + e); e.clear(); }
                 else scr.say("the app had stopped; opened it again");
                 break;
+            }
         }
         // The status line.
         view.metro = metro.where;
         view.port = metro.port.load();
-        view.metro_state = !h.metro_alive ? "down" : metro.ready ? "ready" : "starting";
-        view.app_state = !d.o.open ? "" : h.app_down_checks > 0 ? "not running" : metro.ready ? "running" : "";
+        view.metro_state = !(metro.proc.alive() && !metro.exited) ? "down" : metro.ready ? "ready" : "starting";
+        {
+            std::lock_guard<std::mutex> g(app_mu);
+            view.app_state = !d.o.open ? "" : !app.known ? (metro.ready ? "opening" : "") : app.running ? "running" : "not running";
+        }
         {
             std::lock_guard<std::mutex> g(probe_mu);
             view.sim_name = probe.sim_name;
@@ -1097,16 +1258,38 @@ static int cmd_dev_run(const Ctx& c, DevCtx& d) {
         view.synced_files = sy.files;
         view.last_sync_ms = sy.last_ms;
         scr.status(dl::status_line(view, scr.width()));
-        Sleep(50);
+
+        // Sleep until something happens, or the next deadline of our own. A deadline is only one that is still ahead and
+        // whose action is the one waiting for it: one blocked on something else (a running build, a Mac that's away)
+        // is woken by that something.
+        int64_t wait = acted ? 0 : -1;
+        auto deadline = [&](int64_t at) {
+            const int64_t ms = at - now_ms();
+            if (ms > 0 && (wait < 0 || ms < wait)) wait = ms;
+        };
+        if (!d.src.empty() && session.alive() && h.mac_ready) {
+            if (const int64_t due = watcher.due_in(20); due >= 0) { if (wait < 0 || due < wait) wait = std::max<int64_t>(due, 1); }
+        }
+        dl::Health gate = h;   // the time gates open: which action would come next?
+        gate.app_reopen_wait = false;
+        const dl::Action next = dl::next_action(gate);
+        if (next == dl::Action::CheckNative) deadline(native_quiet_since + 3001);
+        if (next == dl::Action::Reconnect || next == dl::Action::RestartSession) deadline(session_retry_at);
+        if (next == dl::Action::RestartMetro) deadline(metro_retry_at);
+        if (next == dl::Action::OpenApp) { std::lock_guard<std::mutex> g(app_mu); deadline(app.reopen_at); }
+        std::vector<HANDLE> more;
+        if (keys) more.push_back(in);
+        if (session.alive()) more.push_back(session.process());
+        if (metro.proc.alive()) more.push_back(metro.proc.process());
+        wait_wake(wait, more);
     }
     scr.done();
     out("stopping...\n");
+    daemon.stop();
     watcher.stop();
     metro.stop();
-    session.stop();   // ends the worker's and the app check's calls
+    session.stop();   // ends the worker's calls
     if (worker.joinable()) worker.join();
-    if (app_check.joinable()) app_check.join();
-    SetConsoleCtrlHandler(dev_ctrl, FALSE);
     return ms::kOk;
 }
 
@@ -1165,6 +1348,20 @@ static int cmd_dev_bench(const Ctx& c, DevCtx& d) {
 
     Watcher watcher;
     if (!watcher.start(d.src, e)) { err("wsm dev bench: " + e + "\n"); return ms::kFailed; }
+    // Keeps the sync moving (as `wsm dev` does) until done() or the time is up, sleeping between events.
+    auto pump = [&](int64_t until, const std::function<bool()>& done) {
+        while (!g_dev_quit.load()) {
+            std::map<std::string, bool> batch;
+            bool overflow = false;
+            if (watcher.take(20, batch, overflow)) { push_batch(session, sy, batch, e); e.clear(); }
+            if (done && done()) return true;
+            const int64_t left = until - now_ms();
+            if (left <= 0) return false;
+            const int64_t due = watcher.due_in(20);
+            wait_wake(due >= 0 ? std::min(std::max<int64_t>(due, 1), left) : left);
+        }
+        return false;
+    };
 
     std::map<dl::Metro, std::vector<double>> samples;
     std::map<dl::Metro, std::string> bundle_line;
@@ -1187,13 +1384,13 @@ static int cmd_dev_bench(const Ctx& c, DevCtx& d) {
         std::string client_last;
         const std::string url = where == dl::Metro::Windows ? dl::metro_url(where, metro.port) : "http://127.0.0.1:" + std::to_string(metro.port);
         if (!start_ssh(client, c, dl::helper_command({"hmr-probe", "--url", url}), [&](const std::string& l) {
-                if (l == "READY") client_ready = true;
-                else if (dl::parse_update(l) >= 0) { std::lock_guard<std::mutex> g(cm); arrivals.push_back(precise_ms()); }
+                if (l == "READY") { client_ready = true; dev_wake(); }
+                else if (dl::parse_update(l) >= 0) { { std::lock_guard<std::mutex> g(cm); arrivals.push_back(precise_ms()); } dev_wake(); }
                 else { std::lock_guard<std::mutex> g(cm); client_last = l; if (l.rfind("B ", 0) == 0) bundle_line[where] = l; }
             }, e)) { scr.say(std::string(name) + ": " + e); e.clear(); continue; }
         scr.status(std::string(name) + ": the client is loading the bundle...");
         const int64_t until = now_ms() + 300000;
-        while (!client_ready && now_ms() < until && client.alive() && !g_dev_quit.load()) Sleep(100);
+        while (!client_ready && now_ms() < until && client.alive() && !g_dev_quit.load()) wait_wake(until - now_ms(), {client.process()});
         if (!client_ready) { scr.say(std::string(name) + ": the bench client didn't connect: " + client_last); continue; }
         for (int run = 0; run <= d.o.runs && !g_dev_quit.load(); ++run) {
             size_t before;
@@ -1201,37 +1398,23 @@ static int cmd_dev_bench(const Ctx& c, DevCtx& d) {
             const double t0 = precise_ms();
             if (!write_all(target, original + dl::bench_marker(run))) { scr.say("cannot write " + rel); break; }
             // The sync runs as in `wsm dev`: Mac Metro needs it; with Windows Metro it runs too, as it would.
-            const int64_t wait_until = now_ms() + 20000;
             double got = -1;
-            while (now_ms() < wait_until && !g_dev_quit.load()) {
-                std::map<std::string, bool> batch;
-                bool overflow = false;
-                if (watcher.take(20, batch, overflow)) { push_batch(session, sy, batch, e); e.clear(); }
-                { std::lock_guard<std::mutex> g(cm); if (arrivals.size() > before) { got = arrivals[before] - t0; break; } }
-                Sleep(1);
-            }
+            pump(now_ms() + 20000, [&] {
+                std::lock_guard<std::mutex> g(cm);
+                if (arrivals.size() > before) got = arrivals[before] - t0;
+                return got >= 0;
+            });
             if (got < 0) scr.say(std::string(name) + ": run " + std::to_string(run) + " got no hot update in 20 s");
             else if (run > 0) samples[where].push_back(got);   // run 0 warms up Metro's transform workers
             scr.status(std::string(name) + ": run " + std::to_string(run) + "/" + std::to_string(d.o.runs) + (got >= 0 ? ": " + dl::fmt_ms(got) + " ms" : ""));
-            const int64_t settle = now_ms() + 800;
-            while (now_ms() < settle) {   // keep the sync moving while waiting
-                std::map<std::string, bool> batch;
-                bool overflow = false;
-                if (watcher.take(20, batch, overflow)) { push_batch(session, sy, batch, e); e.clear(); }
-                Sleep(5);
-            }
+            pump(now_ms() + 800, {});   // let Metro settle, the sync still moving
         }
         client.stop(2000);
         metro.stop();
     }
     // Put the file back (and on the Mac copy, through the sync).
     write_all(target, original);
-    for (int i = 0; i < 40; ++i) {
-        std::map<std::string, bool> batch;
-        bool overflow = false;
-        if (watcher.take(20, batch, overflow)) { push_batch(session, sy, batch, e); e.clear(); }
-        Sleep(10);
-    }
+    pump(now_ms() + 400, {});
     DeleteFileW(backup.c_str());
     watcher.stop();
     session.stop();
@@ -1278,6 +1461,7 @@ static int cmd_dev(const Ctx& c, const std::vector<std::string>& a) {
     if (!dl::parse_args(a, d.o, e)) { err("wsm dev: " + e + "\n" + dl::usage()); return ms::kUsage; }
     if (!resolve_project(d, e)) { err("wsm dev: " + e + "\n"); return ms::kUsage; }
     if (!have_ssh(c)) return ms::kNoMac;
+    dev_events_init();
     const int64_t t0 = ag::now_ms();
     const int rc = d.o.verb == "bench" ? cmd_dev_bench(c, d) : cmd_dev_run(c, d);
     record(c, d.o.verb == "bench" ? "dev bench" : "dev", d.o.project, rc == 0, t0);

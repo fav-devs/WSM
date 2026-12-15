@@ -1,12 +1,18 @@
 #!/usr/bin/env node
-// The Mac side of `wsm dev` (docs/wsm-dev.md). wsm.exe uploads this file to ~/.local/share/wsm/dev/wsm-dev.mjs at the
-// start of every session and runs it over its own ssh connection. Node 22 or newer (macbuild's own requirement);
-// no dependencies. Every decision that is not plain I/O is an exported function, tested in tests/dev/wsm-dev.test.mjs.
+// The Mac side of `wsm dev` (docs/wsm-dev.md). Part of the guest payload (docs/guest-bundle.md): wsm.exe runs it as
+// `~/bin/wsmg dev <command>` over its own ssh connection, and wsmg finds Node. Node 22 or newer (macbuild's own
+// requirement); no dependencies. Every decision that is not plain I/O is an exported function, tested in
+// tests/dev/wsm-dev.test.mjs.
 //
-//   node wsm-dev.mjs session --name N [--dir D]   sync receiver and control channel on stdin/stdout (the protocol below)
-//   node wsm-dev.mjs metro --dir D --port P       Expo's dev server in the Mac; stops when stdin closes
-//   node wsm-dev.mjs hmr-probe --url URL          for `wsm dev bench`: one line per hot update Metro sends
-//   node wsm-dev.mjs probe --name N [--dir D] [--profile P] [--simulator S]   the same answer as the session's probe, once
+//   wsmg dev session --name N [--dir D]   sync receiver and control channel on stdin/stdout (the protocol below)
+//   wsmg dev metro --name N [--dir D] --port P   Expo's dev server in the Mac; stops when stdin closes
+//   wsmg dev hmr-probe --url URL          for `wsm dev bench`: one line per hot update Metro sends
+//   wsmg dev probe --name N [--dir D] [--profile P] [--simulator S]   the same answer as the session's probe, once
+//   wsmg dev version                      VERSION below
+//
+// Nothing here polls: it pushes. The app's state is pushed when it changes (the session waits on the app's process with
+// `caffeinate -w`, a kernel exit notification), a build's log is followed with `tail -F`, and Metro's readiness is checked
+// when Metro prints something. Every long-running piece ends when its stdin closes.
 //
 // Session protocol (stdin, binary-safe; every reply is one line on stdout):
 //   I <kind> <value>              an ignore rule (kind: seg, path, suffix, prefix; "I clear" drops them). Sent first.
@@ -15,7 +21,7 @@
 //   D <path>                      remove a file or folder
 //   S <seq>                       -> "S <seq> <files> <bytes> <ms>": everything before it is on disk
 //   C <id> <verb> <json>          -> "R <id> <json>" (and "O <id> <text>" lines while a build runs)
-//   errors that belong to no request: "E <text>"
+//   pushed, belonging to no request: "E <text>" (an error), "A running <pid>" / "A stopped" (the app, after an open)
 // Paths are relative to the project folder, '/'-separated UTF-8, and never contain "..", "." or a leading "/".
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -23,9 +29,10 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const VERSION = 1;
+export const VERSION = 2;
 
 // ------------------------------------------------------------------ small helpers
 
@@ -444,6 +451,7 @@ export async function build({ name, dir, profile }, onLine, env = process.env) {
   const p = buildPaths(name, env);
   fs.mkdirSync(stateDir(env), { recursive: true });
   const running = Number((readText(p.pid) || '').trim());
+  let started = null;
   if (!alive(running)) {
     const mb = which('macbuild', env);
     if (!mb) return { ok: false, error: 'macbuild is not installed in the Mac (https://github.com/fav-devs/macbuild): it builds the dev client' };
@@ -457,36 +465,45 @@ export async function build({ name, dir, profile }, onLine, env = process.env) {
     for (const f of [p.log, p.rc]) fs.rmSync(f, { force: true });
     const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
     const line = `${q(mb)} ${q(name)} --profile ${q(profile)} --skip-unchanged > ${q(p.log)} 2>&1; echo $? > ${q(p.rc)}`;
-    const c = spawn('/bin/sh', ['-c', line], { detached: true, stdio: 'ignore', env, cwd: dir });
-    fs.writeFileSync(p.pid, `${c.pid}\n`);
-    c.unref();
+    started = spawn('/bin/sh', ['-c', line], { detached: true, stdio: 'ignore', env, cwd: dir });
+    fs.writeFileSync(p.pid, `${started.pid}\n`);
+    started.unref();
   } else {
     onLine?.('following the build that is already running');
   }
-  // Follow the log until the rc file appears.
-  let pos = 0;
-  for (;;) {
-    try {
-      const fd = fs.openSync(p.log, 'r');
-      const st = fs.fstatSync(fd);
-      if (st.size > pos) {
-        const b = Buffer.alloc(st.size - pos);
-        fs.readSync(fd, b, 0, b.length, pos);
-        pos = st.size;
-        for (const l of b.toString('utf8').split('\n')) if (l.trim()) onLine?.(l);
-      }
-      fs.closeSync(fd);
-    } catch { /* not yet */ }
-    const rc = readText(p.rc);
-    if (rc !== null && rc.trim() !== '') {
-      fs.rmSync(p.pid, { force: true });
-      const code = Number(rc.trim());
-      return code === 0 ? { ok: true } : { ok: false, error: `the build failed (exit ${code}); log in the Mac: ${p.log}` };
-    }
-    const pid = Number((readText(p.pid) || '').trim());
-    if (pid && !alive(pid) && readText(p.rc) === null) return { ok: false, error: `the build stopped without an exit code; log in the Mac: ${p.log}` };
-    await new Promise((r) => setTimeout(r, 1000));
-  }
+  return followBuild(p, started, onLine, env);
+}
+
+// Follows a build's log until it ends: `tail -F` pushes the lines as macbuild writes them, and the build's end is an
+// event too (our child's exit, or `caffeinate -w` on the build an earlier session started). Then the rest of the log,
+// and the exit code macbuild's shell wrote.
+async function followBuild(p, started, onLine, env) {
+  let pos = 0; let part = '';
+  const dec = new StringDecoder('utf8');
+  const emit = (text, flush) => {
+    part += text;
+    const lines = part.split('\n');
+    part = flush ? '' : lines.pop();
+    for (const l of lines) if (l.trim()) onLine?.(l);
+  };
+  const tail = watcherChild('tail', ['-n', '+1', '-F', p.log], { stdio: ['ignore', 'pipe', 'ignore'], env });
+  tail.on('error', () => { /* no tail: the rest is read at the end */ });
+  tail.stdout?.on('data', (b) => { pos += b.length; emit(dec.write(b), false); });
+  if (started) await new Promise((r) => { if (started.exitCode !== null) r(); else started.on('exit', r); });
+  else await waitPid(Number((readText(p.pid) || '').trim()), env).done;
+  tail.kill();
+  try {
+    const fd = fs.openSync(p.log, 'r');
+    const st = fs.fstatSync(fd);
+    if (st.size > pos) { const b = Buffer.alloc(st.size - pos); fs.readSync(fd, b, 0, b.length, pos); emit(dec.write(b), false); }
+    fs.closeSync(fd);
+  } catch { /* no log */ }
+  emit(dec.end(), true);
+  fs.rmSync(p.pid, { force: true });
+  const rc = (readText(p.rc) || '').trim();
+  if (rc === '') return { ok: false, error: `the build stopped without an exit code; log in the Mac: ${p.log}` };
+  const code = Number(rc);
+  return code === 0 ? { ok: true } : { ok: false, error: `the build failed (exit ${code}); log in the Mac: ${p.log}` };
 }
 
 // Info.plist of an .app as JSON (plutil ships with macOS).
@@ -563,6 +580,41 @@ export function open({ name, udid, url }, env = process.env) {
 export function appRunning(launchctlList, bundleId) {
   return (launchctlList || '').split('\n').some((l) => l.includes(`UIKitApplication:${bundleId}[`));
 }
+// The app's process id from the simulator's `launchctl list` ("PID<tab>Status<tab>Label"; "-" when not running), or 0.
+// A simulator app is an ordinary process of this Mac, so the id is one this Mac's tools can wait on.
+export function appPid(launchctlList, bundleId) {
+  for (const l of (launchctlList || '').split('\n')) {
+    if (!l.includes(`UIKitApplication:${bundleId}[`)) continue;
+    const pid = Number(l.trim().split(/\s+/)[0]);
+    if (Number.isInteger(pid) && pid > 0) return pid;
+  }
+  return 0;
+}
+// Children that only watch (tail -F, caffeinate -w) end with this process: an ssh connection that drops must not leave
+// them behind. (A build is the exception: it runs detached on purpose.)
+const watchers = new Set();
+function watcherChild(cmd, args, opts) {
+  const c = spawn(cmd, args, opts);
+  watchers.add(c);
+  c.on('exit', () => watchers.delete(c));
+  c.on('error', () => watchers.delete(c));
+  return c;
+}
+process.on('exit', () => { for (const c of watchers) { try { c.kill(); } catch { /* gone */ } } });
+
+// Waits for a process of this Mac to end, without polling: `caffeinate -w` wakes on the kernel's exit notification (and
+// keeps the Mac from idle-sleeping meanwhile, which a running dev loop wants anyway). { done: Promise<void>, stop() }.
+export function waitPid(pid, env = process.env) {
+  let c = null;
+  const done = new Promise((resolve) => {
+    try {
+      c = watcherChild('caffeinate', ['-i', '-w', String(pid)], { stdio: 'ignore', env });
+      c.on('exit', () => resolve());
+      c.on('error', () => resolve());
+    } catch { resolve(); }
+  });
+  return { done, stop: () => { try { c?.kill(); } catch { /* gone */ } } };
+}
 export function aliveCheck({ name, udid }, env = process.env) {
   const st = readState(name, env);
   if (!st.bundleId || !udid) return { ok: true, running: false, booted: false };
@@ -579,6 +631,28 @@ export function session({ name, dir }, io = { input: process.stdin, write: (s) =
   const rules = new Rules();
   const send = (line) => io.write(`${line}\n`);
   let files = 0; let bytes = 0; let first = 0;
+  // The app, after each open: found once in the simulator's launchctl list (it may take a few seconds to start), then
+  // waited on; "A stopped" is pushed when it ends (a crash, or the person closed it). A newer open replaces the watch.
+  let watch = null; let gen = 0;
+  const unwatch = () => { gen++; watch?.stop(); watch = null; };
+  const watchApp = async (udid) => {
+    unwatch();
+    const mine = gen;
+    const bid = readState(name, env).bundleId;
+    let pid = 0;
+    const tries = Math.max(1, Math.round((Number(env.WSM_DEV_APP_START_MS) || 10000) / 500));
+    for (let i = 0; i < tries && !pid && mine === gen; i++) {
+      const r = await runAsync('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'list'], { env, timeout: 20000 });
+      pid = r.code === 0 ? appPid(r.out, bid) : 0;
+      if (!pid) await new Promise((res) => setTimeout(res, 500));
+    }
+    if (mine !== gen) return;
+    if (!pid) { send('A stopped'); return; }
+    send(`A running ${pid}`);
+    watch = waitPid(pid, env);
+    await watch.done;
+    if (mine === gen) { watch = null; send('A stopped'); }
+  };
   const control = async (f) => {
     const reply = (obj) => send(`R ${f.id} ${JSON.stringify(obj)}`);
     const line = (text) => send(`O ${f.id} ${String(text).replace(/[\r\n]+/g, ' ')}`);
@@ -589,7 +663,11 @@ export function session({ name, dir }, io = { input: process.stdin, write: (s) =
       else if (f.verb === 'deps') reply(await deps({ dir: d }, line));
       else if (f.verb === 'build') reply(await build({ name, dir: d, profile: a.profile }, line, env));
       else if (f.verb === 'install') reply(await install({ name, ...a }, env));
-      else if (f.verb === 'open') reply(open({ name, udid: a.udid, url: a.url }, env));
+      else if (f.verb === 'open') {
+        const r = open({ name, udid: a.udid, url: a.url }, env);
+        reply(r);
+        if (r.ok && a.watch !== false) watchApp(a.udid);
+      }
       else if (f.verb === 'alive') reply(aliveCheck({ name, udid: a.udid }, env));
       else if (f.verb === 'prune') {
         let n = 0;
@@ -629,7 +707,7 @@ export function session({ name, dir }, io = { input: process.stdin, write: (s) =
     }
   });
   io.input.on('data', (c) => reader.push(c));
-  return new Promise((resolve) => io.input.on('end', resolve));
+  return new Promise((resolve) => io.input.on('end', () => { unwatch(); resolve(); }));
 }
 
 // ------------------------------------------------------------------ Metro in the Mac
@@ -674,15 +752,30 @@ async function metro({ dir, port }) {
   process.on('SIGTERM', stop);
   process.on('SIGHUP', stop);
   c.on('exit', (code) => { console.log(`EXIT ${code}`); process.exit(code ?? 1); });
-  let ready = false;
-  while (!ready) {
-    await new Promise((r) => setTimeout(r, 500));
-    try {
-      const r = await fetch(`http://127.0.0.1:${p}/status`, { signal: AbortSignal.timeout(2000) });
-      ready = (await r.text()).includes('packager-status:running');
-    } catch { /* not yet */ }
-  }
-  console.log('READY');
+  // Ready: Metro answers /status. Asked when Metro prints something (Expo prints "Waiting on http://..." once it
+  // listens), not on a timer.
+  const ready = readyCheck(async () => {
+    const r = await fetch(`http://127.0.0.1:${p}/status`, { signal: AbortSignal.timeout(2000) });
+    return (await r.text()).includes('packager-status:running');
+  }, () => console.log('READY'));
+  c.stdout.on('data', ready); c.stderr.on('data', ready);
+}
+
+// Calls check() on each trigger until it says yes once, then done(). One check at a time: a trigger during a check
+// makes one more check after it.
+export function readyCheck(check, done) {
+  let state = 'waiting'; let again = false;
+  const go = async () => {
+    if (state === 'ready') return;
+    if (state === 'checking') { again = true; return; }
+    state = 'checking';
+    let ok = false;
+    try { ok = await check(); } catch { ok = false; }
+    if (ok) { state = 'ready'; done(); return; }
+    state = 'waiting';
+    if (again) { again = false; go(); }
+  };
+  return () => { go(); };
 }
 
 // ------------------------------------------------------------------ the bench's hot-update probe
@@ -736,13 +829,14 @@ async function main() {
   const verb = a._[0];
   if (verb === 'session') {
     if (!validName(a.name)) { console.log(`E bad project name: ${a.name}`); process.exit(2); }
+    for (const sig of ['SIGHUP', 'SIGTERM', 'SIGINT']) process.on(sig, () => process.exit(0));   // runs the 'exit' cleanup
     await session({ name: a.name, dir: a.dir });
     process.exit(0);
   } else if (verb === 'metro') await metro({ dir: resolveDir(a.name || 'x', a.dir), port: a.port });
   else if (verb === 'hmr-probe') await hmrProbe({ url: a.url });
   else if (verb === 'probe') console.log(JSON.stringify(await probe({ name: a.name, dir: a.dir, profile: a.profile, simulator: a.simulator })));
   else if (verb === 'version') console.log(VERSION);
-  else { console.error('usage: wsm-dev.mjs session|metro|hmr-probe|probe|version (see the header of this file)'); process.exit(2); }
+  else { console.error('usage: wsmg dev session|metro|hmr-probe|probe|version (src/wsm-guest/dev/wsm-dev.mjs; docs/wsm-dev.md)'); process.exit(2); }
 }
 
 if (process.argv[1] && pathToFileURL(fs.realpathSync(process.argv[1])).href === pathToFileURL(fs.realpathSync(fileURLToPath(import.meta.url))).href) {

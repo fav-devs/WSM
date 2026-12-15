@@ -65,8 +65,9 @@ SOURCES = [
     ("src/wsm-runtime/include/wsm/bus", r"^wsm_bus_(proto|devices)\.h$"),
     ("packaging/qemu/virtio-fs-wsm/real-mac", r".*\.(sh|plist)$"),   # wsmfs mount at boot (wsmg fs)
     ("packaging/qemu/virtio-fs-wsm", r"^inject-kext\.sh$"),   # puts WsmBus.kext into OpenCore (wsmg memory kext install)
+    ("src/wsm-guest/dev", r"^wsm-dev\.mjs$"),   # wsm dev's Mac helper (wsmg dev; docs/wsm-dev.md)
 ]
-TEXT_EXT = (".sh", ".c", ".h", ".m", ".plist", ".json", ".conf", ".txt")
+TEXT_EXT = (".sh", ".c", ".h", ".m", ".mjs", ".plist", ".json", ".conf", ".txt")
 
 # Old file name -> wsmg subcommand. shims/<old name> runs `wsmg <subcommand> "$@"`.
 LEGACY = {

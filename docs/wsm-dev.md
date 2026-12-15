@@ -15,10 +15,11 @@ JavaScript from Metro and hot-reloads it. `wsm dev` sets that loop up and keeps 
    fingerprint again and rebuilds the dev client only if the fingerprint changed.
 
 Status: **not yet run on a Windows PC with a Mac guest.** The decision logic is unit-tested on Linux
-(`tests/wsm_dev_loop_tests.cpp`), the Mac helper is tested with Node on Linux against fake `xcrun`, `macbuild`
-and `plutil` (`tests/dev/wsm-dev.test.mjs`), and the two halves are tested against each other over pipes
+(`tests/wsm_dev_loop_tests.cpp`), the Mac helper is tested with Node on Linux against fake `xcrun`, `macbuild`,
+`caffeinate` and `plutil` (`tests/dev/wsm-dev.test.mjs`), `wsmg dev` with the guest payload tests
+(`tests/guest/test-wsmg.sh`), and the two halves are tested against each other over pipes
 (`tests/wsm_dev_protocol_tests.cpp`). The Windows plumbing (`src/wsm-runtime/src/dev_cli.inc`: processes, the file
-watcher, Metro on Windows, ssh) is compile-checked with MinGW only. The Metro latency numbers below were measured
+watcher, wsmd's event stream, Metro on Windows, ssh) is compile-checked with MinGW only. The Metro latency numbers below were measured
 with a real Expo app and a real Metro, on Linux, not on the target. See [What has been tested](#what-has-been-tested).
 
 ## Quick start
@@ -40,9 +41,10 @@ myapp  metro windows:8081 ready  app running (iPhone 17)  native 3f9a2c1  synced
 Save a file in your editor on Windows and the app in the simulator updates. Keys: **r** reloads the app,
 **q** (or Ctrl+C) quits. Quitting stops Metro and the Mac helper, and leaves the app installed.
 
-Needs: the Mac running in WSM, Node.js 22+ in the Mac (`~/.local/bin/node` is fine), macbuild in the Mac for
-builds (`macbuild` on `PATH`), Xcode with an iOS simulator runtime, and an `eas.json` profile that builds a
-development client for the simulator (below).
+Needs: the Mac running in WSM with its guest payload installed (WSM installs and updates it by itself, about 30 s
+after the Mac connects; see [guest-bundle.md](guest-bundle.md)), Node.js 22+ in the Mac (`~/.local/bin`, Homebrew
+or `/usr/local/bin`), macbuild in the Mac for builds (`macbuild` on `PATH`), Xcode with an iOS simulator runtime,
+and an `eas.json` profile that builds a development client for the simulator (below).
 
 ## Usage
 
@@ -75,13 +77,41 @@ isn't reachable over ssh, 1 for anything else.
 ```
  Windows                                            Mac (guest)
  ───────                                            ───────────
- C:\src\myapp  ──ReadDirectoryChangesW──▶ wsm.exe ──ssh: one session──▶ wsm-dev.mjs session ──▶ ~/build/myapp
+ C:\src\myapp  ──ReadDirectoryChangesW──▶ wsm.exe ──ssh: one session──▶ wsmg dev session   ──▶ ~/build/myapp
  (you edit here)                          │  (sync, control)             (writes, probe, deps,     (Mac copy: own
                                           │                               build, install, open)     node_modules,
  node.exe  Metro  127.0.0.1:8081 ◀────────┼──────── http://10.0.2.2:8081 ──── iOS Simulator         macbuild input)
  (default)                                │                                   dev client
-                                          └─ POST /api/vm/busy every 30 s ─▶ wsmd (no idle pause)
+                                          ├─ POST /api/vm/busy every 30 s ─▶ wsmd (no idle pause)
+                                          └─◀ GET /api/events (state pushed) ── wsmd
 ```
+
+### Nothing polls
+
+Each piece says when something changes, and `wsm dev` sleeps in between:
+
+| News | How it arrives |
+|---|---|
+| A file changed on Windows | `ReadDirectoryChangesW`, then 20 ms of quiet |
+| The Mac rests, sleeps, wakes, shuts down; wsmd stops | wsmd's event stream, `GET /api/events` (state on change, a ping every 2 s; 8 silent seconds = wsmd gone) |
+| The app ended (a crash, or you closed it) | The Mac helper waits on the app's process with `caffeinate -w` (the kernel's exit notification) and pushes `A stopped` |
+| Metro is ready | The helper says `READY`; on Windows, each line Metro prints until then triggers one look at `/status` |
+| Metro, the ssh session or a build ended | The process's handle (Windows) or its exit (Mac) |
+| A build's progress | `tail -F` on macbuild's log, in the Mac |
+
+The only timers are deadlines of `wsm dev`'s own: the 20 ms debounce, the 3 s quiet before a fingerprint check,
+a restart's backoff, and the 30 s keep-awake post. After an open, the helper looks the app up in the simulator's
+`launchctl list` until it has started (at most 10 s), once, and from then on only waits. An older wsmd without the
+event stream (404) is asked for `/api/vm/status` every 2 s instead.
+
+### The Mac helper
+
+The Mac side is `src/wsm-guest/dev/wsm-dev.mjs`, part of WSM's guest payload ([guest-bundle.md](guest-bundle.md)),
+run as `~/bin/wsmg dev <command>`. `wsmg dev` finds Node 22+ (`~/.local/bin`, Homebrew, `/usr/local/bin`, then the
+ssh `PATH`) and runs the helper from the installed payload; nothing is copied into the Mac at run time. It needs no
+macOS permission, so it is not a mode of `wsm-agent`. At the start of each session `wsm dev` runs `wsmg dev version`
+and says what to do when the payload is missing (`~/bin/wsmg` not there yet), older than `wsm.exe` (no `wsmg dev`,
+or an older helper), or the Mac has no Node 22+.
 
 ### The Mac copy
 
@@ -151,9 +181,11 @@ The build profile has to make a simulator development client. For example, in `e
 
 The app is opened with its dev-client link, `exp+<slug>://expo-development-client/?url=<Metro URL>` (`xcrun simctl
 openurl`), so it goes straight to Metro without the launcher screen; an app without that scheme is launched and
-connects to its last server. Every 6 seconds `wsm dev` asks the simulator whether the app is running; after two
-checks in a row that it isn't (it crashed, or you closed it) and while Metro is ready, it opens it again. `--no-open`
-turns this off.
+connects to its last server. After each open the Mac helper finds the app's process (a simulator app is an ordinary
+process of the Mac) and waits on it with `caffeinate -w`, which also keeps the Mac from idle-sleeping while the app
+runs. When the app ends (it crashed, or you closed it) the helper pushes `A stopped`, and `wsm dev` opens it again
+once Metro is ready. An app that ran for 30 s or more is reopened at once; one that keeps ending sooner (crashing at
+start) is reopened after 1, 2, 4, ... 30 s. `--no-open` turns this off.
 
 ### Keeping the Mac awake, and coming back after it sleeps
 
@@ -161,7 +193,7 @@ While `wsm dev` runs it posts to the daemon's `/api/vm/busy` every 30 seconds (t
 so the idle pause doesn't stop the Mac under a running dev loop. The daemon also sees `metro` and `expo start` in the
 Mac's process list (`kGuestWorkingCommand` in `runtime_idle.hpp`).
 
-Every 2 seconds `wsm dev` looks at everything and does the most urgent thing first (`next_action()` in
+Whenever something it hears changes, `wsm dev` does the most urgent thing first (`next_action()` in
 `dev_loop.hpp`):
 
 1. the daemon is down: wait;
@@ -247,7 +279,7 @@ Metro in the Mac and says why.
 | `runtime\logs\dev-<name>.log` | `wsm dev`'s log: sync, Mac helper messages, dependency installs, build output |
 | `runtime\logs\dev-<name>-metro.log` | Metro's output (both places) |
 | `runtime\config\dev-bench.json` | The last `wsm dev bench` result |
-| `~/.local/share/wsm/dev/wsm-dev.mjs` (Mac) | The Mac helper, built into `wsm.exe` and copied into the Mac at each start (about 40 KB) |
+| `~/bin/wsmg dev` (Mac) | The Mac helper, from the installed guest payload (`current/src/wsm-guest/dev/wsm-dev.mjs`) |
 | `~/.local/share/wsm/dev/<name>.json` (Mac) | The installed dev client: fingerprint, simulator, bundle id, link schemes |
 | `~/.local/share/wsm/dev/<name>-build.log` (Mac) | The last build's output |
 
@@ -256,6 +288,8 @@ Metro in the Mac and says why.
 | Symptom | Likely cause |
 |---|---|
 | `eas.json has no build profile with "developmentClient": true and "ios": {"simulator": true}` | Add one (above), or pass `--profile`. |
+| `WSM's tools aren't installed in the Mac yet` or `... are older than this wsm.exe` | The guest payload: WSM installs or updates it about 30 s after the Mac connects. Manager > General > WSM tools in macOS shows it and has Update. |
+| `wsm dev needs Node.js 22 or newer in the Mac` | Install Node 22+ in the Mac (macbuild's setup brings it), in `~/.local/bin`, Homebrew or `/usr/local/bin`. |
 | `macbuild is not installed in the Mac` | Install macbuild there, or build a dev client yourself and install it once; `wsm dev` keeps an installed one. |
 | The app shows "Could not connect to development server" | Metro died or is still starting: see the status line and `dev-<name>-metro.log`. With Metro on Windows, check that nothing else has the port. |
 | The app gets HTTP 403 from Metro on Windows | An Expo CLI that doesn't let `REACT_NATIVE_PACKAGER_HOSTNAME` through its loopback check (SDK 58 does); try `--metro mac`. |
@@ -265,21 +299,27 @@ Metro in the Mac and says why.
 ## What has been tested
 
 - `tests/wsm_dev_loop_tests.cpp`: arguments, ignore rules, change classification, the install plan, the Metro
-  choice, the bench parser and percentile maths, the recovery order and backoff, the status line, the protocol's
-  request lines and reply parser. Run by `tests/run-host-model-tests.sh` (Linux) and CMake (Windows).
+  choice, the bench parser and percentile maths, the recovery order and backoff, the app's pushed state and the
+  reopen backoff, the helper check, wsmd's event stream (SSE parsing, the VM state in it), the status line, the
+  protocol's request lines and reply parser. Run by `tests/run-host-model-tests.sh` (Linux) and CMake (Windows).
 - `tests/dev/wsm-dev.test.mjs` (`node --test tests/dev/*.test.mjs`): the Mac helper's sync, atomic writes, profile
   and simulator choice, dependency stamps, fingerprints through a fake macbuild and the fallback, the probe with a fake
-  `xcrun`, a build through a fake macbuild, and a whole session over pipes. Run by `tests/guest/run-all.sh`.
-- `tests/wsm_dev_protocol_tests.cpp`: the C++ side's requests and parser against the real helper.
+  `xcrun`, a build through a fake macbuild and following one an earlier session started, the app watch after an open
+  (pushed `A` lines, a newer open replacing the watch), the output-triggered ready check, and a whole session over
+  pipes. Run by `tests/guest/run-all.sh`.
+- `tests/guest/test-wsmg.sh`: `wsmg dev` is in the payload, finds Node, refuses an old Node (exit 4) or none (exit 3),
+  and a missing helper (exit 127).
+- `tests/wsm_dev_protocol_tests.cpp`: the C++ side's requests and parser against the real helper, started through
+  the checkout's `wsmg dev session`.
 - Checked live, outside the tests: Expo SDK 58's `--localhost` with `REACT_NATIVE_PACKAGER_HOSTNAME=10.0.2.2`
   (manifest URLs and the `Host` check), Metro's HMR protocol, and the latency numbers above.
-- **Not run**: `wsm dev` on Windows, the helper on macOS with real `xcrun simctl`, a real macbuild build, sleep and
-  wake of a real guest. Treat the first real run as a test: watch the log.
+- **Not run**: `wsm dev` on Windows, the helper on macOS with real `xcrun simctl` and `caffeinate -w`, a real
+  macbuild build, sleep and wake of a real guest. Treat the first real run as a test: watch the log.
 
 ## Protocol (for the curious)
 
-`wsm.exe` runs `node ~/.local/share/wsm/dev/wsm-dev.mjs session --name <name>` over one ssh connection and speaks a
-line protocol on its stdin and stdout:
+`wsm.exe` runs `~/bin/wsmg dev session --name <name>` over one ssh connection and speaks a line protocol on its stdin
+and stdout:
 
 | Windows → Mac | Mac → Windows |
 |---|---|
@@ -290,7 +330,8 @@ line protocol on its stdin and stdout:
 | `S <seq>`: everything before this is on disk | `S <seq> <files> <bytes> <ms>` |
 | `C <id> <verb> <json>`: a request (`probe`, `fingerprint`, `deps`, `build`, `install`, `open`, `alive`, `prune`, `ping`) | `O <id> <text>` progress lines, then `R <id> <json>` |
 | | `E <text>`: an error that isn't an answer (a refused path) |
+| | `A running <pid>` / `A stopped`: the app's state after an `open`, pushed when it changes |
 
-Metro in the Mac runs as a second ssh session, `wsm-dev.mjs metro`, which prints `PORT`, `READY`, Metro's output as
+Metro in the Mac runs as a second ssh session, `wsmg dev metro`, which prints `PORT`, `READY`, Metro's output as
 `M` lines and `EXIT`, and stops Metro's whole process group when its stdin closes (when `wsm.exe` or the ssh
 connection goes away).
