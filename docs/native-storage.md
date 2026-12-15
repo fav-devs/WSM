@@ -294,7 +294,7 @@ protection, 10-100 ms per file; native Python shows the same on fresh files) and
 
 ## Result: the native shared folder runs on the real Mac (2026-12-09)
 
-The Windows folder `C:\Users\itztr\MacShare` is mounted in the Mac at `/Volumes/Windows` by our own kernel extension (`WsmFsClient.kext`, loaded at boot through OpenCore, SIP on)
+The Windows folder `C:\Users\you\MacShare` is mounted in the Mac at `/Volumes/Windows` by our own kernel extension (`WsmFsClient.kext`, loaded at boot through OpenCore, SIP on)
 over a shared-memory PCI device (`wsm-fs-pci` in a patched QEMU) served by `wsmfuse.dll`. No network, no sync, one copy; Windows keeps native access.
 
 Measured on the real Mac (`tools/storage-bench/gbench.py`, 128 MB / 1000 files, plus `dd`):
