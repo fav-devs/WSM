@@ -12,11 +12,13 @@ audio_input = true
 [vm.display]
 ui_scale = 150
 
-[vm.display.second]
-enabled = true
-monitor = 1
-width = 1920
-height = 1080
+[vm.display.extra]
+mode = "auto"
+count = 2
+main_monitor = 0
+monitor_1 = 2
+size_1 = "1920x1080"
+size_2 = "auto"
 
 [resources]
 host_usage = "low"
@@ -141,6 +143,10 @@ git clone https://example.invalid/dotfiles ~/.dotfiles || true
 iconic_thumbnails = true
 sharper_scaling = false
 full_session_shortcut = true
+
+[windows]
+canvas = "auto"
+canvas_source = "screendump"
 
 [snapshots]
 keep_auto_points = 5

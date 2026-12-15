@@ -23,6 +23,8 @@
 #include "wsm/runtime_host.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/notify_api.hpp"
+#include "wsm/canvas_api.hpp"
+#include "wsm/canvas_display.hpp"
 #include "wsm/guest_display_api.hpp"
 #include "wsmfile_service.hpp"
 #include "app_library_wiring.hpp"
@@ -827,6 +829,7 @@ int main(int argc, char** argv) {
     };
 
     input_cbs.hit_caption = [&](uint64_t id, int x, int y) { return streamer.hit_caption(id, x, y); };
+    input_cbs.on_traffic_light = [&](uint64_t id, int action) { streamer.on_traffic_light(id, action); };
     input_cbs.on_files_dropped = [&](uint64_t id, const std::vector<std::wstring>& paths) { streamer.open_dropped_files(id, paths); };
     input_cbs.on_files_dropped_at = [&](uint64_t id, int x, int y, const std::vector<std::wstring>& paths) { streamer.drop_files_at(id, x, y, paths); };
     input_cbs.on_text = [&](uint64_t id, const std::string& text) { streamer.on_text(id, text); };
@@ -1294,7 +1297,7 @@ int main(int argc, char** argv) {
         wsm::runtime::WindowStreamer::DesktopOptions o;
         o.monitor = r.monitor ? *r.monitor : -1; o.scale = r.scale; o.borderless = r.borderless; o.modifiers = r.modifiers;
         o.capture_keys = r.capture_keys; o.guest_cursor = r.guest_cursor; o.match_resolution = r.match_resolution;
-        o.filter = r.filter; o.sharpen = r.sharpen; o.span = r.span; o.toolbar = r.toolbar; o.exclusive = r.exclusive;
+        o.filter = r.filter; o.sharpen = r.sharpen; o.span = r.span; o.toolbar = r.toolbar; o.exclusive = r.exclusive; o.extra_displays = r.extra_displays;
         return streamer.desktop_open(o, err);
     };
     // One entry for the API, the hotkey, the tray and the CLI. With resource profiles on, a desktop that needs
@@ -2106,6 +2109,23 @@ int main(int argc, char** argv) {
                 { std::ifstream f(runtime.vm_dir() + "\vm.toml", std::ios::binary); std::stringstream ss; ss << f.rdbuf(); toml = ss.str(); }
                 int c = 0; std::string j;
                 wsm::runtime::gd::handle_api(method, path, extract_http_body(req), wsm_root, toml, wsm::runtime::gd::windows_monitors(), c, j);
+                resp = http_response(c, status_text(c), j);
+            } else if (path == "/api/settings/second-display") {
+                // Real extra Mac displays for Desktop mode (docs/multi-display.md), off by default. The VNC servers of heads 2 and 3 and the
+                // head sizes need the VM started again (restart_needed).
+                int c = 0; std::string j;
+                wsm::runtime::sd::handle_api(method, path, extract_http_body(req), wsm_root,
+                    [](int port) { return wsm::runtime::canvas_vnc_listening(port); },
+                    [] { return wsm::runtime::gd::windows_monitors(); },
+                    [&streamer] { return streamer.multi_state_json(); }, c, j);
+                resp = http_response(c, status_text(c), j);
+            } else if (path == "/api/settings/canvas-display") {
+                // Window mode's canvas display (docs/canvas-display.md), on (auto) by default. The streamer picks the file up
+                // within 2 s; the head-1 VNC server needs the VM started again (restart_needed).
+                int c = 0; std::string j;
+                wsm::runtime::canvas::handle_api(method, path, extract_http_body(req), wsm_root,
+                    [] { return wsm::runtime::canvas_vnc_listening(wsm::runtime::canvas::kVncPortHead1); },
+                    [&streamer] { return streamer.canvas_state_json(); }, c, j);
                 resp = http_response(c, status_text(c), j);
             } else if (method == "GET" && path == "/api/window-stats") {
                 // Window mode pipeline statistics (docs/window-mode-resize.md): collection runs for `?keep=` seconds (default 30).

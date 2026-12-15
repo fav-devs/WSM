@@ -9,6 +9,10 @@
 #include "wsm/mini_json.hpp"
 #include "wsm/notify_service.hpp"
 
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
 namespace wsm::runtime {
 
 inline std::string api_error(const std::string& e) { return "{\"ok\":false,\"error\":" + mj::quote(e) + "}"; }

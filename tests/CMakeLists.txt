@@ -147,7 +147,7 @@ add_executable(wsm_drop_target_tests wsm_drop_target_tests.cpp)
 target_link_libraries(wsm_drop_target_tests PRIVATE wsm-compositor ole32 shell32 user32)
 add_test(NAME wsm_drop_target_tests COMMAND wsm_drop_target_tests)
 
-foreach(t mac_apps companion guest_integration clip drag progress mac_shell agent_policy mcp_server full_session_model window_owner window_offsets qmp_locate)
+foreach(t mac_apps companion guest_integration clip drag progress mac_shell agent_policy mcp_server full_session_model window_owner window_offsets api_auth qmp_locate)
     add_executable(wsm_${t}_tests wsm_${t}_tests.cpp)
     target_include_directories(wsm_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
     add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)
@@ -167,6 +167,13 @@ add_executable(wsm_notify_tests wsm_notify_tests.cpp)
 target_include_directories(wsm_notify_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_notify_tests COMMAND wsm_notify_tests)
 
+add_executable(wsm_second_display_tests wsm_second_display_tests.cpp)
+target_include_directories(wsm_second_display_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_second_display_tests COMMAND wsm_second_display_tests)
+add_executable(wsm_canvas_tests wsm_canvas_tests.cpp)
+target_include_directories(wsm_canvas_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_canvas_tests COMMAND wsm_canvas_tests)
+
 add_executable(wsm_backup_export_tests wsm_backup_export_tests.cpp)
 target_include_directories(wsm_backup_export_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_backup_export_tests COMMAND wsm_backup_export_tests)
@@ -178,7 +185,6 @@ add_test(NAME wsm_wsmfile_tests COMMAND wsm_wsmfile_tests "${PROJECT_SOURCE_DIR}
 add_executable(wsm_app_library_tests wsm_app_library_tests.cpp)
 target_include_directories(wsm_app_library_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_app_library_tests COMMAND wsm_app_library_tests)
-
 add_executable(wsm_virtiofs_tests wsm_virtiofs_tests.cpp)
 target_link_libraries(wsm_virtiofs_tests PRIVATE wsm-virtiofs)
 add_test(NAME wsm_virtiofs_tests COMMAND wsm_virtiofs_tests)
@@ -193,3 +199,7 @@ foreach(t bus audio_dsp camera input usb_dedicated status device_settings meminf
     target_include_directories(wsm_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
     add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)
 endforeach()
+
+add_executable(wsm_traffic_lights_tests wsm_traffic_lights_tests.cpp)
+target_include_directories(wsm_traffic_lights_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-compositor/include" "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_traffic_lights_tests COMMAND wsm_traffic_lights_tests)

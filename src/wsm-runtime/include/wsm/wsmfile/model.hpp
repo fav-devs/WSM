@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <functional>
 #include <optional>
 #include <set>
@@ -34,13 +35,19 @@ struct Diag {
 
 struct Size { int cpus = 0, memory_mib = 0; bool operator==(const Size&) const = default; };
 
-struct SecondDisplay { Opt<bool> enabled; Opt<int> monitor, width, height; };
+// [vm.display.extra]: real extra Mac displays for Desktop mode (docs/multi-display.md), applied at the next macOS start.
+struct ExtraDisplays {
+    Opt<std::string> mode;           // off | auto | on
+    Opt<int> count, main_monitor;    // 1..2 extra displays; Windows monitor of the main Mac display (-1 = the primary monitor, the default)
+    Opt<int> monitor[2];             // Windows monitor of extra display 1 / 2 (-1 = the next free one)
+    Opt<std::string> size[2];        // "auto" (the monitor's own size) or "WxH" pixels
+};
 struct Vm {
     Opt<int> cpus, memory_mib;
     Opt<std::string> gpu;            // "auto" or "vendor:device" (hex, e.g. "10de:2684")
     Opt<bool> auto_start, idle_shutdown, audio_input;
     Opt<std::string> ui_scale;       // "auto" or "100".."300" in steps of 25
-    SecondDisplay second_display;
+    ExtraDisplays extra;
 };
 
 struct Resources {
@@ -115,6 +122,9 @@ struct Guest {
 
 struct Shell { Opt<bool> iconic_thumbnails, sharper_scaling, full_session_shortcut; };
 
+// [windows]: window mode (docs/canvas-display.md). canvas: off | auto | on (default off); canvas_source: auto | vnc | screendump.
+struct WindowMode { Opt<std::string> canvas, canvas_source; };
+
 struct Snapshots { Opt<int> keep_auto_points, reserve_gb; Opt<bool> before_wsm_update, before_repair, safety_before_restore; };
 
 // [devices]: virtual devices for the Mac (docs/virtual-devices.md), wsmd's GET/POST /api/settings/devices.
@@ -148,6 +158,7 @@ struct Config {
     Integration integration;
     Guest guest;
     Shell shell;
+    WindowMode windows;
     Snapshots snapshots;
     Devices devices;
     Memory memory;
@@ -400,15 +411,24 @@ inline void read_vm(const toml::Value& t, Config& c, std::vector<Diag>& d) {
             else if (v->is_int() && v->i >= 100 && v->i <= 300 && v->i % 25 == 0) c.vm.ui_scale = std::to_string(v->i);
             else dr.error(*v, "ui_scale", "must be \"auto\" or a percentage from 100 to 300 in steps of 25");
         }
-        if (const toml::Value* sec = dr.table("second")) {
-            Reader sr(*sec, "vm.display.second", d);
-            sr.boolean("enabled", c.vm.second_display.enabled);
-            sr.integer("monitor", c.vm.second_display.monitor, -1, 15);
-            sr.integer("width", c.vm.second_display.width, 640, 8192);
-            sr.integer("height", c.vm.second_display.height, 640, 8192);
-            sr.finish();
-            if (c.vm.second_display.width.has_value() != c.vm.second_display.height.has_value())
-                d.push_back({Diag::Sev::Error, sec->pos, "vm.display.second", "give both width and height, or neither (same size as the main display)"});
+        if (const toml::Value* ex = dr.table("extra")) {
+            Reader er(*ex, "vm.display.extra", d);
+            auto& e = c.vm.extra;
+            er.choice("mode", e.mode, {"off", "auto", "on"});
+            er.integer("count", e.count, 1, 2);
+            er.integer("main_monitor", e.main_monitor, -1, 15);
+            for (int i = 0; i < 2; ++i) {
+                er.integer("monitor_" + std::to_string(i + 1), e.monitor[i], -1, 15);
+                const std::string k = "size_" + std::to_string(i + 1);
+                if (auto* v = er.raw(k)) {
+                    int w = 0, h = 0; char x = 0;
+                    if (!v->is_str()) er.type_error(*v, k, "\"auto\" or \"WIDTHxHEIGHT\"");
+                    else if (v->s == "auto") e.size[i] = "auto";
+                    else if (std::sscanf(v->s.c_str(), "%d%c%d", &w, &x, &h) == 3 && x == 'x' && w >= 640 && w <= 8192 && h >= 640 && h <= 8192) e.size[i] = std::to_string(w) + "x" + std::to_string(h);
+                    else er.error(*v, k, "must be \"auto\" or \"WIDTHxHEIGHT\" in pixels, each 640 to 8192 (like \"1920x1080\")");
+                }
+            }
+            er.finish();
         }
         dr.finish();
     }
@@ -722,6 +742,13 @@ inline void read_shell(const toml::Value& t, Config& c, std::vector<Diag>& d) {
     r.finish();
 }
 
+inline void read_windows(const toml::Value& t, Config& c, std::vector<Diag>& d) {
+    Reader r(t, "windows", d);
+    r.choice("canvas", c.windows.canvas, {"off", "auto", "on"});
+    r.choice("canvas_source", c.windows.canvas_source, {"auto", "vnc", "screendump"});
+    r.finish();
+}
+
 inline void read_snapshots(const toml::Value& t, Config& c, std::vector<Diag>& d) {
     Reader r(t, "snapshots", d);
     r.integer("keep_auto_points", c.snapshots.keep_auto_points, -1, 50);
@@ -861,7 +888,7 @@ inline Config from_toml(const toml::Value& root, std::vector<Diag>& d) {
         {"vm", detail::read_vm}, {"resources", detail::read_resources}, {"apps", detail::read_apps}, {"links", detail::read_links},
         {"notifications", detail::read_notifications}, {"hotkeys", detail::read_hotkeys}, {"files", detail::read_files},
         {"network", detail::read_network}, {"integration", detail::read_integration}, {"guest", detail::read_guest},
-        {"shell", detail::read_shell}, {"snapshots", detail::read_snapshots}, {"devices", detail::read_devices},
+        {"shell", detail::read_shell}, {"windows", detail::read_windows}, {"snapshots", detail::read_snapshots}, {"devices", detail::read_devices},
         {"memory", detail::read_memory},
     };
     for (auto& s : sections) if (const toml::Value* t = r.table(s.name)) s.fn(*t, c, d);
@@ -890,7 +917,8 @@ inline std::vector<std::string> known_keys() {
     return {
         "schema_version", "include.files", "include.required",
         "vm.cpus", "vm.memory_mib", "vm.gpu", "vm.auto_start", "vm.idle_shutdown", "vm.audio_input", "vm.display.ui_scale",
-        "vm.display.second.enabled", "vm.display.second.monitor", "vm.display.second.width", "vm.display.second.height",
+        "vm.display.extra.mode", "vm.display.extra.count", "vm.display.extra.main_monitor", "vm.display.extra.monitor_1", "vm.display.extra.monitor_2",
+        "vm.display.extra.size_1", "vm.display.extra.size_2",
         "resources.host_usage", "resources.profiles.enabled", "resources.profiles.lean.cpus", "resources.profiles.lean.memory_mib",
         "resources.profiles.desktop.cpus", "resources.profiles.desktop.memory_mib",
         "apps.update_policy", "apps.update_check", "apps.update_time", "apps.start_vm_for_updates", "apps.remove_unlisted",
@@ -908,6 +936,7 @@ inline std::vector<std::string> known_keys() {
         "guest.launch_agents[].label", "guest.launch_agents[].program", "guest.launch_agents[].run_at_load", "guest.launch_agents[].keep_alive",
         "guest.scripts[].name", "guest.scripts[].run", "guest.scripts[].shell",
         "shell.iconic_thumbnails", "shell.sharper_scaling", "shell.full_session_shortcut",
+        "windows.canvas", "windows.canvas_source",
         "snapshots.keep_auto_points", "snapshots.reserve_gb", "snapshots.before_wsm_update", "snapshots.before_repair", "snapshots.safety_before_restore",
         "devices.bus", "devices.wifi_status", "devices.audio.enabled", "devices.audio.output", "devices.audio.input",
         "devices.camera.mode", "devices.camera.device", "devices.camera.transfer", "devices.input.enabled",

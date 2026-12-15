@@ -154,6 +154,22 @@ int main() {
         w.clear();
         CHECK(w.frames == 0 && w.transfer.count() == 0);
     }
+    // ---- drag guard: the Mac's button is always let go
+    {
+        DragGuard g;
+        CHECK(g.check(1000, true, false) == DragRelease::None);              // nothing active
+        g.begin(7, 1000);
+        CHECK(g.check(1100, true, true) == DragRelease::None);
+        CHECK(g.check(60000, true, true) == DragRelease::None);               // held still: fine
+        CHECK(g.check(1100, false, true) == DragRelease::WindowGone);
+        CHECK(g.check(1200, true, false) == DragRelease::None);               // button up but just now
+        CHECK(g.check(1500, true, false) == DragRelease::ButtonUp);
+        g.touch(1450);
+        CHECK(g.check(1500, true, false) == DragRelease::None);               // a step just arrived
+        CHECK(g.check(1000 + DragGuard::kMaxDragMs + 1, true, true) == DragRelease::TooLong);
+        g.end();
+        CHECK(!g.active && g.check(999999, false, false) == DragRelease::None);
+    }
     if (failures) { std::fprintf(stderr, "%d failure(s)\n", failures); return 1; }
     std::cout << "window resize tests passed\n";
     return 0;

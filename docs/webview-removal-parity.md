@@ -374,7 +374,7 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 | Rules list #links-rules-list (index.html:465) | same, rules[{match,target}] | LinkRulesCard | OK | |
 | Rule host/target/Add + msg (index.html:466-471) | same, host validation | LinkHost/LinkTarget/Add rule/LinkMsg | OK | |
 | Remove rule | same | Remove | OK | |
-| Second display #second-toggle (index.html:477) | GET/POST /api/settings/second-display | DevicesPage SecondSwitch + SecondBadge | OK | |
+| Second display #second-toggle (index.html:477) | removed (superseded by the canvas display) | - | removed | |
 | Camera / microphone "Soon" (index.html:482) | - | Webcam "Coming soon" | OK | |
 
 ### Settings: Updates, macOS account, Devices, Diagnostics, About
@@ -465,7 +465,7 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 | GET /api/system, /api/system/storage | perf, storage | Wsm.cs, SettingsPage | OK |
 | GET/POST /api/snapshots, GET /api/snapshots/space | snapshots | SnapshotsPage | OK |
 | GET /api/update/status; POST /api/update/check, /install, /auto | updates | SettingsPage, Actions.cs Updates | OK |
-| GET/POST /api/settings/gpu, resources, resource-profiles, ui-scale, host-usage, idle-shutdown, iconic-thumbnails, audio-input, native-resample, notifications, links, second-display, auto-start, desktop-hotkey, hotkeys | settings | respective pages | OK |
+| GET/POST /api/settings/gpu, resources, resource-profiles, ui-scale, host-usage, idle-shutdown, iconic-thumbnails, audio-input, native-resample, notifications, links, auto-start, desktop-hotkey, hotkeys | settings | respective pages | OK |
 | POST /api/notify/test | notify-test | NotificationsPage | OK |
 | GET /api/usb/devices; POST /api/usb/attach, /detach | USB | DevicesPage | OK |
 | POST /api/fs/open | open-shared | FilesPage | OK |

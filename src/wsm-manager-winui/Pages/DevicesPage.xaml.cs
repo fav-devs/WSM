@@ -5,13 +5,13 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
 namespace WsmManager.Pages;
 
-// GET/POST /api/settings/second-display; GET /api/usb/devices, POST /api/usb/attach and /api/usb/detach ("bus address product vendor").
+// GET/POST /api/settings/second-display, /api/settings/canvas-display; GET /api/usb/devices, POST /api/usb/attach and /api/usb/detach ("bus address product vendor").
 public sealed partial class DevicesPage : Page
 {
     bool rendering;
 
     public DevicesPage() => InitializeComponent();
-    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Task.WhenAll(RefreshSecond(), RefreshMic(), RefreshVirtual(), RefreshMacDisplay());   // RefreshVirtual: DevicesPage.Virtual.cs
+    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Task.WhenAll(RefreshSecond(), RefreshCanvas(), RefreshMic(), RefreshVirtual(), RefreshMacDisplay());   // RefreshVirtual: DevicesPage.Virtual.cs
 
     // ---------- Mac display resolution: GET/POST /api/vm/guest-display {setting:{mode}, resolved, current, restart_required} ----------
     async Task RefreshMacDisplay()
@@ -61,23 +61,63 @@ public sealed partial class DevicesPage : Page
         await RefreshMic();
     }
 
-    // ---------- second Mac display ----------
+    // ---------- extra Mac displays for Desktop mode: GET/POST /api/settings/second-display {settings:{mode,count,...}, restart_needed, plan, state} ----------
     async Task RefreshSecond()
     {
         var r = await Api.Get("/api/settings/second-display");
-        if (r.Json.N("settings") is not JsonObject st) { SecondCard.IsEnabled = false; return; }
-        SecondCard.IsEnabled = true;
-        rendering = true; SecondSwitch.IsOn = st.B("enabled"); rendering = false;
+        if (r.Json.N("settings") is not JsonObject st) { SecondCard.Visibility = Visibility.Collapsed; return; }
+        SecondCard.Visibility = Visibility.Visible;
+        var mode = st.S("mode") ?? "off";
+        var count = Math.Clamp(st.I("count", 1), 1, 2).ToString();
+        rendering = true;
+        foreach (var o in SecondMode.Items) if (o is ComboBoxItem c && (string)c.Tag == mode) SecondMode.SelectedItem = c;
+        foreach (var o in SecondCount.Items) if (o is ComboBoxItem c && (string)c.Tag == count) SecondCount.SelectedItem = c;
+        rendering = false;
+        SecondCount.IsEnabled = mode != "off";
+        // "Monitor 2 -> Mac display 2 (1920x1080)" for the plan this PC's monitors give.
+        var plan = r.Json.N("plan");
+        var mons = plan?.A("monitors").Items().ToList() ?? new();
+        var sizes = plan?.A("sizes").Items().ToList() ?? new();
+        SecondPlan.Text = mode == "off" || mons.Count == 0 ? (mode == "off" ? "" : "Needs a second monitor") :
+            string.Join(", ", mons.Select((m, i) => $"monitor {m.GetValue<int>() + 1} {(i < sizes.Count ? sizes[i].GetValue<string>() : "")}".Trim()));
+        SecondBadge.Visibility = r.Json.B("restart_needed") ? Visibility.Visible : Visibility.Collapsed;
     }
-    async void Second_Toggled(object s, RoutedEventArgs e)
+    async void Second_Changed(object s, SelectionChangedEventArgs e)
     {
-        if (rendering) return;
-        SecondSwitch.IsEnabled = false;
-        var r = await Lifecycle.Settings.Apply("/api/settings/second-display", new JsonObject { ["enabled"] = SecondSwitch.IsOn });
-        if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
-        else SecondBadge.Visibility = Visibility.Visible;
-        SecondSwitch.IsEnabled = true;
+        if (rendering || SecondMode.SelectedItem is not ComboBoxItem m || SecondCount.SelectedItem is not ComboBoxItem n) return;
+        SecondMode.IsEnabled = false; SecondCount.IsEnabled = false;
+        var r = await Api.Post("/api/settings/second-display", new JsonObject { ["mode"] = (string)m.Tag, ["count"] = int.Parse((string)n.Tag) });
+        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.Waiting : "Couldn't change the setting.", InfoBarSeverity.Error);
+        else Ui.Toast((string)m.Tag == "off" ? "Extra Mac displays off. Applies the next time macOS starts." : "Saved. Restart macOS once to add the extra displays.", InfoBarSeverity.Success);
+        SecondMode.IsEnabled = true;
         await RefreshSecond();
+    }
+
+    // ---------- canvas display (window mode): GET/POST /api/settings/canvas-display {settings:{mode,source,gap}, restart_needed, state} ----------
+    async Task RefreshCanvas()
+    {
+        var r = await Api.Get("/api/settings/canvas-display");
+        if (r.Json.N("settings") is not JsonObject st) { CanvasCard.Visibility = Visibility.Collapsed; return; }
+        CanvasCard.Visibility = Visibility.Visible;
+        var mode = st.S("mode") ?? "off";
+        rendering = true;
+        foreach (var o in CanvasMode.Items)
+            if (o is ComboBoxItem c && (string)c.Tag == mode) CanvasMode.SelectedItem = c;
+        rendering = false;
+        // "ready", "degraded", ... while window mode runs; nothing while it is off.
+        var state = r.Json.N("state") is JsonObject s ? s.S("state") : null;
+        CanvasState.Text = mode != "off" && !string.IsNullOrEmpty(state) && state != "off" ? state : "";
+        CanvasBadge.Visibility = r.Json.B("restart_needed") ? Visibility.Visible : Visibility.Collapsed;
+    }
+    async void Canvas_Changed(object s, SelectionChangedEventArgs e)
+    {
+        if (rendering || CanvasMode.SelectedItem is not ComboBoxItem c) return;
+        CanvasMode.IsEnabled = false;
+        var r = await Api.Post("/api/settings/canvas-display", new JsonObject { ["mode"] = (string)c.Tag });
+        if (!r.Ok) Ui.Toast(r.Offline ? Wsm.Waiting : "Couldn't change the setting.", InfoBarSeverity.Error);
+        else Ui.Toast((string)c.Tag == "off" ? "Canvas display off." : "Saved. Window mode picks it up within a few seconds.", InfoBarSeverity.Success);
+        CanvasMode.IsEnabled = true;
+        await RefreshCanvas();
     }
 
     // ---------- USB devices: listing can take a while, so only on request ----------

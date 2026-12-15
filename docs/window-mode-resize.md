@@ -41,7 +41,7 @@ returned `HTLEFT`, `HTRIGHT` and the other edge codes, and `SC_SIZE` started the
   All of these grow with the monitor's DPI (`GetDpiForWindow`). On a tiny window the grips take at most a third
   of a side, so the middle of the window stays usable.
 - The window now has `WS_MAXIMIZEBOX`. With it, Win+Up and the window menu's Maximize work, and so does the Snap
-  Layouts flyout over the green button, which already reports `HTMAXBUTTON`. Maximized and snapped windows keep
+  Layouts flyout over the green button, which reports `HTMAXBUTTON` (the lights are drawn by the host over the AX rects, `traffic_lights.hpp`; hit-testing is local, red and yellow act through `WINBTN`, yellow also minimises the Windows window and the taskbar restore sends `WINBTN restore`; a window without AX buttons gets no host lights and its title bar is clicked as pointer input). Maximized and snapped windows keep
   their size (see `windows_placed_it`).
 - An edge drag stops at the Mac's screen size (`set_guest_screen`, fed from the `S` line). Before, a drag past
   that size was clamped by the Mac and the window jumped back.
@@ -259,7 +259,7 @@ Tests:
 
 ## 5. Measured on the live Mac: why it was 3-5 fps, and the capture backend (macOS 26.7, vGPU)
 
-Measured with `wsm_winshot bench`, a standalone probe and `wsm window-stats` on the running VM (2190x1049 Safari window,
+Measured with `wsm_winshot bench` (since removed), a standalone probe and `wsm window-stats` on the running VM (2190x1049 Safari window,
 a test app animating and resizing its own window at 60 Hz):
 
 | What | Cost |
@@ -275,7 +275,7 @@ a test app animating and resizing its own window at 60 Hz):
 doing: 8-10 windows x 50-60 ms = 0.4-0.6 s per pass, so every window, the animated one included, got 2-4 fps. Resize
 round trips looked slow for the same reason (capture time, not the ssh/bus transport).
 
-**Change** (`wsm_winshot.m`, default `WSM_CAPTURE=auto`; `legacy`, `sck`, `sckstream` select the old paths, `--cg` forces legacy):
+**Change** (`wsm_winshot.m`; the `WSM_CAPTURE` modes and `--cg`/`--sck` switches that selected the old polled paths were removed afterwards):
 
 - One persistent `SCStream` per window. Frames arrive when the window changed; the newest is kept as the retained
   IOSurface pixel buffer (latest wins, no copy), diffed in place against the last sent frame and sent as before
@@ -304,3 +304,55 @@ round trips looked slow for the same reason (capture time, not the ssh/bus trans
 Not possible here: PLACE (Accessibility is not granted to `wsm_winshot` in this VM: `ax=denied` in the HELLO line), so the
 resize runs through the host's edge-drag fallback until it is granted; and the resize frame rate above 10-12 fps is limited by
 the Mac itself (software compositing, WindowServer saturated), not by capture.
+
+## 6. Live edge drag: what exists, the safety guard, and measurements (Dec 2026)
+
+**What was asked.** Map a Windows edge drag to a real drag of the Mac window's edge (press at `WM_ENTERSIZEMOVE`,
+move with the Windows edge, release at `WM_EXITSIZEMOVE`), so macOS resizes live and the app re-lays out every
+frame, instead of Accessibility `PLACE` plus a stretched preview.
+
+**Finding.** That mapping already exists and is the default: `WM_SIZING` -> `WindowStreamer::on_resize_drag`
+presses the Mac's left button 1 pt inside the matching edge or corner (phase 0), moves the pointer with the
+Windows edge (phase 1) and releases it (phase 2), then sets the exact final frame once with Accessibility when
+`ax=granted`. `WSM_LIVE_RESIZE=ax` is the opt-in alternative (PLACE per step). Nothing in the default path was
+rewritten, so there is no new on/off setting: the default stays the pointer drag, `WSM_LIVE_RESIZE=ax` selects the
+Accessibility path and `WSM_RESIZE_PREVIEW=stretch|fill|none` still picks the picture shown while the Mac catches up.
+
+**What was missing: the button was never guaranteed to be released.** If the Windows window vanished mid-drag (the
+Mac app quit or closed it) or the size loop ended without phase 2, the Mac's left button stayed down. Added
+`resize::DragGuard` (`window_resize.hpp`, unit tested) and `WindowStreamer::release_resize_drag`. It releases the
+button, clears the drag state and logs `resize drag <id>: released the Mac button (<why>)` to
+`logs\window-stream.log` when:
+
+- the window is gone from the runtime's list (`window gone`);
+- Windows' physical left button has been up for 400 ms with no drag step (`windows button already up`);
+- the drag has lasted more than 120 s (`timeout`; holding still is never a timeout);
+- keyboard focus leaves WSM (`focus lost`), or the streamer stops (`stop`).
+
+The capture loop ticks the watchdog; the normal phase 2 release is unchanged.
+
+**Measured** (live Mac, macOS 26.7, TextEdit, drags with `mouse_event` at 20-40 ms per step; `wsm window-stats`):
+
+| Case | Pointer drag (default) | `WSM_LIVE_RESIZE=ax` |
+| --- | --- | --- |
+| 880x448 window, +300 px, 2 s drag | 10-18 fps while dragging, resize round trip 115-155 ms | not measured |
+| 1475x738 window, +/-250 px, 1.5 s drag (old and new build) | 2-5 fps, round trip 210-440 ms | 2-4.6 fps, round trip 300-540 ms |
+| Final size, 14 edge/corner/small/large/fast/slow drags | Windows size == Mac size in all 14 (the Mac's screen width caps a grow) | one case ended 20 px off the Windows size |
+
+The frame rate and round trip are set by the Mac (software compositing, WindowServer busy), as in section 5: a
+bigger window drags slower. Both paths are bounded by the same capture rate, so the pointer drag is not slower than
+Accessibility and needs no permission; it sends one ask per pointer step (about 50 per drag against 11-16 for AX).
+The stretched picture only shows for about one round trip (115-450 ms behind the pointer).
+
+**Checks.** All 4 edges and 4 corners, shrink and grow, fast (12 steps, 180 ms) and slow (40 steps, 1.6 s): the Mac
+button state (`CGEventSourceButtonState`) was up after every drag. Killing the Mac app during a drag released the
+button through the guard (`window gone`).
+
+**Known problems.** The stretch is not removed: it only lasts until the Mac's next frame, and that is
+115-450 ms. `fill` would show no stretched content but was not compared visually. Dragging a top or left edge moves
+the Mac window's origin while the Windows window stays under the pointer; the final Accessibility placement and the
+window offsets re-anchor them, so Mac coordinates are not the Windows coordinates. Moving the pointer over the Mac's
+own desktop is visible to the guest during a drag (the Mac cursor follows the edge).
+
+**Canvas re-measurement (Dec 2026).** Same kind of drags, window on the canvas display (see window-mode-path.md, Outcome): Windows size == Mac size in 6/6,
+resize round trip median 328 ms (frames 5-11 fps while dragging, all of it the Mac), no capture or transfer stage at all.

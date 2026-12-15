@@ -103,7 +103,7 @@ inline std::vector<std::string> live_reads() {
             "GET /api/settings/host-usage", "GET /api/settings/resource-profiles", "GET /api/library", "GET /api/settings/links",
             "GET /api/settings/notifications", "GET /api/settings/hotkeys", "GET /api/share", "GET /api/files/status", "GET /api/net/status",
             "GET /api/settings/integration", "GET /api/settings/iconic-thumbnails", "GET /api/settings/native-resample", "GET /api/session",
-            "GET /api/snapshots", "GET /api/settings/devices", "GET /api/settings/memory"};
+            "GET /api/snapshots", "GET /api/settings/devices", "GET /api/settings/memory", "GET /api/settings/canvas-display"};
 }
 
 inline Live read_live(const Reads& r) {
@@ -121,10 +121,19 @@ inline Live read_live(const Reads& r) {
     if (ok_json(r, "GET /api/settings/second-display", v)) {
         const mj::Value* s = v.get("settings");
         if (s && s->is_obj()) {
-            auto& d = L.c.vm.second_display;
-            d.enabled = s->boolean("enabled", false); d.monitor = detail::num(*s, "monitor", -1);
-            d.width = detail::num(*s, "width", 0); d.height = detail::num(*s, "height", 0);
+            auto& e = L.c.vm.extra;
+            e.mode = s->str("mode", "off"); e.count = detail::num(*s, "count", 1); e.main_monitor = detail::num(*s, "main_monitor", -1);
+            if (const mj::Value* d = s->get("displays"); d && d->is_arr())
+                for (size_t i = 0; i < 2 && i < d->a.size(); ++i) {
+                    const int w = detail::num(d->a[i], "width", 0), h = detail::num(d->a[i], "height", 0);
+                    e.monitor[i] = detail::num(d->a[i], "monitor", -1);
+                    e.size[i] = w > 0 && h > 0 ? std::to_string(w) + "x" + std::to_string(h) : std::string("auto");
+                }
         }
+    }
+    if (ok_json(r, "GET /api/settings/canvas-display", v)) {
+        const mj::Value* s = v.get("settings");
+        if (s && s->is_obj()) { L.c.windows.canvas = s->str("mode", "off"); L.c.windows.canvas_source = s->str("source", "auto"); }
     }
     if (ok_json(r, "GET /api/settings/host-usage", v)) L.c.resources.host_usage = v.str("mode", "balanced");
     if (ok_json(r, "GET /api/settings/resource-profiles", v)) {
@@ -399,18 +408,31 @@ inline Plan diff(const Config& want, const Live& live) {
         p.steps.push_back(std::move(s));
     }
     {
-        const auto& w = want.vm.second_display; const auto& h = have.vm.second_display;
+        // [vm.display.extra]: real extra Mac displays (docs/multi-display.md); the VNC servers and sizes need macOS started again.
+        const auto& w = want.vm.extra; const auto& h = have.vm.extra;
         Patch pt;
-        if (differs(w.enabled, h.enabled)) pt.add("enabled", yesno(*w.enabled), yesno(h.enabled.value_or(false)), "enabled " + show(h.enabled) + " -> " + show(w.enabled));
-        if (differs(w.monitor, h.monitor)) pt.add("monitor", std::to_string(*w.monitor), std::to_string(h.monitor.value_or(-1)), "monitor " + show(h.monitor) + " -> " + show(w.monitor));
-        if (differs(w.width, h.width) || differs(w.height, h.height)) {
-            pt.add("width", std::to_string(*w.width), std::to_string(h.width.value_or(0)), "size " + show(h.width) + "x" + show(h.height) + " -> " + show(w.width) + "x" + show(w.height));
-            pt.add("height", std::to_string(*w.height), std::to_string(h.height.value_or(0)), "");
-            pt.changed.pop_back();
+        if (differs(w.mode, h.mode)) pt.add("mode", mj::quote(*w.mode), mj::quote(h.mode.value_or("off")), "mode " + show(h.mode) + " -> " + show(w.mode));
+        if (differs(w.count, h.count)) pt.add("count", std::to_string(*w.count), std::to_string(h.count.value_or(1)), "count " + show(h.count) + " -> " + show(w.count));
+        if (differs(w.main_monitor, h.main_monitor))
+            pt.add("main_monitor", std::to_string(*w.main_monitor), std::to_string(h.main_monitor.value_or(-1)), "main_monitor " + show(h.main_monitor) + " -> " + show(w.main_monitor));
+        bool disp_differs = false;
+        for (int k = 0; k < 2; ++k) disp_differs |= differs(w.monitor[k], h.monitor[k]) || differs(w.size[k], h.size[k]);
+        if (disp_differs) {
+            auto entry = [](const Opt<int>& mon, const Opt<std::string>& size) {
+                int wd = 0, ht = 0;
+                if (size && *size != "auto") std::sscanf(size->c_str(), "%dx%d", &wd, &ht);
+                return "{\"monitor\":" + std::to_string(mon.value_or(-1)) + ",\"width\":" + std::to_string(wd) + ",\"height\":" + std::to_string(ht) + "}";
+            };
+            std::string f, bk;
+            for (int k = 0; k < 2; ++k) {
+                f += (k ? "," : "") + entry(w.monitor[k] ? w.monitor[k] : h.monitor[k], w.size[k] ? w.size[k] : h.size[k]);
+                bk += (k ? "," : "") + entry(h.monitor[k], h.size[k]);
+            }
+            pt.add("displays", "[" + f + "]", "[" + bk + "]", "displays");
         }
         if (pt.any()) {
-            Step s; s.key = "vm.display.second";
-            for (auto& c : pt.changed) s.summary += (s.summary.empty() ? "vm.display.second: " : ", ") + c;
+            Step s; s.key = "vm.display.extra";
+            for (auto& c : pt.changed) s.summary += (s.summary.empty() ? "vm.display.extra: " : ", ") + c;
             s.call = {"POST", "/api/settings/second-display", "{" + pt.fwd + "}"};
             if (live.readable("GET /api/settings/second-display")) s.undo = {"POST", "/api/settings/second-display", "{" + pt.back + "}"};
             s.restart_needed = true;
@@ -585,6 +607,21 @@ inline Plan diff(const Config& want, const Live& live) {
         }
     }
 
+    // [windows]: the canvas display switches live (screendumps); its fast VNC source needs macOS started again.
+    {
+        const auto& w = want.windows; const auto& h = have.windows;
+        Patch pt;
+        if (differs(w.canvas, h.canvas)) pt.add("mode", mj::quote(*w.canvas), mj::quote(h.canvas.value_or("off")), "canvas " + show(h.canvas) + " -> " + show(w.canvas));
+        if (differs(w.canvas_source, h.canvas_source))
+            pt.add("source", mj::quote(*w.canvas_source), mj::quote(h.canvas_source.value_or("auto")), "canvas_source " + show(h.canvas_source) + " -> " + show(w.canvas_source));
+        if (pt.any()) {
+            Step s; s.key = "windows.canvas";
+            for (auto& c : pt.changed) s.summary += (s.summary.empty() ? "windows: " : ", ") + c;
+            s.call = {"POST", "/api/settings/canvas-display", "{" + pt.fwd + "}"};
+            if (live.readable("GET /api/settings/canvas-display")) s.undo = {"POST", "/api/settings/canvas-display", "{" + pt.back + "}"};
+            p.steps.push_back(std::move(s));
+        }
+    }
     // [shell]
     onoff_step(p, "shell.iconic_thumbnails", want.shell.iconic_thumbnails, have.shell.iconic_thumbnails, "/api/settings/iconic-thumbnails");
     onoff_step(p, "shell.sharper_scaling", want.shell.sharper_scaling, have.shell.sharper_scaling, "/api/settings/native-resample");
@@ -795,11 +832,12 @@ inline std::string to_toml(const Live& L) {
         o += "\n[vm.display]\n";
         if (*c.vm.ui_scale == "auto") line("ui_scale", "\"auto\""); else line("ui_scale", *c.vm.ui_scale);
     }
-    if (c.vm.second_display.enabled) {
-        const auto& d = c.vm.second_display;
-        o += "\n[vm.display.second]\n";
-        b("enabled", d.enabled); i("monitor", d.monitor);
-        if (d.width && d.height && *d.width > 0 && *d.height > 0) { i("width", d.width); i("height", d.height); }
+
+    if (c.vm.extra.mode) {
+        const auto& e = c.vm.extra;
+        o += "\n[vm.display.extra]\n";
+        s("mode", e.mode); i("count", e.count); i("main_monitor", e.main_monitor);
+        i("monitor_1", e.monitor[0]); s("size_1", e.size[0]); i("monitor_2", e.monitor[1]); s("size_2", e.size[1]);
     }
 
     if (c.resources.host_usage || c.resources.profiles_enabled) {
@@ -879,6 +917,11 @@ inline std::string to_toml(const Live& L) {
     if (c.shell.iconic_thumbnails || c.shell.sharper_scaling || c.shell.full_session_shortcut) {
         o += "\n[shell]\n";
         b("iconic_thumbnails", c.shell.iconic_thumbnails); b("sharper_scaling", c.shell.sharper_scaling); b("full_session_shortcut", c.shell.full_session_shortcut);
+    }
+
+    if (c.windows.canvas || c.windows.canvas_source) {
+        o += "\n[windows]\n";
+        s("canvas", c.windows.canvas); s("canvas_source", c.windows.canvas_source);
     }
 
     if (c.snapshots.keep_auto_points) {

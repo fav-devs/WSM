@@ -36,7 +36,7 @@ TOML*, any Taplo-based editor) get completion and checks from [`wsmfile.schema.j
   full-session passwords stay in WSM's protected store (`wsm_manager_bridge.dll`, never the HTTP API).
 - **Unknown keys are errors**, with a suggestion: `vm.cpu: unknown key; did you mean 'vm.cpus'?`.
 - **`schema_version = 1`** on the first line. A file for a newer schema is refused; a missing version is a warning.
-- **Restart-bound settings** (CPU, memory, GPU, second display, network mode, microphone) are stored at once and used
+- **Restart-bound settings** (CPU, memory, GPU, extra Mac displays, network mode, microphone) are stored at once and used
   at the next start of macOS; `diff` marks them `[next macOS start]`. WSM never restarts macOS for `apply`.
 - **macOS off.** Steps that need macOS running (`files.mac_files = true`, `[guest]`) are shown as `(later)` and
   skipped; apply again while it runs, or set `guest.start_vm = true`. App installs do start macOS, as installing from
@@ -77,7 +77,7 @@ deep; a file that includes itself is an error. Errors point into the file they a
 | `vm.idle_shutdown` | bool | `POST /api/settings/idle-shutdown` | same, GET |
 | `vm.audio_input` | bool | `POST /api/settings/audio-input` | same, GET |
 | `vm.display.ui_scale` | `"auto"`, 100..300 step 25 | `POST /api/settings/ui-scale` | same, GET (`setting`) |
-| `vm.display.second.enabled`, `.monitor`, `.width`, `.height` | bool, -1..15, 640..8192 | `POST /api/settings/second-display` (changed fields) | same, GET |
+| `vm.display.extra.mode`, `.count`, `.main_monitor`, `.monitor_1`/`.monitor_2`, `.size_1`/`.size_2` | `off`/`auto`/`on`, 1..2, monitor index, `"auto"` or `"1920x1080"` | `POST /api/settings/second-display` (restart-bound, see [multi-display.md](multi-display.md)) | same, GET (`settings`) |
 | `resources.host_usage` | `balanced` `low` `unlimited` | `POST /api/settings/host-usage` | same, GET (`mode`) |
 | `resources.profiles.enabled`, `.lean`, `.desktop` | bool, `{ cpus, memory_mib }` | `POST /api/settings/resource-profiles` (changed fields) | same, GET |
 | `apps.update_policy`, `update_check`, `update_time`, `start_vm_for_updates` | see [app-library.md](app-library.md) | `POST /api/library/settings` | `GET /api/library` |
@@ -95,6 +95,7 @@ deep; a file that includes itself is an error. Errors point into the file they a
 | `shell.iconic_thumbnails` | bool | `POST /api/settings/iconic-thumbnails` | same, GET |
 | `shell.sharper_scaling` | bool | `POST /api/settings/native-resample` | same, GET |
 | `shell.full_session_shortcut` | bool | `POST /api/session/shortcut` | `GET /api/session` (`shortcut`) |
+| `windows.canvas`, `windows.canvas_source` | `off` `auto` `on` (default `auto`); `auto` `vnc` `screendump` | `POST /api/settings/canvas-display` `{mode, source}` (changed fields; at once, the VNC source after the next macOS start) | same, GET (`settings`) |
 | `snapshots.keep_auto_points`, `reserve_gb`, `before_wsm_update`, `before_repair`, `safety_before_restore` | -1..50, GB, bools | `POST /api/snapshots` `{action:"settings", max_auto, reserve_gb, auto_update, auto_repair, safety_before_restore}` | `GET /api/snapshots` (`settings`) |
 | `devices.bus`, `wifi_status`, `audio.enabled`, `audio.output`, `audio.input`, `camera.mode`, `camera.device`, `camera.transfer` | bools; device names or `"default"` (`audio.input` also `"off"`); `off` `uvc` `extension`; `iso` `bulk` | `POST /api/settings/devices` (changed fields; next macOS start) | `GET /api/settings/devices` |
 | `devices.input.enabled`, `devices.input.rules[]` (`match`, `forward`) | bool; `keyboard` `mouse` `gamepad` `*` `vvvv:pppp` `xinput:N` `path:...`; `off` `focused` `always` | `POST /api/settings/devices` `{input:{...}}` (at once) | same, GET (`input`) |
