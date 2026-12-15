@@ -91,7 +91,7 @@ from the `dump` output to `tests/fixtures/notifications/make_fixtures.py`.
 
 ## Limits
 
-- Needs Full Disk Access for `/Users/wsm/bin/wsm_notify` (see unattended-grants.md).
+- Needs Full Disk Access for `/Users/wsm/bin/wsm_notify` (see [unattended-grants.md](unattended-grants.md)).
   The grant follows the code signature, so the binary must be signed with the stable "WSM Dev Signing"
   identity (`build-notify.sh` does it when the identity exists).
 - Private format: a future macOS can change it; the tap then logs "unexpected schema" or forwards
