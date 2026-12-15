@@ -336,9 +336,11 @@ causes 1 or 2. The USB side has to bind first. Lilu and BlueToolFixup are not ne
 3. **Lilu + BlueToolFixup**: build a guest payload with the two kexts in its `bin/` (`build-guest-bundle.py
    --prebuilt`, step 3 of the plan below), let the host `wsmg install` it, then `wsmg bluetooth install` and a cold
    start.
-4. **`wsmg bluetooth install --boardid`** if `bluetoothd`'s log complains about the board or platform (`-btlfxboardid`, off by default on
+4. **The internal-port USB map**: `wsmg bluetooth usbmap` (`install` does it when the dongle is attached), then a
+   restart. Needed on macOS 12+: see [the next section](#macos-12-wants-an-internal-port-second-run-on-a-mac-macos-2673).
+5. **`wsmg bluetooth install --boardid`** if `bluetoothd`'s log complains about the board or platform (`-btlfxboardid`, off by default on
    macOS 14+). Add `-btlfxallowanyaddr` to boot-args if it complains about the address.
-5. **Other identities**: `"identity": "apple"` (Apple's own VID, `layout=broadcom`), then `"intel"`.
+6. **Other identities**: `"identity": "apple"` (Apple's own VID, `layout=broadcom`), then `"intel"`.
 
 The diagnostics run in the Mac as the admin user and are read-only:
 
@@ -365,6 +367,50 @@ To check that the QEMU devices compile, without Windows: `sh packaging/qemu/chec
 build dir>` compiles `wsm-bt.c` and `wsm-uvc.c` against that QEMU's headers, with a stand-in `windows.h`. It catches
 errors such as the missing `qemu/cutils.h` include.
 
+### macOS 12+ wants an internal port (second run on a Mac, macOS 26.7.3)
+
+**What the run showed:**
+- All three layouts enumerate. Only `composite` gets `IOUSBHostInterface` children, and no driver attaches in any of
+  them. That is expected: since macOS 12 no kernel driver takes a USB Bluetooth controller.
+- With Lilu 1.7.2 and BlueToolFixup 2.7.2 loaded, `system_profiler` says Transport **USB** (it was UART), so
+  BlueToolFixup's patches work. But the Address is still NULL.
+- `bluetoothd` restarts about 3 times a minute, logging this once a second:
+
+  ```
+  [bm3_usb][IOThreadFunc] -- USB -- calling GetProductAndVendorID()
+  [bm3_usb][GetProductAndVendorID] -- Use internal Bluetooth USB Host Controller
+  [bm3_usb][IOThreadFunc] -- USB -- Can't obtain vendorID and productID -- try again
+  ```
+
+**What that means.** `bluetoothd` now drives USB controllers itself (bm3_usb), and it takes only one on an
+**internal** USB port: port type 255. A real Mac declares its ports in a USB map (IOUSBHostFamily). A hackintosh ships
+one as a codeless kext and marks its Bluetooth port internal; that is the usual advice for USB Bluetooth since
+macOS 12. QEMU's xHCI has no ACPI `_UPC` for its ports, so none is internal, and the dongle sits on an ordinary port
+(`AppleUSB20XHCIPort@05a00000`, port 10). The device's own descriptors cannot change that: the type belongs to the
+port, not the device. This is reasoned from public sources and the log above, and not yet confirmed on the Mac.
+
+**The fix: `wsmg bluetooth usbmap`.**
+- It reads the IORegistry, finds the dongle (any wsm-bt identity), its port and its xHCI controller, and writes
+  `WsmUSBMap.kext`. That is a codeless kext with one `AppleUSBHostMergeProperties` personality, matching the controller
+  by name and class, for this Mac's model.
+- It lists **every** port of that controller as it is now, because a map that leaves a port out turns it off. Only
+  the dongle's port changes, to 255.
+- Each port carries both key generations: `UsbConnector`/`port`, and macOS 26's `usb-port-type`/`usb-port-number`.
+  OpenCore Legacy Patcher writes the newer keys for Tahoe in its `USB-Map-Tahoe.kext`.
+- The kext goes into OpenCore like the others, through `inject-kext.sh`, with an empty `ExecutablePath`. OpenCore
+  skips a codeless kext whose executable path points nowhere, so `inject-kext.sh` now leaves it empty when there is no
+  executable.
+- `wsmg bluetooth install` does it too when the dongle is attached. `wsmg bluetooth remove` takes it out.
+- `wsmg bluetooth ports` (read-only) shows every port's number and type, and whether the dongle's port is internal.
+  `wsmg bluetooth status` ends with that line.
+
+If the dongle moves to another port (other USB devices added to the VM), run `wsmg bluetooth usbmap` again.
+
+If `bluetoothd` still logs "Can't obtain vendorID and productID" with the port internal, the next suspects are:
+1. **The device's name.** "Bluetooth USB Host Controller" is the product name of Apple's internal modules. Try
+   `"identity": "apple"`, then `wsmg bluetooth usbmap` again, since the device changes.
+2. **Its vendor.** BlueToolFixup accepts Broadcom's 0x0A5C; the apple identity is Apple's 0x05AC.
+
 ### Shipping BlueToolFixup, step by step
 
 The aim is to do it the way WsmBus.kext ships: a prebuilt kext in the guest payload, put into OpenCore from inside the
@@ -372,10 +418,10 @@ Mac by `inject-kext.sh`, version-pinned, and off unless Bluetooth is.
 
 1. **Prove it by hand on the dev VM first** (the steps above). Run `wsmg bluetooth diag` before and after. Do not ship
    anything until `bluetoothd` stays up with it.
-2. **Pin the versions** in `packaging/qemu/wsm-bt/oc-kexts.lock`. BlueToolFixup **2.7.3** (2.7.2 is the first
-   release with `bluetoothd` patches for macOS 26; `wsmg bluetooth install` refuses anything older). Pin Lilu at the newest
-   release that lists macOS 26; `wsmg bluetooth install` refuses anything older than 1.5.4, BlueToolFixup's minimum. Whoever
-   downloads a release zip first records its SHA-256 in the lock file. Every later build verifies it, and a version
+2. **Pin the versions** in `packaging/qemu/wsm-bt/oc-kexts.lock`: BlueToolFixup **2.7.2** (the first release with
+   `bluetoothd` patches for macOS 26, and the latest; `wsmg bluetooth install` refuses anything older) and Lilu
+   **1.7.2**, both with the SHA-256 of their release zips, as verified on the dev VM (macOS 26.7.3). `wsmg bluetooth
+   install` refuses a Lilu older than 1.5.4, BlueToolFixup's minimum. Every later build verifies it, and a version
    bump repeats step 1. From BrcmPatchRAM's zip only `BlueToolFixup.kext` is used: not BrcmPatchRAM3 or
    BrcmFirmwareData (no firmware to upload), and **not BrcmBluetoothInjector**, which must not be combined with
    BlueToolFixup on macOS 12+.
