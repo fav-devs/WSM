@@ -238,7 +238,11 @@ defaults write com.apple.loginwindow LoginwindowLaunchesRelaunchApps -bool false
 find ~/Library/Preferences/ByHost -name "com.apple.loginwindow.*.plist" -delete 2>/dev/null
 pkill -x Tips 2>/dev/null
 notify_on || killall NotificationCenter 2>/dev/null
-killall Dock Finder WindowManager tipsd chronod Spotlight corespotlightd spotlightknowledged duetexpertd siriinferenced SoftwareUpdateNotificationManager photoanalysisd mediaanalysisd knowledge-agent suggestd triald SafariBookmarksSyncAgent 2>/dev/null
+killall Dock Finder WindowManager tipsd chronod Spotlight duetexpertd siriinferenced SoftwareUpdateNotificationManager photoanalysisd mediaanalysisd knowledge-agent suggestd triald SafariBookmarksSyncAgent 2>/dev/null
+
+# With SIP on, launchd starts these at every boot even though they are disabled, and bootout/killall just
+# makes it respawn them. Freeze them instead (SIGSTOP stays until they exit; nothing here uses Spotlight search).
+for p in corespotlightd spotlightknowledged; do sudo -n pkill -STOP -f "(^|/)$p" 2>/dev/null; done
 
 # Make the override database reach the disk before anything can power the runtime off.
 sync; sleep 1; sync
