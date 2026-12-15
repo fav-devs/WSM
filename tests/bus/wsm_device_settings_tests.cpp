@@ -4,6 +4,7 @@
 #include <string>
 
 #include "wsm/devices/device_settings.hpp"
+#include "wsm/devices/link_lifetime.hpp"
 #include "wsm/extra_args_merge.hpp"
 #include "test_util.hpp"
 
@@ -205,5 +206,34 @@ int main() {
     CHECK(pick_by_name("Gone", {"Speakers"}).empty());
     std::map<std::string, usb::Choice> m = {{"0a5c:21e8@1-3", usb::Choice::Mac}, {"x", usb::Choice::Ask}};
     CHECK(usb_remember_json(m) == R"([{"device":"0a5c:21e8@1-3","choice":"mac"}])");
+
+    // How long the links made for a start live (link_lifetime.hpp). The bug it fixes: the first 2-second "not running"
+    // tick after qemu_args() closed the Bluetooth link before QEMU opened it, and QEMU then refused to start.
+    {
+        LinkLifetime l;
+        CHECK(!l.tick(false, 0));                        // nothing made: nothing to close
+        l.armed(1000);
+        for (uint64_t t = 1000; t < 1000 + LinkLifetime::kStartGraceMs; t += 2000) CHECK(!l.tick(false, t));   // QEMU starting
+        CHECK(l.is_armed());
+        CHECK(l.tick(false, 1000 + LinkLifetime::kStartGraceMs));   // QEMU never came: closed
+        CHECK(!l.is_armed());
+        CHECK(!l.tick(false, 1000 + LinkLifetime::kStartGraceMs + 2000));   // and only once
+    }
+    {
+        LinkLifetime l;
+        l.armed(0);
+        CHECK(!l.tick(false, 2000));                     // the tick that used to close them
+        CHECK(!l.tick(true, 9000));                      // QEMU runs
+        CHECK(l.seen_running());
+        CHECK(!l.tick(false, 400000));                   // stopped: the stop grace starts now, not at armed()
+        CHECK(!l.tick(true, 405000));                    // back (reims-ctl's second attempt): kept
+        CHECK(!l.tick(false, 500000));
+        CHECK(!l.tick(false, 500000 + LinkLifetime::kStopGraceMs - 1));
+        CHECK(l.tick(false, 500000 + LinkLifetime::kStopGraceMs));   // stopped for good: closed
+        l.armed(600000);                                 // the next start
+        CHECK(!l.seen_running());
+        CHECK(!l.tick(false, 602000));
+    }
+
     return finish("wsm_device_settings_tests");
 }
