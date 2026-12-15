@@ -26,11 +26,17 @@ inline std::array<uint8_t, 6> bd_addr_for(const std::string& vm_name) {
     return a;
 }
 
-// identity = "bcm20702" (default) or "generic", as wsm-bt's identity= property.
+// identity = "bcm20702" (default), "apple", "intel" or "generic", as wsm-bt's identity= property. Broadcom and Apple
+// report a BCM20702 (Apple's modules of that era are Broadcom chips); Intel reports Intel (2), so the host takes its
+// Intel path; generic reports "not assigned".
 inline ControllerConfig controller_config(const std::string& identity, const std::string& vm_name) {
     ControllerConfig c;
     c.bd_addr = bd_addr_for(vm_name);
-    if (identity == "generic") {
+    if (identity == "intel") {
+        c.manufacturer = 2;
+        c.hci_revision = 0x0100;
+        c.lmp_subversion = 0x0100;
+    } else if (identity == "generic") {
         c.manufacturer = 0xFFFF;   // "not assigned": no vendor-specific setup is tried by the host
         c.lmp_subversion = 0x0001;
         c.hci_revision = 0x0001;

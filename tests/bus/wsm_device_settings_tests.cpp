@@ -100,7 +100,24 @@ int main() {
         CHECK(merge_json(back, to_json(b)).empty());
         CHECK(back.bluetooth.mode == "virtual" && back.bluetooth.identity == "generic");
         CHECK(!merge_json(b, R"({"bluetooth":{"mode":"passthrough"}})").empty());
-        CHECK(!merge_json(b, R"({"bluetooth":{"identity":"apple"}})").empty());
+        CHECK(!merge_json(b, R"({"bluetooth":{"identity":"csr"}})").empty());
+        // identities and layouts to try when macOS does not take the dongle (docs/virtual-devices.md)
+        for (const char* id : {"apple", "intel", "bcm20702"}) {
+            CHECK(merge_json(b, std::string(R"({"bluetooth":{"identity":")") + id + "\"}}").empty());
+            CHECK(qemu_args(b, "wsm-default", help_bt, false, nullptr, "off", true) ==
+                  std::string("-device wsm-bt,bus=xhci.0,name=wsm-default,identity=") + id);
+        }
+        CHECK(merge_json(b, R"({"bluetooth":{"layout":"broadcom"}})").empty());
+        const std::string brcm = qemu_args(b, "wsm-default", help_bt, false, nullptr, "off", true);
+        CHECK(brcm == "-device wsm-bt,bus=xhci.0,name=wsm-default,identity=bcm20702,layout=broadcom");
+        CHECK(!args_match("extra = [\"-device\", \"wsm-bt,bus=xhci.0,name=wsm-default,identity=bcm20702\"]", brcm));
+        DeviceSettings back2;
+        CHECK(merge_json(back2, to_json(b)).empty());
+        CHECK(back2.bluetooth.layout == "broadcom");
+        CHECK(merge_json(b, R"({"bluetooth":{"layout":"composite"}})").empty());
+        CHECK(merge_json(b, R"({"bluetooth":{"layout":""}})").empty());
+        CHECK(b.bluetooth.layout.empty());
+        CHECK(!merge_json(b, R"({"bluetooth":{"layout":"e0"}})").empty());
         CHECK(!merge_json(b, R"({"bluetooth":{"radio":"x"}})").empty());
         CHECK(!merge_json(b, R"({"bluetooth":true})").empty());
     }

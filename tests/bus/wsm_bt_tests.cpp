@@ -784,6 +784,8 @@ void test_config() {
     ControllerConfig bcm = controller_config("bcm20702", "wsm-default"), gen = controller_config("generic", "wsm-default");
     CHECK_EQ(bcm.manufacturer, uint16_t{15});
     CHECK_EQ(gen.manufacturer, uint16_t{0xFFFF});
+    CHECK_EQ(controller_config("apple", "wsm-default").manufacturer, uint16_t{15});   // Apple's modules: Broadcom chips
+    CHECK_EQ(controller_config("intel", "wsm-default").manufacturer, uint16_t{2});
     CHECK(bcm.bd_addr == a);
     Rig t(gen);
     Bytes addr = t.cc(hci::kReadBdAddr);
