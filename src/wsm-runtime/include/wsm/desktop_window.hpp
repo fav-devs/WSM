@@ -37,6 +37,7 @@ public:
         bool span = false;                                 // one window across several monitors (fullscreen only)
         std::vector<int> span_monitors;                    // which ones (EnumDisplayMonitors order); empty = all
         bool show_toolbar = true;                          // auto-hiding toolbar in fullscreen (top edge / Ctrl+Alt+F10)
+        bool exclusive = false;                            // Mac Mode: borderless independent-flip present (tearing allowed), bypasses DWM composition; needs fullscreen
         std::wstring screenshot_dir;                       // where the toolbar's Screenshot button saves PNGs ("" = Pictures\WSM)
         std::wstring title = L"macOS";
     };
@@ -62,6 +63,13 @@ public:
         bool span = false, toolbar_visible = false, hq_filters = false;
         uint64_t frames_rendered = 0, uploads = 0;
         std::string adapter;                               // GPU used ("WARP" = software)
+        // Mac-Mode present path. present_mode is the app's own view; the OS verdict ("Hardware:
+        // Independent Flip") is what PresentMon shows. frame_stats_ok = GetFrameStatistics succeeds,
+        // which only happens on a real flip/independent path (a good in-app signal it took).
+        bool exclusive = false;                            // Mac Mode requested
+        bool tearing = false;                              // tearing allowed on the swap chain (adapter supports it)
+        bool frame_stats_ok = false;                       // DXGI frame statistics available (flip/independent path active)
+        std::string present_mode;                          // e.g. "flip-discard, independent-flip candidate (tearing)"
     };
 
     explicit DesktopWindow(Callbacks callbacks);

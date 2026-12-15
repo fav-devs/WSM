@@ -13,6 +13,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [App library](app-library.md) | The Mac Apps Start-menu folder, "Add to WSM" for `.dmg`/`.pkg`, app updates |
 | [Mac Desktop mode](desktop-mode.md) | The whole macOS desktop in one window or full screen |
 | [Full session](full-session.md) | A separate macOS account, signed in full screen |
+| [Mac Mode](mac-mode.md) | Dedicating the PC to macOS: opt-in, reversible Defender and DWM changes |
 | [Mac files in Explorer](mac-files.md) | The **WSM Mac** folder in Explorer |
 | [Snapshots and backups](snapshots.md) | Restore points, clones, export and import |
 | [Notifications](notifications.md) and [link handoff](link-router.md) | Mac notifications as toasts; links opening on the right side |
@@ -36,7 +37,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [Shell integration](shell-integration.md) | Thumbnails, window frames, DPI, drag and drop |
 | [Native shared folder](native-storage.md) | One folder for Windows and the Mac through WSM's own kext |
 | [Virtual devices](virtual-devices.md) | Speakers, microphone, camera, controllers, dedicated USB |
-| Second display | Plan and settings for a second Mac display |
+| [Second display](second-display.md) | Plan and settings for a second Mac display |
 | [Camera and microphone study](camera-mic.md) | Earlier feasibility study |
 | [Performance](PERFORMANCE.md) | 0.2.6 measurements |
 
@@ -64,6 +65,6 @@ answer most questions. Each feature page says what was tested and what was not.
 | [Branding](branding.md) | Name and logo use, repository checklist |
 | [WebView2 removal parity](webview-removal-parity.md) | Where each feature of the old web Manager went |
 | [Manager feature roadmap](feature-roadmap-ui.md), [UI design](ui-design.md) | Manager planning notes |
-| UI redesign test report | Historical, for the removed web Manager |
+| [UI redesign test report](ui-redesign-test-report.md) | Historical, for the removed web Manager |
 | [wsmfs test report](mac-files-test-report.md) | Live test of Mac files in Explorer |
 | [AMD upstream issue draft](amd-gpu-upstream-issue.md) | Draft report for the upstream GPU project |
