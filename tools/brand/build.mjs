@@ -1,7 +1,7 @@
 // Brand tooling (development only). Needs Edge or Chrome.
 //   node tools/brand/build.mjs candidates   -> docs/media/logo-candidates.png
 //   node tools/brand/build.mjs icons        -> assets/brand/*.png, wsm.ico, tray, manager favicon and wsm.png, docs/media/logo.png
-import { launchBrowser } from "../ui-mock/browser.mjs";
+import { launchBrowser } from "./browser.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -77,8 +77,9 @@ if (cmd === "candidates") {
   for (const s of [16, 20, 24, 32, 40]) fs.writeFileSync(path.join(root, `assets/brand/wsm-tray-${s}.png`), small[s]);
   const ico = packIco({ 16: small[16], 24: small[24], 32: small[32], 48: pngs[48], 64: pngs[64], 128: pngs[128], 256: pngs[256] });
   fs.writeFileSync(path.join(root, "assets/brand/wsm.ico"), ico);
-  fs.copyFileSync(pngs[256] && path.join(root, "assets/brand/wsm-256.png"), path.join(root, "src/wsm-manager/wsm.png"));
-  fs.copyFileSync(master, path.join(root, "src/wsm-manager/favicon.svg"));
+  // The Manager (WinUI) window and title-bar icon.
+  fs.copyFileSync(path.join(root, "assets/brand/wsm-256.png"), path.join(root, "src/wsm-manager-winui/Assets/wsm.png"));
+  fs.copyFileSync(path.join(root, "assets/brand/wsm.ico"), path.join(root, "src/wsm-manager-winui/Assets/wsm.ico"));
   fs.copyFileSync(path.join(root, "assets/brand/wsm-256.png"), path.join(root, "assets/branding/wsm-icon.png"));
   fs.copyFileSync(path.join(root, "assets/brand/wsm-512.png"), path.join(root, "docs/media/logo.png"));
   console.log("icons written", ico.length, "bytes");

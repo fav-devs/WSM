@@ -76,8 +76,8 @@ text. Changes save after a short pause ("Saved. The new sizes apply the next tim
 card shows **Resource profile** (`Lean · 6 GB, 3 CPUs`, or "changes at next start"). Opening the Mac desktop
 when a restart is needed shows the dialog "Restart macOS with more resources? Open Mac apps will close. (6 GB,
 3 CPUs -> 10 GB, 5 CPUs)" with Cancel / **Restart and open**, then a progress notice in the desktop bar. Mock
-scenario `profiles` (`tools/ui-mock`), screenshots in `docs/media/resource-profiles/`, flow checks in
-`tools/ui-mock/flows.mjs`.
+scenario `profiles` (now `tools/mock-wsmd`), screenshots in `docs/media/resource-profiles/`; the flow checks were in
+`tools/ui-mock/flows.mjs`, removed with the web Manager. In the WinUI Manager: Performance page, resource profiles.
 
 ## The inherited-socket bug (fixed here)
 

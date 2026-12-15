@@ -130,7 +130,8 @@ the end and print progress.
   `qemu-img`; `WSM_TEST_QEMU_IMG` or the installed WSM's): create, restore of disk and firmware, safety point,
   busy refusal, space gate, retention, rename, delete, clone (new MAC/port/paths, from a point), VM switch, and
   recovery of an interrupted restore, create, clone and half-done switch. Never touches a real VM.
-- `tools/ui-mock`: `flows-snapshots.mjs` and the `snapshots*` scenarios; screenshots in `docs/media/snapshots`.
+- `tools/ui-mock`: `flows-snapshots.mjs` (removed with the web Manager) and the `snapshots*` scenarios (now in `tools/mock-wsmd`);
+  screenshots in `docs/media/snapshots`. The WinUI Snapshots page: `pwsh scripts/smoke-winui.ps1 -Mock snapshots -Pages Snapshots`.
 
 ## Not verified
 

@@ -19,7 +19,7 @@ Please search existing [issues](https://github.com/mxhm11cr/WSM/issues) before o
 
 https://github.com/user-attachments/assets/9007e6b3-848b-4b0f-9528-843d5ef581c4
 
-Watch the full iOS Simulator video
+[Watch the full iOS Simulator video](docs/media/ios.mp4)
 
 iOS Simulator is now a supported feature, rather than experimental. For the best experience, use a PC with **at least 16 GB RAM**, and allocate **at least 8 GB RAM and preferably 6 or more vCPUs** to the macOS runtime in WSM Settings.
 
@@ -27,16 +27,17 @@ iOS Simulator is now a supported feature, rather than experimental. For the best
 
 https://github.com/user-attachments/assets/7b23a0ef-dd69-4a2f-863e-96a033fb521e
 
-Watch the full Xcode video
+[Watch the full Xcode video](docs/media/xcode.mp4)
 
 ### GarageBand on Windows
 
 https://github.com/user-attachments/assets/bd40b507-60a3-48b9-a1b2-0593067ff6a4
 
-Watch the full GarageBand video
+[Watch the full GarageBand video](docs/media/garage.mp4)
 
 ### Logic Pro — community screenshot
 
+![Logic Pro running in WSM — screenshot contributed by a user](docs/media/logicpro.webp)
 
 Logic Pro screenshot contributed by a WSM user. Individual app results and workflows may vary.
 
@@ -107,12 +108,21 @@ To update an existing installation, save your Mac documents, quit WSM from the s
 
 ## Screenshots
 
-| | |
-|---|---|
-| ![Safari on the Windows desktop](assets/screenshots/s1.png) | ![Mac App Store on the Windows desktop](assets/screenshots/s2.png) |
-| Safari | The Mac App Store |
+**Xcode on the Windows desktop**
 
-Videos: [Safari](assets/videos/safari.mp4) · [App library](assets/videos/library.mp4). Results vary by app.
+![Xcode on the full Windows desktop](docs/media/s4.png)
+
+**GarageBand on the Windows desktop**
+
+![GarageBand on the full Windows desktop](docs/media/s3.png)
+
+**Mac App Store on the Windows desktop**
+
+![Mac App Store on the full Windows desktop](assets/screenshots/s2.png)
+
+**Safari on the Windows desktop**
+
+![Safari on the full Windows desktop](assets/screenshots/s1.png)
 
 ## Performance
 
@@ -162,7 +172,7 @@ macOS applications
 - `src/wsm-core` — host checks and runtime management.
 - `src/wsm-runtime` — background service, app management, setup and streaming.
 - `src/wsm-compositor` — Windows window composition.
-- `src/wsm-manager` — setup wizard and app library interface.
+- `src/wsm-manager-winui` — the Manager: setup wizard, app library and settings (native WinUI 3).
 - `src/wsm-guest` and `src/wsm-guest-agent` — guest-side scripts and integration.
 - `src/wsm-services` and `src/wsm-proto` — services and shared protocol definitions.
 - `tests` — core tests; `packaging` — release packaging.
@@ -195,7 +205,7 @@ The macOS runtime needs to start after a full shutdown. Opening an app while it 
 
 ## Building from source
 
-The native components use C++20, CMake, MSVC and WebView2. Extract the Microsoft.Web.WebView2 SDK into `third_party/webview2`, or configure `-DWSM_WEBVIEW2_DIR=<SDK directory>`. The Windows CI workflow documents a pinned SDK version and builds the native targets with selected headless tests. Release packaging additionally needs the prepared runtime binaries and firmware; CI does not prove that real macOS installation or app/device workflows work.
+The native components use C++20, CMake and MSVC. The Manager is a WinUI 3 app (`src/wsm-manager-winui`) and needs the .NET 9 SDK (x64): `cmake --build` publishes it self-contained to `bin\winui` (configure with `-DWSM_BUILD_WINUI_MANAGER=OFF` for a C++-only build, then `pwsh scripts\build-manager-winui.ps1`). Neither the build nor an installed WSM needs WebView2. `pwsh scripts\smoke-winui.ps1` checks that the Manager starts and every page draws. The Windows CI workflow documents a pinned SDK version and builds the native targets with selected headless tests. Release packaging additionally needs the prepared runtime binaries and firmware; CI does not prove that real macOS installation or app/device workflows work.
 
 ## Contributing, support and security
 

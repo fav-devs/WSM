@@ -30,13 +30,12 @@ Not tested: real Mac windows, the taskbar hover UI, Alt+Tab.
 ## Window chrome: Mica, Acrylic, dark and light title bars (roadmap #13)
 
 `shell_frame.hpp` (`apply_frame`, pure decisions tested by `wsm_shell_frame_tests`, which also checks DWM accepted the attribute on this PC):
-- **Manager window**: Mica (`DWMWA_SYSTEMBACKDROP_TYPE` = 2) on Windows 11 22H2 (build 22621) or later with transparency effects on,
-  nothing elsewhere. The title bar used to be forced dark; it now follows `AppsUseLightTheme` and is re-applied on `WM_SETTINGCHANGE`
-  (`ImmersiveColorSet`): dark gets the Manager's own near-black caption, light hands the colours back to Windows. Rounded corners always.
-  The WebView was already transparent, so the page's own background decides what shows through.
+- **Manager window**: the Manager is now the WinUI 3 app, which sets its own Mica backdrop (`MicaBackdrop`) and extends into a title bar
+  that follows the Windows theme; `apply_frame` is no longer used for it. (It was, for the removed WebView2 window: Mica on Windows 11
+  22H2 or later with transparency on, a title bar that follows `AppsUseLightTheme` and is re-applied on `WM_SETTINGCHANGE`.)
 - **Quick launcher palette**: dark/light and rounded corners. **No backdrop**: its client is painted by GDI controls, and extending glass
   under GDI text gives alpha-0 (invisible) text; tried, screenshot showed white-on-light text, rejected. `Kind::Flyout` (Acrylic) exists for a
-  future XAML/WebView flyout.
+  future native flyout.
 - **Desktop-mode toolbar**: not changed. It is a `WS_EX_LAYERED` window drawn with per-pixel alpha, and layered windows do not get system backdrops.
 - **Tray menu**: the native popup menu already gets Windows 11's own acrylic and rounded corners; nothing to add.
 - **Streamed Mac windows**: deliberately not touched. Their pixels are opaque Mac content (window shape and shadow come from the frame itself,
