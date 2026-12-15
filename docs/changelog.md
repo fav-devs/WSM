@@ -83,6 +83,9 @@ Most of this work is **not yet released** and much of it has not run on a real W
 - `wsm` as a macOS shell in any terminal, `wsm exec`, path translation, power verbs, a Windows Terminal profile
   ([mac-shell.md](mac-shell.md)).
 - `wsm mcp`: an MCP server for AI agents, behind switches, with an activity log ([agents.md](agents.md)).
+- `wsm sim`: the iOS Simulator for agents. Tap, swipe, scroll and type in device points (the window and title
+  bar are found and measured), boot and list devices, take device screenshots, and measure fps on Windows from
+  the desktop mirror's counters ([ios-simulator.md](ios-simulator.md)).
 
 ### Build and quality
 

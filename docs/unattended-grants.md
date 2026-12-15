@@ -8,13 +8,13 @@ this on a real Mac: `wsm-sip.sh` only edits WSM's own OpenCore disk and refuses 
 ## What has to be granted
 
 ONE client: `/Users/wsm/bin/wsm-agent`, the single signed executable (`com.wsm.agent`) whose modes `winshot`, `apps`,
-`notify`, `netwatch`, `winbus` and `guest` are every compiled WSM module that needs a permission
+`notify`, `netwatch`, `winbus`, `guest` and `sim` are every compiled WSM module that needs a permission
 ([guest-bundle.md](guest-bundle.md), "One executable"). Before it, four programs held nine grants.
 
 | Client (path, signed "WSM Dev Signing") | Service | Used by mode | Why |
 |------------------------------------------|---------|--------------|-----|
 | `/Users/wsm/bin/wsm-agent` | `kTCCServiceScreenCapture` | `winshot`, `apps` | per-window capture (`docs/per-window-capture.md`), `wsmg ui screenshot` |
-| `/Users/wsm/bin/wsm-agent` | `kTCCServiceAccessibility`, `kTCCServicePostEvent` | `winshot`, `apps`, `guest` | `TYPE` (Unicode text input), `PLACE` (Windows Snap/Maximize set the Mac window's frame directly, [window-resize.md](window-resize.md)), window buttons, menu bar mirroring, `wsmg ui` for agents ([agents.md](agents.md)), CGEvent injection in the legacy port mode |
+| `/Users/wsm/bin/wsm-agent` | `kTCCServiceAccessibility`, `kTCCServicePostEvent` | `winshot`, `apps`, `guest` | `TYPE` (Unicode text input), `PLACE` (Windows Snap/Maximize set the Mac window's frame directly, [window-resize.md](window-resize.md)), window buttons, menu bar mirroring, `wsmg ui` for agents ([agents.md](agents.md)) and the taps, swipes and keys of `wsm sim` (the `sim` mode asks the `apps` LaunchAgent through its ui spool, [ios-simulator.md](ios-simulator.md)), CGEvent injection in the legacy port mode |
 | `/Users/wsm/bin/wsm-agent` | `kTCCServiceSystemPolicyAllFiles` (Full Disk Access) | `notify` | reads usernoted's database ([guest-notifications.md](guest-notifications.md)) |
 
 The old names (`~/bin/wsm_winshot`, `wsm_notify`, `wsm_apps`, `/usr/local/bin/wsm-guest-agent`) are forwarding shell scripts
