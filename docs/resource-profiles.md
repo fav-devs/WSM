@@ -1,8 +1,9 @@
 # Resource profiles
 
 Optional (default **off**). WSM is a subsystem: macOS needs few resources for Mac apps in their own windows
-but more for the full-screen Mac desktop. macOS has no memory balloon and no CPU hot-unplug, so a runtime's
-size only changes at a restart. With profiles on, macOS starts **lean** and gets the **desktop** size only
+but more for the full-screen Mac desktop. macOS has no CPU hot-unplug and no memory balloon of its own, so a runtime's
+size only changes at a restart. (WSM's own balloon, [adaptive-memory.md](adaptive-memory.md), gives memory back
+while macOS runs; with it, profiles matter mostly for the CPU count.) With profiles on, macOS starts **lean** and gets the **desktop** size only
 when you open the Mac desktop, after asking.
 
 Branch: `feature/resource-profiles` (off `feature/integration`).

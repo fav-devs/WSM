@@ -91,7 +91,13 @@ keeps the log.
    - `autologin`: `/etc/kcpassword` (0600) and `autoLoginUser`, then the login window is restarted
      once.
    - `sudo_nopasswd`: `/etc/sudoers.d/<user>`, checked with `visudo -cf` and installed 0440 root.
-8. **Finish.**
+8. **Adaptive memory wish** (step `memory`): writes `/Library/Application Support/WSM/memory-setup.conf` with
+   `adaptive = yes|no` (manifest `memory_adaptive`, default `yes`) and `limit_mib` (manifest `memory_limit_mib`,
+   0 or 2048..4194304). Nothing is enabled here: the guest payload install reads the wish, puts WsmBus.kext into
+   OpenCore if it is missing, and runs `wsmg memory setup` ([adaptive-memory.md](adaptive-memory.md#setup)).
+   Builder: `build-provision-image.py --memory on|off --memory-limit-mib N`; `provision-guest.ps1 -Memory on|off
+   -MemoryLimitMib N`.
+9. **Finish.**
    - `chown` of the home; mode 0644 for the preference files the login window reads.
    - Writes the `done` marker, **deletes the payload** (hash, kcpassword), the LaunchDaemon and the
      script, then `launchctl bootout` of its own job.

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Mock clang: checks that every .c/.m input exists, writes a small script as the "binary" (it prints
-# its name and arguments). MOCK_CLANG_FAIL=<name,...> makes the build of those outputs fail.
+# its name and arguments; wsm-memd also answers `run --status FILE`). MOCK_CLANG_FAIL=<name,...> makes the build of those outputs fail.
 out="" prev=""
 for a in "$@"; do
     [ "$prev" = -o ] && out=$a
@@ -10,6 +10,18 @@ done
 [ -n "$out" ] || { echo "clang: no -o" >&2; exit 1; }
 n=$(basename "$out")
 case ",${MOCK_CLANG_FAIL:-}," in *",$n,"*) echo "clang: mock failure for $n" >&2; exit 1 ;; esac
-# shellcheck disable=SC2016  # $* belongs to the generated script
-printf '#!/bin/sh\necho "%s $*"\n' "$n" > "$out"
+if [ "$n" = wsm-memd ]; then
+    # answers `run --status FILE` like the real daemon: a status file (it rewrites it each second) until stopped
+    cat > "$out" <<'MEMD'
+#!/bin/sh
+[ "$1" = run ] || { echo "wsm-memd $*"; exit 0; }
+st=""
+while [ $# -gt 0 ]; do [ "$1" = --status ] && st=$2; shift; done
+printf '%s' '{"enabled":true,"active":true,"total_mib":8192,"used_mib":2048,"allowance_mib":8192,"target_mib":3072,"error":""}' > "$st"
+exec sleep 30
+MEMD
+else
+    # shellcheck disable=SC2016  # $* belongs to the generated script
+    printf '#!/bin/sh\necho "%s $*"\n' "$n" > "$out"
+fi
 chmod 755 "$out"

@@ -23,6 +23,8 @@ The full-session account (docs/full-session.md) gets its own small menu. Its mai
 | `links` | on/off | Web and mail links clicked on the Mac open on Windows (rules: `link-rules.json`) | `install-link-router --install` or `--uninstall`. It reads `unavailable` when the Link Router app was not built |
 | `apps` | on/off | Running Mac apps and Dock badges on the Windows taskbar, clipboard pictures, dragging files out, screen control for agents | `wsmg agents enable\|disable apps` |
 | `companion` | on/off | WSM Companion at login | `wsmg agents enable\|disable companion` (the menu asks first, because it closes itself) |
+| `memory-headroom` | small/normal/large | Adaptive memory: room to spare | `wsmg memory set headroom_mib 512\|1024\|2048` (Manager > Memory > Advanced) |
+| `memory-shrink` | slow/normal/fast | Adaptive memory: giving back | `wsmg memory set shrink_step_max_mib 256\|1024\|2048` (Manager > Memory > Advanced) |
 
 | Action | What it does |
 |---|---|

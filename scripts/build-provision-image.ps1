@@ -35,7 +35,9 @@ param(
     [string] $ComputerName,
     [string] $AgentDir,
     [switch] $AutoLogin,
-    [switch] $SudoNoPasswd
+    [switch] $SudoNoPasswd,
+    [ValidateSet('on', 'off')] [string] $Memory = 'on',
+    [ValidateScript({ $_ -eq 0 -or ($_ -ge 2048 -and $_ -le 4194304) })] [int] $MemoryLimitMib = 0
 )
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
@@ -118,6 +120,9 @@ if ($AutoLogin) {
     $m.autologin_kcpassword = 'kcpassword'
 }
 $m.sudo_nopasswd = $(if ($SudoNoPasswd) { 'yes' } else { 'no' })
+# adaptive memory (docs/adaptive-memory.md): on by default; wsmg sets it up once the guest tools are installed
+$m.memory_adaptive = $(if ($Memory -eq 'off') { 'no' } else { 'yes' })
+if ($MemoryLimitMib) { $m.memory_limit_mib = "$MemoryLimitMib" }
 $text = "# WSM provisioning manifest, written by scripts/build-provision-image.ps1`n" +
         (($m.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join "`n") + "`n"
 Put 'wsm-provision.conf' ([Text.Encoding]::UTF8.GetBytes($text))   # no BOM: GetBytes adds none

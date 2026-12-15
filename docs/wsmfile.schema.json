@@ -868,6 +868,33 @@
           }
         }
       }
+    },
+    "memory": {
+      "type": "object",
+      "description": "Adaptive memory (docs/adaptive-memory.md): macOS holds what it uses plus headroom and gives the rest back to Windows. GET/POST /api/settings/memory. adaptive and limit_mib apply at once; release applies at the next macOS start. On by default.",
+      "additionalProperties": false,
+      "properties": {
+        "adaptive": {
+          "type": "boolean",
+          "description": "Let wsm-memd in the Mac give unused memory back (default true). false: macOS keeps all of its RAM."
+        },
+        "limit_mib": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4194304,
+          "description": "A ceiling on what macOS may use, in MiB (0 = none; otherwise at least 2048). macOS still gets what it needs plus headroom."
+        },
+        "release": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "trim",
+            "trim-reset",
+            "off"
+          ],
+          "description": "How Windows takes back what macOS gave (wsm-bus-pci balloon= in vm.toml, next macOS start). auto: trim-reset on WSM's shared-section RAM, discard on private RAM. off: macOS gives memory back but Windows keeps it."
+        }
+      }
     }
   }
 }
