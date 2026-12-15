@@ -75,6 +75,12 @@ run stack.txt "bluetoothd job" sh -c "launchctl print system/com.apple.bluetooth
 run stack.txt "Bluetooth processes" sh -c "ps -axo pid,etime,command | grep -i -E 'bluetoothd|BlueTool|bluetoothuserd|bluetoothaudiod' | grep -v grep"
 run stack.txt "BlueTool and its scripts" sh -c "ls -la /usr/sbin/BlueTool /etc/bluetool 2>&1"
 run stack.txt "system_profiler Bluetooth" system_profiler SPBluetoothDataType
+# what bluetoothd's USB transport searches the IORegistry for (the name, classes and keys it names); no `strings`:
+# that needs the Xcode command line tools
+run bluetoothd.txt "bluetoothd: strings near its USB controller lookup (bm3_usb)" sh -c "LC_ALL=C grep -a -o -E '[[:print:]]{5,}' /usr/sbin/bluetoothd |
+    grep -E 'USB Host Controller|bm3_usb|IOUSBHost|IOUSBDevice|idVendor|idProduct|ProductAndVendor|InternalController|ExternalDongle|IONameMatch|IOProviderClass|USB Product Name|kUSB' | sort | uniq | head -n 200"
+run bluetoothd.txt "the USB controller's IORegistry name (bluetoothd on macOS 12+ looks for \"Bluetooth USB Host Controller\")" \
+    sh -c "ioreg -p IOUSB -w0 | grep -E 'Bluetooth|BCM|WSM' || echo '(no Bluetooth-like name on the USB plane)'"
 
 # --- logs
 LAST="--last ${MIN}m"

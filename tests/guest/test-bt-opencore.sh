@@ -114,6 +114,10 @@ out=$(WSM_BT_IOREG_FILE="$T/ioreg-no-dongle.txt" bash "$S" install "$T/kexts" 2>
 expect "install with no dongle: the rest goes in, and it says so" sh -c 'printf "%s" "$1" | grep -q "no USB map: the dongle is not attached"' _ "$out"
 expect "install with no dongle: no map" [ "$(q "[k['BundlePath'] for k in c['Kernel']['Add']]")" = "['Lilu.kext', 'WhateverGreen.kext', 'BlueToolFixup.kext']" ]
 expect "status names the dongle's port" sh -c 'bash "$1" status | grep -q "wsm-bt dongle: BCM20702A0 on port 10, not internal"' _ "$S"
+# bluetoothd (macOS 12+) looks for the internal controller by name: the port list says whether the dongle has it
+expect "ports: the chip's name is not what bluetoothd looks for" sh -c 'bash "$1" list | grep -q "wsm-bt dongle name: BCM20702A0: bluetoothd looks for"' _ "$R/src/wsm-guest/agent/wsm-bt-usbmap.sh"
+sed 's/BCM20702A0@/Bluetooth USB Host Controller@/' "$WSM_BT_IOREG_FILE" > "$T/ioreg-named.txt"
+expect "ports: Bluetooth USB Host Controller is" sh -c 'WSM_BT_IOREG_FILE=$2 bash "$1" list | grep -q "wsm-bt dongle name: Bluetooth USB Host Controller: what bluetoothd looks for"' _ "$R/src/wsm-guest/agent/wsm-bt-usbmap.sh" "$T/ioreg-named.txt"
 
 if [ $fail != 0 ]; then echo "test-bt-opencore: FAILED"; exit 1; fi
 echo "test-bt-opencore: all passed"

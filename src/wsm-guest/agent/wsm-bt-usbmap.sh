@@ -100,6 +100,13 @@ list)
                     printf "  port %-3s %-28s %s  location 0x%08x\n", $6, $4 " (" $5 ")", t, $8 }
         $1 == "D" { printf "    device %s %04x:%04x on location 0x%08x%s\n", $4, $5, $6, $7, ($8 == "-" ? "" : ", non-removable " $8) }'
     if [ -n "$dongle" ]; then
+        # bluetoothd (bm3_usb, macOS 12+) finds the internal controller by its registry name, the USB product string
+        dname=$(printf '%s' "$dongle" | cut -f4)
+        if [ "$dname" = "Bluetooth USB Host Controller" ]; then
+            echo "wsm-bt dongle name: Bluetooth USB Host Controller: what bluetoothd looks for"
+        else
+            echo "wsm-bt dongle name: $dname: bluetoothd looks for \"Bluetooth USB Host Controller\" (an older wsm-bt, or bluetooth.product overrides the name)"
+        fi
         pid_=$(printf '%s' "$dongle" | cut -f3)
         printf '%s\n' "$records" | awk -F'\t' -v id="$pid_" -v n="$(printf '%s' "$dongle" | cut -f4)" '$1 == "P" && $2 == id {
             printf "wsm-bt dongle: %s on port %s, %s\n", n, $6, ($7 == 255 ? "internal (255): what bluetoothd needs" : "not internal (type " ($7 == "-" ? "?" : $7) "): bluetoothd ignores it; wsmg bluetooth usbmap") }'
