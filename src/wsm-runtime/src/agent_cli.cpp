@@ -7,6 +7,7 @@
 #include "wsm/mcp_server.hpp"
 #include "wsm/notify_rules.hpp"
 #include "wsm/paths.hpp"
+#include "wsm/sim_cli.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/terminal_profile_win.hpp"
 
@@ -16,6 +17,7 @@
 #include <io.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -650,6 +652,140 @@ static int cmd_screenshot(const Ctx& c, const std::vector<std::string>& a) {
     return ms::kOk;
 }
 
+// ------------------------------------------------------------------ wsm sim (docs/ios-simulator.md)
+
+namespace sc = wsm::runtime::simcli;
+
+static std::string read_stdin_all(size_t max) {
+    std::string s;
+    char buf[4096];
+    DWORD n = 0;
+    while (ReadFile(GetStdHandle(STD_INPUT_HANDLE), buf, sizeof buf, &n, nullptr) && n > 0 && s.size() < max) s.append(buf, n);
+    return s;
+}
+
+// fps: frames_rendered of the desktop mirror, sampled every interval for N seconds (optionally while the
+// simulator scrolls).
+static int sim_fps(const Ctx& c, const sc::Plan& p) {
+    auto sample = [&](sc::Sample& s, bool& active, std::string& why) {
+        std::string body;
+        const int code = c.call("GET", "/api/desktop", "", body);
+        if (code == 0) { why = "WSM isn't running."; return ms::kNoDaemon; }
+        if (code != 200 || !sc::parse_desktop(body, active, s)) { why = "WSM's background service gave no desktop status."; return ms::kFailed; }
+        if (!active) {
+            why = "the desktop mirror is not open. fps counts the frames it renders on Windows: open it with `wsm desktop`, then try again.";
+            return ms::kFailed;
+        }
+        return ms::kOk;
+    };
+    sc::Sample s;
+    bool active = false;
+    std::string why;
+    int rc = sample(s, active, why);
+    if (rc) { err("wsm sim fps: " + why + "\n"); return rc; }
+    const int64_t t0 = ag::now_ms();
+    std::thread scroller;
+    std::atomic<int> scroll_rc{0};
+    std::string scroll_err;
+    if (!p.scroll.empty()) {
+        const Ready rd = ensure_ready(c, StartMode::Wake, 120, is_console(STD_ERROR_HANDLE), why);
+        if (rd != Ready::Yes) { err("wsm: " + why + "\n"); return exit_for(rd); }
+        const std::string remote = sc::remote_command(sc::scroll_args(p));
+        scroller = std::thread([&c, remote, &p, &scroll_rc, &scroll_err] {
+            const auto r = run_captured(c, ms::ssh_args(c.target, false, true, remote), "", p.seconds + 120, 1 << 16);
+            scroll_rc = r.started ? (r.timed_out ? ms::kTimeout : r.exit_code) : ms::kNoMac;
+            scroll_err = r.err.empty() ? r.error : r.err;
+        });
+        Sleep(sc::kScrollLeadMs);
+    }
+    if (!p.json && is_console(STD_ERROR_HANDLE))
+        err("Sampling the desktop mirror for " + std::to_string(p.seconds) + " s" + (p.scroll.empty() ? "" : " while scrolling " + p.scroll) + "...\n");
+    std::vector<sc::Sample> v;
+    const auto start = std::chrono::steady_clock::now();
+    const auto ms_since = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); };
+    for (int i = 0; rc == ms::kOk; ++i) {
+        const double due = static_cast<double>(i) * p.interval_ms;
+        const double now = ms_since();
+        if (due > now) Sleep(static_cast<DWORD>(due - now));
+        rc = sample(s, active, why);
+        s.t_ms = ms_since();
+        if (rc == ms::kOk) v.push_back(s);
+        if (s.t_ms >= p.seconds * 1000.0) break;
+    }
+    if (scroller.joinable()) scroller.join();
+    if (rc) { err("wsm sim fps: " + why + "\n"); return rc; }
+    const sc::FpsStats st = sc::fps_stats(v);
+    record(c, "sim fps", p.summary, st.ok && scroll_rc == 0, t0);
+    if (!st.ok) { err("wsm sim fps: " + st.error + "\n"); return ms::kFailed; }
+    out(p.json ? sc::fps_json(st, p.interval_ms) + "\n" : sc::fps_text(st));
+    if (scroll_rc != 0) {
+        err("wsm sim fps: the scrolling failed (exit " + std::to_string(scroll_rc.load()) + "): " + scroll_err + (scroll_err.empty() || scroll_err.back() != '\n' ? "\n" : ""));
+        return scroll_rc;
+    }
+    return ms::kOk;
+}
+
+// wsm sim ...: `wsmg sim` on the Mac, its output and exit code as they come; screenshot is written on Windows.
+static int cmd_sim(const Ctx& c, const std::vector<std::string>& a) {
+    sc::Plan p;
+    std::string e;
+    if (!a.empty() && (a[0] == "help" || a[0] == "--help" || a[0] == "-h")) { out(sc::usage()); return ms::kOk; }
+    if (!sc::parse(a, !is_console(STD_INPUT_HANDLE), p, e)) { err(e); return ms::kUsage; }
+    if (p.kind == sc::Kind::Fps) return sim_fps(c, p);
+    std::string input;
+    if (p.read_stdin) {
+        input = read_stdin_all(1 << 20);
+        if (input.empty()) { err("wsm sim type: nothing on stdin\n"); return ms::kUsage; }
+    }
+    std::string why;
+    const Ready rd = ensure_ready(c, StartMode::Wake, 120, is_console(STD_ERROR_HANDLE), why);
+    if (rd != Ready::Yes) { err("wsm: " + why + "\n"); return exit_for(rd); }
+    const int64_t t0 = ag::now_ms();
+    const std::string remote = sc::remote_command(p.args);
+    int rc;
+    if (p.kind == sc::Kind::Screenshot) {
+        auto r = run_captured(c, ms::ssh_args(c.target, false, true, remote), "", 90, 64u << 20);
+        mj::Value v;
+        std::string png;
+        const bool ok = r.started && !r.timed_out && r.exit_code == 0 && !r.out_cut &&
+                        mj::parse(r.out.substr(0, r.out.find_last_not_of("\r\n") + 1), v) && v.is_obj() &&
+                        wsm::runtime::nt::b64_decode_strict(v.str("png_b64"), png) && !png.empty();
+        record(c, "sim screenshot", p.summary, ok, t0);
+        if (!ok) {
+            err(r.err.empty() ? "wsm sim screenshot: " + (r.error.empty() ? std::string("failed") : r.error) + "\n" : r.err);
+            return r.started && r.exit_code != 0 ? r.exit_code : ms::kFailed;
+        }
+        std::string outfile = p.out_file;
+        if (outfile.empty()) {
+            char name[64];
+            const std::time_t t = std::time(nullptr);
+            std::tm tmv{};
+            localtime_s(&tmv, &t);
+            std::strftime(name, sizeof name, "sim-screenshot-%Y%m%d-%H%M%S.png", &tmv);
+            outfile = name;
+        }
+        const fs::path dest = fs::absolute(fs::path(widen(outfile)));
+        {
+            std::ofstream f(dest, std::ios::binary | std::ios::trunc);
+            if (!f || !f.write(png.data(), static_cast<std::streamsize>(png.size()))) { err("wsm sim screenshot: cannot write " + outfile + "\n"); return ms::kFailed; }
+        }
+        std::string j = "{\"ok\":true,\"file\":" + mj::quote(narrow(dest.wstring()));
+        for (const auto& [k, val] : v.o) if (k != "png_b64" && k != "ok") j += "," + mj::quote(k) + ":" + mcp::dump(val);
+        out(j + "}\n");
+        return ms::kOk;
+    }
+    if (input.empty()) {
+        rc = run_attached(c, ms::ssh_args(c.target, false, true, remote));
+    } else {
+        auto r = run_captured(c, ms::ssh_args(c.target, false, true, remote), input, 120, 1 << 20);
+        out(r.out);
+        err(r.err.empty() ? (r.error.empty() ? std::string() : r.error + "\n") : r.err);
+        rc = r.started ? r.exit_code : ms::kNoMac;
+    }
+    record(c, "sim " + a[0], p.summary, rc == 0, t0);
+    return rc;
+}
+
 // wsm agent log|status|allow|deny|mcp-command
 static int cmd_agent(const Ctx& c, const std::vector<std::string>& a) {
     const std::string sub = a.empty() ? "status" : a[0];
@@ -791,6 +927,8 @@ const char* usage_text() {
            "  wsm mcp                 MCP server on stdin/stdout:  claude mcp add wsm -- wsm mcp\n"
            "  wsm screenshot [--app BUNDLE] [--max PX] [--out FILE.png] [--json]\n"
            "  wsm ui tree [--app B] [--depth N] | click (--id ID | --at X,Y) [--right] [--double] | type TEXT | key COMBO\n"
+           "  wsm sim list|boot|tap|swipe|scroll|type|home|screenshot|geometry|fps ...   The iOS Simulator (wsm sim help;\n"
+           "                          docs/ios-simulator.md)\n"
            "  wsm agent status|allow|deny PERMISSION|log [-n N] [--json]|mcp-command\n";
 }
 
@@ -803,7 +941,7 @@ bool dispatch(DaemonCall call, int& exit_code) {
     LocalFree(wargv);
     const std::string verb = args.empty() ? "shell" : args[0];
     static const char* const ours[] = {"shell", "exec", "--", "-e", "--exec", "path", "start", "stop", "sleep", "wake", "status", "wait",
-                                       "terminal", "ssh-forget", "mcp", "ui", "screenshot", "agent", "--cd", "--home", "~"};
+                                       "terminal", "ssh-forget", "mcp", "ui", "screenshot", "sim", "agent", "--cd", "--home", "~"};
     bool mine = false;
     for (const char* o : ours) if (verb == o) mine = true;
     if (!mine) return false;
@@ -819,6 +957,7 @@ bool dispatch(DaemonCall call, int& exit_code) {
     else if (verb == "mcp") exit_code = cmd_mcp(c);
     else if (verb == "ui") exit_code = cmd_ui(c, rest);
     else if (verb == "screenshot") exit_code = cmd_screenshot(c, rest);
+    else if (verb == "sim") exit_code = cmd_sim(c, rest);
     else if (verb == "agent") exit_code = cmd_agent(c, rest);
     else exit_code = cmd_power(c, verb, rest);
     return true;
