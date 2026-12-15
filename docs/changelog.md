@@ -69,6 +69,9 @@ Most of this work is **not yet released** and much of it has not run on a real W
   [companion.md](companion.md), [wsm-menu.md](wsm-menu.md)).
 - **Unattended first boot** (account, locale, SSH, agent) and **unattended privacy grants** for WSM's own helpers
   ([unattended-setup.md](unattended-setup.md), [unattended-grants.md](unattended-grants.md)).
+- **`wsmg eas`** for local EAS builds in the guest: an incremental, cached project archive and a cached
+  `runtimeversion:resolve`, loaded into an unmodified eas-cli by a preload; a `.easignore` generator driven by the
+  workspace graph, with a dry run and checks ([eas-prestage.md](eas-prestage.md)).
 
 ### Devices
 

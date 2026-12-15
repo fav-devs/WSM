@@ -112,9 +112,14 @@ expect "ui -> wsm_apps ui" [ "$(sh "$H/bin/wsmg" ui click --id 0.2)" = "wsm_apps
 expect "ui is listed in commands" sh -c 'sh "$1/bin/wsmg" commands | grep -qx ui' _ "$H"
 expect "config -> wsm-guest-config.sh (empty input: nothing to do)" rc_is 0 sh -c 'sh "$1/bin/wsmg" config check </dev/null' _ "$H"
 expect "config passes its usage error on" rc_is 2 sh "$H/bin/wsmg" config frob
-for c in config lib-inspect lib-meta lib-pkg lib-update fs; do
+for c in config lib-inspect lib-meta lib-pkg lib-update fs eas; do
     expect "$c is listed in commands" sh -c 'sh "$1/bin/wsmg" commands | grep -qx "$2"' _ "$H" "$c"
 done
+if command -v node >/dev/null 2>&1; then
+    expect "eas runs the payload's wsm-eas.cjs" contains "$(sh "$H/bin/wsmg" eas help 2>&1)" "wsm-eas <command>"
+    expect "eas env names the payload's preload" contains "$(sh "$H/bin/wsmg" eas env)" "/src/wsm-guest/eas/wsm-eas-preload.cjs"
+fi
+expect "eas without node: exit 127" rc_is 127 env WSM_NODE=/nonexistent/node sh "$H/bin/wsmg" eas help
 expect "lib-update runs the payload's script" contains "$(sh "$H/bin/wsmg" lib-update 2>&1 || true)" "wsm-lib-update.sh"
 expect "fs status without the kext" contains "$(sh "$H/bin/wsmg" fs status)" "kext loaded:   no"
 expect "fs status --json" contains "$(sh "$H/bin/wsmg" fs status --json)" '"mounted":false'

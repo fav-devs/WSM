@@ -1,7 +1,7 @@
 #!/bin/sh
 # Platform-independent tests for the guest side (Linux CI or the macOS guest itself):
 #   sh tests/guest/run-all.sh            build + run everything, exit non-zero on any failure
-# Needs: a C compiler (cc/gcc/clang), SQLite headers + library, python3 (fixtures, plist checks).
+# Needs: a C compiler (cc/gcc/clang), SQLite headers + library, python3 (fixtures, plist checks); node 18+ for the EAS tests.
 # ShellCheck runs when installed; the Objective-C syntax check when clang and GNUstep's headers are. No macOS, no network, nothing outside a temp directory.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -80,6 +80,13 @@ step "host tools (FAT image, OpenCore csr-active-config, provisioning payload)"
 run python3 -I "$HERE/test_fat_csr.py" "$ROOT" "$TMP"
 run python3 -I "$HERE/test_provision_image.py" "$ROOT" "$TMP"
 run python3 -I "$HERE/test_guest_bundle.py" "$ROOT" "$TMP"
+
+if command -v node >/dev/null 2>&1; then
+    step "EAS pre-stage caches and .easignore generator (node; EAS_CLI_DIR=<eas-cli> adds the eas-cli equivalence tier)"
+    run node "$HERE/eas/test_eas_prestage.cjs" "$ROOT" "$TMP"
+else
+    echo "== node not installed: EAS pre-stage tests skipped"
+fi
 
 step "property lists and JSON parse"
 run python3 -I "$HERE/check_plists.py" "$ROOT"
