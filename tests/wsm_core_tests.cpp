@@ -27,7 +27,9 @@
     } \
 } while (0)
 
-int main() {
+int main(int argc, char** argv) {
+    // The GPU probe runs this program again as "--wsm-vk-probe <file>": answer it instead of running the tests.
+    if (int rc = 0; wsm::core::run_vulkan_probe_child(argc, argv, rc)) return rc;
     std::cout << std::unitbuf;
     std::cout << "[test] 1. Protocol header validation...\n";
     wsm::proto::FrameHeader hdr{};

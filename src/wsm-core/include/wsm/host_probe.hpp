@@ -2,6 +2,7 @@
 #include "wsm/paths.hpp"
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace wsm::core {
 
@@ -51,7 +52,17 @@ bool host_is_arm64();
 bool runtime_emulated();
 // What to tell the user when probe_whpx says WHPX can't run a VM ("" when it can).
 std::string whpx_unavailable_message(const WhpxCapabilities& caps);
+// Every hardware graphics adapter, from DXGI only (no Vulkan driver is loaded).
+std::vector<GpuAdapterInfo> list_gpu_adapters();
 GpuAdapterInfo probe_primary_gpu();
+// Vulkan is probed in a child process (this executable run as "--wsm-vk-probe <file>"), never in the
+// daemon: a vendor driver crash (AMD amdvlk64.dll, c0000409) used to take wsmd down. Every executable
+// that calls probe_primary_gpu / probe_host_system must call run_vulkan_probe_child first thing in main.
+// Returns true (and the exit code to return) when it was the child.
+bool run_vulkan_probe_child(int argc, char** argv, int& exit_code);
+// One-line result format of the child, and its parser (the parent keeps what it can read).
+std::string format_vulkan_probe_line(const GpuAdapterInfo& info);
+bool parse_vulkan_probe_line(const std::string& line, GpuAdapterInfo& info);
 HostSystemReport probe_host_system(const std::string& wsm_root = wsm::core::resolve_wsm_root() + "");
 std::string host_report_to_json(const HostSystemReport& r);
 

@@ -39,6 +39,7 @@ static void print_usage() {
 }
 
 int main(int argc, char** argv) {
+    { int vk_rc = 0; if (wsm::core::run_vulkan_probe_child(argc, argv, vk_rc)) return vk_rc; }
     if (argc < 2) {
         print_usage();
         return 0;

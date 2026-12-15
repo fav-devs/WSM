@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include "wsm/process_identity.hpp"
 #include "wsm/host_probe.hpp"
+#include "wsm/gpu_select.hpp"
 #include "wsm/vm_manager.hpp"
 #include "wsm/paths.hpp"
 #include "wsm/qmp_unix.hpp"
@@ -558,7 +559,8 @@ std::pair<int, int> runtime_size() {
     return {cpus, mem};
 }
 
-int main() {
+int main(int argc, char** argv) {
+    { int vk_rc = 0; if (wsm::core::run_vulkan_probe_child(argc, argv, vk_rc)) return vk_rc; }   // Vulkan probing runs in this child, never in the daemon
     SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
     if (!wsm::runtime::initialize_child_processes()) return 1;
 
@@ -1691,6 +1693,27 @@ int main() {
             } else {
                 resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(res_err) + "\"}");
             }
+            }
+        } else if (method == "GET" && path == "/api/settings/gpu") {
+            // Experimental: which graphics adapter the Mac's virtual GPU uses. "" = Auto. AMD may render incorrectly.
+            const std::string sel = runtime.gpu_select();
+            std::string adapters;   // DXGI only: never a Vulkan driver in this process
+            for (const auto& g : wsm::core::list_gpu_adapters()) {
+                const wsm::runtime::gpu::PciId id{static_cast<uint16_t>(g.vendor_id), static_cast<uint16_t>(g.device_id)};
+                if (!adapters.empty()) adapters += ",";
+                adapters += "{\"name\":\"" + json_escape_str(g.name) + "\",\"id\":\"" + wsm::runtime::gpu::format_vendor_device(id) +
+                            "\",\"vram_mb\":" + std::to_string(g.dedicated_vram_bytes >> 20) +
+                            ",\"experimental\":" + (wsm::runtime::gpu::experimental(id) ? "true" : "false") + "}";
+            }
+            resp = http_response(200, "OK", "{\"selected\":\"" + json_escape_str(sel) + "\",\"active\":\"" + json_escape_str(compositor.gpu_adapter_name()) +
+                                 "\",\"adapters\":[" + adapters + "],\"experimental\":true,\"running\":" + (runtime.status().pid ? "true" : "false") + "}");
+        } else if (method == "POST" && path == "/api/settings/gpu") {
+            // Body: "auto" or "vendor:device". Applied at the next start.
+            std::string gpu_err;
+            if (runtime.set_gpu_select(extract_http_body(req), gpu_err)) {
+                resp = http_response(200, "OK", std::string("{\"ok\":true,\"restart_needed\":") + (runtime.status().pid ? "true" : "false") + "}");
+            } else {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(gpu_err) + "\"}");
             }
         } else if (method == "GET" && path == "/api/update/status") {
             resp = http_response(200, "OK", updater.state_json());

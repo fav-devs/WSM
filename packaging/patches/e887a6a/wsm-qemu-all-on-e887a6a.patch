@@ -1,0 +1,1831 @@
+diff --git a/hw/display/reims-graphics-pci.c b/hw/display/reims-graphics-pci.c
+index 3556319..c254776 100644
+--- a/hw/display/reims-graphics-pci.c
++++ b/hw/display/reims-graphics-pci.c
+@@ -226,6 +226,18 @@ typedef struct ReimsGraphicsHead {
+     size_t pixels_length;
+ } ReimsGraphicsHead;
+ 
++/*
++ * WSM (local): how soon after an interrupt a read starts, and how close
++ * together such reads may be. The guest's display pipe completes a present
++ * with an interrupt, so a read just after one finds the frame it showed;
++ * without it, a quiet screen waited for the UI's next refresh (up to the
++ * VNC server's idle 100 ms), and the frame read then waited for the one
++ * after it to be sent: a key's echo reached WSM about 200 ms after the
++ * guest had shown it 25 ms after the key.
++ */
++#define REIMS_GRAPHICS_PCI_KICK_DELAY_MS 2
++#define REIMS_GRAPHICS_PCI_KICK_SPACING_MS 8
++
+ struct ReimsGraphicsPCIState {
+     PCIDevice parent_obj;
+ 
+@@ -314,6 +326,11 @@ struct ReimsGraphicsPCIState {
+     int pool_alive;         /* BQL protected: pieces not yet finalized */
+     /* The populate of the pieces, set at realize: NULL where there is none. */
+     ReimsGraphicsPrefault *prefault;
++
++    /* WSM (local): the refresh an interrupt asks for (see KICK_DELAY). */
++    QEMUTimer *kick_timer;  /* made at realize, freed at the teardown */
++    bool kick_pending;      /* atomic: the timer is armed for one */
++    int64_t last_kick_ms;   /* BQL protected: the last one's refresh */
+ };
+ 
+ QEMU_BUILD_BUG_ON(RVG_GRAPHICS_MSIX_VECTORS != 1);
+@@ -354,6 +371,11 @@ static void reims_graphics_pci_raise_interrupt_cb(void *ctx, uint32_t vector)
+     ReimsGraphicsInterruptJob *job;
+     bool sent = false;
+ 
++    /* WSM (local): the display may have changed: read it soon. */
++    if (s->kick_timer && !qatomic_xchg(&s->kick_pending, true)) {
++        timer_mod(s->kick_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) +
++                                 REIMS_GRAPHICS_PCI_KICK_DELAY_MS);
++    }
+     if (qatomic_load_acquire(&s->irqfd_on)) {
+         event_notifier_set(&s->irqfd);
+         return;
+@@ -2079,8 +2101,62 @@ typedef struct ReimsGraphicsReadJob {
+     uint32_t width;
+     uint32_t height;
+     RvgStatus status;
++    bool changed; /* WSM (local): differs from what the console shows */
+ } ReimsGraphicsReadJob;
+ 
++/*
++ * WSM (local), on the read's thread: whether the frame read differs from
++ * the console's surface, the last frame read. Only the read's end writes
++ * the surface, after this, and reads run one at a time.
++ */
++static bool reims_graphics_pci_read_changed(ReimsGraphicsReadJob *job)
++{
++    DisplaySurface *surface = job->head->surface;
++    size_t stride = (size_t)job->width * 4;
++    uint32_t y;
++
++    if (job->status != RVG_OK || !surface ||
++        surface_width(surface) != job->width ||
++        surface_height(surface) != job->height) {
++        return true;
++    }
++    for (y = 0; y < job->height; y++) {
++        if (memcmp((uint8_t *)surface_data(surface) +
++                   (size_t)y * surface_stride(surface),
++                   job->pixels + y * stride, stride)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++/*
++ * WSM (local): an interrupt's refresh, KICK_DELAY after it, KICK_SPACING
++ * after the last at least, and after the read under way has ended (its
++ * draw may have started before the frame was shown).
++ */
++static void reims_graphics_pci_kick(void *opaque)
++{
++    ReimsGraphicsPCIState *s = opaque;
++    int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
++    uint32_t i;
++
++    for (i = 0; i < s->displays; i++) {
++        if (s->heads[i].reading) {
++            timer_mod(s->kick_timer, now + REIMS_GRAPHICS_PCI_KICK_DELAY_MS);
++            return;
++        }
++    }
++    if (now - s->last_kick_ms < REIMS_GRAPHICS_PCI_KICK_SPACING_MS) {
++        timer_mod(s->kick_timer,
++                  s->last_kick_ms + REIMS_GRAPHICS_PCI_KICK_SPACING_MS);
++        return;
++    }
++    s->last_kick_ms = now;
++    qatomic_set(&s->kick_pending, false);
++    qemu_display_refresh_now();
++}
++
+ static void reims_graphics_pci_read_done_bh(void *opaque);
+ 
+ static int reims_graphics_pci_do_read(void *opaque)
+@@ -2110,6 +2186,7 @@ static int reims_graphics_pci_do_read(void *opaque)
+                                                           &job->width,
+                                                           &job->height);
+     }
++    job->changed = reims_graphics_pci_read_changed(job);
+     WITH_QEMU_LOCK_GUARD(&s->read_lock) {
+         head->read_running = false;
+         qemu_cond_broadcast(&s->read_ended);
+@@ -2154,6 +2231,13 @@ static void reims_graphics_pci_read_done_bh(void *opaque)
+         }
+         qemu_console_update_full(head->con);
+     }
++    /*
++     * WSM (local): a new frame goes out now, not at the next refresh,
++     * which also starts the next read.
++     */
++    if (job->changed && job->status == RVG_OK) {
++        qemu_display_refresh_now();
++    }
+     g_free(head->pixels);
+     head->pixels = job->pixels;
+     head->pixels_length = job->length;
+@@ -2416,6 +2500,14 @@ static void reims_graphics_pci_teardown(ReimsGraphicsPCIState *s, bool quit)
+     } else {
+         rvg_graphics_device_release(device);
+     }
++    /*
++     * WSM (local): no interrupt is raised past the release, so the kick
++     * timer goes now (its callback only asks for a refresh).
++     */
++    if (s->kick_timer) {
++        timer_free(s->kick_timer);
++        s->kick_timer = NULL;
++    }
+     WITH_QEMU_LOCK_GUARD(&s->event_lock) {
+         while ((event = QSIMPLEQ_FIRST(&s->events)) != NULL) {
+             QSIMPLEQ_REMOVE_HEAD(&s->events, next);
+@@ -3192,6 +3284,8 @@ static void reims_graphics_pci_realize(PCIDevice *dev, Error **errp)
+      * for.
+      */
+     s->pool = thread_pool_new();
++    s->kick_timer = timer_new_ms(QEMU_CLOCK_REALTIME,
++                                 reims_graphics_pci_kick, s);
+     for (i = 0; i < s->displays; i++) {
+         ReimsGraphicsHead *head = &s->heads[i];
+ 
+diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
+index ae19d60..7e5f5d9 100644
+--- a/hw/usb/dev-hid.c
++++ b/hw/usb/dev-hid.c
+@@ -255,7 +255,12 @@ static const USBDescIface desc_iface_keyboard2 = {
+             .bEndpointAddress      = USB_DIR_IN | 0x01,
+             .bmAttributes          = USB_ENDPOINT_XFER_INT,
+             .wMaxPacketSize        = 8,
+-            .bInterval             = 7, /* 2 ^ (8-1) * 125 usecs = 8 ms */
++            /*
++             * WSM (local): 1 ms, as the tablet. At 8 ms each key change
++             * waited up to 8 ms for the next poll, and WSM had to space key
++             * changes 10 ms apart so none was lost.
++             */
++            .bInterval             = 4, /* 2 ^ (4-1) * 125 usecs = 1 ms */
+         },
+     },
+ };
+diff --git a/hw/virtio/meson.build b/hw/virtio/meson.build
+index b59f455..24f918f 100644
+--- a/hw/virtio/meson.build
++++ b/hw/virtio/meson.build
+@@ -3,6 +3,9 @@ system_virtio_ss.add(files('virtio-bus.c'))
+ system_virtio_ss.add(files('iothread-vq-mapping.c'))
+ system_virtio_ss.add(files('virtio-config-io.c'))
+ system_virtio_ss.add(when: 'CONFIG_VIRTIO_PCI', if_true: files('virtio-pci.c'))
++system_virtio_ss.add(when: 'CONFIG_VIRTIO_PCI', if_true: files('wsm-probe-pci.c'))
++system_virtio_ss.add(when: 'CONFIG_VIRTIO_PCI', if_true: files('wsm-fs-pci.c'))
++system_virtio_ss.add(when: 'CONFIG_VIRTIO_PCI', if_true: files('virtio-fs-wsm-pci.c'))
+ system_virtio_ss.add(when: 'CONFIG_VIRTIO_MMIO', if_true: files('virtio-mmio.c'))
+ system_virtio_ss.add(when: 'CONFIG_VIRTIO_CRYPTO', if_true: files('virtio-crypto.c'))
+ system_virtio_ss.add(when: 'CONFIG_VHOST_VSOCK_COMMON', if_true: files('vhost-vsock-common.c'))
+diff --git a/hw/virtio/virtio-fs-wsm-pci.c b/hw/virtio/virtio-fs-wsm-pci.c
+new file mode 100644
+index 0000000..3ef505c
+--- /dev/null
++++ b/hw/virtio/virtio-fs-wsm-pci.c
+@@ -0,0 +1,373 @@
++/*
++ * virtio-fs-wsm-pci: a virtio-fs device (virtio id 26, PCI 1af4:105a) whose FUSE requests are
++ * forwarded over a chardev to wsm-virtiofsd on the Windows host (design F, docs/native-storage.md).
++ * macOS 26's AppleVirtIOFS matches this device and virtiofs.util auto-mounts its tag.
++ *
++ * UNBUILT: written against QEMU 10/11 APIs from memory of hw/virtio/vhost-user-fs*.c; it has not been
++ * compiled yet (see README.md in this directory). Windows x86-64 host, GPLv2-or-later like QEMU.
++ *
++ * Frame protocol on the chardev, both directions: le32 length (of what follows) | le32 tag | bytes.
++ * QEMU -> daemon: the FUSE request exactly as the guest wrote it; daemon -> QEMU: the FUSE reply
++ * (out header + payload) for that tag. FORGET / BATCH_FORGET / INTERRUPT have no reply: completed here.
++ */
++#include "qemu/osdep.h"
++#include "qapi/error.h"
++#include "qom/object.h"
++#include "qemu/error-report.h"
++#include "qemu/iov.h"
++#include "qemu/cutils.h"
++#include "hw/core/qdev-properties.h"
++#include "hw/core/qdev-properties-system.h"
++#include "hw/virtio/virtio.h"
++#include "hw/virtio/virtio-bus.h"
++#include "hw/virtio/virtio-pci.h"
++#include "chardev/char-fe.h"
++#include "migration/vmstate.h"
++#include "standard-headers/linux/virtio_ids.h"
++
++#define TYPE_VIRTIO_FS_WSM "virtio-fs-wsm-device"
++OBJECT_DECLARE_SIMPLE_TYPE(VirtIOFsWsm, VIRTIO_FS_WSM)
++
++#define FUSE_FORGET 2
++#define FUSE_INTERRUPT 36
++#define FUSE_BATCH_FORGET 42
++#define WSM_FS_MAX_FRAME (8u << 20)
++
++typedef struct QEMU_PACKED { char tag[36]; uint32_t num_request_queues; uint32_t notify_buf_size; } WsmFsConfig;
++
++struct VirtIOFsWsm {
++    VirtIODevice parent_obj;
++    char *tag;
++    uint16_t num_request_queues;
++    uint16_t queue_size;
++    CharFrontend chr;
++    VirtQueue *hiprio;
++    VirtQueue **req;
++    GHashTable *pending;        /* tag -> PendingReq* */
++    uint32_t next_tag;
++    uint8_t *rx;                /* reply reassembly */
++    size_t rx_len, rx_cap;
++    /* In-process mode (dll= and root= set): the FUSE server is wsmfuse.dll, called directly. */
++    char *dll, *root;
++    void *srv;
++    void *(*fn_open)(const wchar_t *root, int read_only, double attr_timeout_s);
++    size_t (*fn_handle)(void *srv, const uint8_t *req, size_t len, uint8_t *out, size_t cap);
++    void (*fn_close)(void *srv);
++};
++
++typedef struct { VirtIOFsWsm *fs; VirtQueue *vq; VirtQueueElement *elem; } PendingReq;
++
++static void wsm_fs_complete(PendingReq *p, const void *reply, size_t len)
++{
++    size_t out_cap = iov_size(p->elem->in_sg, p->elem->in_num);
++    size_t n = MIN(len, out_cap);
++    if (n) {
++        iov_from_buf(p->elem->in_sg, p->elem->in_num, 0, reply, n);
++    }
++    virtqueue_push(p->vq, p->elem, n);
++    virtio_notify(VIRTIO_DEVICE(p->fs), p->vq);
++    g_free(p->elem);
++    g_free(p);
++}
++
++static void wsm_fs_fail(PendingReq *p, uint64_t unique, int err)
++{
++    struct { uint32_t len; int32_t error; uint64_t unique; } h = { sizeof(h), -err, unique };
++    wsm_fs_complete(p, &h, sizeof(h));
++}
++
++static void wsm_fs_handle_inproc(VirtIOFsWsm *s, VirtQueue *vq)
++{
++    VirtQueueElement *elem;
++
++    while ((elem = virtqueue_pop(vq, sizeof(VirtQueueElement)))) {
++        size_t n = iov_size(elem->out_sg, elem->out_num);
++        size_t cap = iov_size(elem->in_sg, elem->in_num);
++        uint8_t *req = g_malloc(n + 1);
++        uint8_t *rep = g_malloc(cap + 1);
++        size_t got;
++
++        iov_to_buf(elem->out_sg, elem->out_num, 0, req, n);
++        got = s->fn_handle(s->srv, req, n, rep, cap);
++        if (got == (size_t)-1) {
++            struct { uint32_t len; int32_t error; uint64_t unique; } h = { sizeof(h), -5, n >= 16 ? ldq_le_p(req + 8) : 0 };
++            memcpy(rep, &h, sizeof(h));
++            got = MIN(cap, sizeof(h));
++        }
++        if (got) {
++            iov_from_buf(elem->in_sg, elem->in_num, 0, rep, got);
++        }
++        virtqueue_push(vq, elem, got);
++        virtio_notify(VIRTIO_DEVICE(s), vq);
++        g_free(elem); g_free(req); g_free(rep);
++    }
++}
++
++static void wsm_fs_handle_queue(VirtIODevice *vdev, VirtQueue *vq)
++{
++    VirtIOFsWsm *s = VIRTIO_FS_WSM(vdev);
++    VirtQueueElement *elem;
++
++    if (s->srv) {
++        wsm_fs_handle_inproc(s, vq);
++        return;
++    }
++
++    while ((elem = virtqueue_pop(vq, sizeof(VirtQueueElement)))) {
++        size_t n = iov_size(elem->out_sg, elem->out_num);
++        PendingReq *p = g_new0(PendingReq, 1);
++        uint8_t *frame = g_malloc(8 + n);
++        uint32_t opcode = 0;
++        uint64_t unique = 0;
++        uint32_t tag = s->next_tag++;
++
++        p->fs = s; p->vq = vq; p->elem = elem;
++        iov_to_buf(elem->out_sg, elem->out_num, 0, frame + 8, n);
++        if (n >= 16) {
++            opcode = ldl_le_p(frame + 8 + 4);
++            unique = ldq_le_p(frame + 8 + 8);
++        }
++        stl_le_p(frame, n + 4);
++        stl_le_p(frame + 4, tag);
++
++        if (!qemu_chr_fe_backend_connected(&s->chr)) {
++            wsm_fs_fail(p, unique, 5 /* EIO */);
++        } else if (opcode == FUSE_FORGET || opcode == FUSE_BATCH_FORGET || opcode == FUSE_INTERRUPT) {
++            qemu_chr_fe_write_all(&s->chr, frame, 8 + n);
++            virtqueue_push(vq, elem, 0);       /* no reply travels back */
++            virtio_notify(vdev, vq);
++            g_free(elem); g_free(p);
++        } else if (qemu_chr_fe_write_all(&s->chr, frame, 8 + n) != (int)(8 + n)) {
++            wsm_fs_fail(p, unique, 5);
++        } else {
++            g_hash_table_insert(s->pending, GUINT_TO_POINTER(tag), p);
++        }
++        g_free(frame);
++    }
++}
++
++static void wsm_fs_drain_pending_io(VirtIOFsWsm *s)
++{
++    GHashTableIter it; gpointer k, v;
++    g_hash_table_iter_init(&it, s->pending);
++    while (g_hash_table_iter_next(&it, &k, &v)) {
++        wsm_fs_fail(v, 0, 5);
++    }
++    g_hash_table_remove_all(s->pending);
++}
++
++static int wsm_fs_can_read(void *opaque) { return 64 * 1024; }
++
++static void wsm_fs_read(void *opaque, const uint8_t *buf, int size)
++{
++    VirtIOFsWsm *s = opaque;
++    if (s->rx_len + size > s->rx_cap) {
++        s->rx_cap = MAX(s->rx_cap * 2, s->rx_len + size + 4096);
++        s->rx = g_realloc(s->rx, s->rx_cap);
++    }
++    memcpy(s->rx + s->rx_len, buf, size);
++    s->rx_len += size;
++    while (s->rx_len >= 8) {
++        uint32_t len = ldl_le_p(s->rx), tag = ldl_le_p(s->rx + 4);
++        if (len < 4 || len > WSM_FS_MAX_FRAME) {
++            error_report("virtio-fs-wsm: bad frame length %u from the host daemon", len);
++            s->rx_len = 0;
++            return;
++        }
++        if (s->rx_len < 4 + (size_t)len) {
++            return;
++        }
++        PendingReq *p = g_hash_table_lookup(s->pending, GUINT_TO_POINTER(tag));
++        if (p) {
++            g_hash_table_steal(s->pending, GUINT_TO_POINTER(tag));
++            wsm_fs_complete(p, s->rx + 8, len - 4);
++        }
++        memmove(s->rx, s->rx + 4 + len, s->rx_len - 4 - len);
++        s->rx_len -= 4 + len;
++    }
++}
++
++static void wsm_fs_event(void *opaque, QEMUChrEvent event)
++{
++    VirtIOFsWsm *s = opaque;
++    if (event == CHR_EVENT_CLOSED) {
++        s->rx_len = 0;
++        wsm_fs_drain_pending_io(s);
++    }
++}
++
++static void wsm_fs_get_config(VirtIODevice *vdev, uint8_t *config)
++{
++    VirtIOFsWsm *s = VIRTIO_FS_WSM(vdev);
++    WsmFsConfig c = {};
++    pstrcpy(c.tag, sizeof(c.tag), s->tag);
++    stl_le_p(&c.num_request_queues, s->num_request_queues);
++    memcpy(config, &c, sizeof(c));
++}
++
++static uint64_t wsm_fs_get_features(VirtIODevice *vdev, uint64_t features, Error **errp)
++{
++    return features;
++}
++
++static void wsm_fs_realize(DeviceState *dev, Error **errp)
++{
++    VirtIODevice *vdev = VIRTIO_DEVICE(dev);
++    VirtIOFsWsm *s = VIRTIO_FS_WSM(dev);
++
++    if (!s->tag || !s->tag[0] || strlen(s->tag) >= sizeof(((WsmFsConfig *)0)->tag)) {
++        error_setg(errp, "virtio-fs-wsm: tag must be 1..35 bytes");
++        return;
++    }
++    if (s->dll && s->root) {
++        HMODULE mod = LoadLibraryA(s->dll);
++        wchar_t wroot[MAX_PATH];
++        if (!mod) {
++            error_setg(errp, "virtio-fs-wsm: cannot load %s", s->dll);
++            return;
++        }
++        s->fn_open = (void *)GetProcAddress(mod, "wsmfuse_open");
++        s->fn_handle = (void *)GetProcAddress(mod, "wsmfuse_handle");
++        s->fn_close = (void *)GetProcAddress(mod, "wsmfuse_close");
++        if (!s->fn_open || !s->fn_handle || !s->fn_close ||
++            !MultiByteToWideChar(CP_UTF8, 0, s->root, -1, wroot, MAX_PATH) ||
++            !(s->srv = s->fn_open(wroot, 0, 1.0))) {
++            error_setg(errp, "virtio-fs-wsm: %s did not open %s", s->dll, s->root);
++            return;
++        }
++    } else if (!qemu_chr_fe_backend_connected(&s->chr)) {
++        error_setg(errp, "virtio-fs-wsm: a chardev= or dll=+root= is required");
++        return;
++    }
++    if (!s->num_request_queues) {
++        s->num_request_queues = 1;
++    }
++    virtio_init(vdev, VIRTIO_ID_FS, sizeof(WsmFsConfig));
++    s->hiprio = virtio_add_queue(vdev, s->queue_size, wsm_fs_handle_queue);
++    s->req = g_new0(VirtQueue *, s->num_request_queues);
++    for (int i = 0; i < s->num_request_queues; i++) {
++        s->req[i] = virtio_add_queue(vdev, s->queue_size, wsm_fs_handle_queue);
++    }
++    s->pending = g_hash_table_new(g_direct_hash, g_direct_equal);
++    if (!s->srv) {
++        qemu_chr_fe_set_handlers(&s->chr, wsm_fs_can_read, wsm_fs_read, wsm_fs_event, NULL, s, NULL, true);
++    }
++}
++
++static void wsm_fs_unrealize(DeviceState *dev)
++{
++    VirtIODevice *vdev = VIRTIO_DEVICE(dev);
++    VirtIOFsWsm *s = VIRTIO_FS_WSM(dev);
++
++    if (!s->srv) {
++        qemu_chr_fe_set_handlers(&s->chr, NULL, NULL, NULL, NULL, NULL, NULL, false);
++    } else {
++        s->fn_close(s->srv);
++        s->srv = NULL;
++    }
++    wsm_fs_drain_pending_io(s);
++    g_hash_table_destroy(s->pending);
++    for (int i = 0; i < s->num_request_queues; i++) {
++        virtio_delete_queue(s->req[i]);
++    }
++    virtio_delete_queue(s->hiprio);
++    g_free(s->req);
++    g_free(s->rx);
++    virtio_cleanup(vdev);
++}
++
++static const Property wsm_fs_properties[] = {
++    DEFINE_PROP_STRING("tag", VirtIOFsWsm, tag),
++    DEFINE_PROP_UINT16("num-request-queues", VirtIOFsWsm, num_request_queues, 1),
++    DEFINE_PROP_UINT16("queue-size", VirtIOFsWsm, queue_size, 128),
++    DEFINE_PROP_CHR("chardev", VirtIOFsWsm, chr),
++    DEFINE_PROP_STRING("dll", VirtIOFsWsm, dll),
++    DEFINE_PROP_STRING("root", VirtIOFsWsm, root),
++};
++
++static const VMStateDescription wsm_fs_vmstate = { .name = "virtio-fs-wsm", .unmigratable = 1 };
++
++static void wsm_fs_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    VirtioDeviceClass *vdc = VIRTIO_DEVICE_CLASS(klass);
++
++    device_class_set_props(dc, wsm_fs_properties);
++    dc->vmsd = &wsm_fs_vmstate;
++    set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
++    vdc->realize = wsm_fs_realize;
++    vdc->unrealize = wsm_fs_unrealize;
++    vdc->get_features = wsm_fs_get_features;
++    vdc->get_config = wsm_fs_get_config;
++}
++
++/* ---- PCI proxy ---- */
++typedef struct VirtIOFsWsmPCI VirtIOFsWsmPCI;
++#define TYPE_VIRTIO_FS_WSM_PCI "virtio-fs-wsm-pci-base"
++DECLARE_INSTANCE_CHECKER(VirtIOFsWsmPCI, VIRTIO_FS_WSM_PCI, TYPE_VIRTIO_FS_WSM_PCI)
++
++struct VirtIOFsWsmPCI {
++    VirtIOPCIProxy parent_obj;
++    VirtIOFsWsm vdev;
++};
++
++static const Property wsm_fs_pci_properties[] = {
++    DEFINE_PROP_UINT32("vectors", VirtIOPCIProxy, nvectors, DEV_NVECTORS_UNSPECIFIED),
++};
++
++static void wsm_fs_pci_realize(VirtIOPCIProxy *vpci_dev, Error **errp)
++{
++    VirtIOFsWsmPCI *dev = VIRTIO_FS_WSM_PCI(vpci_dev);
++    DeviceState *vdev = DEVICE(&dev->vdev);
++
++    if (vpci_dev->nvectors == DEV_NVECTORS_UNSPECIFIED) {
++        vpci_dev->nvectors = dev->vdev.num_request_queues + 2;
++    }
++    qdev_realize(vdev, BUS(&vpci_dev->bus), errp);
++}
++
++static void wsm_fs_pci_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    VirtioPCIClass *k = VIRTIO_PCI_CLASS(klass);
++    PCIDeviceClass *pcidev_k = PCI_DEVICE_CLASS(klass);
++
++    set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
++    k->realize = wsm_fs_pci_realize;
++    device_class_set_props(dc, wsm_fs_pci_properties);
++    pcidev_k->vendor_id = PCI_VENDOR_ID_REDHAT_QUMRANET;
++    pcidev_k->device_id = 0; /* set by virtio-pci from the virtio id (26 -> 0x105a) */
++    pcidev_k->revision = 0x00;
++    pcidev_k->class_id = PCI_CLASS_STORAGE_OTHER;
++}
++
++static void wsm_fs_pci_instance_init(Object *obj)
++{
++    VirtIOFsWsmPCI *dev = VIRTIO_FS_WSM_PCI(obj);
++
++    virtio_instance_init_common(obj, &dev->vdev, sizeof(dev->vdev), TYPE_VIRTIO_FS_WSM);
++}
++
++static const VirtioPCIDeviceTypeInfo wsm_fs_pci_info = {
++    .base_name = TYPE_VIRTIO_FS_WSM_PCI,
++    .non_transitional_name = "virtio-fs-wsm-pci",
++    .instance_size = sizeof(VirtIOFsWsmPCI),
++    .instance_init = wsm_fs_pci_instance_init,
++    .class_init = wsm_fs_pci_class_init,
++};
++
++static const TypeInfo wsm_fs_types[] = {
++    {
++        .name = TYPE_VIRTIO_FS_WSM,
++        .parent = TYPE_VIRTIO_DEVICE,
++        .instance_size = sizeof(VirtIOFsWsm),
++        .class_init = wsm_fs_class_init,
++    },
++};
++DEFINE_TYPES(wsm_fs_types)
++
++static void wsm_fs_pci_register(void)
++{
++    virtio_pci_types_register(&wsm_fs_pci_info);
++}
++type_init(wsm_fs_pci_register)
+diff --git a/hw/virtio/wsm-fs-pci.c b/hw/virtio/wsm-fs-pci.c
+new file mode 100644
+index 0000000..7a37406
+--- /dev/null
++++ b/hw/virtio/wsm-fs-pci.c
+@@ -0,0 +1,506 @@
++/*
++ * wsm-fs-pci: shared-memory file-system transport (design A, docs/handoff-native-fs-kext.md).
++ *
++ * The guest kext (src/wsm-fs-client) puts FUSE requests into slots in a 128 MiB host-RAM BAR; this device serves them with
++ * wsmfuse.dll (src/wsm-virtiofs: the FuseServer over a Windows folder) on worker threads, in parallel, and completes them in
++ * the same shared memory. No virtqueues, no socket, no copy of the data through QEMU: the Windows file read lands directly in
++ * the guest-visible response area. The wire contract is src/wsm-fs-kext/wsm_fs_proto.h (copied next to this file at build time).
++ *
++ * Build: copy this file and wsm_fs_proto.h to vendor/qemu/hw/virtio/ and add to hw/virtio/meson.build next to virtio-fs-wsm-pci.c:
++ *     system_virtio_ss.add(when: 'CONFIG_VIRTIO_PCI', if_true: files('wsm-fs-pci.c'))
++ * Use:   -device wsm-fs-pci,dll=C:/path/wsmfuse.dll,root=C:/folder[,workers=4][,attr-ms=1000][,msi=on]
++ *
++ * Threads: one scanner (spins briefly while requests keep arriving or CTRL.HOST_POLL is set, otherwise sleeps on a condition
++ * variable that DOORBELL signals, with a 1 ms safety timeout so a lost doorbell cannot stall the guest) and N workers.
++ * Nothing but the BH that raises the interrupt needs the BQL. Windows hosts only (LoadLibrary).
++ */
++#include "qemu/osdep.h"
++#include "qapi/error.h"
++#include "qom/object.h"
++#include "qemu/error-report.h"
++#include "qemu/thread.h"
++#include "qemu/atomic.h"
++#include "qemu/processor.h"
++#include "qemu/units.h"
++#include "qemu/module.h"
++#include "qemu/main-loop.h"
++#include "qemu/timer.h"
++#include "qemu/aio.h"
++#include "hw/core/qdev-properties.h"
++#include "hw/pci/pci.h"
++#include "hw/pci/pci_device.h"
++#include "hw/pci/msi.h"
++#include "migration/vmstate.h"
++#include "wsm_fs_proto.h"
++
++#define TYPE_WSM_FS_PCI "wsm-fs-pci"
++OBJECT_DECLARE_SIMPLE_TYPE(WsmFsState, WSM_FS_PCI)
++
++#define WSM_FS_ID  0x44534657ULL    /* 'WFSD' */
++#define WSM_FS_MAX_WORKERS 16
++
++struct WsmFsState {
++    PCIDevice parent_obj;
++    MemoryRegion regs;          /* BAR0 */
++    MemoryRegion win;           /* BAR1 */
++    char *dll, *root;
++    uint32_t workers, attr_ms;
++    bool use_msi;
++
++    /* backend (wsmfuse.dll) */
++    void *srv;
++    void *(*fn_open)(const wchar_t *root, int read_only, double attr_timeout_s);
++    size_t (*fn_handle)(void *srv, const uint8_t *req, size_t len, uint8_t *out, size_t cap);
++    void (*fn_close)(void *srv);
++    int (*fn_poll)(void *srv, uint8_t *out, int max);
++    int64_t notify_last_ns;
++
++    /* registers */
++    uint64_t ctrl;              /* qatomic */
++    uint64_t epoch;
++    uint64_t irq_status;        /* BQL only */
++    uint64_t stats_reqs, stats_busy_ns, stats_max_ns, stats_last_reqs;     /* qatomic */
++    int64_t stats_last_print_ns;
++    uint64_t op_n[64], op_ns[64], op_max[64];     /* per FUSE opcode (qatomic) */
++
++    /* threads / queue */
++    QemuMutex lock;
++    QemuCond wake;              /* scanner: doorbell */
++    QemuCond work;              /* workers: queue not empty */
++    uint32_t queue[WSMFS_NSLOTS * 2];
++    uint32_t q_head, q_tail, q_count;
++    bool quit, doorbell;
++    QemuThread scanner, worker[WSM_FS_MAX_WORKERS];
++    uint32_t nworkers_started;
++    bool scanner_started;
++};
++
++static uint8_t *slot_base(WsmFsState *s, uint32_t i)
++{
++    return (uint8_t *)memory_region_get_ram_ptr(&s->win) + WSMFS_SLOT_BASE + (size_t)i * WSMFS_SLOT_SIZE;
++}
++
++QEMU_BUILD_BUG_ON(sizeof(struct wsmfs_notify) != 128);
++QEMU_BUILD_BUG_ON(sizeof(struct wsmfs_notify_ring) > 4096 - WSMFS_NOTIFY_OFF);
++
++static struct wsmfs_notify_ring *wsm_fs_ring(WsmFsState *s)
++{
++    return (struct wsmfs_notify_ring *)((uint8_t *)memory_region_get_ram_ptr(&s->win) + WSMFS_NOTIFY_OFF);
++}
++
++/* host -> guest invalidations: drain the backend's queue into the shared ring (producer side of the ring in wsm_fs_proto.h) */
++static void wsm_fs_pump_notify(WsmFsState *s)
++{
++    struct wsmfs_notify_ring *r = wsm_fs_ring(s);
++    uint8_t buf[WSMFS_NOTIFY_ENTRIES * sizeof(struct wsmfs_notify)];
++    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
++    uint32_t head, tail, freen;
++    int n;
++
++    if (!s->fn_poll || !s->srv || now - s->notify_last_ns < 100000) {
++        return;
++    }
++    s->notify_last_ns = now;
++    head = r->head;
++    tail = qatomic_load_acquire(&r->tail);
++    freen = WSMFS_NOTIFY_ENTRIES - (head - tail);
++    if (freen == 0 || freen > WSMFS_NOTIFY_ENTRIES) {
++        return;                     /* ring full (or a corrupt tail): entries stay queued in the backend, which flags overflow itself */
++    }
++    n = s->fn_poll(s->srv, buf, (int)freen);
++    for (int i = 0; i < n; i++) {
++        memcpy(&r->entries[(head + i) % WSMFS_NOTIFY_ENTRIES], buf + (size_t)i * sizeof(struct wsmfs_notify), sizeof(struct wsmfs_notify));
++    }
++    if (n > 0) {
++        smp_wmb();
++        qatomic_store_release(&r->head, head + n);
++    }
++}
++
++static bool wsm_fs_msi(WsmFsState *s) { return msi_enabled(PCI_DEVICE(s)); }
++
++/* ---- interrupt (main loop thread, BQL held) ---- */
++static void wsm_fs_raise_bh(void *opaque)
++{
++    WsmFsState *s = opaque;
++    PCIDevice *pdev = PCI_DEVICE(s);
++
++    s->irq_status = 1;
++    if (wsm_fs_msi(s)) {
++        msi_notify(pdev, 0);
++    } else {
++        pci_set_irq(pdev, 1);
++    }
++}
++
++/* ---- serving ---- */
++static void wsm_fs_serve(WsmFsState *s, uint32_t i)
++{
++    uint8_t *base = slot_base(s, i);
++    struct wsmfs_slot_hdr *h = (struct wsmfs_slot_hdr *)base;
++    uint32_t req_len = h->req_len, cap = h->rsp_cap;
++    uint8_t *req = base + WSMFS_REQ_OFF, *rsp = base + WSMFS_RSP_OFF;
++    size_t got = 0;
++    int64_t t0 = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
++
++    if (req_len > WSMFS_REQ_MAX) {
++        req_len = 0;
++    }
++    if (cap > WSMFS_RSP_MAX) {
++        cap = WSMFS_RSP_MAX;
++    }
++    if (s->srv && req_len >= 16) {
++        got = s->fn_handle(s->srv, req, req_len, rsp, cap);
++        if (got == (size_t)-1) {
++            struct { uint32_t len; int32_t error; uint64_t unique; } e = { 16, -5, 0 };
++            memcpy(&e.unique, req + 8, 8);
++            got = MIN(cap, sizeof(e));
++            memcpy(rsp, &e, got);
++        }
++    }
++    h->rsp_len = (uint32_t)got;
++    {
++        int64_t dt = qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - t0;
++        uint32_t op = 0;
++        if (req_len >= 8) { memcpy(&op, req + 4, 4); }
++        if (op < 64) { qatomic_add(&s->op_n[op], 1); qatomic_add(&s->op_ns[op], dt); if (dt > (int64_t)qatomic_read(&s->op_max[op])) { qatomic_set(&s->op_max[op], dt); } }
++        qatomic_add(&s->stats_reqs, 1);
++        qatomic_add(&s->stats_busy_ns, dt);
++        if (dt > qatomic_read(&s->stats_max_ns)) {
++            qatomic_set(&s->stats_max_ns, dt);
++        }
++    }
++    qatomic_store_release(&h->state, WSMFS_SLOT_DONE);
++    smp_mb();                                   /* DONE is visible before we look at WANT_IRQ (handshake in wsm_fs_proto.h) */
++    {
++        uint64_t ctrl = qatomic_read(&s->ctrl);
++        if ((ctrl & WSMFS_CTRL_IRQ_ON_COMPLETE) &&
++            (!(ctrl & WSMFS_CTRL_IRQ_IF_WANTED) || (qatomic_read(&h->flags) & WSMFS_SLOT_F_WANT_IRQ))) {
++            aio_bh_schedule_oneshot(qemu_get_aio_context(), wsm_fs_raise_bh, s);
++        }
++    }
++}
++
++static void *wsm_fs_worker(void *opaque)
++{
++    WsmFsState *s = opaque;
++
++    qemu_mutex_lock(&s->lock);
++    for (;;) {
++        while (!s->quit && s->q_count == 0) {
++            qemu_cond_wait(&s->work, &s->lock);
++        }
++        if (s->quit) {
++            break;
++        }
++        uint32_t i = s->queue[s->q_head];
++        s->q_head = (s->q_head + 1) % ARRAY_SIZE(s->queue);
++        s->q_count--;
++        qemu_mutex_unlock(&s->lock);
++        wsm_fs_serve(s, i);
++        qemu_mutex_lock(&s->lock);
++    }
++    qemu_mutex_unlock(&s->lock);
++    return NULL;
++}
++
++static void wsm_fs_enqueue(WsmFsState *s, uint32_t i)
++{
++    qemu_mutex_lock(&s->lock);
++    s->queue[s->q_tail] = i;
++    s->q_tail = (s->q_tail + 1) % ARRAY_SIZE(s->queue);
++    s->q_count++;
++    qemu_cond_signal(&s->work);
++    qemu_mutex_unlock(&s->lock);
++}
++
++static void *wsm_fs_scanner(void *opaque)
++{
++    WsmFsState *s = opaque;
++    int64_t last_active = 0;
++
++    for (;;) {
++        bool any = false;
++        int64_t first = -1;
++        wsm_fs_pump_notify(s);
++        uint64_t ctrl = qatomic_read(&s->ctrl);
++
++        if (qatomic_read(&s->quit)) {
++            break;
++        }
++        if (ctrl & WSMFS_CTRL_ENABLE) {
++            for (uint32_t i = 0; i < WSMFS_NSLOTS; i++) {
++                struct wsmfs_slot_hdr *h = (struct wsmfs_slot_hdr *)slot_base(s, i);
++
++                if (qatomic_load_acquire(&h->state) == WSMFS_SLOT_SUBMITTED &&
++                    qatomic_cmpxchg(&h->state, WSMFS_SLOT_SUBMITTED, WSMFS_SLOT_BUSY) == WSMFS_SLOT_SUBMITTED) {
++                    if (first < 0) {
++                        first = i;              /* served by this thread itself: no queue, no thread wake-up */
++                    } else {
++                        wsm_fs_enqueue(s, i);
++                    }
++                    any = true;
++                }
++            }
++        }
++        if (first >= 0) {
++            wsm_fs_serve(s, (uint32_t)first);
++        }
++        if (any) {
++            last_active = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
++            int64_t now = last_active;
++            if (now - s->stats_last_print_ns > 3000000000LL) {
++                uint64_t n = qatomic_read(&s->stats_reqs);
++                if (n != s->stats_last_reqs) {
++                    fprintf(stderr, "wsm-fs: %" PRIu64 " requests total, backend avg %" PRIu64 " us, max %" PRIu64 " us\n", n,
++                            qatomic_read(&s->stats_busy_ns) / n / 1000, qatomic_read(&s->stats_max_ns) / 1000);
++                    for (int o = 0; o < 64; o++) {
++                        uint64_t c = qatomic_read(&s->op_n[o]);
++                        if (c) {
++                            fprintf(stderr, "  op %2d: %7" PRIu64 " reqs  avg %6" PRIu64 " us  max %7" PRIu64 " us\n", o, c, qatomic_read(&s->op_ns[o]) / c / 1000, qatomic_read(&s->op_max[o]) / 1000);
++                        }
++                    }
++                    s->stats_last_reqs = n;
++                }
++                s->stats_last_print_ns = now;
++            }
++            continue;
++        }
++        if ((ctrl & WSMFS_CTRL_HOST_POLL) &&
++            qemu_clock_get_ns(QEMU_CLOCK_REALTIME) - last_active < 2 * 1000 * 1000) {
++            cpu_relax();
++            continue;
++        }
++        qemu_mutex_lock(&s->lock);
++        if (!s->doorbell && !s->quit) {
++            qemu_cond_timedwait(&s->wake, &s->lock, 1);
++        }
++        s->doorbell = false;
++        qemu_mutex_unlock(&s->lock);
++    }
++    return NULL;
++}
++
++/* ---- registers (BAR0) ---- */
++static uint64_t wsm_fs_reg_read(WsmFsState *s, hwaddr reg)
++{
++    switch (reg) {
++    case WSMFS_REG_ID:         return WSM_FS_ID | (1ULL << 32);
++    case WSMFS_REG_CTRL:       return qatomic_read(&s->ctrl);
++    case WSMFS_REG_IRQ_STATUS: return s->irq_status;
++    case WSMFS_REG_NSLOTS:     return WSMFS_NSLOTS;
++    case WSMFS_REG_SLOT_SIZE:  return WSMFS_SLOT_SIZE;
++    case WSMFS_REG_SLOT_BASE:  return WSMFS_SLOT_BASE;
++    case WSMFS_REG_EPOCH:      return s->epoch;
++    case WSMFS_REG_STATS_REQS: return qatomic_read(&s->stats_reqs);
++    case WSMFS_REG_STATS_BUSY: return qatomic_read(&s->stats_busy_ns);
++    default:                   return 0;
++    }
++}
++
++static uint64_t wsm_fs_mmio_read(void *opaque, hwaddr addr, unsigned size)
++{
++    uint64_t v = wsm_fs_reg_read(opaque, addr & ~7ULL);
++
++    if (size == 8) {
++        return v;
++    }
++    return (addr & 4) ? (uint32_t)(v >> 32) : (uint32_t)v;
++}
++
++static void wsm_fs_mmio_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
++{
++    WsmFsState *s = opaque;
++
++    if (addr & 4) {
++        return;
++    }
++    if (size == 4) {
++        val = (uint32_t)val;
++    }
++    switch (addr) {
++    case WSMFS_REG_CTRL:
++        qatomic_set(&s->ctrl, val & (WSMFS_CTRL_ENABLE | WSMFS_CTRL_IRQ_ON_COMPLETE | WSMFS_CTRL_HOST_POLL | WSMFS_CTRL_IRQ_IF_WANTED));
++        qemu_mutex_lock(&s->lock);   /* wake the scanner so a new mode takes effect now */
++        s->doorbell = true;
++        qemu_cond_signal(&s->wake);
++        qemu_mutex_unlock(&s->lock);
++        break;
++    case WSMFS_REG_DOORBELL:
++        qemu_mutex_lock(&s->lock);
++        s->doorbell = true;
++        qemu_cond_signal(&s->wake);
++        qemu_mutex_unlock(&s->lock);
++        break;
++    case WSMFS_REG_IRQ_STATUS:
++        if (val & 1) {
++            s->irq_status = 0;
++            if (!wsm_fs_msi(s)) {
++                pci_set_irq(PCI_DEVICE(s), 0);
++            }
++        }
++        break;
++    default:
++        break;
++    }
++}
++
++static const MemoryRegionOps wsm_fs_mmio_ops = {
++    .read = wsm_fs_mmio_read,
++    .write = wsm_fs_mmio_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid = { .min_access_size = 4, .max_access_size = 8 },
++    .impl = { .min_access_size = 4, .max_access_size = 8 },
++};
++
++/* ---- lifecycle ---- */
++static void wsm_fs_realize(PCIDevice *pdev, Error **errp)
++{
++    WsmFsState *s = WSM_FS_PCI(pdev);
++    Error *err = NULL;
++    wchar_t wroot[MAX_PATH];
++    HMODULE mod;
++
++    if (!s->dll || !s->root) {
++        error_setg(errp, "wsm-fs-pci: dll= and root= are required");
++        return;
++    }
++    mod = LoadLibraryA(s->dll);
++    if (!mod) {
++        error_setg(errp, "wsm-fs-pci: cannot load %s", s->dll);
++        return;
++    }
++    s->fn_open = (void *)GetProcAddress(mod, "wsmfuse_open");
++    s->fn_handle = (void *)GetProcAddress(mod, "wsmfuse_handle");
++    s->fn_close = (void *)GetProcAddress(mod, "wsmfuse_close");
++    s->fn_poll = (void *)GetProcAddress(mod, "wsmfuse_poll_inval");   /* optional: older DLLs have no invalidations */
++    if (!s->fn_open || !s->fn_handle || !s->fn_close ||
++        !MultiByteToWideChar(CP_UTF8, 0, s->root, -1, wroot, MAX_PATH) ||
++        !(s->srv = s->fn_open(wroot, 0, s->attr_ms / 1000.0))) {
++        error_setg(errp, "wsm-fs-pci: %s did not open %s", s->dll, s->root);
++        return;
++    }
++
++    pci_config_set_interrupt_pin(pdev->config, 1);
++    if (s->use_msi && msi_init(pdev, 0, 1, true, false, &err)) {
++        warn_reportf_err(err, "wsm-fs-pci: MSI unavailable, using INTx: ");
++        err = NULL;
++    }
++    memory_region_init_io(&s->regs, OBJECT(s), &wsm_fs_mmio_ops, s, "wsm-fs-regs", 4 * KiB);
++    if (!memory_region_init_ram(&s->win, OBJECT(s), "wsm-fs-window", WSMFS_BAR1_SIZE, errp)) {
++        return;
++    }
++    pci_register_bar(pdev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->regs);
++    pci_register_bar(pdev, 1, PCI_BASE_ADDRESS_SPACE_MEMORY | PCI_BASE_ADDRESS_MEM_TYPE_64 |
++                     PCI_BASE_ADDRESS_MEM_PREFETCH, &s->win);
++
++    wsm_fs_ring(s)->epoch = 1;
++    qemu_mutex_init(&s->lock);
++    qemu_cond_init(&s->wake);
++    qemu_cond_init(&s->work);
++    s->epoch = 1;
++    if (s->workers < 1) {
++        s->workers = 1;
++    }
++    if (s->workers > WSM_FS_MAX_WORKERS) {
++        s->workers = WSM_FS_MAX_WORKERS;
++    }
++    for (uint32_t i = 0; i < s->workers; i++) {
++        qemu_thread_create(&s->worker[i], "wsm-fs-worker", wsm_fs_worker, s, QEMU_THREAD_JOINABLE);
++        s->nworkers_started++;
++    }
++    qemu_thread_create(&s->scanner, "wsm-fs-scan", wsm_fs_scanner, s, QEMU_THREAD_JOINABLE);
++    s->scanner_started = true;
++}
++
++static void wsm_fs_exit(PCIDevice *pdev)
++{
++    WsmFsState *s = WSM_FS_PCI(pdev);
++
++    if (s->scanner_started) {
++        qemu_mutex_lock(&s->lock);
++        qatomic_set(&s->quit, true);
++        qemu_cond_broadcast(&s->wake);
++        qemu_cond_broadcast(&s->work);
++        qemu_mutex_unlock(&s->lock);
++        qemu_thread_join(&s->scanner);
++        for (uint32_t i = 0; i < s->nworkers_started; i++) {
++            qemu_thread_join(&s->worker[i]);
++        }
++        qemu_cond_destroy(&s->wake);
++        qemu_cond_destroy(&s->work);
++        qemu_mutex_destroy(&s->lock);
++        s->scanner_started = false;
++    }
++    if (s->srv) {
++        s->fn_close(s->srv);
++        s->srv = NULL;
++    }
++    msi_uninit(pdev);
++}
++
++static void wsm_fs_reset(DeviceState *dev)
++{
++    WsmFsState *s = WSM_FS_PCI(dev);
++
++    qatomic_set(&s->ctrl, 0);
++    s->irq_status = 0;
++    pci_set_irq(PCI_DEVICE(s), 0);
++    s->epoch++;
++    {
++        struct wsmfs_notify_ring *r = wsm_fs_ring(s);
++        memset(r, 0, sizeof(*r));
++        r->epoch = (uint32_t)s->epoch;
++    }
++    if (s->scanner_started) {
++        qemu_mutex_lock(&s->lock);
++        s->q_head = s->q_tail = s->q_count = 0;
++        qemu_mutex_unlock(&s->lock);
++    }
++    for (uint32_t i = 0; i < WSMFS_NSLOTS; i++) {
++        struct wsmfs_slot_hdr *h = (struct wsmfs_slot_hdr *)slot_base(s, i);
++        qatomic_set(&h->state, WSMFS_SLOT_FREE);
++    }
++}
++
++static const Property wsm_fs_properties[] = {
++    DEFINE_PROP_STRING("dll", WsmFsState, dll),
++    DEFINE_PROP_STRING("root", WsmFsState, root),
++    DEFINE_PROP_UINT32("workers", WsmFsState, workers, 4),
++    DEFINE_PROP_UINT32("attr-ms", WsmFsState, attr_ms, 1000),
++    DEFINE_PROP_BOOL("msi", WsmFsState, use_msi, true),
++};
++
++static const VMStateDescription wsm_fs_vmstate = { .name = "wsm-fs-pci", .unmigratable = 1 };
++
++static void wsm_fs_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
++
++    k->realize = wsm_fs_realize;
++    k->exit = wsm_fs_exit;
++    k->vendor_id = WSMFS_PCI_VENDOR;
++    k->device_id = WSMFS_PCI_DEVICE;
++    k->revision = 0x01;
++    k->class_id = PCI_CLASS_OTHERS;
++    dc->desc = "WSM shared-memory file-system transport";
++    dc->vmsd = &wsm_fs_vmstate;
++    device_class_set_props(dc, wsm_fs_properties);
++    device_class_set_legacy_reset(dc, wsm_fs_reset);
++    set_bit(DEVICE_CATEGORY_STORAGE, dc->categories);
++}
++
++static const TypeInfo wsm_fs_types[] = {
++    {
++        .name = TYPE_WSM_FS_PCI,
++        .parent = TYPE_PCI_DEVICE,
++        .instance_size = sizeof(WsmFsState),
++        .class_init = wsm_fs_class_init,
++        .interfaces = (const InterfaceInfo[]) {
++            { INTERFACE_CONVENTIONAL_PCI_DEVICE },
++            { },
++        },
++    },
++};
++DEFINE_TYPES(wsm_fs_types)
+diff --git a/hw/virtio/wsm-probe-pci.c b/hw/virtio/wsm-probe-pci.c
+new file mode 100644
+index 0000000..c8ce0d8
+--- /dev/null
++++ b/hw/virtio/wsm-probe-pci.c
+@@ -0,0 +1,354 @@
++/*
++ * wsm-probe-pci: a measurement-only PCI device for experiments 2 and 3 of the native macOS file-system plan
++ * (docs/handoff-native-fs-kext.md, section 6). Guest driver: src/wsm-probe-kext/ (WsmProbe.kext).
++ * Windows x86-64 host, GPLv2-or-later like QEMU.
++ *
++ * PCI 1234:5746, class PCI_CLASS_OTHERS. Deliberately NOT vendor 0x1af4: macOS's AppleVirtIOPCITransport claims every
++ * 1af4 function. Conventional PCI function (works on q35 root bus or a pcie-root-port alike).
++ *
++ * Build: copy this file to vendor/qemu/hw/virtio/ and add to vendor/qemu/hw/virtio/meson.build, next to the
++ * virtio-fs-wsm-pci.c line:
++ *     system_virtio_ss.add(when: 'CONFIG_VIRTIO_PCI', if_true: files('wsm-probe-pci.c'))
++ * (CONFIG_VIRTIO_PCI implies CONFIG_PCI; hw/virtio is only used because virtio-fs-wsm-pci.c lives there.)
++ * Use:   -device wsm-probe-pci[,msi=on|off]      (the guest kext matches IOPCIPrimaryMatch 0x57461234)
++ *
++ * Resources (all registers 64-bit little endian; a 32-bit access at +0 reads/writes the low half, at +4 reads the
++ * high half and ignores writes):
++ *   BAR0  4 KiB MMIO registers
++ *     0x00 DOORBELL   W: seq. The device copies seq to RSP_SEQ (0x08) and to BAR1+128 (DB_RSP), then, if CTRL.bit1,
++ *                     raises the interrupt. Synchronous: done before the guest's MMIO write retires.
++ *     0x08 RSP_SEQ    R: last doorbell seq echoed.
++ *     0x10 CTRL       RW: bit0 = run the host polling thread (echo BAR1[0] -> BAR1[64]), bit1 = interrupt on doorbell.
++ *     0x18 IRQ_ACK    W: 1 = deassert INTx / clear IRQ status. R: IRQ status (1 = raised and not acked).
++ *     0x20 FILL       W: n (bytes, <= 64 MiB). Host fills BAR2[0..n) with byte i = (i*7+3)&0xff, then FILL_DONE = 1.
++ *     0x28 FILL_DONE  R: 1 once the last FILL completed (cleared at the start of each FILL). Synchronous today.
++ *     0x30 ID         R: 0x57465052 ('WFPR') | version << 32 (version 1).
++ *     0x38 POLL_ECHOS R: number of echoes the polling thread made.            0x40 DOORBELLS R: doorbells seen.
++ *     0x48 IRQ_MODE   R: 1 = MSI enabled by the guest, 0 = legacy INTx (pin A).
++ *   BAR1  4 KiB RAM page (guest-visible host RAM, no exit on access): poll ring.
++ *     +0   REQ_SEQ  (guest writes)   +64  RSP_SEQ (polling thread writes REQ_SEQ back)   +128 DB_RSP (doorbell echo)
++ *   BAR2  64 MiB 64-bit prefetchable RAM (bulk-path test; occupies BAR2+BAR3).
++ *
++ * Interrupt: an MSI capability (1 vector, 64-bit) is offered when the platform supports MSI (msi_nonbroken; true on
++ * x86 with an APIC). When the guest enables MSI the device uses msi_notify (edge, no ack needed); otherwise it falls
++ * back to legacy INTx pin A, level-triggered, asserted until IRQ_ACK. msi=off forces INTx.
++ *
++ * Polling thread: created at realize, parked on a condition variable while CTRL.bit0 is clear; while set it spins
++ * (cpu_relax) reading BAR1[0] and copies it to BAR1[64] when they differ. It never touches device registers, so it does
++ * not need the BQL. Stopped (CTRL cleared) on reset and joined on unrealize. Host is x86-64 (little endian, TSO);
++ * the qatomic/smp_mb calls document and enforce the ordering anyway.
++ */
++#include "qemu/osdep.h"
++#include "qapi/error.h"
++#include "qom/object.h"
++#include "qemu/error-report.h"
++#include "qemu/thread.h"
++#include "qemu/atomic.h"
++#include "qemu/processor.h"
++#include "qemu/units.h"
++#include "qemu/module.h"
++#include "hw/core/qdev-properties.h"
++#include "hw/pci/pci.h"
++#include "hw/pci/pci_device.h"
++#include "hw/pci/msi.h"
++#include "migration/vmstate.h"
++
++#define TYPE_WSM_PROBE_PCI "wsm-probe-pci"
++OBJECT_DECLARE_SIMPLE_TYPE(WsmProbeState, WSM_PROBE_PCI)
++
++#define WSM_PROBE_VENDOR   0x1234
++#define WSM_PROBE_DEVICE   0x5746
++#define WSM_PROBE_ID       0x57465052ULL   /* 'WFPR' */
++#define WSM_PROBE_VERSION  1ULL
++#define WSM_PROBE_BULK     (64 * MiB)
++
++enum {
++    R_DOORBELL = 0x00, R_RSP_SEQ = 0x08, R_CTRL = 0x10, R_IRQ_ACK = 0x18, R_FILL = 0x20, R_FILL_DONE = 0x28,
++    R_ID = 0x30, R_POLL_ECHOS = 0x38, R_DOORBELLS = 0x40, R_IRQ_MODE = 0x48,
++};
++enum { RING_REQ = 0, RING_RSP = 64, RING_DB_RSP = 128 };
++enum { CTRL_POLL = 1u << 0, CTRL_IRQ = 1u << 1 };
++
++struct WsmProbeState {
++    PCIDevice parent_obj;
++    MemoryRegion regs;      /* BAR0 */
++    MemoryRegion ring;      /* BAR1 */
++    MemoryRegion bulk;      /* BAR2 */
++    bool use_msi;           /* property */
++
++    uint64_t rsp_seq, ctrl, fill_done, doorbells;
++    bool irq_raised;
++
++    QemuThread thread;
++    QemuMutex lock;
++    QemuCond cond;
++    bool thread_started;
++    bool polling;           /* qatomic: CTRL.bit0 mirror read by the thread */
++    bool quit;              /* qatomic */
++    uint64_t poll_echos;    /* qatomic */
++};
++
++static uint64_t *ring_u64(WsmProbeState *s, unsigned off)
++{
++    return (uint64_t *)((uint8_t *)memory_region_get_ram_ptr(&s->ring) + off);
++}
++
++static void *wsm_probe_poll_thread(void *opaque)
++{
++    WsmProbeState *s = opaque;
++    uint64_t *req = ring_u64(s, RING_REQ);
++    uint64_t *rsp = ring_u64(s, RING_RSP);
++
++    qemu_mutex_lock(&s->lock);
++    for (;;) {
++        while (!s->quit && !s->polling) {
++            qemu_cond_wait(&s->cond, &s->lock);
++        }
++        if (s->quit) {
++            break;
++        }
++        qemu_mutex_unlock(&s->lock);
++        while (qatomic_read(&s->polling) && !qatomic_read(&s->quit)) {
++            uint64_t r = qatomic_read(req);
++            smp_mb();       /* read REQ before writing RSP; the guest reads data only after it sees RSP */
++            if (r != qatomic_read(rsp)) {
++                qatomic_set(rsp, r);
++                smp_mb();
++                qatomic_inc(&s->poll_echos);
++            } else {
++                cpu_relax();
++            }
++        }
++        qemu_mutex_lock(&s->lock);
++    }
++    qemu_mutex_unlock(&s->lock);
++    return NULL;
++}
++
++static void wsm_probe_set_polling(WsmProbeState *s, bool on)
++{
++    qemu_mutex_lock(&s->lock);
++    qatomic_set(&s->polling, on);
++    qemu_cond_signal(&s->cond);
++    qemu_mutex_unlock(&s->lock);
++}
++
++static bool wsm_probe_msi(WsmProbeState *s)
++{
++    return msi_enabled(PCI_DEVICE(s));
++}
++
++static void wsm_probe_raise(WsmProbeState *s)
++{
++    PCIDevice *pdev = PCI_DEVICE(s);
++
++    s->irq_raised = true;
++    if (wsm_probe_msi(s)) {
++        msi_notify(pdev, 0);
++    } else {
++        pci_set_irq(pdev, 1);
++    }
++}
++
++static void wsm_probe_ack(WsmProbeState *s)
++{
++    s->irq_raised = false;
++    if (!wsm_probe_msi(s)) {
++        pci_set_irq(PCI_DEVICE(s), 0);
++    }
++}
++
++static void wsm_probe_fill(WsmProbeState *s, uint64_t n)
++{
++    uint8_t *p = memory_region_get_ram_ptr(&s->bulk);
++
++    s->fill_done = 0;
++    if (n > WSM_PROBE_BULK) {
++        n = WSM_PROBE_BULK;
++    }
++    for (uint64_t i = 0; i < n; i++) {
++        p[i] = (uint8_t)(i * 7 + 3);
++    }
++    smp_wmb();
++    s->fill_done = 1;
++}
++
++static uint64_t wsm_probe_reg_read(WsmProbeState *s, hwaddr reg)
++{
++    switch (reg) {
++    case R_RSP_SEQ:    return s->rsp_seq;
++    case R_CTRL:       return s->ctrl;
++    case R_IRQ_ACK:    return s->irq_raised;
++    case R_FILL_DONE:  return s->fill_done;
++    case R_ID:         return WSM_PROBE_ID | (WSM_PROBE_VERSION << 32);
++    case R_POLL_ECHOS: return qatomic_read(&s->poll_echos);
++    case R_DOORBELLS:  return s->doorbells;
++    case R_IRQ_MODE:   return wsm_probe_msi(s) ? 1 : 0;
++    default:           return 0;
++    }
++}
++
++static uint64_t wsm_probe_mmio_read(void *opaque, hwaddr addr, unsigned size)
++{
++    WsmProbeState *s = opaque;
++    uint64_t v = wsm_probe_reg_read(s, addr & ~7ULL);
++
++    if (size == 8) {
++        return v;
++    }
++    return (addr & 4) ? (uint32_t)(v >> 32) : (uint32_t)v;
++}
++
++static void wsm_probe_mmio_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
++{
++    WsmProbeState *s = opaque;
++
++    if (addr & 4) {
++        return;     /* high half of a 64-bit register: ignored */
++    }
++    if (size == 4) {
++        val = (uint32_t)val;
++    }
++    switch (addr) {
++    case R_DOORBELL:
++        s->doorbells++;
++        s->rsp_seq = val;
++        qatomic_set(ring_u64(s, RING_DB_RSP), cpu_to_le64(val));
++        smp_mb();
++        if (s->ctrl & CTRL_IRQ) {
++            wsm_probe_raise(s);
++        }
++        break;
++    case R_CTRL:
++        s->ctrl = val & (CTRL_POLL | CTRL_IRQ);
++        if (!!(s->ctrl & CTRL_POLL) != qatomic_read(&s->polling)) {
++            wsm_probe_set_polling(s, s->ctrl & CTRL_POLL);
++        }
++        break;
++    case R_IRQ_ACK:
++        if (val & 1) {
++            wsm_probe_ack(s);
++        }
++        break;
++    case R_FILL:
++        wsm_probe_fill(s, val);
++        break;
++    default:
++        break;
++    }
++}
++
++static const MemoryRegionOps wsm_probe_mmio_ops = {
++    .read = wsm_probe_mmio_read,
++    .write = wsm_probe_mmio_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid = { .min_access_size = 4, .max_access_size = 8 },
++    .impl = { .min_access_size = 4, .max_access_size = 8 },
++};
++
++static void wsm_probe_realize(PCIDevice *pdev, Error **errp)
++{
++    WsmProbeState *s = WSM_PROBE_PCI(pdev);
++    Error *err = NULL;
++
++    pci_config_set_interrupt_pin(pdev->config, 1);
++    if (s->use_msi && msi_init(pdev, 0, 1, true, false, &err)) {
++        /* -ENOTSUP when the platform has no working MSI: legacy INTx still works */
++        warn_reportf_err(err, "wsm-probe-pci: MSI unavailable, using INTx: ");
++        err = NULL;
++    }
++
++    memory_region_init_io(&s->regs, OBJECT(s), &wsm_probe_mmio_ops, s, "wsm-probe-regs", 4 * KiB);
++    if (!memory_region_init_ram(&s->ring, OBJECT(s), "wsm-probe-ring", 4 * KiB, errp)) {
++        return;
++    }
++    if (!memory_region_init_ram(&s->bulk, OBJECT(s), "wsm-probe-bulk", WSM_PROBE_BULK, errp)) {
++        return;
++    }
++    memset(memory_region_get_ram_ptr(&s->ring), 0, 4 * KiB);
++
++    pci_register_bar(pdev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->regs);
++    pci_register_bar(pdev, 1, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->ring);
++    pci_register_bar(pdev, 2, PCI_BASE_ADDRESS_SPACE_MEMORY | PCI_BASE_ADDRESS_MEM_TYPE_64 |
++                     PCI_BASE_ADDRESS_MEM_PREFETCH, &s->bulk);
++
++    qemu_mutex_init(&s->lock);
++    qemu_cond_init(&s->cond);
++    s->polling = false;
++    s->quit = false;
++    qemu_thread_create(&s->thread, "wsm-probe-poll", wsm_probe_poll_thread, s, QEMU_THREAD_JOINABLE);
++    s->thread_started = true;
++}
++
++static void wsm_probe_unrealize(PCIDevice *pdev)
++{
++    WsmProbeState *s = WSM_PROBE_PCI(pdev);
++
++    if (s->thread_started) {
++        qemu_mutex_lock(&s->lock);
++        qatomic_set(&s->quit, true);
++        qatomic_set(&s->polling, false);
++        qemu_cond_signal(&s->cond);
++        qemu_mutex_unlock(&s->lock);
++        qemu_thread_join(&s->thread);
++        s->thread_started = false;
++        qemu_cond_destroy(&s->cond);
++        qemu_mutex_destroy(&s->lock);
++    }
++    msi_uninit(pdev);
++}
++
++static void wsm_probe_reset(DeviceState *dev)
++{
++    WsmProbeState *s = WSM_PROBE_PCI(dev);
++
++    if (s->thread_started) {
++        wsm_probe_set_polling(s, false);
++    }
++    s->ctrl = 0;
++    s->rsp_seq = 0;
++    s->fill_done = 0;
++    s->doorbells = 0;
++    qatomic_set(&s->poll_echos, 0);
++    s->irq_raised = false;
++    pci_set_irq(PCI_DEVICE(s), 0);
++    memset(memory_region_get_ram_ptr(&s->ring), 0, 4 * KiB);
++}
++
++static const Property wsm_probe_properties[] = {
++    DEFINE_PROP_BOOL("msi", WsmProbeState, use_msi, true),
++};
++
++static const VMStateDescription wsm_probe_vmstate = { .name = "wsm-probe-pci", .unmigratable = 1 };
++
++static void wsm_probe_class_init(ObjectClass *klass, const void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
++
++    k->realize = wsm_probe_realize;
++    k->exit = wsm_probe_unrealize;
++    k->vendor_id = WSM_PROBE_VENDOR;
++    k->device_id = WSM_PROBE_DEVICE;
++    k->revision = 0x01;
++    k->class_id = PCI_CLASS_OTHERS;
++    dc->desc = "WSM round-trip / bulk-path probe (measurement only)";
++    dc->vmsd = &wsm_probe_vmstate;
++    device_class_set_props(dc, wsm_probe_properties);
++    device_class_set_legacy_reset(dc, wsm_probe_reset);
++    set_bit(DEVICE_CATEGORY_MISC, dc->categories);
++}
++
++static const TypeInfo wsm_probe_types[] = {
++    {
++        .name = TYPE_WSM_PROBE_PCI,
++        .parent = TYPE_PCI_DEVICE,
++        .instance_size = sizeof(WsmProbeState),
++        .class_init = wsm_probe_class_init,
++        .interfaces = (const InterfaceInfo[]) {
++            { INTERFACE_CONVENTIONAL_PCI_DEVICE },
++            { },
++        },
++    },
++};
++DEFINE_TYPES(wsm_probe_types)
+diff --git a/hw/virtio/wsm_fs_proto.h b/hw/virtio/wsm_fs_proto.h
+new file mode 100644
+index 0000000..8768640
+--- /dev/null
++++ b/hw/virtio/wsm_fs_proto.h
+@@ -0,0 +1,125 @@
++/*
++ * wsm_fs_proto.h - wire format between the guest kext (wsmfs client) and the QEMU device "wsm-fs-pci".
++ * Shared by both sides; plain C, no dependencies beyond <stdint.h>. Little endian (x86 guest, x86 host).
++ *
++ * The device carries FUSE protocol messages (Linux fuse.h 7.x: struct layouts in src/wsm-virtiofs/include/wsm/fuse_abi.hpp) in
++ * shared memory slots. The host side is wsmfuse.dll (src/wsm-virtiofs): FuseServer over a Windows folder. A request is
++ * "a FUSE request exactly as a Linux client would write it" (fuse_in_header + arguments [+ write data]); the reply is the
++ * FUSE reply (fuse_out_header + payload). So the guest client is a FUSE client; what is new is the transport (shared memory,
++ * up to 32 requests in flight, 1 MiB payloads, optional polling) and the client behaviour (big requests, caches, leases).
++ *
++ * PCI function: vendor 0x1234, device 0x5747, class "other". NOT vendor 0x1af4 (Apple's virtio driver claims those).
++ *
++ *  BAR0: 4 KiB MMIO registers (64-bit little endian, 8-byte aligned; each access is a VM exit).
++ *  BAR1: 128 MiB host-RAM window (64-bit prefetchable), guest-visible shared memory; accesses never exit.
++ */
++#ifndef WSM_FS_PROTO_H
++#define WSM_FS_PROTO_H
++#include <stdint.h>
++
++#define WSMFS_PCI_VENDOR     0x1234u
++#define WSMFS_PCI_DEVICE     0x5747u
++#define WSMFS_PCI_PRIMARY_MATCH 0x57471234u        /* IOPCIPrimaryMatch: (device << 16) | vendor */
++
++/* ---- BAR0 registers --------------------------------------------------------------------------------------------- */
++#define WSMFS_REG_ID         0x00   /* R : 'WFSD' (0x44534657) | (version << 32); version 1 */
++#define WSMFS_REG_CTRL       0x08   /* RW: bit0 ENABLE (host starts serving), bit1 IRQ_ON_COMPLETE (raise the interrupt when a
++                                       *     slot becomes DONE), bit2 HOST_POLL (a host thread scans slots continuously, so
++                                       *     the guest need not ring the doorbell: no VM exit per request) */
++#define WSMFS_REG_DOORBELL   0x10   /* W : any value: host scans all slots now (not needed with HOST_POLL) */
++#define WSMFS_REG_IRQ_STATUS 0x18   /* R : bit0 = completion interrupt pending;  W: write 1 to acknowledge */
++#define WSMFS_REG_NSLOTS     0x20   /* R : number of slots */
++#define WSMFS_REG_SLOT_SIZE  0x28   /* R : bytes per slot (WSMFS_SLOT_SIZE) */
++#define WSMFS_REG_SLOT_BASE  0x30   /* R : offset of slot 0 inside BAR1 */
++#define WSMFS_REG_EPOCH      0x38   /* R : increments whenever the host backend is (re)started; a client that sees it change
++                                       *     must drop every cache and re-send FUSE_INIT */
++#define WSMFS_REG_STATS_REQS 0x40   /* R : requests served since boot */
++#define WSMFS_REG_STATS_BUSY 0x48   /* R : nanoseconds the host spent inside the backend */
++
++#define WSMFS_CTRL_ENABLE          (1u << 0)
++#define WSMFS_CTRL_IRQ_ON_COMPLETE (1u << 1)
++#define WSMFS_CTRL_HOST_POLL       (1u << 2)
++#define WSMFS_CTRL_IRQ_IF_WANTED   (1u << 3)   /* with IRQ_ON_COMPLETE: raise the interrupt only for slots whose hdr.flags has
++                                                  * WSMFS_SLOT_F_WANT_IRQ (the guest sets it just before it sleeps; see below) */
++#define WSMFS_SLOT_F_WANT_IRQ      (1u << 0)
++
++/* ---- BAR1 slot layout --------------------------------------------------------------------------------------------
++ * BAR1 [0, 4096)            reserved (zero)
++ * BAR1 [SLOT_BASE + i*SLOT_SIZE ...] slot i, i in [0, NSLOTS):
++ *      +0                       struct wsmfs_slot_hdr (4096 bytes reserved)
++ *      +WSMFS_REQ_OFF           request area,  WSMFS_REQ_MAX bytes  (guest writes)
++ *      +WSMFS_RSP_OFF           response area, WSMFS_RSP_MAX bytes  (host writes)
++ */
++#define WSMFS_NSLOTS         32u
++#define WSMFS_REQ_MAX        (1024u * 1024u + 64u * 1024u)    /* fuse_in_header + args + up to 1 MiB of write data */
++#define WSMFS_RSP_MAX        (1024u * 1024u + 64u * 1024u)    /* fuse_out_header + up to 1 MiB of read data / dirents */
++#define WSMFS_HDR_SIZE       4096u
++#define WSMFS_REQ_OFF        WSMFS_HDR_SIZE
++#define WSMFS_RSP_OFF        (WSMFS_REQ_OFF + WSMFS_REQ_MAX)
++#define WSMFS_SLOT_SIZE      (WSMFS_RSP_OFF + WSMFS_RSP_MAX)   /* 2,236,416 bytes */
++#define WSMFS_SLOT_BASE      4096u
++#define WSMFS_BAR1_SIZE      (128u * 1024u * 1024u)
++
++enum wsmfs_slot_state {          /* wsmfs_slot_hdr.state */
++    WSMFS_SLOT_FREE      = 0,    /* owned by the guest allocator */
++    WSMFS_SLOT_SUBMITTED = 1,    /* guest -> host: request is complete in the request area */
++    WSMFS_SLOT_BUSY      = 2,    /* host is working on it */
++    WSMFS_SLOT_DONE      = 3,    /* host -> guest: response is complete in the response area */
++};
++
++struct wsmfs_slot_hdr {
++    volatile uint32_t state;     /* the only field written by both sides; see ordering rule */
++    uint32_t req_len;            /* bytes valid in the request area (guest, before SUBMITTED) */
++    uint32_t rsp_cap;            /* bytes the guest can accept in the response area (<= WSMFS_RSP_MAX) */
++    uint32_t rsp_len;            /* bytes the host wrote (host, before DONE); 0 = no reply (FORGET etc.) */
++    uint64_t tag;                /* guest cookie, never interpreted by the host */
++    uint32_t flags;              /* reserved, 0 */
++    uint32_t pad;
++};
++
++/*
++ * Ordering rule (x86-64 is TSO, but use real barriers / atomics anyway):
++ *   guest: write request bytes, req_len, rsp_cap, tag; store-release state = SUBMITTED; then (unless HOST_POLL) write DOORBELL.
++ *   host : load-acquire state == SUBMITTED; CAS to BUSY; run the backend; write response bytes, rsp_len; store-release state = DONE;
++ *          then, if CTRL.IRQ_ON_COMPLETE, raise the interrupt (level, cleared by writing 1 to IRQ_STATUS).
++ *   guest: sees DONE (by polling the slot state or from the interrupt), reads the response, then store-release state = FREE.
++ * IRQ_IF_WANTED handshake (no lost wakeups): guest, after spinning without success: store flags |= WANT_IRQ; full barrier; re-check
++ * state; only if still not DONE go to sleep. host: store-release state = DONE; full barrier; if (flags & WANT_IRQ) raise the interrupt.
++ * The guest clears WANT_IRQ when it frees the slot.
++ * A slot is only ever touched by the side that owns it in the current state. The guest allocates slots (any free-list scheme).
++ * Requests may complete out of order. A request with no reply (FUSE_FORGET / BATCH_FORGET / INTERRUPT) still goes DONE with rsp_len 0.
++ */
++
++/* ---- invalidation ring (host -> guest) ------------------------------------------------------------------------------
++ * BAR1 [WSMFS_NOTIFY_OFF, WSMFS_NOTIFY_OFF + WSMFS_NOTIFY_SIZE) is a single-producer (host) / single-consumer (guest) ring that tells the
++ * guest which cached names/attributes are stale because something changed ON WINDOWS (ReadDirectoryChangesW). The guest MUST drain it before
++ * it trusts any cached attribute, name or directory listing (a plain read of two 32-bit words when the ring is empty: no VM exit), so cache
++ * lifetimes can be long without losing coherence. Changes made through this very channel are not announced (the guest already knows).
++ *   hdr.head   : next entry index to write (host, free-running u32)   hdr.tail : next entry index to read (guest, free-running u32)
++ *   hdr.epoch  : copy of REG_EPOCH at ring init;  hdr.overflow: host sets 1 when it dropped entries (ring was full): guest drops ALL caches, then writes 0.
++ *   entry i lives at entries[i % WSMFS_NOTIFY_ENTRIES]; ordering: host writes the entry, store-release head; guest load-acquire head, reads entries, store-release tail.
++ */
++#define WSMFS_NOTIFY_OFF      2048u
++#define WSMFS_NOTIFY_ENTRIES  15u            /* 15 * 128 + 64 header = 1984 bytes: fits [2048, 4096) with room */
++#define WSMFS_NOTIFY_NAME_MAX 96u
++enum wsmfs_notify_kind {
++    WSMFS_NOTIFY_INODE = 1,   /* attributes (and cached data) of `nodeid` are stale */
++    WSMFS_NOTIFY_ENTRY = 2,   /* the name `name` inside directory `nodeid` was added/removed/renamed: drop that name-cache entry and the directory's listing */
++    WSMFS_NOTIFY_ALL   = 3,   /* anything may have changed: drop every cache */
++};
++struct wsmfs_notify {         /* 128 bytes */
++    uint32_t kind;
++    uint32_t name_len;        /* for ENTRY: UTF-8 bytes of name (no NUL) */
++    uint64_t nodeid;
++    uint8_t  name[WSMFS_NOTIFY_NAME_MAX];
++    uint8_t  pad[16];
++};
++struct wsmfs_notify_ring {    /* at BAR1 + WSMFS_NOTIFY_OFF */
++    volatile uint32_t head;
++    volatile uint32_t tail;
++    volatile uint32_t overflow;
++    uint32_t epoch;
++    uint8_t  pad[48];
++    struct wsmfs_notify entries[WSMFS_NOTIFY_ENTRIES];
++};
++#endif /* WSM_FS_PROTO_H */
+diff --git a/include/ui/console.h b/include/ui/console.h
+index 3634956..62feed4 100644
+--- a/include/ui/console.h
++++ b/include/ui/console.h
+@@ -277,6 +277,11 @@ DisplayState *init_displaystate(void);
+ void qemu_console_register_listener(QemuConsole *con,
+                                     DisplayChangeListener *dcl,
+                                     const DisplayChangeListenerOps *ops);
++/*
++ * WSM (local): run the display refresh now instead of at the listeners'
++ * next interval (a device that knows its display changed). Main loop only.
++ */
++void qemu_display_refresh_now(void);
+ void qemu_console_listener_set_refresh(DisplayChangeListener *dcl,
+                                        uint64_t interval);
+ void qemu_console_unregister_listener(DisplayChangeListener *dcl);
+diff --git a/scripts/symlink-install-tree.py b/scripts/symlink-install-tree.py
+index 5755c00..8c64619 100644
+--- a/scripts/symlink-install-tree.py
++++ b/scripts/symlink-install-tree.py
+@@ -43,6 +43,8 @@ def copy_instead(source: str, bundle_dest: str) -> bool:
+     except BaseException as e:
+         print(f'error making directory {path}', file=sys.stderr)
+         raise e
++    if os.name == 'nt':
++        continue
+     try:
+         os.symlink(source, bundle_dest)
+     except BaseException as e:
+diff --git a/target/i386/whpx/whpx-all.c b/target/i386/whpx/whpx-all.c
+index 2b4622e..c562703 100644
+--- a/target/i386/whpx/whpx-all.c
++++ b/target/i386/whpx/whpx-all.c
+@@ -79,6 +79,9 @@ static bool whpx_get_reg_optional(CPUState *cpu, WHV_REGISTER_NAME reg,
+ 
+ static bool is_modern_os = true;
+ static bool whpx_msr_exits_available = true;
++static bool whpx_forward_startup_ipis;
++/* vCPU 0 made early by whpx_get_supported_cpuid, kept for whpx_init_vcpu. */
++static bool whpx_vcpu0_premade;
+ 
+ static const WHV_REGISTER_NAME whpx_register_names[] = {
+ 
+@@ -1759,7 +1762,6 @@ uint32_t whpx_get_supported_cpuid(uint32_t func, uint32_t idx, int reg)
+     WHV_CPUID_OUTPUT output = {};
+     uint32_t eax, ebx, ecx, edx;
+     uint32_t cpu_index = 0;
+-    bool temp_cpu = true;
+     HRESULT hr;
+ 
+     /* Legacy OSes don't have WHvGetVirtualProcessorCpuidOutput */
+@@ -1767,12 +1769,20 @@ uint32_t whpx_get_supported_cpuid(uint32_t func, uint32_t idx, int reg)
+         return whpx_get_supported_cpuid_legacy(func, idx, reg);
+     }
+ 
+-    hr = whp_dispatch.WHvCreateVirtualProcessor(
+-        whpx_global.partition, cpu_index, 0);
+-
+-    /* This means that the CPU already exists... */
+-    if (FAILED(hr)) {
+-        temp_cpu = false;
++    /*
++     * Ask vCPU 0, made here if it isn't yet and then kept for whpx_init_vcpu
++     * (whpx_vcpu0_premade): Hyper-V on Windows 10 19045 (Ryzen 5 3500U,
++     * Xeon E5-2640 v3, i5-13600KF reports) refuses to make vCPU 0 again
++     * once it was made and deleted in the same partition (hr=80070057,
++     * "Failed to create a virtual processor"), so the runtime never started.
++     */
++    if (!whpx_vcpu0_premade) {
++        hr = whp_dispatch.WHvCreateVirtualProcessor(
++            whpx_global.partition, cpu_index, 0);
++        /* Failing means that the CPU already exists... */
++        if (SUCCEEDED(hr)) {
++            whpx_vcpu0_premade = true;
++        }
+     }
+ 
+     hr = whp_dispatch.WHvGetVirtualProcessorCpuidOutput(whpx_global.partition,
+@@ -1782,13 +1792,6 @@ uint32_t whpx_get_supported_cpuid(uint32_t func, uint32_t idx, int reg)
+         abort();
+     }
+ 
+-    if (temp_cpu) {
+-        hr = whp_dispatch.WHvDeleteVirtualProcessor(whpx_global.partition, cpu_index);
+-        if (FAILED(hr)) {
+-            abort();
+-        }
+-    }
+-
+     eax = output.Eax;
+     ebx = output.Ebx;
+     ecx = output.Ecx;
+@@ -1942,6 +1945,7 @@ HRESULT whpx_set_exception_exit_bitmap(UINT64 exceptions)
+     memset(&prop, 0, sizeof(WHV_PARTITION_PROPERTY));
+     prop.ExtendedVmExits.X64MsrExit = 1;
+     prop.ExtendedVmExits.X64CpuidExit = 1;
++    prop.ExtendedVmExits.X64ApicInitSipiExitTrap = whpx_forward_startup_ipis;
+ 
+     if (exceptions != 0 || whpx_get_default_exceptions() != 0) {
+         prop.ExtendedVmExits.ExceptionExit = 1;
+@@ -2653,6 +2657,53 @@ static void whpx_inject_exceptions(CPUState* cpu)
+     }
+ }
+ 
++/* On Win10, a guest INIT/SIPI may leave a previously halted AP parked.
++ * Route just these boot-time interrupts through the WHP injection API. */
++static HRESULT whpx_forward_startup_ipi(CPUState *cpu, uint64_t icr)
++{
++    unsigned int shorthand = (icr >> APIC_ICR_DEST_SHORT_SHIFT) & 3;
++    WHV_INTERRUPT_CONTROL ipi = {
++        .Type = (icr & APIC_ICR_DELIV_MOD) >> APIC_ICR_DELIV_MOD_SHIFT,
++        .DestinationMode = !!(icr & APIC_ICR_DEST_MOD),
++        .TriggerMode = !!(icr & APIC_ICR_TRIGGER_MOD),
++        .Vector = icr & 0xff,
++    };
++    HRESULT hr;
++
++    /* INIT level deassert synchronizes arbitration IDs, without a reset. */
++    if (ipi.Type == WHvX64InterruptTypeInit && ipi.TriggerMode &&
++        !(icr & APIC_ICR_LEVEL)) {
++        return S_OK;
++    }
++    if (!shorthand) {
++        WHV_REGISTER_VALUE base = {};
++        WHV_REGISTER_NAME name = WHvX64RegisterApicBase;
++        hr = whp_dispatch.WHvGetVirtualProcessorRegisters(
++            whpx_global.partition, cpu->cpu_index, &name, 1, &base);
++        if (FAILED(hr)) {
++            return hr;
++        }
++        ipi.Destination = (base.Reg64 & MSR_IA32_APICBASE_EXTD)
++                          ? (icr >> 32) : (icr >> 56);
++        return whp_dispatch.WHvRequestInterrupt(whpx_global.partition,
++                                                &ipi, sizeof(ipi));
++    }
++    ipi.DestinationMode = WHvX64InterruptDestinationModePhysical;
++    for (uint32_t i = 0; i <= max_vcpu_index; i++) {
++        if ((shorthand == 1 && i != cpu->cpu_index) ||
++            (shorthand == 3 && i == cpu->cpu_index)) {
++            continue;
++        }
++        ipi.Destination = i;
++        hr = whp_dispatch.WHvRequestInterrupt(whpx_global.partition,
++                                              &ipi, sizeof(ipi));
++        if (FAILED(hr)) {
++            return hr;
++        }
++    }
++    return S_OK;
++}
++
+ int whpx_vcpu_run(CPUState *cpu)
+ {
+     HRESULT hr;
+@@ -2789,6 +2840,14 @@ int whpx_vcpu_run(CPUState *cpu)
+             ret = 0;
+             break;
+ 
++        case WHvRunVpExitReasonX64ApicInitSipiTrap:
++            hr = whpx_forward_startup_ipi(cpu, vcpu->exit_ctx.ApicInitSipi.ApicIcr);
++            ret = 0;
++            if (FAILED(hr)) {
++                error_report("WHPX: failed to forward startup IPI, hr=%08lx", hr);
++                ret = -1;
++            }
++            break;
+         case WHvRunVpExitReasonX64ApicEoi:
+             assert(whpx_irqchip_in_kernel());
+             ioapic_eoi_broadcast(vcpu->exit_ctx.ApicEoi.InterruptVector);
+@@ -3268,8 +3327,14 @@ int whpx_init_vcpu(CPUState *cpu)
+ 
+     vcpu = g_new0(AccelCPUState, 1);
+ 
+-    hr = whp_dispatch.WHvCreateVirtualProcessor(
+-        whpx->partition, cpu->cpu_index, 0);
++    if (cpu->cpu_index == 0 && whpx_vcpu0_premade) {
++        /* Made by whpx_get_supported_cpuid for its question. */
++        whpx_vcpu0_premade = false;
++        hr = S_OK;
++    } else {
++        hr = whp_dispatch.WHvCreateVirtualProcessor(
++            whpx->partition, cpu->cpu_index, 0);
++    }
+     if (FAILED(hr)) {
+         error_report("WHPX: Failed to create a virtual processor,"
+                      " hr=%08lx", hr);
+@@ -4006,6 +4071,12 @@ int whpx_accel_init(AccelState *as, MachineState *ms)
+      * We do not want to intercept any exceptions from the guest,
+      * until we actually start debugging with gdb.
+      */
++    if (whpx_is_legacy_os() && whpx_irqchip_in_kernel() && ms->smp.max_cpus > 1) {
++        WHV_EXTENDED_VM_EXITS exits = {};
++        hr = whp_dispatch.WHvGetCapability(WHvCapabilityCodeExtendedVmExits,
++                                           &exits, sizeof(exits), &whpx_cap_size);
++        whpx_forward_startup_ipis = SUCCEEDED(hr) && exits.X64ApicInitSipiExitTrap;
++    }
+     whpx->exception_exit_bitmap = -1;
+     hr = whpx_set_exception_exit_bitmap(0);
+ 
+diff --git a/ui/console.c b/ui/console.c
+index 85bd5c1..43789a4 100644
+--- a/ui/console.c
++++ b/ui/console.c
+@@ -651,6 +651,15 @@ void qemu_console_register_listener(QemuConsole *con,
+     vt100_update_cursor();
+ }
+ 
++void qemu_display_refresh_now(void)
++{
++    DisplayState *ds = display_state;
++
++    if (ds && ds->gui_timer && !ds->refreshing) {
++        timer_mod(ds->gui_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME));
++    }
++}
++
+ void qemu_console_listener_set_refresh(DisplayChangeListener *dcl,
+                                        uint64_t interval)
+ {
+diff --git a/ui/vnc.c b/ui/vnc.c
+index 10acb3e..73b8b98 100644
+--- a/ui/vnc.c
++++ b/ui/vnc.c
+@@ -58,9 +58,17 @@
+ #include "io/dns-resolver.h"
+ #include "monitor/monitor.h"
+ 
+-#define VNC_REFRESH_INTERVAL_BASE GUI_REFRESH_INTERVAL_DEFAULT
+-#define VNC_REFRESH_INTERVAL_INC  50
+-#define VNC_REFRESH_INTERVAL_MAX  GUI_REFRESH_INTERVAL_IDLE
++/*
++ * WSM (local): its windows are this server's frames, so animations and scrolling
++ * need a steady 60 Hz. A refresh starts the display's next read and sends the
++ * one before it, so a refresh that finds no read ended yet counted as idle and
++ * added 50 ms: during an animation the interval swung between 50 and 100 ms
++ * (10-20 frames a second), and after a quiet moment it took up to 3 s for the
++ * first change to show. Idle back-off stops at 100 ms.
++ */
++#define VNC_REFRESH_INTERVAL_BASE 16
++#define VNC_REFRESH_INTERVAL_INC  10
++#define VNC_REFRESH_INTERVAL_MAX  100
+ static const struct timeval VNC_REFRESH_STATS = { 0, 500000 };
+ static const struct timeval VNC_REFRESH_LOSSY = { 2, 0 };
+ 
+@@ -3293,10 +3301,12 @@ static void vnc_refresh(DisplayChangeListener *dcl)
+     }
+ 
+     if (has_dirty && rects) {
+-        vd->dcl.update_interval /= 2;
+-        if (vd->dcl.update_interval < VNC_REFRESH_INTERVAL_BASE) {
+-            vd->dcl.update_interval = VNC_REFRESH_INTERVAL_BASE;
+-        }
++        /*
++         * WSM (local): straight back to the base interval. Halving it from
++         * the idle 100 ms left the frames after the first change of a quiet
++         * screen (a key's echo, a menu opening) 50 and 25 ms apart.
++         */
++        vd->dcl.update_interval = VNC_REFRESH_INTERVAL_BASE;
+     } else {
+         vd->dcl.update_interval += VNC_REFRESH_INTERVAL_INC;
+         if (vd->dcl.update_interval > VNC_REFRESH_INTERVAL_MAX) {
