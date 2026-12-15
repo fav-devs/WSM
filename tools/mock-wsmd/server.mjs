@@ -506,6 +506,12 @@ function api(req, res, url, body) {
   if (p === "/api/vm/start") { S.scenario = "ready"; return json(res, { ok: true }); }
   if (p === "/api/vm/sleep") { S.scenario = "paused"; return json(res, { ok: true }); }
   if (p === "/api/vm/stop") { S.scenario = "stopped"; return json(res, { ok: true }); }
+  if (p === "/api/vm/busy") {   // keep-awake leases (docs/wsm-build.md); the mock keeps them without expiry
+    S.leases ??= {};
+    if (m === "POST") { try { const b = JSON.parse(body); if (b.ttl_s === 0) delete S.leases[b.id]; else S.leases[b.id] = { id: b.id, reason: b.reason ?? "", age_s: 0, expires_in_s: b.ttl_s ?? 120 }; } catch { return json(res, { ok: false, error: "expected a JSON object" }, 400); } }
+    const leases = Object.values(S.leases);
+    return json(res, { busy: leases.length > 0, leases });
+  }
   if (p === "/api/vm/compact" || p === "/api/fs/open") return json(res, { ok: true });
   if (p === "/api/diagnostics/export") return json(res, { ok: true, path: "C:\\Users\\you\\Desktop\\wsm-diagnostics.zip" });
   if (p === "/api/system/storage") return json(res, { drive: "F:", bus: "nvme", spinning: false, slow: S.plan.includes("hdd") });

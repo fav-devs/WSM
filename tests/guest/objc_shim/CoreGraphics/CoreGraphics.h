@@ -40,6 +40,8 @@ AXError AXUIElementSetMessagingTimeout(AXUIElementRef, float);
 AXUIElementRef AXUIElementCreateApplication(int);
 AXError AXUIElementPerformAction(AXUIElementRef, CFStringRef);
 bool AXIsProcessTrusted(void);
+bool AXIsProcessTrustedWithOptions(CFDictionaryRef options);
+extern const CFStringRef kAXTrustedCheckOptionPrompt;
 #define kAXTitleAttribute CFSTR("AXTitle")
 #define kAXRoleAttribute CFSTR("AXRole")
 #define kAXMenuRole CFSTR("AXMenu")
@@ -84,9 +86,20 @@ typedef uint32_t CGDirectDisplayID;
 CGDirectDisplayID CGMainDisplayID(void);
 CGRect CGDisplayBounds(CGDirectDisplayID);
 bool CGPreflightScreenCaptureAccess(void);
+bool CGRequestScreenCaptureAccess(void);
+bool CGPreflightPostEventAccess(void);
+bool CGRequestPostEventAccess(void);
 bool CGRectMakeWithDictionaryRepresentation(CFDictionaryRef, CGRect *);
-enum { kCGWindowListOptionOnScreenOnly = 1 };
-extern const CFStringRef kCGWindowNumber;
+enum { kCGWindowListOptionOnScreenOnly = 1, kCGWindowListOptionIncludingWindow = 8 };
+extern const CFStringRef kCGWindowNumber, kCGWindowAlpha, kCGWindowOwnerName, kCGWindowName;
+bool CGRectContainsPoint(CGRect, CGPoint);
+enum { kCGEventLeftMouseDragged = 6 };
+enum { kCGEventFlagMaskShift = 0x00020000 };
+AXError AXUIElementSetAttributeValue(AXUIElementRef, CFStringRef, CFTypeRef);
+extern const CFBooleanRef kCFBooleanTrue, kCFBooleanFalse;
+#define kAXWindowsAttribute CFSTR("AXWindows")
+#define kAXMainAttribute CFSTR("AXMain")
+#define kAXRaiseAction CFSTR("AXRaise")
 #define CFSTR(s) ((CFStringRef)__builtin___CFStringMakeConstantString(s))
 typedef void *dispatch_queue_t;
 dispatch_queue_t dispatch_get_main_queue(void);

@@ -17,7 +17,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static const char *const kOps[WSM_UI_NOPS] = { "tree", "click", "type", "key", "screenshot" };
+static const char *const kOps[WSM_UI_NOPS] = { "tree", "click", "type", "key", "screenshot", "windows", "drag" };
 
 const char *wsm_ui_op_name(int op) { return op >= 0 && op < WSM_UI_NOPS ? kOps[op] : NULL; }
 
@@ -71,9 +71,16 @@ static int utf8_ok(const char *s, size_t n) {
     return 1;
 }
 
+static int window_op(int op) { return op == WSM_UI_CLICK || op == WSM_UI_DRAG || op == WSM_UI_TYPE || op == WSM_UI_KEY; }
+#define WSM_UI_MAX_WINDOW 4294967295.0   // a CGWindowID is 32 bits
+
 static int req_valid(const wsm_ui_req *r) {
     if (!wsm_id_valid(r->id) || r->op < 0 || r->op >= WSM_UI_NOPS) return 0;
     if (r->app[0] && !wsm_bundle_valid(r->app)) return 0;
+    // A window is always one of the named app's, and only the pointer and keyboard ops raise one.
+    if (r->window < 0 || (double)r->window > WSM_UI_MAX_WINDOW || (r->window && (!r->app[0] || !window_op(r->op)))) return 0;
+    if (r->keycodes && r->op != WSM_UI_TYPE) return 0;
+    if (r->op != WSM_UI_DRAG && (r->npath || r->ms)) return 0;
     switch (r->op) {
         case WSM_UI_TREE: return r->depth >= 1 && r->depth <= 30 && r->max_nodes >= 1 && r->max_nodes <= 3000;
         case WSM_UI_CLICK:
@@ -85,6 +92,12 @@ static int req_valid(const wsm_ui_req *r) {
         }
         case WSM_UI_KEY: { uint16_t k; uint32_t f; return wsm_key_parse(r->keys, &k, &f) == 0; }
         case WSM_UI_SHOT: return r->max_px >= 200 && r->max_px <= 4096;
+        case WSM_UI_WINDOWS: return r->app[0] != 0;
+        case WSM_UI_DRAG:
+            if (r->npath < 1 || r->npath > WSM_UI_MAX_PATH || r->ms < 0 || r->ms > WSM_UI_MAX_DRAG_MS) return 0;
+            for (int i = 0; i < r->npath; i++)
+                if (!isfinite(r->path[i][0]) || !isfinite(r->path[i][1]) || !in_screen(r->path[i][0]) || !in_screen(r->path[i][1])) return 0;
+            return 1;
     }
     return 0;
 }
@@ -114,7 +127,21 @@ char *wsm_ui_req_json(const wsm_ui_req *r) {
         case WSM_UI_TYPE: wsm_buf_json_kv(&b, 1, "text", r->text); break;
         case WSM_UI_KEY: wsm_buf_json_kv(&b, 1, "keys", r->keys); break;
         case WSM_UI_SHOT: put_num(&b, "max_px", r->max_px); break;
+        case WSM_UI_WINDOWS: break;
+        case WSM_UI_DRAG: {
+            wsm_buf_puts(&b, ",\"path\":[");
+            for (int i = 0; i < r->npath; i++) {
+                char t[80];
+                snprintf(t, sizeof t, "%s[%.10g,%.10g]", i ? "," : "", r->path[i][0], r->path[i][1]);
+                wsm_buf_puts(&b, t);
+            }
+            wsm_buf_puts(&b, "]");
+            put_num(&b, "ms", r->ms);
+            break;
+        }
     }
+    if (r->window) put_num(&b, "window", (double)r->window);
+    if (r->keycodes) wsm_buf_puts(&b, ",\"keycodes\":true");
     wsm_buf_puts(&b, "}");
     if (b.oom) { wsm_buf_free(&b); return NULL; }
     return b.p;
@@ -153,8 +180,24 @@ int wsm_ui_req_parse(const char *json, size_t len, wsm_ui_req *r) {
     r->op = wsm_ui_op_from_name(wj_str(op));
     if (app && copy_str(r->app, sizeof r->app, app)) goto out;
     if (get_int(v, "depth", &r->depth) || get_int(v, "max", &r->max_nodes) || get_int(v, "max_px", &r->max_px) ||
-        get_bool(v, "right", &r->right) || get_bool(v, "double", &r->dbl))
+        get_bool(v, "right", &r->right) || get_bool(v, "double", &r->dbl) || get_int(v, "ms", &r->ms) ||
+        get_bool(v, "keycodes", &r->keycodes))
         goto out;
+    const wj *win = wj_get(v, "window"), *path = wj_get(v, "path");
+    if (win) {
+        if (win->t != WJ_NUM || !(win->n >= 0 && win->n <= WSM_UI_MAX_WINDOW) || (double)(long)win->n != win->n) goto out;
+        r->window = (long)win->n;
+    }
+    if (path) {
+        if (path->t != WJ_ARR || path->count < 1 || path->count > WSM_UI_MAX_PATH) goto out;
+        for (size_t i = 0; i < path->count; i++) {
+            const wj *pt = path->items[i];
+            if (pt->t != WJ_ARR || pt->count != 2 || pt->items[0]->t != WJ_NUM || pt->items[1]->t != WJ_NUM) goto out;
+            r->path[i][0] = pt->items[0]->n;
+            r->path[i][1] = pt->items[1]->n;
+        }
+        r->npath = (int)path->count;
+    }
     const wj *t = wj_get(v, "target"), *x = wj_get(v, "x"), *y = wj_get(v, "y"), *text = wj_get(v, "text"), *keys = wj_get(v, "keys");
     if (t && copy_str(r->target, sizeof r->target, t)) goto out;
     if (x || y) {
@@ -187,9 +230,9 @@ int wsm_ui_parse_args(int argc, const char *const *argv, wsm_ui_req *r, int *wan
     *wants_stdin = 0;
     *out_mode = 0;
     if (out_file && out_file_len) out_file[0] = 0;
-    if (argc < 1) return set_err(err, errlen, "usage: wsm_apps ui tree|click|type|key|screenshot ...");
+    if (argc < 1) return set_err(err, errlen, "usage: wsm_apps ui tree|click|type|key|screenshot|windows|drag ...");
     r->op = wsm_ui_op_from_name(argv[0]);
-    if (r->op < 0) return set_err(err, errlen, "unknown ui command (tree, click, type, key, screenshot)");
+    if (r->op < 0) return set_err(err, errlen, "unknown ui command (tree, click, type, key, screenshot, windows, drag)");
     const char *positional = NULL;
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i], *next = i + 1 < argc ? argv[i + 1] : NULL;
@@ -211,14 +254,35 @@ int wsm_ui_parse_args(int argc, const char *const *argv, wsm_ui_req *r, int *wan
             if (!wsm_ui_target_valid(next)) return set_err(err, errlen, "--id takes an id from `ui tree`, like 0.2.5");
             snprintf(r->target, sizeof r->target, "%s", next);
             i++;
-        } else if (!strcmp(a, "--at") && next && r->op == WSM_UI_CLICK) {
-            r->x = strtod(next, &end);
+        } else if (!strcmp(a, "--at") && next && (r->op == WSM_UI_CLICK || r->op == WSM_UI_DRAG)) {
+            double x = strtod(next, &end);
             if (end == next || *end != ',') return set_err(err, errlen, "--at takes X,Y");
             const char *ys = end + 1;
-            r->y = strtod(ys, &end);
+            double y = strtod(ys, &end);
             if (end == ys || *end) return set_err(err, errlen, "--at takes X,Y");
-            r->has_xy = 1;
+            if (r->op == WSM_UI_CLICK) {
+                r->x = x;
+                r->y = y;
+                r->has_xy = 1;
+            } else {
+                if (r->npath >= WSM_UI_MAX_PATH) return set_err(err, errlen, "drag takes at most 16 points");
+                r->path[r->npath][0] = x;
+                r->path[r->npath][1] = y;
+                r->npath++;
+            }
             i++;
+        } else if (!strcmp(a, "--ms") && next && r->op == WSM_UI_DRAG) {
+            long v = strtol(next, &end, 10);
+            if (*end || end == next || v < 0 || v > WSM_UI_MAX_DRAG_MS) return set_err(err, errlen, "--ms is 0..10000");
+            r->ms = (int)v;
+            i++;
+        } else if (!strcmp(a, "--window") && next && window_op(r->op)) {
+            long long v = strtoll(next, &end, 10);
+            if (*end || end == next || v < 1 || (double)v > WSM_UI_MAX_WINDOW) return set_err(err, errlen, "--window takes a window number (ui windows)");
+            r->window = (long)v;
+            i++;
+        } else if (!strcmp(a, "--keycodes") && r->op == WSM_UI_TYPE) {
+            r->keycodes = 1;
         } else if (!strcmp(a, "--right") && r->op == WSM_UI_CLICK) {
             r->right = 1;
         } else if (!strcmp(a, "--double") && r->op == WSM_UI_CLICK) {
@@ -267,7 +331,17 @@ int wsm_ui_parse_args(int argc, const char *const *argv, wsm_ui_req *r, int *wan
         case WSM_UI_SHOT:
             if (r->max_px < 200 || r->max_px > 4096) return set_err(err, errlen, "--max is 200..4096");
             break;
+        case WSM_UI_WINDOWS:
+            if (!r->app[0]) return set_err(err, errlen, "windows takes --app BUNDLE");
+            break;
+        case WSM_UI_DRAG:
+            if (r->npath < 1) return set_err(err, errlen, "drag takes --at X,Y (one point: press and hold; more: a path)");
+            for (int i = 0; i < r->npath; i++)
+                if (!(isfinite(r->path[i][0]) && isfinite(r->path[i][1]) && in_screen(r->path[i][0]) && in_screen(r->path[i][1])))
+                    return set_err(err, errlen, "--at is off the screen");
+            break;
     }
+    if (r->window && !r->app[0]) return set_err(err, errlen, "--window needs --app");
     return 0;
 }
 
@@ -436,6 +510,34 @@ void wsm_ui_cancel(const char *support, const char *id) {
     if (!ui_file(path, sizeof path, support, id, "png")) unlink(path);
 }
 
+void wsm_ui_new_id(char *out, size_t n, int64_t now_ms) {
+    static unsigned seq;
+    snprintf(out, n, "%lld-%ld-%u", (long long)now_ms, (long)getpid(), (unsigned)(++seq * 7919u + (unsigned)(now_ms % 1000)) % 100000u);
+}
+
+int wsm_ui_call(const char *support, wsm_ui_req *r, int timeout_ms, char **out, size_t *len, char *err, size_t errlen) {
+    *out = NULL;
+    *len = 0;
+    int64_t now = wsm_now_ms(), age = wsm_apps_agent_age_ms(support, now);
+    if (age < 0 || age > 15000) {
+        set_err(err, errlen, "WSM's helper is not running in the Mac session (is someone logged in? `wsmg agents enable apps`)");
+        return WSM_UI_EXIT_NOAGENT;
+    }
+    wsm_ui_new_id(r->id, sizeof r->id, now);
+    if (wsm_ui_put(support, r)) { set_err(err, errlen, "could not write the request"); return WSM_UI_EXIT_FAIL; }
+    // The agent drops requests after WSM_UI_TTL_MS: waiting longer is pointless.
+    if (timeout_ms <= 0 || timeout_ms > WSM_UI_TTL_MS) timeout_ms = (int)WSM_UI_TTL_MS;
+    for (int waited = 0; waited <= timeout_ms; waited += 50) {
+        int got = wsm_ui_poll(support, r->id, out, len);
+        if (got == 1) return 0;
+        if (got < 0) break;
+        usleep(50000);
+    }
+    wsm_ui_cancel(support, r->id);
+    set_err(err, errlen, "WSM's helper did not answer");
+    return WSM_UI_EXIT_NOAGENT;
+}
+
 int wsm_ui_png_path(char *out, size_t outlen, const char *support, const char *id) {
     return ui_file(out, outlen, support, id, "png");
 }
@@ -520,6 +622,33 @@ int wsm_key_parse(const char *combo, uint16_t *keycode, uint32_t *flags) {
     *keycode = code;
     *flags = f;
     return 0;
+}
+
+int wsm_char_key(unsigned ch, uint16_t *keycode, uint32_t *flags) {
+    // US ANSI: the unshifted character of each key, then the shifted one.
+    static const struct { char plain, shifted; uint16_t code; } kChars[] = {
+        {'1', '!', 18}, {'2', '@', 19}, {'3', '#', 20}, {'4', '$', 21}, {'5', '%', 23}, {'6', '^', 22},
+        {'7', '&', 26}, {'8', '*', 28}, {'9', '(', 25}, {'0', ')', 29}, {'-', '_', 27}, {'=', '+', 24},
+        {'[', '{', 33}, {']', '}', 30}, {'\\', '|', 42}, {';', ':', 41}, {'\'', '"', 39}, {',', '<', 43},
+        {'.', '>', 47}, {'/', '?', 44}, {'`', '~', 50}, {' ', 0, 49}, {'\n', 0, 36}, {'\r', 0, 36}, {'\t', 0, 48},
+    };
+    if (ch >= 'a' && ch <= 'z') {
+        char name[2] = {(char)ch, 0};
+        uint32_t f;
+        if (wsm_key_parse(name, keycode, &f)) return -1;
+        *flags = 0;
+        return 0;
+    }
+    if (ch >= 'A' && ch <= 'Z') {
+        if (wsm_char_key(ch - 'A' + 'a', keycode, flags)) return -1;
+        *flags = WSM_MOD_SHIFT;
+        return 0;
+    }
+    for (size_t i = 0; i < sizeof kChars / sizeof kChars[0]; i++) {
+        if ((unsigned char)kChars[i].plain == ch) { *keycode = kChars[i].code; *flags = 0; return 0; }
+        if (kChars[i].shifted && (unsigned char)kChars[i].shifted == ch) { *keycode = kChars[i].code; *flags = WSM_MOD_SHIFT; return 0; }
+    }
+    return -1;
 }
 
 // ------------------------------------------------------------------ the tree

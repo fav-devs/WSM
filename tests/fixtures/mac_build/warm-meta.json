@@ -1,0 +1,1 @@
+{"id": "20261214180000-notes", "project": "notes", "platform": "ios", "action": "build", "profile": "development", "artifact": "app.tar.gz", "simulator": true, "source": "working", "trigger": "cli", "pid": 4242, "status": "success", "createdAt": 1797271200000, "startedAt": 1797271200000, "finishedAt": 1797272640000}

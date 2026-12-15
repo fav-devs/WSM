@@ -153,10 +153,23 @@ foreach(t mac_apps companion guest_integration clip drag progress mac_shell agen
     add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)
 endforeach()
 
+# wsm build (docs/wsm-build.md): the pure half on fixture logs; the guest driver end to end needs python3 (POSIX only).
+add_executable(wsm_mac_build_tests wsm_mac_build_tests.cpp)
+target_include_directories(wsm_mac_build_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_mac_build_tests COMMAND wsm_mac_build_tests "${PROJECT_SOURCE_DIR}")
+add_executable(wsm_busy_leases_tests wsm_busy_leases_tests.cpp)
+target_include_directories(wsm_busy_leases_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_busy_leases_tests COMMAND wsm_busy_leases_tests)
+
 # Guest payload updater (pure parts; the end-to-end leg needs /bin/sh, python3 and unzip, so not on Windows).
 add_executable(wsm_guest_bundle_tests wsm_guest_bundle_tests.cpp ../src/wsm-runtime/src/guest_bundle.cpp)
 target_include_directories(wsm_guest_bundle_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_guest_bundle_tests COMMAND wsm_guest_bundle_tests "${PROJECT_SOURCE_DIR}")
+
+# `wsm sim` (iOS Simulator for agents): arguments, the Mac command, fps from the desktop counters.
+add_executable(wsm_sim_cli_tests wsm_sim_cli_tests.cpp)
+target_include_directories(wsm_sim_cli_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_sim_cli_tests COMMAND wsm_sim_cli_tests)
 
 # Host calls to guest scripts: wsmg first, the copied script as fallback (the shell leg is POSIX only).
 add_executable(wsm_guest_tool_tests wsm_guest_tool_tests.cpp)

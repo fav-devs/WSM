@@ -6,7 +6,7 @@
 #   sh build-all.sh [--out <dir>] [--only <name,...>] [--dry-run]
 #
 # Outputs (in --out, default ./build): wsm-agent (the one program with every macOS permission: modes winshot, apps,
-# notify, netwatch, winbus, guest), its forwarding shims under the old names (wsm_winshot, wsm_apps, wsm_notify,
+# notify, netwatch, winbus, guest, sim), its forwarding shims under the old names (wsm_winshot, wsm_apps, wsm_notify,
 # wsm_netwatch, wsm-winbus, wsm-guest-agent), wsm_dropper, wsm_session, wsm-memd, "WSM Link Router.app",
 # "WSM Companion.app". `--only` takes any of those names (an old name builds wsm-agent).
 # One helper that does not build (an older SDK without ScreenCaptureKit, say) does not stop the others:
@@ -43,7 +43,7 @@ run mkdir -p "$OUT"
 
 # wsm-agent: ONE executable holding every compiled module that needs a macOS permission (TCC keys grants on the
 # executable's path + designated requirement, so one program means each permission is granted once). Modes:
-# winshot, apps, notify, netwatch, winbus, guest (the legacy wsm-guest-agent verbs). A new compiled module is added as a
+# winshot, apps, notify, netwatch, winbus, guest (the legacy wsm-guest-agent verbs), sim. A new compiled module is added as a
 # mode in wsm_agent_main.m, never as another executable. The old names are written as forwarding shell scripts for
 # people and older callers; LaunchAgents run wsm-agent itself (TCC looks at the real executable of the process).
 PROTO_DIR=$HERE/../wsm-runtime/include/wsm/bus
@@ -59,6 +59,8 @@ for f in "$HERE/link_router/wsm_link.c" "$HERE/link_router/wsm_link_open.c"; do
 done
 NOTIFY="$HERE/notify/wsm_bplist.c $HERE/notify/wsm_notify_core.c $HERE/notify/wsm_notify_tap.c"
 MODES="$HERE/wsm_agent_main.m $HERE/wsm_winshot.m $HERE/wsm_apps.m $HERE/notify/wsm_notify.m $HERE/wsm_netwatch.m $HERE/wsm_guest_agent.m $HERE/wsm_bridge.c"
+# sim (docs/ios-simulator.md): the iOS Simulator for agents, a client of the apps mode's ui spool
+MODES="$MODES $HERE/wsm_sim.m $HERE/common/wsm_sim.c"
 BUSFLAGS=""
 if [ -f "$PROTO_DIR/wsm_bus_proto.h" ] || [ "$DRY" = 1 ]; then
     # the window bus relay (docs/window-bus.md): plain C, libwsmbus + the relay core

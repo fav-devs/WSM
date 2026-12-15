@@ -83,6 +83,13 @@ Most of this work is **not yet released** and much of it has not run on a real W
 - `wsm` as a macOS shell in any terminal, `wsm exec`, path translation, power verbs, a Windows Terminal profile
   ([mac-shell.md](mac-shell.md)).
 - `wsm mcp`: an MCP server for AI agents, behind switches, with an activity log ([agents.md](agents.md)).
+- `wsm build`: a MacBuild (`eas build --local`) build in the Mac with a live line per stage and the delta against
+  the previous build, a table, diagnostics (Xcode compile cache, arm64 on an Intel guest, memory hold, load, kernel
+  panics, a stale local build plugin) and a JSON report; `wsm build history` ([wsm-build.md](wsm-build.md)).
+- Keep-awake leases (`/api/vm/busy`): `wsm build` and `wsm exec` keep macOS from being paused as idle while they run.
+- `wsm sim`: the iOS Simulator for agents. Tap, swipe, scroll and type in device points (the window and title
+  bar are found and measured), boot and list devices, take device screenshots, and measure fps on Windows from
+  the desktop mirror's counters ([ios-simulator.md](ios-simulator.md)).
 
 ### Build and quality
 

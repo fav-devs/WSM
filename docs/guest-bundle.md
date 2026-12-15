@@ -32,7 +32,7 @@ stable paths, and each copy is replaced atomically, and only when its bytes chan
 
 | Built as | Published at | Identifier |
 |---|---|---|
-| `wsm-agent` (modes `winshot`, `apps`, `notify`, `netwatch`, `winbus`, `guest`) | `~/bin/wsm-agent` | com.wsm.agent |
+| `wsm-agent` (modes `winshot`, `apps`, `notify`, `netwatch`, `winbus`, `guest`, `sim`) | `~/bin/wsm-agent` | com.wsm.agent |
 | shims `wsm-guest-agent`, `wsm_notify`, `wsm_winshot`, `wsm_netwatch`, `wsm-winbus`, `wsm_apps` | `~/bin/<same name>` | (forwarding shell scripts, see below) |
 | `wsm_dropper` | `~/Library/Caches/WSM/wsm_dropper` | com.wsm.dropper |
 | `WSM Companion.app` | `~/Applications/WSM Companion.app` | com.wsm.companion |
@@ -261,6 +261,7 @@ In the payload, each old name is a shim, `shims/<old name>`, that runs `wsmg <su
 | `~/bin/wsm-agent MODE ARGS` | `wsmg agent MODE ARGS` | |
 | `wsm_session`, `~/Library/Caches/WSM/wsm_dropper` | `wsmg session ARGS`, `wsmg dropper X Y FILE..` | |
 | (new) | `wsmg open-on-windows PATH`, `wsmg launch-on-windows KIND TARGET`, `wsmg companion open\|quit\|status` | |
+| (new) | `wsmg sim list\|boot\|tap\|swipe\|scroll\|type\|home\|screenshot\|geometry` (= `wsm-agent sim`, [ios-simulator.md](ios-simulator.md)) | `wsm sim ...` runs `~/bin/wsmg sim ...` |
 | `src/wsm-guest/agent/wsm-guest-config.sh` | `wsmg config check\|apply` (operations on stdin) | copy to `~/Library/Caches/WSM/lib` + `sh .../wsm-guest-config.sh` -> `wsmg config` when it has the command |
 | `src/wsm-guest/agent/wsm-lib-{inspect,meta,pkg,update}.sh` | `wsmg lib-inspect\|lib-meta\|lib-pkg\|lib-update ARGS` | the same: `prefer_wsmg` in `wsm/app_library_api.hpp` |
 | `packaging/qemu/virtio-fs-wsm/real-mac/wsmfs-mount.sh` + its LaunchDaemon | `wsmg fs status\|mount\|unmount` | the daemon itself is still installed by `install-real-mac.ps1` |
@@ -291,7 +292,7 @@ Every file WSM runs inside a set-up Mac comes from the payload, so a new Mac get
 |---|---|---|
 | zsh/sh scripts in `src/wsm-guest/agent` (trim, desktop, icons, app check and install, shrink, simulator tuning, full-session account, `wsm.toml` `[guest]`, the app library) | yes | `wsmg <command>` |
 | first boot, network setup | yes | `wsmg firstboot`, `wsmg stage-firstboot`, `wsmg network-setup` |
-| compiled helpers: `wsm-agent` (modes winshot, apps, notify, netwatch, winbus, guest), wsm_session, wsm_dropper | yes (sources; built at install, or prebuilt) | published copies, `wsmg pump/winshot/apps/ui/...`, `wsmg agent MODE` |
+| compiled helpers: `wsm-agent` (modes winshot, apps, notify, netwatch, winbus, guest, sim), wsm_session, wsm_dropper | yes (sources; built at install, or prebuilt) | published copies, `wsmg pump/winshot/apps/ui/sim/...`, `wsmg agent MODE` |
 | apps: WSM Companion, WSM Link Router | yes | `wsmg companion`, `wsmg link` |
 | TCC grants, SIP, signing | yes | `wsmg grants/sip/signing/sign-file` |
 | wsmfs boot mount (script + LaunchDaemon) | yes | `wsmg fs` |

@@ -40,7 +40,9 @@ stdin and stdout are a console; force it with `--tty` or turn it off with `--no-
 stdin is passed through, so `type data.csv | wsm -- sort` works.
 
 `wsm exec` starts macOS when it is shut down and wakes it when it is resting, then waits (up to 5 minutes)
-until commands work. With `--no-start` it exits with 3 instead.
+until commands work. With `--no-start` it exits with 3 instead. While the command runs, `wsm exec` holds a
+keep-awake lease, so WSM doesn't pause an idle-looking Mac in the middle of a long command
+([wsm-build.md](wsm-build.md#keeping-the-mac-awake)). For Expo builds with MacBuild, see [`wsm build`](wsm-build.md).
 
 ### Windows variables: WSMENV
 
@@ -133,7 +135,7 @@ macOS is reinstalled its host key changes; `wsm ssh-forget` drops the old one.
 
 ## Logging
 
-`wsm exec`, `wsm ui` and `wsm screenshot` add a line to the agent activity log (see
+`wsm exec`, `wsm ui`, `wsm sim` ([ios-simulator.md](ios-simulator.md)) and `wsm screenshot` add a line to the agent activity log (see
 [agents.md](agents.md)), because that is how a script or an agent without MCP drives the Mac. They are not
 gated by the agent switches: the command line is the user's own tool, like ssh. An interactive `wsm` shell is
 not logged.
