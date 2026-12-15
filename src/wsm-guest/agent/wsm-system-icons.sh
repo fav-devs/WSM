@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Runs inside the macOS runtime. Renders the icons of the apps that ship with macOS (Finder,
-# System Settings, Calculator, ...) as 256x256 PNGs named <bundle id>.png and packs them into
+# System Settings, Calculator, ...) as 512x512 PNGs named <bundle id>.png and packs them into
 # one tar for WSM's "System Apps" folder, which otherwise showed letters until an app was opened
 # once (#141). Apple's own apps keep their icons in asset catalogs, so AppKit draws them.
 #
@@ -23,12 +23,12 @@ function run(argv) {
       var id = ObjC.unwrap(bundle.bundleIdentifier);
       if (!id) continue;
       var img = $.NSWorkspace.sharedWorkspace.iconForFile(argv[i]);
-      img.setSize($.NSMakeSize(256, 256));
+      img.setSize($.NSMakeSize(512, 512));
       var rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
-        null, 256, 256, 8, 4, true, false, "NSCalibratedRGBColorSpace", 0, 0);
+        null, 512, 512, 8, 4, true, false, "NSCalibratedRGBColorSpace", 0, 0);
       $.NSGraphicsContext.saveGraphicsState;
       $.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep));
-      img.drawInRectFromRectOperationFraction($.NSMakeRect(0, 0, 256, 256), $.NSZeroRect, 2, 1.0);
+      img.drawInRectFromRectOperationFraction($.NSMakeRect(0, 0, 512, 512), $.NSZeroRect, 2, 1.0);
       $.NSGraphicsContext.restoreGraphicsState;
       rep.representationUsingTypeProperties(4, $()).writeToFileAtomically(dir + "/" + id + ".png", true);
     } catch (e) {}

@@ -2,6 +2,7 @@ add_library(wsm-appman STATIC
     src/app_registry.cpp
     src/guest_bridge.cpp
     src/shell_integration.cpp
+    src/icon_builder.cpp
     src/provisioner.cpp
     src/runtime_host.cpp
     src/window_streamer.cpp
@@ -26,11 +27,16 @@ target_link_libraries(wsm-appman PUBLIC
     d3dcompiler
     ole32
     shell32
+    shlwapi
+    windowscodecs
     advapi32
     psapi
     winhttp
     bcrypt
 )
+
+add_executable(wsm_icon_regen src/wsm_icon_regen.cpp)
+target_link_libraries(wsm_icon_regen PRIVATE wsm-appman)
 
 add_executable(wsm src/wsm_cli.cpp)
 target_link_libraries(wsm PRIVATE
