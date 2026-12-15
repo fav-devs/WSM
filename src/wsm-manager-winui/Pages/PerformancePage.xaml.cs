@@ -181,7 +181,7 @@ public sealed partial class PerformancePage : Page
     {
         var r = await Api.Get("/api/settings/idle-shutdown");
         if (r.Offline) return;
-        rendering = true; IdleSwitch.IsOn = r.Json.B("enabled"); rendering = false;
+        rendering = true; IdleSwitch.IsOn = r.Json.B("enabled"); if (r.Json.I("minutes") is var mn && mn > 0) IdleMinutes.Value = mn; IdleMinutes.IsEnabled = IdleSwitch.IsOn; rendering = false;
         if (r.Json.D("host_mib") is var h && h > 0 && h <= 8192 && !r.Json.B("enabled"))
             IdleCard.Description = "Recommended on this PC: it has little memory.";
     }
@@ -193,6 +193,15 @@ public sealed partial class PerformancePage : Page
         var r = await Lifecycle.Settings.Apply("/api/settings/idle-shutdown", on ? "on" : "off", SettingWriter.ReadBack(p => Api.Get(p), "/api/settings/idle-shutdown", new() { ["enabled"] = on }));
         if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
         IdleSwitch.IsEnabled = true;
+        await RefreshIdle();
+    }
+
+    async void IdleMinutes_Changed(NumberBox s, NumberBoxValueChangedEventArgs e)
+    {
+        if (rendering || double.IsNaN(s.Value)) return;
+        var m = (int)Math.Clamp(Math.Round(s.Value), 1, 1440);
+        var r = await Lifecycle.Settings.Apply("/api/settings/idle-shutdown", "minutes " + m, SettingWriter.ReadBack(p => Api.Get(p), "/api/settings/idle-shutdown", new() { ["minutes"] = m }));
+        if (!r.Ok) Ui.Fail(r, "Couldn't change the setting.");
         await RefreshIdle();
     }
 

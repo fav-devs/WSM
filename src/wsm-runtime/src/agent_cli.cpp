@@ -179,6 +179,20 @@ static int run_attached(const Ctx& c, const std::vector<std::string>& args) {
     return static_cast<int>(code);
 }
 
+// While a command is attached, tell the daemon every 30 s: macOS must not be paused as idle under it.
+struct KeepAwake {
+    std::atomic<bool> done{false};
+    std::thread t;
+    explicit KeepAwake(const Ctx& c) : t([this, &c] {
+        for (int tick = 0; !done.load(); ++tick) {
+            std::string body;
+            if (tick % 300 == 0) c.call("POST", "/api/vm/busy", "", body);
+            Sleep(100);
+        }
+    }) {}
+    ~KeepAwake() { done.store(true); t.join(); }
+};
+
 // ssh with pipes: input on its stdin, both outputs captured (beginning and end kept), killed after timeout_s.
 static mcp::RunResult run_captured(const Ctx& c, const std::vector<std::string>& args, const std::string& input, int timeout_s, size_t max_each) {
     mcp::RunResult r;
@@ -402,9 +416,16 @@ static int cmd_run(const Ctx& c, const std::vector<std::string>& a, bool shell) 
     const bool consoles = is_console(STD_INPUT_HANDLE) && is_console(STD_OUTPUT_HANDLE);
     const bool use_tty = tty == 1 || (tty == -1 && consoles && (shell || is_console(STD_INPUT_HANDLE)));
     const std::string remote = ms::remote_command(r);
-    if (shell) return run_attached(c, ms::ssh_args(c.target, use_tty, true, remote));
+    if (shell) {
+        const KeepAwake awake(c);
+        return run_attached(c, ms::ssh_args(c.target, use_tty, true, remote));
+    }
     const int64_t t0 = ag::now_ms();
-    const int rc = run_attached(c, ms::ssh_args(c.target, use_tty, true, remote));
+    int rc;
+    {
+        const KeepAwake awake(c);
+        rc = run_attached(c, ms::ssh_args(c.target, use_tty, true, remote));
+    }
     record(c, "exec", r.script.empty() ? ms::join_args(r.argv) : r.script, rc == 0, t0);
     return rc;
 }

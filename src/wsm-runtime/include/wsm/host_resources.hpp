@@ -31,7 +31,10 @@ struct Plan {
 inline Plan plan_for(Mode m, bool background) {
     switch (m) {
     case Mode::Unlimited: return {0, Priority::Normal, false};
-    case Mode::Balanced:  return background ? Plan{60, Priority::BelowNormal, true} : Plan{0, Priority::Normal, false};
+    // No hard cap in Balanced: measured on this stack, a job hard cap below what the guest wants does not slow macOS down, it
+    // stalls it (5 vCPU threads spend the budget at once and freeze together: 0.1 core, SSH round trips of 14 s, window
+    // reporter timeouts). EcoQoS + below-normal priority give the PC's own apps first call without that risk; Low caps.
+    case Mode::Balanced:  return background ? Plan{0, Priority::BelowNormal, true} : Plan{0, Priority::Normal, false};
     case Mode::Low:       return background ? Plan{25, Priority::Idle, true}        : Plan{50, Priority::BelowNormal, false};
     }
     return {};
@@ -53,8 +56,16 @@ class Governor {
 public:
     explicit Governor(int enter_ticks = 5) : enter_ticks_(enter_ticks) {}
     // usage_cores = the VM's CPU use in cores (1.0 = one logical processor fully busy); cap_cores = the background cap in cores (0 = none).
-    bool tick(bool mac_window_focused, double usage_cores, double bg_cap_cores) {
-        if (mac_window_focused) { background_ = false; quiet_ = 0; return false; }
+    //
+    // input_quiet_ms = time since the user last typed or clicked into a Mac window (-1 = unknown). macOS never drops below
+    // ~2.3 cores on this stack even when nobody uses it, so "quiet CPU" alone never became true and the cap never applied:
+    // 90 s without input and no focused Mac window is background by itself, and it ends only on focus or input (the VM's
+    // own load can't tell idle from busy there, because the cap itself makes it look busy).
+    static constexpr int64_t kQuietInputMs = 90 * 1000;
+    bool tick(bool mac_window_focused, double usage_cores, double bg_cap_cores, int64_t input_quiet_ms = -1) {
+        if (mac_window_focused) { background_ = false; by_input_ = false; quiet_ = 0; return false; }
+        if (input_quiet_ms >= kQuietInputMs) { background_ = true; by_input_ = true; return true; }
+        if (by_input_) { background_ = false; by_input_ = false; quiet_ = 0; }                 // input again: back to full speed
         if (background_) {
             if (bg_cap_cores > 0 && usage_cores >= 0.9 * bg_cap_cores) { background_ = false; quiet_ = 0; }
             return background_;
@@ -66,7 +77,7 @@ public:
     bool background() const { return background_; }
 private:
     int enter_ticks_, quiet_ = 0;
-    bool background_ = false;
+    bool background_ = false, by_input_ = false;
 };
 
 } // namespace wsm::runtime::hostres
