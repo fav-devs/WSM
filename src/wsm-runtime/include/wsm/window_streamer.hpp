@@ -128,6 +128,10 @@ public:
     // Guest -> host events on the same line channel as the clipboard: `N <b64 json>` (a Mac notification)
     // and `U <b64 url>` (open this link on Windows). `kind` is 'N' or 'U', `payload` the text after the prefix.
     void set_on_guest_event(std::function<void(char kind, const std::string& payload)> f) { on_guest_event_ = std::move(f); }
+    // Called once per connection, on its own thread, after the connect-time trim: macOS is up and its guest payload
+    // (~/bin/wsmg) has been looked for. For work that waits on the guest and must not hold up the windows (macos_sip.hpp).
+    // Set before start().
+    void set_on_guest_ready(std::function<void()> f) { on_guest_ready_ = std::move(f); }
     // Host -> guest command (`OPENURL <b64>`, `NOTIFY_ACK <id>`): appended as a line to
     // ~/Library/Caches/WSM/host-commands in the guest (docs/notifications.md). False if the Mac isn't up.
     // max_len: 4096 for commands; up to 61440 for "W <b64>" (docs/companion.md; the guest reads 64 KiB lines).
@@ -434,6 +438,7 @@ private:
     std::function<void(const std::string&)> on_guest_clipboard_;
     std::atomic<int64_t> clip_to_mac_ms_{0}, clip_from_mac_ms_{0};
     std::function<void(char, const std::string&)> on_guest_event_;
+    std::function<void()> on_guest_ready_;
     std::mutex share_mu_;
     std::string share_url_;
     bool share_on_ = false;

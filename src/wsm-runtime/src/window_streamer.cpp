@@ -1090,6 +1090,7 @@ void WindowStreamer::watch_loop() {
                             desktop_sync_guest();   // Dock visible only while Desktop mode is on (before trim, which honours the marker)
                             std::string out;
                             const int trc = run_guest_tool(guesttool::kTrim, "", &out, 120000);
+                            if (on_guest_ready_) std::thread(on_guest_ready_).detach();   // own thread: prewarm and the windows do not wait for it
                             if (trc != kToolCopyFailed) {
                                 trim_report_ = out;
                                 prewarm_apps();

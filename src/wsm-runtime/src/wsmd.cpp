@@ -59,6 +59,7 @@
 #include "wsm/version.hpp"
 #include "wsm/vm_guest_detect.hpp"
 #include "wsm/guest_integration.hpp"
+#include "wsm/macos_sip.hpp"
 #include "wsm/agent_policy.hpp"
 #include "wsm/terminal_profile_win.hpp"
 #include "guest_bundle.hpp"
@@ -930,6 +931,30 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "[wsmd] guest command not delivered (%c)\n", o.line[0]);
         }
     }).detach();
+
+    // ---- SIP in macOS (wsm/macos_sip.hpp): runtime\config\macos.json. WSM changes it in the guest (`wsmg sip`) only
+    // after the user chose in the Manager or with `wsm sip` (sip_acknowledged); it applies at the next full stop and start.
+    const std::string macos_file = wsm_root + "\\runtime\\config\\macos.json";
+    wsm::runtime::sip::Settings macos_settings;
+    if (std::filesystem::exists(macos_file)) {
+        const std::string problem = wsm::runtime::sip::merge_settings(macos_settings, read_file_text(macos_file));
+        if (!problem.empty()) std::cerr << "[wsmd] macos.json ignored: " << problem << "\n";
+    }
+    wsm::runtime::sip::Controller macos_sip(
+        macos_settings,
+        [&](const std::string& cmd, std::string& out, uint32_t ms) { return streamer.guest_exec(cmd, &out, ms); },
+        [&] { return streamer.watching(); },
+        [&](const std::string& json) {
+            std::error_code ec;
+            std::filesystem::create_directories(std::filesystem::path(macos_file).parent_path(), ec);
+            std::ofstream(macos_file, std::ios::trunc) << json << "\n";
+        },
+        [&](const std::string& line) { std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app) << line << "\n"; });
+    streamer.set_on_guest_ready([&] {
+        // Not urgent: the apps the user is opening get the Mac first. A connection that drops meanwhile skips it.
+        for (int i = 0; i < 15 && streamer.watching(); ++i) Sleep(1000);
+        if (streamer.watching()) macos_sip.on_guest_ready();
+    });
 
     // (The old in-guest agent bridge isn't started: windows, input and launching go through the
     // streamer, and nothing listens on the agent port, so it only spun reconnecting.)
@@ -2002,7 +2027,8 @@ int main(int argc, char** argv) {
              << ",\"qmp_socket\":\"" << json_escape_str(rt.qmp_socket) << "\""
              << ",\"qmp_from\":\"" << json_escape_str(rt.qmp_from) << "\""
              << ",\"guest_connected\":" << (streamer.watching() ? "true" : "false")
-             << ",\"open_windows\":" << streamer.window_count();
+             << ",\"open_windows\":" << streamer.window_count()
+             << ",\"sip\":" << macos_sip.event_json();   // restart_needed: the Manager says "fully shut down and start macOS"
         return body.str();
     };
     auto refresh_vm_snapshot = [&] {
@@ -2072,6 +2098,16 @@ int main(int argc, char** argv) {
         if (method == "GET" && path == "/api/vm/status") return http_response(200, "OK", vm_status_json());
         if (method == "GET" && path == "/api/provision/status") return http_response(200, "OK", provision.to_json());
         if (method == "GET" && path == "/api/windows") return http_response(200, "OK", windows_json());
+        if (path == "/api/settings/macos" && (method == "GET" || method == "POST")) {
+            // SIP in macOS (wsm/macos_sip.hpp). With the other /api/settings/* in spirit, but here: it waits on the guest
+            // (up to a minute while OpenCore is edited), which must not hold the API lock. The controller runs one
+            // guest operation at a time itself.
+            std::string js;
+            int code = 200;
+            if (method == "GET") js = macos_sip.get();
+            else code = macos_sip.post(extract_http_body(req), js);
+            return http_response(code, code == 200 ? "OK" : "Bad Request", js);
+        }
         if (method == "POST" && path == "/api/dialog/pick-app") {
             // The Open dialog stays up as long as the user wants: never under the API lock.
             std::string picked = pick_macos_file_dialog();
