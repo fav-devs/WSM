@@ -897,7 +897,7 @@ static void uiOk(const char *id, wsm_buf *extra) {   // {"ok":true<extra>}
 static void uiScreenshot(const wsm_ui_req *r, NSRunningApplication *a) {
     if (!CGPreflightScreenCaptureAccess()) {
         wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOGRANT,
-                             "WSM's Mac helper (wsm_apps) has no Screen Recording permission (wsmg grants, or System Settings > Privacy & Security)");
+                             "WSM's Mac helper (wsm-agent) has no Screen Recording permission (wsmg grants, or System Settings > Privacy & Security)");
         return;
     }
     char png[1300];
@@ -957,7 +957,7 @@ static void uiScreenshot(const wsm_ui_req *r, NSRunningApplication *a) {
 static void uiHandle(const wsm_ui_req *r) {
     if (r->op != WSM_UI_SHOT && !AXIsProcessTrusted()) {
         wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOGRANT,
-                             "WSM's Mac helper (wsm_apps) has no Accessibility permission (wsmg grants, or System Settings > Privacy & Security)");
+                             "WSM's Mac helper (wsm-agent) has no Accessibility permission (wsmg grants, or System Settings > Privacy & Security)");
         return;
     }
     NSRunningApplication *a = uiApp(r->app);

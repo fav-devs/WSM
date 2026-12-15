@@ -21,7 +21,7 @@ trap cleanup EXIT INT TERM
 # gcc's objc/ only (its other headers would shadow clang's).
 cp -R "$(dirname "$GCCOBJC")" "$TMP/objc"
 fail=0
-for f in wsm_apps.m link_router/WSMLinkRouter.m; do
+for f in wsm_agent_main.m wsm_apps.m wsm_sim.m link_router/WSMLinkRouter.m; do
     out=$TMP/out.txt
     clang -fsyntax-only -fobjc-arc -fobjc-runtime=gnustep-2.0 -fblocks -ferror-limit=0 -Wall -Wextra \
         -I"$GS" -I"$HERE/objc_shim" -I"$SRC" -idirafter "$TMP" -include CoreGraphics/CoreGraphics.h \

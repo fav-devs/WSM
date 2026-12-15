@@ -1,9 +1,9 @@
 // `wsm sim` / `wsmg sim` (docs/ios-simulator.md): driving the iOS Simulator for agents. The pure part (no
-// AppKit, unit-tested on Linux in tests/guest/test_sim.c); wsm_sim.m is the plumbing.
+// AppKit, unit-tested on Linux in tests/guest/test_sim.c); wsm_sim.m (the `sim` mode of wsm-agent) is the plumbing.
 //
-// wsm_sim runs over ssh. It talks to CoreSimulator through `xcrun simctl` (list, boot, screenshots: no TCC
-// needed) and sends pointer and keyboard input through the `wsm_apps ui` spool (common/wsm_ui.h), because only
-// the Aqua-session agent has the Accessibility and Screen Recording grants and the window server.
+// It runs over ssh. It talks to CoreSimulator through `xcrun simctl` (list, boot, screenshots: no TCC
+// needed) and sends pointer and keyboard input through the `ui` spool (common/wsm_ui.h), because only
+// the Aqua-session agent (wsm-agent apps watch) has the Accessibility and Screen Recording grants and the window server.
 //
 // Coordinates are device points as shown in the Simulator window: (0,0) is the top-left of the visible device
 // screen, in its current orientation. The window is [title bar][device screen] (ShowChrome=false, no bezel);
@@ -19,7 +19,7 @@ extern "C" {
 #define WSM_SIM_BUNDLE "com.apple.iphonesimulator"
 #define WSM_SIM_MAX_TITLE 120.0   // the tallest title bar + toolbar the geometry accepts (points)
 
-// Exit codes of wsm_sim (the same numbers as `wsm_apps ui`, docs/agents.md).
+// Exit codes of the sim mode (the same numbers as `wsmg ui`, docs/agents.md).
 enum { WSM_SIM_EXIT_FAIL = 1, WSM_SIM_EXIT_USAGE = 2, WSM_SIM_EXIT_NOTFOUND = 3, WSM_SIM_EXIT_NOAGENT = 5, WSM_SIM_EXIT_NOGRANT = 6 };
 
 typedef struct {
