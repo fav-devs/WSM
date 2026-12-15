@@ -7,8 +7,9 @@
 # Kept on purpose, because apps rely on them: accountsd, cloudd (CloudKit), contactsd, quicklook,
 # talagent (window restoration), usernoted, coreaudiod, networking, mobileassetd (fonts),
 # keychain/security, WindowServer/Dock/Finder (the session), wallpaper (WSM's flat backdrop).
-VERSION=10
+VERSION=11
 STAMP=/Library/WSM/trim-version
+SIP_STAMP=/Library/WSM/trim-sip   # the SIP state the last full trim ran under (on | off)
 U=$(id -u)
 # Keep the Dock out of captured application pixels, including runtimes already trimmed.
 # (Not while Mac Desktop mode is on: wsm-desktop.sh keeps its marker file then, see there.)
@@ -90,12 +91,35 @@ elif ! bt_disabled; then                    # no controller: trimmed
     sudo -n launchctl disable system/$BT_JOB 2>/dev/null
     sudo -n launchctl bootout system/$BT_JOB 2>/dev/null
 fi
+# SIP (docs/sip.md; the Manager's "System Integrity Protection" toggle, `wsmg sip`). With SIP on, launchd ignores
+# `launchctl disable` for Apple's own jobs and refuses bootout (error 150): it starts the Spotlight helpers at every
+# boot and killall only makes it respawn them, so they are frozen instead (SIGSTOP stays until they exit; nothing
+# WSM runs uses Spotlight search). With SIP off (what this boot runs with, as csrutil reports it: the "running"
+# state of `wsmg sip status`) the disable is honoured and bootout works, so they are really stopped. Done at every
+# connect, before the up-to-date check: launchd starts them again after each boot.
+sip_off() { csrutil status 2>/dev/null | grep -q -E 'status: disabled|Filesystem Protections: disabled'; }
+SPOTLIGHT_JOBS=(com.apple.corespotlightd com.apple.spotlightknowledged com.apple.spotlightknowledged.importer
+                com.apple.spotlightknowledged.updater)
+if sip_off; then
+    SIP=off
+    for j in $SPOTLIGHT_JOBS; do
+        launchctl disable gui/$U/$j 2>/dev/null; sudo -n launchctl disable user/$U/$j 2>/dev/null
+        launchctl bootout gui/$U/$j 2>/dev/null || sudo -n launchctl bootout gui/$U/$j 2>/dev/null
+    done
+    # a process frozen by an earlier SIP-on trim of this boot is let go: launchd has it under control now
+    for p in corespotlightd spotlightknowledged; do sudo -n pkill -CONT -f "(^|/)$p" 2>/dev/null; done
+else
+    SIP=on
+    for p in corespotlightd spotlightknowledged; do sudo -n pkill -STOP -f "(^|/)$p" 2>/dev/null; done
+fi
 # The stamp alone isn't proof: launchd writes its override database lazily, so a runtime that
 # was powered off right after trimming kept the stamp but lost the disables (seen: 10 of ~140).
 # Re-apply whenever a sentinel job is no longer disabled.
 applied() { launchctl print-disabled gui/$U 2>/dev/null | grep -q '"com.apple.tipsd" => disabled' &&
             launchctl print-disabled gui/$U 2>/dev/null | grep -q '"com.apple.suggestd" => disabled'; }
-[[ "$1" != "--force" && -f $STAMP && "$(cat $STAMP)" == "$VERSION" ]] && applied && { echo "trim: up to date (v$VERSION)"; exit 0; }
+# A change of SIP state reruns the whole trim: with SIP off, the system jobs it refused before can be disabled now.
+[[ "$1" != "--force" && -f $STAMP && "$(cat $STAMP)" == "$VERSION" && "$(cat $SIP_STAMP 2>/dev/null)" == "$SIP" ]] && applied &&
+    { echo "trim: up to date (v$VERSION, SIP $SIP)"; exit 0; }
 
 user_jobs=(
   # Siri, Apple Intelligence, suggestions, knowledge graph
@@ -240,14 +264,10 @@ pkill -x Tips 2>/dev/null
 notify_on || killall NotificationCenter 2>/dev/null
 killall Dock Finder WindowManager tipsd chronod Spotlight duetexpertd siriinferenced SoftwareUpdateNotificationManager photoanalysisd mediaanalysisd knowledge-agent suggestd triald SafariBookmarksSyncAgent 2>/dev/null
 
-# With SIP on, launchd starts these at every boot even though they are disabled, and bootout/killall just
-# makes it respawn them. Freeze them instead (SIGSTOP stays until they exit; nothing here uses Spotlight search).
-for p in corespotlightd spotlightknowledged; do sudo -n pkill -STOP -f "(^|/)$p" 2>/dev/null; done
-
 # Make the override database reach the disk before anything can power the runtime off.
 sync; sleep 1; sync
 on=$(launchctl print-disabled gui/$U 2>/dev/null | grep -c '=> disabled')
-sudo mkdir -p /Library/WSM && echo $VERSION | sudo tee $STAMP >/dev/null && sync
-echo "trim: v$VERSION applied ($ok jobs off, $on disabled in the session)"
-(( ${#refused} )) && echo "trim: SIP kept: ${refused[*]}"
+sudo mkdir -p /Library/WSM && echo $VERSION | sudo tee $STAMP >/dev/null && echo $SIP | sudo tee $SIP_STAMP >/dev/null && sync
+echo "trim: v$VERSION applied ($ok jobs off, $on disabled in the session, SIP $SIP)"
+(( ${#refused} )) && echo "trim: SIP kept: ${refused[*]} (turn SIP off in WSM's settings to stop them: docs/sip.md)"
 exit 0
