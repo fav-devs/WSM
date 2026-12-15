@@ -663,11 +663,12 @@ std::vector<std::string> WindowStreamer::stage_dropped_files(const std::vector<s
             const std::wstring name = std::filesystem::path(w).filename().wstring();
             const std::string safe = guestdrop::safe_name(utf8_of(name));
             if (safe.empty() || std::filesystem::is_directory(w)) continue;
-            quick("mkdir -p ~/Downloads/WSM", nullptr, 10000);
+            const std::string dir = "Downloads/WSM/" + std::to_string(now_ms()) + "-" + std::to_string(out.size());
+            quick("mkdir -p ~/" + dir, nullptr, 10000);
             std::string local;
             try { local = std::filesystem::path(w).string(); } catch (...) { continue; }   // not representable in the ANSI code page
-            if (!copy_to_guest(local, "Downloads/WSM/" + safe)) continue;
-            guest = "$HOME/Downloads/WSM/" + safe;
+            if (!copy_to_guest(local, dir + "/" + safe)) continue;
+            guest = "$HOME/" + dir + "/" + safe;
         }
         out.push_back(guest);
     }
@@ -976,6 +977,7 @@ size_t WindowStreamer::window_count() const {
 void WindowStreamer::watch_loop() {
     uint32_t recovered_updater = 0;
     while (running_.load()) {
+        if (frozen_.load() && lost_since_.load()) lost_since_.store(now_ms());   // the grace starts again after the wake
         if (const int64_t lost = lost_since_.load(); lost && now_ms() - lost >= kLostGraceMs) { lost_since_.store(0); apply_window_list(kDisconnected); }   // gone for good: drop windows, quit nothing
         // Never connect over SSH, run wsm-trim/prewarm_apps, or mark the guest "watching" while
         // provisioning owns the runtime; doing so competes with UserAccountUpdater on first sign-in

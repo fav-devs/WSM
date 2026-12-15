@@ -1062,6 +1062,7 @@ int main(int argc, char** argv) {
                 DWORD fgp = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fgp);
                 if (fgp == GetCurrentProcessId() || streamer.input_quiet_ms() < 3000) { runtime.resume(e); paused_with_windows = false; idle_paused_at = 0; continue; }
             }
+            streamer.set_frozen(paused_with_windows);
             if (++loop_n % 5) continue;   // the rules below run every 5 s
             // Settings > "Free memory when idle": a pause keeps macOS's memory reserved; on PCs
             // with little RAM the user can have WSM shut macOS down instead, 10 minutes after it

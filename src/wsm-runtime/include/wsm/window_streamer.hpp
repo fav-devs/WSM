@@ -146,6 +146,8 @@ public:
     bool setup_needs_attention() const noexcept { return setup_needs_attention_.load(); }
     // Monotonic ms (steady_clock) of the last command, copy or input sent to the runtime.
     int64_t last_activity_ms() const noexcept { return last_activity_ms_.load(); }
+    // While WSM itself has the Mac frozen the window reporter is silent: keep the windows (input on one wakes the Mac).
+    void set_frozen(bool f) noexcept { frozen_.store(f); }
     // Milliseconds since the user last typed or clicked into a Mac window; -1 when there was no input yet in this session
     // (hand to the host governor, which treats "never" as quiet).
     int64_t input_quiet_ms() const noexcept {
@@ -411,6 +413,7 @@ private:
     void release_held_input(bool all, const std::string& except_key = {}, int except_button = -1);
     std::atomic<bool> kick_watch_{false};
     std::atomic<int64_t> lost_since_{0};   // when the reporter was lost; windows stay up for kLostGraceMs meanwhile (watch_loop)
+    std::atomic<bool> frozen_{false};
     std::atomic<int64_t> stack_changed_ms_{0};   // last change of which windows are where in the stack
     std::string stack_sig_;                       // (guarded by mu_)
     std::string trim_report_;   // last output of the runtime profile script
