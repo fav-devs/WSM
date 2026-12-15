@@ -50,7 +50,7 @@ if want wsm_winshot; then
     if run clang $CFLAGS "$HERE/wsm_winshot.m" -o "$OUT/wsm_winshot" \
         -framework Foundation -framework AppKit -framework CoreGraphics -framework ImageIO \
         -framework UniformTypeIdentifiers -framework ScreenCaptureKit -framework ApplicationServices \
-        -framework CoreMedia -framework CoreVideo; then sign "$OUT/wsm_winshot" com.wsm.winshot
+        -framework CoreMedia -framework CoreVideo -lcompression; then sign "$OUT/wsm_winshot" com.wsm.winshot
     else fail wsm_winshot; fi
 fi
 # shellcheck disable=SC2086
@@ -84,6 +84,17 @@ if want wsm-memd; then
         "$HERE/bus/wsm_bus_client.c" "$HERE/bus/wsm_bus_ring.c" -o "$OUT/wsm-memd" -framework IOKit -framework CoreFoundation; then
         sign "$OUT/wsm-memd" com.wsm.memd
     else fail wsm-memd; fi
+fi
+# wsm-winbus (window pictures over the WSM bus, docs/window-bus.md): plain C, libwsmbus + the relay core.
+# shellcheck disable=SC2086
+if want wsm-winbus; then
+    if [ ! -f "$PROTO_DIR/wsm_bus_proto.h" ] && [ "$DRY" = 0 ]; then
+        fail "wsm-winbus (wsm_bus_proto.h not found in $PROTO_DIR)"
+    elif run clang -O2 -Wall -Wextra -mmacosx-version-min=12.0 -I"$HERE/window" -I"$HERE/bus" -I"$PROTO_DIR" \
+        "$HERE/window/wsm_winbus_mac.c" "$HERE/window/wsm_winbus_core.c" \
+        "$HERE/bus/wsm_bus_client.c" "$HERE/bus/wsm_bus_ring.c" -o "$OUT/wsm-winbus" -framework IOKit -framework CoreFoundation; then
+        sign "$OUT/wsm-winbus" com.wsm.winbus
+    else fail wsm-winbus; fi
 fi
 if want linkrouter; then
     if [ "$DRY" = 1 ]; then sh "$HERE/link_router/build-link-router.sh" --out "$OUT" --dry-run || fail linkrouter

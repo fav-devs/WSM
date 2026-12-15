@@ -17,7 +17,7 @@ SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"
 # shellcheck disable=SC2086
 if ! echo 'int main(void){return 0;}' | $CC $SAN -x c - -o "$TMP/probe" 2>/dev/null; then SAN=""; fi
 WARN="-Wall -Wextra -Werror"
-INC="-I$ROOT/src/wsm-runtime/include -I$ROOT/src/wsm-runtime/include/wsm/bus -I$ROOT/src/wsm-guest-agent/bus -I$ROOT/src/wsm-guest-agent/audio -I$ROOT/src/wsm-guest-agent/camera -I$ROOT/packaging/qemu/wsm-uvc -I$ROOT/src/wsm-runtime/include/wsm/devices/camera -I$HERE"
+INC="-I$ROOT/src/wsm-runtime/include -I$ROOT/src/wsm-runtime/include/wsm/bus -I$ROOT/src/wsm-guest-agent/bus -I$ROOT/src/wsm-guest-agent/audio -I$ROOT/src/wsm-guest-agent/camera -I$ROOT/src/wsm-guest-agent/window -I$ROOT/packaging/qemu/wsm-uvc -I$ROOT/src/wsm-runtime/include/wsm/devices/camera -I$HERE"
 fail=0
 run() { if "$@"; then :; else echo "FAILED: $*"; fail=1; fi; }
 
@@ -25,7 +25,8 @@ echo "== guest C cores"
 GUEST_OBJS=""
 # guest-side C (src/wsm-guest-agent) and the QEMU device cores (packaging/qemu): plain C, built like the Mac builds them
 for f in src/wsm-guest-agent/bus/wsm_bus_ring src/wsm-guest-agent/bus/wsm_bus_core src/wsm-guest-agent/audio/wsm_audio_link \
-         src/wsm-guest-agent/camera/wsm_cam_reasm packaging/qemu/wsm-uvc/uvc_core; do
+         src/wsm-guest-agent/camera/wsm_cam_reasm src/wsm-guest-agent/window/wsm_winbus_core \
+         packaging/qemu/wsm-uvc/uvc_core; do
     o="$TMP/$(basename "$f").o"
     # shellcheck disable=SC2086  # word lists on purpose
     $CC -std=c11 -O1 -g $WARN -Wconversion -Wno-sign-conversion -Wshadow $SAN $INC -c "$ROOT/$f.c" -o "$o"

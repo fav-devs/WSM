@@ -114,26 +114,44 @@ private:
 // the Mac app refuses and stays at 1400, Mac->Windows then shrinks the Windows window, which
 // again says "1400"... A size we caused ourselves is an echo; and when sizes keep flipping
 // direction the side that the user is operating (Windows) wins for a while.
+//
+// One source of truth per request: a size Windows asks for (a "target") is sent at most
+// kMaxAsks times. If the Mac still has another size after that (its minimum/maximum, the Mac
+// screen is smaller, it rounds to its own steps), the Mac's size is accepted and that target is
+// never asked for again until the user picks another size. There is no time limit on that
+// memory: a refusal that expired after 5 s made the window jump back to the refused size every
+// few seconds (the "jitter after zooming" of window mode).
 class SizeSync {
 public:
     enum class Side { Windows, Mac };
     struct Decision { bool act = false; int w = 0, h = 0; };
+    static constexpr int kMaxAsks = 2;
+
+    explicit SizeSync(int tol = 3) : tol_(tol) {}
 
     // The Windows client size changed (runtime points). Returns whether to resize the Mac window.
     Decision windows_changed(int w, int h, int64_t now_ms, int mac_w, int mac_h) {
-        if (sizes_match(w, h, mac_w, mac_h)) { note_agreement(); return {}; }
+        if (sizes_match(w, h, mac_w, mac_h, tol_)) { note_agreement(); return {}; }
         if (echo(Side::Windows, w, h, now_ms)) return {};
-        if (refused_for(w, h, now_ms)) return {};
+        if (refused_for(w, h)) return {};
+        if (target_.ms != kNever && sizes_match(w, h, target_.w, target_.h, tol_)) {
+            if (target_asks_ >= kMaxAsks) { refused_ = {w, h, now_ms}; return {}; }   // asked enough: the Mac keeps its size
+        } else {
+            target_ = {w, h, now_ms};          // a new size from the user: a fresh start
+            target_asks_ = 0;
+            refused_ = {};
+        }
         note_flip(Side::Windows, now_ms);
         last_asked_ = {w, h, now_ms};
         ++asks_;
+        ++target_asks_;
         return {true, w, h};
     }
     // The Mac window size changed on its own (not from our resize). Returns whether the Windows
     // window should follow. Never while Windows is authoritative (snapped/maximized/fullscreen or
     // the user just resized it); then the Mac is asked again, a limited number of times.
     Decision mac_changed(int w, int h, int64_t now_ms, bool windows_authoritative, int win_w, int win_h) {
-        if (sizes_match(w, h, win_w, win_h)) { note_agreement(); return {}; }
+        if (sizes_match(w, h, win_w, win_h, tol_)) { note_agreement(); return {}; }
         if (echo(Side::Mac, w, h, now_ms)) return {};
         if (windows_authoritative || now_ms < windows_wins_until_) {
             // Fit the Mac to the Windows window instead (bounded: the app may refuse).
@@ -144,24 +162,27 @@ public:
         return {true, w, h};
     }
     // The Mac ended at a size other than the one asked for, after the drags settled: it cannot
-    // do better. Asking for that Windows size again is pointless for a while.
+    // do better. That Windows size is not asked for again (until the user asks for another one).
     void mac_refused(int asked_w, int asked_h, int64_t now_ms) { refused_ = {asked_w, asked_h, now_ms}; }
+    // Windows is about to be resized to the Mac's size by us (accepting the refusal): its WM_SIZE
+    // is an echo, not a new request.
+    void windows_follows(int w, int h, int64_t now_ms) { last_applied_ = {w, h, now_ms}; }
     bool windows_wins(int64_t now_ms) const { return now_ms < windows_wins_until_; }
+    bool gave_up(int w, int h) const { return refused_for(w, h); }
     int asks() const { return asks_; }
 
 private:
-    struct Stamp { int w = 0, h = 0; int64_t ms = INT64_MIN / 2; };
+    static constexpr int64_t kNever = INT64_MIN / 2;
+    struct Stamp { int w = 0, h = 0; int64_t ms = kNever; };
     bool echo(Side s, int w, int h, int64_t now) const {
         // Windows side: the same size asked of the Mac a moment ago (a repeat while it animates), or
         // the size we just gave the Windows window coming back as its own WM_SIZE. Mac side: the
         // size we just applied to Windows reported again.
-        auto recent = [&](const Stamp& st) { return now - st.ms < 1200 && sizes_match(w, h, st.w, st.h); };
+        auto recent = [&](const Stamp& st) { return now - st.ms < 1200 && sizes_match(w, h, st.w, st.h, tol_); };
         return s == Side::Windows ? (recent(last_asked_) || recent(last_applied_)) : recent(last_applied_);
     }
-    bool refused_for(int w, int h, int64_t now) const {
-        return now - refused_.ms < 5000 && sizes_match(w, h, refused_.w, refused_.h);
-    }
-    void note_agreement() { flips_ = 0; }
+    bool refused_for(int w, int h) const { return refused_.ms != kNever && sizes_match(w, h, refused_.w, refused_.h, tol_); }
+    void note_agreement() { flips_ = 0; target_ = {}; target_asks_ = 0; }
     void note_flip(Side s, int64_t now) {
         if (s != last_side_ && now - last_flip_ms_ < 2500) {
             if (++flips_ >= 4) windows_wins_until_ = now + 3000;   // oscillating: the user's side wins
@@ -169,11 +190,66 @@ private:
         last_side_ = s;
         last_flip_ms_ = now;
     }
-    Stamp last_asked_{}, last_applied_{}, refused_{};
+    int tol_;
+    Stamp last_asked_{}, last_applied_{}, refused_{}, target_{};
+    int target_asks_ = 0;
     Side last_side_ = Side::Windows;
-    int64_t last_flip_ms_ = INT64_MIN / 2, windows_wins_until_ = INT64_MIN / 2;
+    int64_t last_flip_ms_ = kNever, windows_wins_until_ = kNever;
     int flips_ = 0, asks_ = 0;
 };
+
+// What the Windows side does when the runtime reports the Mac window's size (compositor.cpp, on every
+// window-list update that changes the frame). Pure, so the whole negotiation can be run against a fake
+// Mac (wsm_window_sync_tests): Windows says A, the Mac answers B (its limits, the Mac screen, rounding),
+// and this must settle after a bounded number of asks instead of chasing B and A forever.
+struct MacReport {
+    int mac_w = 0, mac_h = 0;          // the Mac window now (runtime points)
+    int win_w = 0, win_h = 0;          // the Windows client area (runtime points)
+    bool zoomed = false;               // Windows maximized or snapped it
+    int64_t now_ms = 0;
+    int64_t windows_size_ms = 0;       // when Windows last gave the window a size of its own
+    int64_t windows_wins_ms = 2500;    // how long the Mac gets to follow such a size
+};
+struct MacOutcome {
+    bool apply_windows = false;        // resize the Windows window to the Mac's size (once; an echo for SizeSync)
+    bool place_windows = false;        // move/size the Windows window to the Mac's geometry (also when only the place differs)
+    bool ask_mac = false;              // ask the Mac for ask_w x ask_h
+    int ask_w = 0, ask_h = 0;
+    bool letterbox = false;            // Windows keeps its size: the Mac window drawn 1:1 in the middle
+    SizeLimits learned;                // limits the Mac showed (when it refused)
+};
+inline MacOutcome reconcile_mac_report(SizeSync& sync, const MacReport& r, bool letterbox_before) {
+    MacOutcome o;
+    o.letterbox = letterbox_before;
+    const bool differs = !sizes_match(r.mac_w, r.mac_h, r.win_w, r.win_h, 1);
+    const bool windows_auth = r.zoomed || r.now_ms - r.windows_size_ms < r.windows_wins_ms;
+    bool apply = true;
+    if (differs) {
+        const auto d = sync.mac_changed(r.mac_w, r.mac_h, r.now_ms, windows_auth, r.win_w, r.win_h);
+        if (windows_auth) {
+            apply = false;
+            if (d.act) { o.ask_mac = true; o.ask_w = d.w; o.ask_h = d.h; }
+            if (r.now_ms - r.windows_size_ms >= r.windows_wins_ms && !d.act) {
+                // The Mac had its chance and did not take Windows' size: it is at a limit. Remember that
+                // (never asked again for this size), and if Windows maximized or snapped it, show the Mac
+                // window 1:1 in the middle; otherwise the Windows window follows the Mac, once.
+                sync.mac_refused(r.win_w, r.win_h, r.now_ms);
+                if (r.mac_w < r.win_w - 1) o.learned.max_w = r.mac_w; else if (r.mac_w > r.win_w + 1) o.learned.min_w = r.mac_w;
+                if (r.mac_h < r.win_h - 1) o.learned.max_h = r.mac_h; else if (r.mac_h > r.win_h + 1) o.learned.min_h = r.mac_h;
+                if (r.zoomed) o.letterbox = true; else apply = true;
+            }
+        }
+    } else {
+        o.letterbox = false;
+    }
+    if (apply) {
+        if (!r.zoomed) o.letterbox = false;
+        if (differs) sync.windows_follows(r.mac_w, r.mac_h, r.now_ms);
+        o.apply_windows = differs;
+        o.place_windows = true;
+    }
+    return o;
+}
 
 // Where a source picture of `src_w` x `src_h` is drawn inside a `client_w` x `client_h` window when
 // the Mac window is not the size of the Windows window (it refused a size): 1:1 and centred,

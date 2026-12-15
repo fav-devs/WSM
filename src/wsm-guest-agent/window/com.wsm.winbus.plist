@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Window pictures over the WSM bus (docs/window-bus.md): relays the bus's window channel to wsm_winshot's port, so
+     window mode needs no ssh tunnel. Turn on with: wsmg agents enable winbus (wsmg writes it to
+     ~/Library/LaunchAgents with /Users/wsm/ replaced by the home folder). Same session as com.wsm.winshot. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.wsm.winbus</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/wsm/bin/wsm-winbus</string>
+        <string>run</string>
+        <string>--port</string>
+        <string>4445</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/wsm-winbus.log</string>
+</dict>
+</plist>

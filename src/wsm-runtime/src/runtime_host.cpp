@@ -1,6 +1,7 @@
 #include "wsm/gpu_select.hpp"
 #include "wsm/child_processes.hpp"
 #include "wsm/runtime_host.hpp"
+#include "wsm/guest_display_api.hpp"
 #include <sstream>
 #include "wsm/qmp_unix.hpp"
 #include "wsm/qemu_extra_args.hpp"
@@ -379,7 +380,13 @@ void RuntimeHost::apply_profile() {
     const std::string mic = audio_args_ ? audio_args_() : std::string();
     // WSM bus / UVC camera: only devices this QEMU has (DeviceHost checks), so a stock QEMU still starts.
     const std::string dev = devices_args_ ? devices_args_() : std::string();
-    if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || !qmploc::has_own_qmp(all, vm_dir_) ||
+    // The Mac's screen size (Settings > Mac display; docs/window-mode-resize.md): by default the largest Windows
+    // monitor's, so window mode is 1:1 there instead of a 1920x1080 picture scaled up. Applied at a VM start.
+    const gd::Choice disp = gd::resolve(gd::load(root_, all), gd::windows_monitors());
+    const std::string disp_args = gd::extra_args(disp);
+    if (gd::args_need_update(all, disp))
+        std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "Mac display: " << (disp.width ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string("device default")) << " (" << disp.why << ")\n";
+    if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || !qmploc::has_own_qmp(all, vm_dir_) || gd::args_need_update(all, disp) ||
         all.find("l2-cache-size=32M") == std::string::npos ||
         net::has_lan_card(all) != !lan.empty() ||
         audio::has_mic_card(all) != !mic.empty() ||
@@ -388,7 +395,7 @@ void RuntimeHost::apply_profile() {
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") +
               " " + qmploc::own_qmp_arg(vm_dir_) +   // WSM's own QMP: never depends on where reims-ctl puts its socket
-              (lan.empty() ? "" : " " + lan) + (mic.empty() ? "" : " " + mic) + (dev.empty() ? "" : " " + dev) + "\"");
+              (lan.empty() ? "" : " " + lan) + (disp_args.empty() ? "" : " " + disp_args) + (mic.empty() ? "" : " " + mic) + (dev.empty() ? "" : " " + dev) + "\"");
     }
     std::string v = profile_state();
     if (v.empty() || v == "0") {

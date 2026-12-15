@@ -1,6 +1,7 @@
 // Frame decoder of the wsm_winshot protocol: whole/partial/control/gone frames, byte-wise delivery
 // (partial TCP reads), and rejection of malformed or oversized input. No guest needed.
 #include "wsm/winshot_protocol.hpp"
+#include "lz4_test_encoder.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -157,6 +158,89 @@ int main() {
     CHECK(hello_ax("HELLO v3 ax=granted later=1"));
 
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }
+    // ---- LZ4 (formats 3 and 4, PROTO 3)
+    {
+        // A window-like picture: flat bars, a gradient, some noise (text).
+        const uint32_t w = 300, h = 200;
+        std::vector<uint8_t> px(static_cast<size_t>(w) * h * 4);
+        uint32_t rnd = 12345;
+        for (uint32_t y = 0; y < h; ++y)
+            for (uint32_t x = 0; x < w; ++x) {
+                uint8_t* p = &px[(static_cast<size_t>(y) * w + x) * 4];
+                p[0] = y < 30 ? 230 : static_cast<uint8_t>(x); p[1] = y < 30 ? 230 : 240; p[2] = y < 30 ? 230 : 250; p[3] = 255;
+                if (y > 60 && y < 80 && x > 20 && x < 200) { rnd = rnd * 1103515245u + 12345u; p[1] = static_cast<uint8_t>(rnd >> 24); }
+            }
+        const auto z = lz4_test_compress(px.data(), px.size());
+        CHECK(z.size() < px.size() / 3);
+        std::vector<uint8_t> back(px.size());
+        CHECK(lz4_decode_block(z.data(), z.size(), back.data(), back.size()) && back == px);
+        CHECK(!lz4_decode_block(z.data(), z.size(), back.data(), back.size() - 1));          // wrong size: refused
+        CHECK(!lz4_decode_block(z.data(), z.size() - 3, back.data(), back.size()));          // truncated
+        std::vector<uint8_t> bad = z;
+        for (size_t i = 0; i < bad.size(); ++i) if (i % 7 == 3) bad[i] ^= 0x5a;             // garbage never overruns
+        (void)lz4_decode_block(bad.data(), bad.size(), back.data(), back.size());
+        // empty and tiny inputs
+        const uint8_t one[1] = {7};
+        auto z1 = lz4_test_compress(one, 1);
+        uint8_t o1[1] = {0};
+        CHECK(lz4_decode_block(z1.data(), z1.size(), o1, 1) && o1[0] == 7);
+        // A back-reference before the start is refused.
+        const uint8_t evil[] = {0x04, 'a', 0x05, 0x00};   // 0 literals... offset 5 with 1 byte of output: invalid
+        uint8_t o8[8];
+        CHECK(!lz4_decode_block(evil, sizeof evil, o8, sizeof o8));
+
+        // Format 3: a whole frame, delivered byte by byte.
+        std::vector<uint8_t> v;
+        header(v, 9, w, h, w * 4, 3, 1, static_cast<uint32_t>(4 + z.size()));
+        const uint32_t raw = w * h * 4;
+        put(v, &raw, 4);
+        put(v, z.data(), z.size());
+        FrameDecoder d;
+        int got = 0; bool same = false, compressed = false; size_t wire = 0;
+        for (uint8_t b : v)
+            CHECK(d.feed(&b, 1, [&](const Event& e) {
+                ++got; same = e.kind == Event::Full && e.px_len == px.size() && std::memcmp(e.px, px.data(), px.size()) == 0;
+                compressed = e.compressed; wire = e.wire_len;
+            }));
+        CHECK(got == 1 && same && compressed && wire == 4 + z.size());
+
+        // Format 4: a partial frame (rows 60..79).
+        const uint32_t ry = 60, rh = 20;
+        const auto zp = lz4_test_compress(&px[static_cast<size_t>(ry) * w * 4], static_cast<size_t>(rh) * w * 4);
+        std::vector<uint8_t> p4;
+        header(p4, 9, w, h, w * 4, 4, 2, static_cast<uint32_t>(20 + zp.size()));
+        const uint32_t r5[5] = {0, ry, w, rh, rh * w * 4};
+        put(p4, r5, sizeof r5);
+        put(p4, zp.data(), zp.size());
+        got = 0; same = false;
+        CHECK(d.feed(p4.data(), p4.size(), [&](const Event& e) {
+            ++got;
+            same = e.kind == Event::Partial && e.y == ry && e.h == rh && e.px_len == static_cast<size_t>(rh) * w * 4 &&
+                   std::memcmp(e.px, &px[static_cast<size_t>(ry) * w * 4], e.px_len) == 0;
+        }));
+        CHECK(got == 1 && same);
+
+        // Inconsistent raw size, and corrupt data: the connection is dropped.
+        std::vector<uint8_t> b3;
+        header(b3, 9, w, h, w * 4, 3, 3, static_cast<uint32_t>(4 + z.size()));
+        const uint32_t wrong = raw - 4;
+        put(b3, &wrong, 4);
+        put(b3, z.data(), z.size());
+        FrameDecoder d2;
+        CHECK(!d2.feed(b3.data(), b3.size(), [](const Event&) {}));
+        std::vector<uint8_t> b4;
+        header(b4, 9, w, h, w * 4, 3, 3, static_cast<uint32_t>(4 + 5));
+        put(b4, &raw, 4);
+        const uint8_t junk[5] = {0xff, 0xff, 0xff, 0xff, 0xff};
+        put(b4, junk, 5);
+        FrameDecoder d3;
+        CHECK(!d3.feed(b4.data(), b4.size(), [](const Event&) {}));
+        std::vector<uint8_t> b5;
+        header(b5, 9, w, h, w * 4, 5, 3, 0);
+        FrameDecoder d4;
+        CHECK(!d4.feed(b5.data(), b5.size(), [](const Event&) {}));                       // format 5: unknown
+    }
+
     std::cout << "wsm_winshot frame decoder: whole, partial, control, gone frames, fragmented input and malformed input handled.\n";
     return 0;
 }

@@ -121,6 +121,7 @@ Rules that matter:
 | `src/wsm-guest-agent/bus/wsm_bus_client.c/.h`, `wsm_bus_uc.h` | `libwsmbus` (user space) and the user-client contract |
 | `src/wsm-guest-agent/bus/wsmbusctl.c` | `wsmbusctl info / list / echo` |
 | `packaging/qemu/wsm-bus/wsm-bus-pci.c`, `add-to-tree.sh` | QEMU device and the script that adds it to the reims QEMU tree (called by `virtio-fs-wsm/0-rebuild-all.sh`) |
+| `src/wsm-runtime/include/wsm/devices/window/window_link.hpp`, `src/wsm-guest-agent/window/` | class WINDOW (7): window-mode pictures without ssh ([window-bus.md](window-bus.md)) |
 | `tests/bus/wsm_bus_tests.cpp`, `tests/bus/run.sh` | tests (below) |
 
 ## What changes in the kexts (backward compatibility)

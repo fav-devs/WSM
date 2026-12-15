@@ -20,6 +20,7 @@ static const char *class_name(uint32_t c)
     case WSMBUS_CLASS_HID: return "hid";
     case WSMBUS_CLASS_STATUS: return "status";
     case WSMBUS_CLASS_BLE: return "ble";
+    case WSMBUS_CLASS_WINDOW: return "window";
     case WSMBUS_CLASS_TEST: return "test";
     default: return "?";
     }
