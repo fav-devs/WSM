@@ -6,7 +6,6 @@ the safe default and it needs no administrator rights. This page covers what to 
 
 Settings > Network in the Manager, or `wsm net ...` on the command line, controls everything below.
 
-![Settings > Network](media/networking/settings-network-nat-light.png)
 
 ## Which option should I use?
 
