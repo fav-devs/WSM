@@ -3,7 +3,7 @@
  * (docs/virtual-devices.md, "Bluetooth").
  *
  *   -device qemu-xhci -device wsm-bt,bus=xhci.0,name=<vm>[,identity=bcm20702|apple|intel|generic]
- *           [,layout=bluetooth|broadcom|composite][,vid=0x....,pid=0x....]
+ *           [,layout=bluetooth|broadcom|composite][,vid=0x....,pid=0x....][,product=NAME]
  *
  * Windows keeps its own Bluetooth radio. macOS sees a USB HCI controller (full speed, the endpoint layout of every USB
  * dongle) and its Bluetooth stack drives it like real hardware.
@@ -14,6 +14,11 @@
  *              bulk endpoints) and a DFU runtime interface (FE/01/01): the shape of a real BCM20702A0 dongle and of
  *              Apple's own USB Bluetooth modules
  *   composite  class 0 on the device (the class only on the interfaces), so a composite driver configures it
+ *
+ * product: the USB product string, which macOS uses as the device's IORegistry name. On macOS 12+ bluetoothd (bm3_usb)
+ * finds a USB controller it treats as built in by that name, "Bluetooth USB Host Controller" (what Apple's own modules
+ * and IntelBluetoothFirmware's renamed devices are called), so the Bluetooth identities carry it by default; product=
+ * overrides it (e.g. BCM20702A0, the chip's own name).
  *
  * Diagnosis: every HCI command taken and every control request refused (with its setup packet) is counted in the
  * link's header; wsmd shows them in its status line. This device only carries HCI packets: every
@@ -58,6 +63,7 @@ struct WsmBtState {
     char *name;
     char *identity;
     char *layout_name;
+    char *product_name;              /* product= (overrides the identity's) */
     uint32_t vid, pid;
     int layout;
     uint16_t bcd_device;
@@ -326,12 +332,13 @@ static const struct {
     const char *manufacturer, *product;
     int layout;
 } identities[] = {
-    /* a Broadcom BCM20702A0 USB dongle (Bluetooth 4.0), the chip family of Apple's 2011-2015 Macs */
-    { "bcm20702", 0x0A5C, 0x21E8, 0x0112, "Broadcom Corp", "BCM20702A0", LAYOUT_BLUETOOTH },
+    /* a Broadcom BCM20702A0 USB dongle (Bluetooth 4.0), the chip family of Apple's 2011-2015 Macs, named as bluetoothd
+     * wants a built-in controller (see product= above; the chip's own string was BCM20702A0) */
+    { "bcm20702", 0x0A5C, 0x21E8, 0x0112, "Broadcom Corp", "Bluetooth USB Host Controller", LAYOUT_BLUETOOTH },
     /* Apple's own USB Bluetooth module of that era (Mac mini 2011, BCM20702): Apple's vendor id */
     { "apple", 0x05AC, 0x8281, 0x0150, "Apple Inc.", "Bluetooth USB Host Controller", LAYOUT_BROADCOM },
     /* an Intel AX200 (8087:0029): the third-party controller macOS 12+ users run most, through BlueToolFixup */
-    { "intel", 0x8087, 0x0029, 0x0001, "", "", LAYOUT_BLUETOOTH },
+    { "intel", 0x8087, 0x0029, 0x0001, "", "Bluetooth USB Host Controller", LAYOUT_BLUETOOTH },
     /* QEMU's test vendor id, 'WB' */
     { "generic", 0x1234, 0x5742, 0x0112, "WSM", "WSM Bluetooth", LAYOUT_BLUETOOTH },
 };
@@ -354,6 +361,13 @@ static bool parse_identity(WsmBtState *s, Error **errp)
     s->bcd_device = identities[i].bcd;
     pstrcpy(s->manufacturer, sizeof(s->manufacturer), identities[i].manufacturer);
     pstrcpy(s->product, sizeof(s->product), identities[i].product);
+    if (s->product_name && *s->product_name) {
+        if (strlen(s->product_name) >= sizeof(s->product)) {
+            error_setg(errp, "wsm-bt: product is at most %zu characters", sizeof(s->product) - 1);
+            return false;
+        }
+        pstrcpy(s->product, sizeof(s->product), s->product_name);
+    }
     s->layout = identities[i].layout;
     if (s->layout_name && *s->layout_name) {
         if (!strcmp(s->layout_name, "bluetooth")) {
@@ -532,6 +546,7 @@ static const Property wsm_bt_properties[] = {
     DEFINE_PROP_STRING("name", WsmBtState, name),
     DEFINE_PROP_STRING("identity", WsmBtState, identity),
     DEFINE_PROP_STRING("layout", WsmBtState, layout_name),
+    DEFINE_PROP_STRING("product", WsmBtState, product_name),
     DEFINE_PROP_UINT32("vid", WsmBtState, vid, 0),
     DEFINE_PROP_UINT32("pid", WsmBtState, pid, 0),
 };

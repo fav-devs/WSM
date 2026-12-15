@@ -119,6 +119,18 @@ int main() {
         CHECK(merge_json(b, R"({"bluetooth":{"layout":""}})").empty());
         CHECK(b.bluetooth.layout.empty());
         CHECK(!merge_json(b, R"({"bluetooth":{"layout":"e0"}})").empty());
+        // product: the USB product string (macOS's name for the dongle); empty = the identity's "Bluetooth USB Host Controller"
+        CHECK(merge_json(b, R"({"bluetooth":{"layout":"","product":"BCM20702A0"}})").empty());
+        CHECK(qemu_args(b, "wsm-default", help_bt, false, nullptr, "off", true) ==
+              "-device wsm-bt,bus=xhci.0,name=wsm-default,identity=bcm20702,product=BCM20702A0");
+        DeviceSettings back3;
+        CHECK(merge_json(back3, to_json(b)).empty());
+        CHECK(back3.bluetooth.product == "BCM20702A0");
+        CHECK(!merge_json(b, R"({"bluetooth":{"product":"Bluetooth USB Host Controller"}})").empty());   // spaces split the argument
+        CHECK(!merge_json(b, R"({"bluetooth":{"product":"a,b"}})").empty());
+        CHECK(!merge_json(b, R"({"bluetooth":{"product":"0123456789012345678901234567890123"}})").empty());
+        CHECK(merge_json(b, R"({"bluetooth":{"product":""}})").empty());
+        CHECK(b.bluetooth.product.empty());
         CHECK(!merge_json(b, R"({"bluetooth":{"radio":"x"}})").empty());
         CHECK(!merge_json(b, R"({"bluetooth":true})").empty());
     }

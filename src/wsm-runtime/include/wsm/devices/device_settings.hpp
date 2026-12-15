@@ -34,6 +34,8 @@ struct DeviceSettings {
         std::string mode = "off";        // "off" | "virtual" (QEMU wsm-bt USB dongle, controller emulated by wsmd over WinRT)
         std::string identity = "bcm20702";   // USB identity: "bcm20702" | "apple" | "intel" | "generic" (wsm-bt.c's table)
         std::string layout;                  // "" (the identity's) | "bluetooth" | "broadcom" | "composite" (wsm-bt.c)
+        std::string product;                 // "" (the identity's, "Bluetooth USB Host Controller") | the USB product string,
+                                             // macOS's name for the device: [A-Za-z0-9._-], at most 31 (wsm-bt.c)
     } bluetooth;
     struct {
         bool enabled = false;            // share Windows input devices as native HID devices
@@ -57,7 +59,7 @@ inline std::string to_json(const DeviceSettings& s) {
     return std::string("{\"bus\":") + b(s.bus) + ",\"audio\":{\"enabled\":" + b(s.audio.enabled) + ",\"output\":" + quote(s.audio.output) +
            ",\"input\":" + quote(s.audio.input) + "},\"camera\":{\"mode\":" + quote(s.camera.mode) + ",\"device\":" + quote(s.camera.device) +
            ",\"transfer\":" + quote(s.camera.transfer) + "},\"wifi_status\":" + b(s.wifi_status) + ",\"bluetooth\":{\"mode\":" + quote(s.bluetooth.mode) +
-           ",\"identity\":" + quote(s.bluetooth.identity) + ",\"layout\":" + quote(s.bluetooth.layout) + "},\"input\":{\"enabled\":" + b(s.input.enabled) +
+           ",\"identity\":" + quote(s.bluetooth.identity) + ",\"layout\":" + quote(s.bluetooth.layout) + ",\"product\":" + quote(s.bluetooth.product) + "},\"input\":{\"enabled\":" + b(s.input.enabled) +
            ",\"rules\":" + rules_json(s.input.rules) + "}}";
 }
 
@@ -120,6 +122,13 @@ inline std::string merge_json(DeviceSettings& s, const std::string& json) {
                     if (!bv.s.empty() && bv.s != "bluetooth" && bv.s != "broadcom" && bv.s != "composite")
                         return "bluetooth.layout must be empty, bluetooth, broadcom or composite";
                     n.bluetooth.layout = bv.s;
+                } else if (bk == "product") {
+                    // one QEMU argument word: no spaces or commas (the identities' default has spaces, so it is not settable)
+                    bool ok = bv.s.size() <= 31;
+                    for (char c : bv.s)
+                        ok = ok && ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-');
+                    if (!ok) return "bluetooth.product must be at most 31 of A-Z a-z 0-9 . _ -";
+                    n.bluetooth.product = bv.s;
                 } else {
                     return "unknown key bluetooth." + bk;
                 }
@@ -199,7 +208,8 @@ inline std::string qemu_args(const DeviceSettings& s, const std::string& vm_name
             if (skipped) skipped->push_back("wsm-bt (no Bluetooth link: wsmd could not create it)");
         } else {
             o += std::string(o.empty() ? "" : " ") + "-device wsm-bt,bus=xhci.0,name=" + vm_name + ",identity=" + s.bluetooth.identity +
-                 (s.bluetooth.layout.empty() ? "" : ",layout=" + s.bluetooth.layout);
+                 (s.bluetooth.layout.empty() ? "" : ",layout=" + s.bluetooth.layout) +
+                 (s.bluetooth.product.empty() ? "" : ",product=" + s.bluetooth.product);
         }
     }
     return o;
