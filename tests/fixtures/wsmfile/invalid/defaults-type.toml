@@ -1,0 +1,7 @@
+# expect-error: 7:9 guest.defaults[0].value: is a string but type is "bool"
+schema_version = 1
+[[guest.defaults]]
+domain = "com.apple.dock"
+key = "autohide"
+type = "bool"
+value = "yes"

@@ -1,0 +1,9 @@
+# expect-error: 5:9 guest.launch_agents[0].label: com.wsm.* and com.apple.* labels are reserved
+# expect-error: 9:11 guest.launch_agents[1].program: the first element must be an absolute path
+schema_version = 1
+[[guest.launch_agents]]
+label = "com.wsm.evil"
+program = ["/bin/true"]
+[[guest.launch_agents]]
+label = "com.me.x"
+program = ["relative/path"]

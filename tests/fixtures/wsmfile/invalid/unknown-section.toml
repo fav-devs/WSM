@@ -1,0 +1,4 @@
+# expect-error: 3:2 unknown key; did you mean 'vm'?
+schema_version = 1
+[vms]
+cpus = 4

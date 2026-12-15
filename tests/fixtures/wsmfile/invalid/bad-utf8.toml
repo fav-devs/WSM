@@ -1,0 +1,4 @@
+# expect-error: 4:22 not valid UTF-8
+schema_version = 1
+[integration]
+start_menu_folder = "ÿ"

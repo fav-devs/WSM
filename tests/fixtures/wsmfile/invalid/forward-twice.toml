@@ -1,0 +1,8 @@
+# expect-error: 6:1 network.forward[1]: PC port 8080/tcp is forwarded twice
+schema_version = 1
+[[network.forward]]
+host = 8080
+guest = 80
+[[network.forward]]
+host = 8080
+guest = 81

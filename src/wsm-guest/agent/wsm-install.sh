@@ -77,7 +77,9 @@ install_app() {             # copy an .app bundle into /Applications
 
 install_pkg() {             # run Apple's installer on a package
     stage "Running installer for ${1:t:r}"
-    sudo installer -pkg "$1" -target / >&2 || fail "the package installer failed for ${1:t}"
+    # -n: a Mac without passwordless sudo fails here with a message instead of waiting for a password no one types.
+    sudo -n true 2>/dev/null || fail "installing a package needs passwordless sudo for the Mac user"
+    sudo -n installer -pkg "$1" -target / >&2 || fail "the package installer failed for ${1:t}"
     # Apps the package created or replaced.
     for a in /Applications/*.app /Applications/*/*.app; do
         [[ -n $(find "$a" -maxdepth 0 -cnewer "$marker" 2>/dev/null) ]] && installed+=("$a")

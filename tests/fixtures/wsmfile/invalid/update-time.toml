@@ -1,0 +1,4 @@
+# expect-error: 4:15 apps.update_time: must be a 24-hour time
+schema_version = 1
+[apps]
+update_time = "25:00"
