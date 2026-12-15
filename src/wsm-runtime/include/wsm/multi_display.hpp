@@ -81,7 +81,7 @@ private:
         std::unique_ptr<DesktopWindow> window;
         const char* kind = "";                         // "vnc" | "screendump"
         int src_w = 0, src_h = 0;                      // last uploaded frame size (present thread)
-        uint64_t frames_shown = 0;
+        std::atomic<uint64_t> frames_shown{0};   // counted by the render thread, read by status
     };
 
     Deps deps_;

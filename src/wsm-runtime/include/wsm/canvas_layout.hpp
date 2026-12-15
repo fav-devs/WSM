@@ -77,7 +77,10 @@ inline int canvas_index(const std::vector<Display>& ds) {
     const Rect& mb = ds[static_cast<size_t>(m)].bounds;
     for (size_t i = 0; i < ds.size(); ++i)
         if (static_cast<int>(i) != m && ds[i].bounds.x == mb.right() && ds[i].bounds.y == mb.y) return static_cast<int>(i);
-    for (size_t i = 0; i < ds.size(); ++i) if (static_cast<int>(i) != m) return static_cast<int>(i);
+    for (size_t i = 0; i < ds.size(); ++i) {   // never the multi-display heads (main + 2, main + 3)
+        const auto off = ds[i].id - ds[static_cast<size_t>(m)].id;
+        if (static_cast<int>(i) != m && off != 2 && off != 3) return static_cast<int>(i);
+    }
     return -1;
 }
 

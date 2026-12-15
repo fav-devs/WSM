@@ -94,7 +94,8 @@ inline bool has(const std::string& s, const char* p) { return s.find(p) != std::
 // Is `flag value` one WSM generates (and so regenerates)? Everything else is the user's or an installer's and is kept.
 // Deliberately NOT owned: -device wsm-fs-pci (native shared folder), any other -device/-drive/-qmp/-netdev.
 inline bool is_owned(const std::string& flag, const std::string& value) {
-    if (flag == "-vnc") return starts_with(value, "127.0.0.1:15,") || starts_with(value, "127.0.0.1:16,") || starts_with(value, "127.0.0.1:17,") || starts_with(value, "127.0.0.1:18,");
+    if (flag == "-vnc") return has(value, "display=gfx") &&   // WSM's own always name the vGPU; a user's on the same port doesn't
+        (starts_with(value, "127.0.0.1:15,") || starts_with(value, "127.0.0.1:16,") || starts_with(value, "127.0.0.1:17,") || starts_with(value, "127.0.0.1:18,"));
     if (flag == "-set") return starts_with(value, "drive.disk.detect-zeroes") || starts_with(value, "drive.disk.l2-cache-size");
     if (flag == "-qmp") return has(value, "wsm-in.sock") || has(value, "wsm-cap.sock") || has(value, "wsm-ctl.sock");
     if (flag == "-global") return starts_with(value, "reims-graphics-pci.resolution=") || starts_with(value, "reims-graphics-pci.displays=");
