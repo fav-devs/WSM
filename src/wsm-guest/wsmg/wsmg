@@ -584,7 +584,7 @@ payload:   install [--from DIR] [--host-version V] [--expect-content-id ID] [--n
            build [--out DIR] | commands
 helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | system-icons OUT.tar
            app-check APP | install-app FILE ICONDIR | shrink [--leftovers-only] | sim-tune
-           fullsession-account | grants ARGS | sip ARGS | signing ARGS | sign-file FILE ID
+           fullsession-account | grants ARGS | signing ARGS | sign-file FILE ID
            firstboot | stage-firstboot ARGS | network-setup ARGS
            notify ARGS (install-notify.sh) | notify-tap ARGS (wsm_notify) | link ARGS (install-link-router.sh)
            pump | bridge | drain | cmd CMD [ARG] | route URL | emit-url URL
@@ -628,7 +628,6 @@ main() {
         fullsession-account) script /bin/sh src/wsm-guest/agent/wsm-fullsession-account.sh "$@" ;;
         # --- sh scripts
         grants) script /bin/sh src/wsm-guest-agent/grants/wsm-grants.sh "$@" ;;
-        sip) script /bin/sh src/wsm-guest-agent/grants/wsm-sip.sh "$@" ;;
         signing) script /bin/sh src/wsm-guest-agent/grants/wsm-signing.sh "$@" ;;
         sign-file) script /bin/sh src/wsm-guest-agent/grants/wsm-sign-file.sh "$@" ;;
         firstboot) script /bin/sh src/wsm-guest/firstboot/wsm-firstboot.sh "$@" ;;
