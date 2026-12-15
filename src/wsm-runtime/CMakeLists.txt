@@ -19,6 +19,8 @@ add_library(wsm-appman STATIC
     src/guest_script.cpp
     src/windows_region.cpp
     src/full_session_ctl.cpp
+    src/notify_os.cpp
+    src/notify_service.cpp
 )
 target_include_directories(wsm-appman PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -41,6 +43,7 @@ target_link_libraries(wsm-appman PUBLIC
     winhttp
     bcrypt
     crypt32
+    windowsapp
 )
 
 add_executable(wsm_icon_regen src/wsm_icon_regen.cpp)

@@ -19,6 +19,8 @@
 #include "wsm/webdav_server.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/window_streamer.hpp"
+#include "wsm/notify_api.hpp"
+#include "wsm/notify_service.hpp"
 #include "wsm/desktop_api.hpp"
 #include "wsm/resource_profiles.hpp"
 #include "wsm/desktop_hotkey.hpp"
@@ -802,6 +804,16 @@ int main(int argc, char** argv) {
     // Shared clipboard: Windows <-> the Mac apps (text).
     clipboard.start([&](const std::string& text) { streamer.set_guest_clipboard(text); });
     streamer.set_on_guest_clipboard([&](const std::string& text) { clipboard.set_host_text(text); });
+    // Mac notifications -> Windows toasts, links between the two (docs/notifications.md, docs/link-handoff.md).
+    std::string wsm_bin_dir;
+    { wchar_t me[MAX_PATH]{}; GetModuleFileNameW(nullptr, me, MAX_PATH); wsm_bin_dir = std::filesystem::path(me).parent_path().string(); }
+    wsm::runtime::NotifyService notify_svc(wsm_root, wsm_bin_dir);
+    wsm::runtime::LinkService link_svc(wsm_root, wsm_bin_dir);
+    notify_svc.set_ack([&](const std::string& id) { streamer.send_guest_command(wsm::runtime::nt::ack_command(id)); });
+    link_svc.set_send_to_guest([&](const std::string& line) { return streamer.send_guest_command(line); });
+    streamer.set_on_guest_event([&](char kind, const std::string& payload) {
+        if (kind == 'N') notify_svc.on_line(payload); else if (kind == 'U') link_svc.on_guest_url(payload);
+    });
 
     // (The old in-guest agent bridge isn't started: windows, input and launching go through the
     // streamer, and nothing listens on the agent port, so it only spun reconnecting.)
@@ -1425,9 +1437,13 @@ int main(int argc, char** argv) {
 
         std::string resp;
         std::lock_guard<std::mutex> lock(api_mutex);
+        int na_code = 0; std::string na_json;
+        const bool na = wsm::runtime::handle_notify_api(method, path, extract_http_body(req), notify_svc, link_svc, na_code, na_json);
 
         if (method == "OPTIONS") {
             resp = http_response(204, "No Content", "");
+        } else if (na) {
+            resp = http_response(na_code, na_code == 200 ? "OK" : "Error", na_json);
         } else if (method == "GET" && (path == "/" || path == "/index.html")) {
             std::string html = read_file_text(ui_dir + "\\index.html");
             resp = html.empty() ? http_response(404, "Not Found", "UI not found", "text/plain")
