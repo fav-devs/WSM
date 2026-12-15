@@ -183,6 +183,22 @@ static partial class Tests
         Eq(MacSettings.ChoiceTitle("other", "fast-mode"), "Fast mode");
         Eq(MacSettings.Done(ms.Settings[1], "full"), "What notifications show: Title and text.");
         Eq(MacSettings.Done(ms.Settings[0], "off"), "Mac notifications on Windows: off.");
+
+        // ---- Mac > Settings > System Integrity Protection (Sip in MacSettings.cs, GET/POST /api/settings/macos)
+        var sp = Sip.Parse(J("""{"sip":"off","sip_acknowledged":false,"guest":{"opencore":true,"configured":"on","running":"on","restart_needed":false},"restart_needed":false,"pending":false,"note":""}"""))!;
+        Check(!sp.On && !sp.Acknowledged && sp.Value == "off" && sp.OpenCore == true, "sip: new install, off but not chosen");
+        Eq(Sip.Line(sp), "Not chosen yet: WSM changes nothing in macOS until you choose. Now: on.");
+        sp = Sip.Parse(J("""{"sip":"off","sip_acknowledged":true,"guest":{"running":"on","restart_needed":true},"restart_needed":true}"""))!;
+        Eq(Sip.Line(sp), "Now: on. After the next full restart of macOS: off.");
+        sp = Sip.Parse(J("""{"sip":"on","sip_acknowledged":true,"guest":null,"pending":true}"""))!;
+        Eq(Sip.Line(sp), "Applied when macOS next starts.");
+        sp = Sip.Parse(J("""{"sip":"off","sip_acknowledged":true,"guest":{"opencore":false}}"""))!;
+        Eq(Sip.Line(sp), "This VM has no OpenCore boot disk, so WSM can't change SIP in it.");
+        sp = Sip.Parse(J("""{"sip":"off","sip_acknowledged":true,"guest":{"running":"custom"}}"""))!;
+        Eq(Sip.Line(sp), "Now: custom (partly off).");
+        Check(Sip.Parse(J("""{"sip":"maybe"}""")) == null && Sip.Parse(J("""{"error":"x"}""")) == null && Sip.Parse(null) == null, "sip: no setting");
+        Eq(Sip.Change("on").ToJsonString(), "{\"sip\":\"on\"}");
+        Check(Sip.Explainer.Length == 4 && Sip.Explainer[1][0] == "With SIP off:" && Sip.Explainer[2][0] == "What you give up:", "sip: dialog text");
         Check(MacSettings.Confirm("companion", "off") != null && MacSettings.Confirm("companion", "on") == null && MacSettings.Confirm("links", "off") == null, "confirm only turning off Companion/apps");
         Eq(MacSettings.Report("  \r\n"), "Done.");
         Eq(MacSettings.Report("ok a\r\nwarn b\n"), "ok a\nwarn b");

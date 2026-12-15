@@ -40,7 +40,7 @@ public sealed partial class MainWindow : Window
         ("Extra Mac displays", "Devices"), ("USB devices", "Devices"), ("Camera", "Devices"), ("Clipboard", "Files"), ("Drag and drop", "Files"), ("Full session", "Desktop"), ("Check for updates", "Settings"), ("Install updates automatically", "Settings"),
         ("Mac apps", "Running"), ("Mac settings", "MacSettings"), ("WSM Companion", "MacSettings"),
         ("Send Mac notifications to Windows", "MacSettings"), ("Notification content", "MacSettings"), ("Mac apps on the taskbar", "MacSettings"),
-        ("Check WSM on the Mac", "MacSettings"), ("Restart WSM helpers", "MacSettings"), ("Log out and go back to Windows apps", "MacSettings"), ("Quit a Mac app", "Running"), ("Hide a Mac app", "Running"), ("Menu-bar apps", "Running"),
+        ("Check WSM on the Mac", "MacSettings"), ("System Integrity Protection", "MacSettings"), ("SIP", "MacSettings"), ("Restart WSM helpers", "MacSettings"), ("Log out and go back to Windows apps", "MacSettings"), ("Quit a Mac app", "Running"), ("Hide a Mac app", "Running"), ("Menu-bar apps", "Running"),
         ("WSM Companion", "Running"), ("Recent requests from the Mac", "Running"), ("WSM tools in macOS", "Settings"),
         ("Adaptive memory", "Memory"), ("Give memory back to Windows", "Memory"), ("Most memory macOS may use", "Memory"),
         ("Memory ceiling", "Memory"), ("Check memory release", "Memory"), ("Room to spare", "Memory"), ("Giving back speed", "Memory"),

@@ -102,3 +102,74 @@ public static class MacSettings
         ? $"{s.Title}: {ChoiceTitle(s.Id, value)}."
         : $"{s.Title}: {(value == "on" ? "on" : "off")}.";
 }
+
+// System Integrity Protection in the macOS VM (GET/POST /api/settings/macos, `wsm sip on|off`). wsmd keeps the choice
+// and sets it in the VM's boot config; it applies after a full restart of macOS. Until the user has chosen once
+// (sip_acknowledged), wsmd changes nothing. Pure (no WinUI).
+public static class Sip
+{
+    public const string Path = "/api/settings/macos";
+
+    // Running: what macOS runs with now (on, off, custom), "" when not known. OpenCore: null when not reported.
+    public sealed record State(bool On, bool Acknowledged, bool RestartNeeded, bool Pending, string Running, bool? OpenCore, string Note)
+    {
+        public string Value => On ? "on" : "off";
+    }
+
+    // null when the answer holds no setting (an error, an older wsmd).
+    public static State? Parse(JsonNode? j)
+    {
+        var sip = j.S("sip");
+        if (sip is not ("on" or "off")) return null;
+        var g = j.N("guest") as JsonObject;
+        var note = j.S("note") is { Length: > 0 } n ? n : g.S("note") is { Length: > 0 } gn ? gn : g.S("error") ?? "";
+        return new State(sip == "on", j.B("sip_acknowledged"), j.B("restart_needed") || g.B("restart_needed"), j.B("pending"),
+                         g.S("running") ?? "", g.Bn("opencore"), note.Trim());
+    }
+
+    public static JsonObject Change(string value) => new() { ["sip"] = value };
+
+    // The status line under the switch.
+    public static string Line(State s)
+    {
+        var now = Word(s.Running);
+        if (!s.Acknowledged)
+            return "Not chosen yet: WSM changes nothing in macOS until you choose." + (now != null ? $" Now: {now}." : "");
+        if (s.RestartNeeded)
+            return (now != null ? $"Now: {now}. " : "") + $"After the next full restart of macOS: {s.Value}.";
+        if (s.Pending) return "Applied when macOS next starts.";
+        if (s.Note.Length > 0) return s.Note;
+        if (s.OpenCore == false) return "This VM has no OpenCore boot disk, so WSM can't change SIP in it.";
+        return now != null ? $"Now: {now}." : "";
+    }
+    static string? Word(string running) => running switch { "on" => "on", "off" => "off", "custom" => "custom (partly off)", _ => null };
+
+    // Why there is no setting to show.
+    public static string Unavailable(ApiResult r, string noService) =>
+        r.Offline ? noService
+        : r.Status is 404 or 405 or 501 ? "This version of WSM can't change this. Update WSM."
+        : r.Error ?? "WSM didn't answer.";
+
+    // The pros and cons, shown before every change and once until the user has chosen. Each block is a paragraph, or a
+    // heading followed by its bullets.
+    public const string DialogTitle = "System Integrity Protection in the macOS VM";
+    public static readonly string[][] Explainer =
+    {
+        new[] { "WSM can turn off System Integrity Protection (SIP) inside the macOS virtual machine. Only the VM changes: Windows and its security settings are never touched." },
+        new[]
+        {
+            "With SIP off:",
+            "• WSM can switch off Apple background jobs it does not need for real (Spotlight indexing, Siri and suggestions, analytics and others). With SIP on, macOS starts many of them anyway, so WSM can only pause them after each start. This lowers idle CPU use, mostly in the first minutes after macOS starts.",
+            "• Tools such as launchctl, dtrace and debuggers work on Apple's own processes, and protected folders outside the sealed system volume can be changed.",
+            "• Some kernel extensions and boot-loader setups need it.",
+        },
+        new[]
+        {
+            "What you give up:",
+            "• Malware or a faulty script inside the VM could change protected parts of macOS. The sealed system volume itself stays read-only.",
+            "• Some apps and Apple services may refuse to run or behave differently with SIP off (for example some copy-protected media, Apple Account features or security-sensitive apps).",
+            "• The VM is no longer in Apple's default security state, and you are responsible for what runs in it. A macOS update or csrutil in macOS Recovery can turn SIP back on.",
+        },
+        new[] { "The change applies after macOS is fully shut down and started again. You can change it at any time here or with \"wsm sip on|off\"." },
+    };
+}

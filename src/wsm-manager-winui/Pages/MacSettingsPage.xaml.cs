@@ -10,9 +10,18 @@ namespace WsmManager.Pages;
 public sealed partial class MacSettingsPage : Page
 {
     bool rendering, busy;
+    // SIP (Sip in MacSettings.cs): what wsmd has; sipQuiet while the switch is set from code, sipBusy while asking or saving.
+    Sip.State? sip;
+    bool sipQuiet, sipBusy;
+    static bool sipAsked;   // the first-time question, once per Manager session
 
     public MacSettingsPage() => InitializeComponent();
-    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Refresh();
+    protected override async void OnNavigatedTo(NavigationEventArgs e)
+    {
+        var sipLoad = RefreshSip(firstLook: true);
+        await Refresh();
+        await sipLoad;
+    }
 
     async Task Refresh()
     {
@@ -134,6 +143,107 @@ public sealed partial class MacSettingsPage : Page
         else await Refresh();
     }
 
-    async void Refresh_Click(object sender, RoutedEventArgs e) => await Refresh();
+    async void Refresh_Click(object sender, RoutedEventArgs e) => await Task.WhenAll(Refresh(), RefreshSip());
     void CopyReport_Click(object sender, RoutedEventArgs e) => Ui.Copy(ReportText.Text, "Report copied.");
+
+    // ---------- System Integrity Protection in the macOS VM ----------
+    async Task RefreshSip(bool firstLook = false)
+    {
+        var r = await Api.Get(Sip.Path);
+        var s = Sip.Parse(r.Json);
+        ShowSip(s, s == null ? Sip.Unavailable(r, Wsm.Waiting) : "");
+        // Not chosen yet: ask once per session (not while --screenshot draws the page unattended).
+        if (firstLook && s is { Acknowledged: false } && !sipAsked && App.Options.Screenshot == null)
+        {
+            sipAsked = true;
+            await DecideSip();
+        }
+    }
+
+    void ShowSip(Sip.State? s, string why)
+    {
+        sip = s;
+        var line = s != null ? Sip.Line(s) : why;
+        SipStatus.Text = line;
+        SipStatus.Visibility = line.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SipSwitch.IsEnabled = s != null && !sipBusy;
+        if (s != null) SetSipSwitch(s.On);
+        if (s is { RestartNeeded: false }) SipRestartNotice.IsOpen = false;
+    }
+
+    // Toggled fires when IsOn is set from code too: sipQuiet keeps that from counting as the user's change.
+    void SetSipSwitch(bool on)
+    {
+        sipQuiet = true;
+        try { SipSwitch.IsOn = on; }
+        finally { sipQuiet = false; }
+    }
+
+    async void Sip_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (sipQuiet || sip == null) return;
+        var want = SipSwitch.IsOn;
+        SetSipSwitch(sip.On);   // stays as wsmd has it until the user confirms in the dialog
+        if (sipBusy || want == sip.On) return;
+        await DecideSip();
+    }
+
+    // Shows the pros and cons and saves what the user picks. Escape saves nothing: an unchosen setting is asked again.
+    async Task DecideSip()
+    {
+        if (sipBusy || sip == null) return;
+        sipBusy = true;
+        SipSwitch.IsEnabled = false;
+        try
+        {
+            var choice = await AskSip();
+            if (choice == null || sip == null || (sip.Acknowledged && choice == sip.Value)) return;   // nothing to change
+            var r = await Lifecycle.Settings.Apply(Sip.Path, Sip.Change(choice), SettingWriter.ReadBack(p => Api.Get(p), Sip.Path, Sip.Change(choice)));
+            var s = r.Ok ? Sip.Parse(r.Json) : null;
+            if (r.Ok)
+            {
+                Ui.Toast($"System Integrity Protection in macOS: {choice}.", InfoBarSeverity.Success);
+                if (s?.RestartNeeded == true) SipRestartNotice.IsOpen = true;
+            }
+            else Ui.Fail(r, "Couldn't change System Integrity Protection.");
+            if (s != null) ShowSip(s, "");
+            else await RefreshSip();
+        }
+        finally
+        {
+            sipBusy = false;
+            SipSwitch.IsEnabled = sip != null;
+        }
+    }
+
+    // "off" (Turn off SIP), "on" (Keep SIP on), or null when closed with Escape.
+    static async Task<string?> AskSip()
+    {
+        var panel = new StackPanel { Spacing = 12 };
+        foreach (var block in Sip.Explainer)
+        {
+            var group = new StackPanel { Spacing = 4 };
+            for (var i = 0; i < block.Length; i++)
+            {
+                var t = new TextBlock { Text = block[i], TextWrapping = TextWrapping.Wrap };
+                if (i == 0 && block.Length > 1) t.Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"];
+                else if (i > 0) t.Margin = new Thickness(8, 0, 0, 0);
+                group.Children.Add(t);
+            }
+            panel.Children.Add(group);
+        }
+        var d = new ContentDialog
+        {
+            Title = Sip.DialogTitle,
+            Content = new ScrollViewer { Content = panel, MaxHeight = 480 },
+            PrimaryButtonText = "Turn off SIP",
+            CloseButtonText = "Keep SIP on",
+            DefaultButton = ContentDialogButton.Close,   // the safe choice
+        };
+        // Close and Escape both end with ContentDialogResult.None: only the button counts as a choice.
+        var kept = false;
+        d.CloseButtonClick += (_, _) => kept = true;
+        var result = await Ui.ShowDialog(d);
+        return result == ContentDialogResult.Primary ? "off" : kept ? "on" : null;
+    }
 }

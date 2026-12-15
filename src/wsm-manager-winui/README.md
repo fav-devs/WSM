@@ -109,7 +109,8 @@ repair WSM. `--winui`, `--webview`, `WSM_MANAGER_UI` and `runtime\config\manager
   Performance, Memory (`MemoryPage`, model in `Memory.cs`: adaptive memory on/off, the ceiling slider, how Windows takes
   memory back, Check now, live numbers and a 10-minute chart from `/api/vm/status`, the status line, and Advanced
   settings set in macOS through `wsmg settings`; docs/adaptive-memory.md), Mac settings (`MacSettingsPage`: the Mac's own WSM switches and checks from `wsmg settings`, built from the
-  list the Mac sends, docs/wsm-menu.md), Developer, Notifications, Links, Devices.
+  list the Mac sends, docs/wsm-menu.md; and System Integrity Protection in the macOS VM, `Sip` in `MacSettings.cs`,
+  from `/api/settings/macos`, with a pros-and-cons dialog before every change and once until it is chosen), Developer, Notifications, Links, Devices.
 
 Devices (`DevicesPage.Virtual.cs`) adds the virtual devices shared with Windows (docs/virtual-devices.md): WSM
 Speakers/Microphone with Windows device pickers, the webcam (USB webcam or camera extension), controllers/keyboards/mice

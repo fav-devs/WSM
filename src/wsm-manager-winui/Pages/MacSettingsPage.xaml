@@ -48,6 +48,22 @@
         </Border>
       </StackPanel>
 
+      <!-- SIP in the macOS VM (MacSettings.cs, Sip): GET/POST /api/settings/macos. wsmd keeps the choice, so the row works
+           while macOS is off. Every change asks first, with the pros and cons. -->
+      <TextBlock Text="Security" Style="{StaticResource SectionHeader}"/>
+      <InfoBar x:Name="SipRestartNotice" IsOpen="False" IsClosable="True" Severity="Warning" Title="Not applied yet"
+               Message="Fully shut down macOS and start it again to apply. A restart from inside macOS also works."/>
+      <tk:SettingsCard Header="System Integrity Protection">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEA18;"/></tk:SettingsCard.HeaderIcon>
+        <tk:SettingsCard.Description>
+          <StackPanel Spacing="2">
+            <TextBlock Text="Only affects the macOS VM, never Windows." TextWrapping="Wrap"/>
+            <TextBlock x:Name="SipStatus" TextWrapping="Wrap" Text="Checking…" AutomationProperties.LiveSetting="Polite"/>
+          </StackPanel>
+        </tk:SettingsCard.Description>
+        <ToggleSwitch x:Name="SipSwitch" IsEnabled="False" Toggled="Sip_Toggled" AutomationProperties.Name="System Integrity Protection"/>
+      </tk:SettingsCard>
+
       <!-- The full session's own menu (docs/full-session.md): set up by WSM at every start, nothing to switch here. -->
       <TextBlock Text="Full Mac session" Style="{StaticResource SectionHeader}"/>
       <tk:SettingsCard Header="Going back from a full Mac session"
