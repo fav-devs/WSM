@@ -296,6 +296,7 @@ Every file WSM runs inside a set-up Mac comes from the payload, so a new Mac get
 | wsmfs boot mount (script + LaunchDaemon) | yes | `wsmg fs` |
 | wsm-memd (adaptive memory) and the bus client it uses | yes (sources; built at install) | `wsmg memory` (root LaunchDaemon `com.wsm.memd`) |
 | WsmBus.kext (prebuilt `bin/WsmBus.kext`) and `inject-kext.sh` | yes (kext only with `--prebuilt`) | `wsmg memory kext` |
+| Bluetooth: `bt-diag.sh`, `oc-bluetooth.sh` (Lilu and BlueToolFixup themselves only as prebuilt `bin/`, not yet shipped) | yes (scripts) | `bash packaging/qemu/wsm-bt/bt-diag.sh`, `sudo bash packaging/qemu/wsm-bt/oc-bluetooth.sh ...` in the payload folder |
 
 Outside it on purpose:
 

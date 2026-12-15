@@ -107,6 +107,9 @@ for rel in ("src/wsm-guest", "src/wsm-guest-agent", "packaging/qemu/virtio-fs-ws
                     ignore=shutil.ignore_patterns("build", "*.o"))
 shutil.copy(os.path.join(ROOT, "packaging/qemu/virtio-fs-wsm/inject-kext.sh"),
             os.path.join(crlf, "packaging/qemu/virtio-fs-wsm/inject-kext.sh"))   # the one file taken from that folder
+os.makedirs(os.path.join(crlf, "packaging/qemu/wsm-bt"))
+for fn in ("bt-diag.sh", "oc-bluetooth.sh"):   # the two taken from wsm-bt
+    shutil.copy(os.path.join(ROOT, "packaging/qemu/wsm-bt", fn), os.path.join(crlf, "packaging/qemu/wsm-bt", fn))
 n = 0
 for dp, _, fns in os.walk(crlf):
     for fn in fns:

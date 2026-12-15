@@ -65,6 +65,8 @@ SOURCES = [
     ("src/wsm-runtime/include/wsm/bus", r"^wsm_bus_(proto|devices)\.h$"),
     ("packaging/qemu/virtio-fs-wsm/real-mac", r".*\.(sh|plist)$"),   # wsmfs mount at boot (wsmg fs)
     ("packaging/qemu/virtio-fs-wsm", r"^inject-kext\.sh$"),   # puts WsmBus.kext into OpenCore (wsmg memory kext install)
+    # Bluetooth (docs/virtual-devices.md): read-only diagnostics, and Lilu + BlueToolFixup into OpenCore (via inject-kext.sh)
+    ("packaging/qemu/wsm-bt", r"^(bt-diag|oc-bluetooth)\.sh$"),
 ]
 TEXT_EXT = (".sh", ".c", ".h", ".m", ".plist", ".json", ".conf", ".txt")
 
