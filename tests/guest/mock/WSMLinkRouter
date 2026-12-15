@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stand-in for the CLI mode of WSM Link Router.app: LaunchServices defaults kept as files in
+# $MOCK_LS (one file per scheme or content type); --write-ls-plist appends to $MOCK_LS/plist.log.
+set -eu
+: "${MOCK_LS:?}"
+mkdir -p "$MOCK_LS"
+case "$1" in
+    --get-handler|--get-role) cat "$MOCK_LS/$2" 2>/dev/null || echo "" ;;
+    --set-handler|--set-role) printf '%s\n' "$3" > "$MOCK_LS/$2" ;;
+    --write-ls-plist) b=$2; shift 2; for k in "$@"; do echo "$k=$b" >> "$MOCK_LS/plist.log"; done ;;
+    *) exit 2 ;;
+esac

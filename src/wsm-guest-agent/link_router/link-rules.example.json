@@ -1,0 +1,21 @@
+{
+  "_about": "Copy to ~/Library/Application Support/WSM/link-rules.json. Rules are tried in order; the first match wins. Keys starting with _ are comments. Hosts: apple.com also matches subdomains, *.apple.com subdomains only, =apple.com that host only (same as the Windows side). See docs/link-router.md.",
+  "version": 1,
+  "default": "windows",
+  "loop_guard_seconds": 15,
+  "when_disconnected": "mac",
+  "mac_browser": "com.apple.Safari",
+  "windows_schemes": ["http", "https", "mailto", "tel"],
+  "mac_handlers": { "mailto": "com.apple.mail" },
+  "rules": [
+    { "_note": "Apple account, iCloud and App Store pages only work in the Mac",
+      "host": "apple.com", "action": "mac" },
+    { "match": "icloud.com", "target": "mac" },
+    { "_note": "OAuth callbacks for Mac apps come back to the Mac browser",
+      "contains": "redirect_uri=http%3A%2F%2Flocalhost", "action": "mac" },
+    { "_note": "Mail links: use Mail in the Mac instead of the Windows mail app",
+      "scheme": "mailto", "action": "mac" },
+    { "_note": "Example of a specific Mac app",
+      "prefix": "https://github.com/settings", "action": "app:com.google.Chrome" }
+  ]
+}
