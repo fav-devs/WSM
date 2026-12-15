@@ -51,6 +51,7 @@ static void print_usage() {
               << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"
               << "                          --modifiers windows|mac  --no-capture  --guest-cursor  --match-resolution  --status\n"
               << "                          --filter auto|nearest|bilinear|bicubic|lanczos  --sharpen 0..1  --span [all|0,2]\n"
+              << "                          --exclusive (a.k.a. --mac-mode)  Full-screen independent-flip present, not composed by DWM (Mac Mode)\n"
               << "  wsm snapshot list|create|restore|delete   Restore points (the Mac must be shut down; see docs/snapshots.md)\n"
               << "                          create [--name N] [--notes T]   restore <id> [--no-safety]   delete <id>   (add --shutdown to stop the Mac first)\n"
               << "  wsm clone <name> [--from <id>] [--no-compress] [--shutdown]   Copy the Mac to a second VM (wsm-clone-<name>)\n"
@@ -332,7 +333,7 @@ int main(int argc, char** argv) {
     if (cmd == "desktop") {
         // Talks to wsmd (http://127.0.0.1:17421/api/desktop, see docs/desktop-mode.md).
         std::string action = "open", monitor = "null", scale = "fit", modifiers = "windows", filter = "auto", sharpen = "0", span;
-        bool borderless = true, capture = true, guest_cursor = false, match = false, status = false, restart = false;
+        bool borderless = true, capture = true, guest_cursor = false, match = false, status = false, restart = false, exclusive = false;
         for (int i = 2; i < argc; ++i) {
             const std::string a = argv[i];
             if (a == "--monitor" && i + 1 < argc) monitor = argv[++i];
@@ -349,6 +350,7 @@ int main(int argc, char** argv) {
             else if (a == "--match-resolution") match = true;
             else if (a == "--status") status = true;
             else if (a == "--restart-for-profile") restart = true;
+            else if (a == "--exclusive" || a == "--mac-mode") { exclusive = true; match = true; }   // Mac Mode: independent-flip, and match the monitor's resolution
             else { std::cerr << "wsm desktop: unknown option " << a << "\n"; return 2; }
         }
         WSADATA wsa{};
@@ -365,7 +367,8 @@ int main(int argc, char** argv) {
                             "\",\"borderless\":" + (borderless ? "true" : "false") + ",\"modifiers\":\"" + modifiers +
                             "\",\"capture_keys\":" + (capture ? "true" : "false") + ",\"guest_cursor\":" + (guest_cursor ? "true" : "false") +
                             ",\"match_resolution\":" + (match ? "true" : "false") + ",\"filter\":\"" + filter + "\",\"sharpen\":" + sharpen +
-                            ",\"span\":\"" + span + "\",\"restart_for_profile\":" + (restart ? "true" : "false") + "}";
+                            ",\"span\":\"" + span + "\",\"restart_for_profile\":" + (restart ? "true" : "false") +
+                            ",\"exclusive\":" + (exclusive ? "true" : "false") + "}";
         const std::string req = std::string(status ? "GET" : "POST") + " /api/desktop HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
                                 std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
         send(s, req.data(), static_cast<int>(req.size()), 0);

@@ -24,6 +24,7 @@ struct Request {
     double sharpen = 0.0;                  // 0..1
     std::string span;                      // "" (off) | "all" | "0,2": one window across those monitors (implies fullscreen)
     bool toolbar = true;                   // auto-hiding toolbar in fullscreen
+    bool exclusive = false;                // Mac Mode: borderless independent-flip present (tearing allowed), bypasses DWM composition
 };
 
 namespace detail {
@@ -84,6 +85,7 @@ inline bool parse_request(const std::string& body, Request& r, std::string& err)
     if (!detail::get_string(body, "span", r.span, present)) { err = "span must be a string (\"all\" or a list like \"0,2\")"; return false; }
     { std::vector<int> v; bool all = false; if (!parse_monitor_set(r.span, v, all)) { err = "span must be \"all\" or a comma-separated list of monitor numbers"; return false; } }
     if (!detail::get_bool(body, "toolbar", r.toolbar)) { err = "toolbar must be true or false"; return false; }
+    if (!detail::get_bool(body, "exclusive", r.exclusive)) { err = "exclusive must be true or false"; return false; }
     const size_t sp = detail::value_pos(body, "sharpen");
     if (sp != std::string::npos) {
         char* end = nullptr;

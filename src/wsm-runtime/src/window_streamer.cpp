@@ -2061,6 +2061,7 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
     wo.span = want_span;
     wo.span_monitors = span_set;
     wo.show_toolbar = o.toolbar;
+    wo.exclusive = o.exclusive && o.borderless && !want_span;   // independent flip needs a single borderless-fullscreen output
     if (want_span) wo.fullscreen = true;
     wo.title = L"macOS";
     if (!win->open(wo, err)) return false;
@@ -2131,6 +2132,10 @@ std::string WindowStreamer::desktop_state_json() const {
       << ",\"frames_rendered\":" << i.frames_rendered
       << ",\"uploads\":" << i.uploads
       << ",\"gpu\":\"" << i.adapter << "\""
+      << ",\"exclusive\":" << (i.exclusive ? "true" : "false")
+      << ",\"tearing\":" << (i.tearing ? "true" : "false")
+      << ",\"frame_stats\":" << (i.frame_stats_ok ? "true" : "false")
+      << ",\"present_mode\":\"" << i.present_mode << "\""
       << ",\"vnc\":" << (vnc_live_.load() ? "true" : "false")
       << ",\"guest_resolution_changed\":" << (desk_res_changed_ ? "true" : "false") << "}";
     return o.str();
