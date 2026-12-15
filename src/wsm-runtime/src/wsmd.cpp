@@ -1060,14 +1060,15 @@ int main(int argc, char** argv) {
             if (st != wsm::runtime::RtState::Paused) paused_with_windows = false;
             else if (paused_with_windows) {   // wake within a second of typing, clicking or a focused Mac window
                 DWORD fgp = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fgp);
-                if (fgp == GetCurrentProcessId() || streamer.input_quiet_ms() < 3000) { runtime.resume(e); paused_with_windows = false; }
+                if (fgp == GetCurrentProcessId() || streamer.input_quiet_ms() < 3000) { runtime.resume(e); paused_with_windows = false; idle_paused_at = 0; continue; }
             }
             if (++loop_n % 5) continue;   // the rules below run every 5 s
             // Settings > "Free memory when idle": a pause keeps macOS's memory reserved; on PCs
             // with little RAM the user can have WSM shut macOS down instead, 10 minutes after it
             // went idle (an app then opens with a cold start).
             if (st != wsm::runtime::RtState::Paused) idle_paused_at = 0;
-            else if (idle_paused_at && !streamer.full_session() && std::filesystem::exists(wsm_root + "\\runtime\\config\\idle-shutdown")) {
+            // Never for a pause with Mac windows open: `shutdown -h now` would end those apps without asking to save.
+            else if (idle_paused_at && !paused_with_windows && !streamer.full_session() && std::filesystem::exists(wsm_root + "\\runtime\\config\\idle-shutdown")) {
                 const int64_t tnow = static_cast<int64_t>(GetTickCount64());
                 if (tnow - idle_paused_at > static_cast<int64_t>(idle_shutdown_minutes(wsm_root)) * 60 * 1000 && !installer.busy() && !provisioner.busy() &&
                     !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running")) {
