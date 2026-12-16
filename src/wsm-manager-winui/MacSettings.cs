@@ -173,3 +173,90 @@ public static class Sip
         new[] { "The change applies after macOS is fully shut down and started again. You can change it at any time here or with \"wsm sip on|off\"." },
     };
 }
+
+// Visual effects in macOS: Liquid Glass and transparency (GET/POST /api/settings/macos "transparency", `wsm glass on|off`).
+// full (the default, the switch on) or reduced (macOS's Reduce Transparency, in macOS and every simulator device).
+// wsmd keeps the choice and applies it in macOS through `wsmg glass`; no restart needed. Pure (no WinUI).
+public static class Glass
+{
+    public const string Path = Sip.Path;
+    // Its own SettingWriter key: SIP posts to the same endpoint, and a change to one must not replace the other.
+    public const string Key = Path + "#transparency";
+    public const string Title = "Visual effects (Liquid Glass and transparency)";
+
+    // What `wsmg glass status --json` said last. Macos: full, reduced or unknown.
+    public sealed record Guest(string Setting, string Macos, int Simulators, int SimulatorsReduced);
+    // Problem: wsmd's name (none, not_running, checking, no_wsmg, old_payload, unreachable, failed). Guest: null while
+    // macOS is off or not read yet.
+    public sealed record State(bool On, bool Pending, string Problem, Guest? Guest, string Note)
+    {
+        public string Value => On ? "full" : "reduced";
+    }
+
+    // null when the answer holds no setting (an error, a wsmd without this setting).
+    public static State? Parse(JsonNode? j)
+    {
+        var t = j.N("transparency") as JsonObject;
+        var setting = t.S("setting");
+        if (setting is not ("full" or "reduced")) return null;
+        var g = t.N("guest") as JsonObject;
+        var guest = g == null ? null
+            : new Guest(g.S("setting") ?? "", g.S("macos") ?? "unknown", Math.Max(0, g.I("simulators")), Math.Max(0, g.I("simulators_reduced")));
+        return new State(setting == "full", t.B("pending"), t.S("problem") is { Length: > 0 } p ? p : "none", guest, (t.S("note") ?? "").Trim());
+    }
+
+    public static JsonObject Change(string value) => new() { ["transparency"] = value };
+
+    // The status line under the switch: wsmd's note, else what macOS has now.
+    public static string Line(State s)
+    {
+        if (s.Note.Length > 0) return s.Note;
+        if (s.Problem == "checking") return "Checking macOS…";
+        if (s.Pending) return s.Guest == null ? "Applied when macOS next starts." : "Not applied in macOS yet.";
+        if (s.Guest is not { } g) return "";
+        var line = g.Macos switch { "full" => "Now in macOS: on.", "reduced" => "Now in macOS: transparency reduced.", _ => "" };
+        if (g.Simulators > 0)
+            line += (line.Length > 0 ? " " : "") + $"Simulator devices with reduced transparency: {g.SimulatorsReduced} of {g.Simulators}.";
+        return line;
+    }
+
+    // Why there is no setting to show.
+    public static string Unavailable(ApiResult r, string noService) =>
+        r.Offline ? noService
+        : r.Status is 404 or 405 or 501 || (r.Fresh && r.Error == null) ? "This version of WSM can't change this. Update WSM."
+        : r.Error ?? "WSM didn't answer.";
+
+    // A check for SettingWriter.Apply: the GET answer's transparency.setting (an object, so ReadBack can't compare it).
+    public static SettingWriter.Verify ReadBack(Func<string, Task<ApiResult>> get, string value) => async () =>
+    {
+        var r = await get(Path);
+        if (r.Offline || r.Json is not JsonObject) return null;
+        var got = Parse(r.Json)?.Value;
+        return got == value ? null : $"WSM took the change, but the visual effects setting reads back as {got ?? "nothing"} instead of {value}.";
+    };
+
+    public static string Done(string value) =>
+        (value == "full" ? "Visual effects on" : "Transparency reduced") + ". Mac apps pick it up when reopened, simulator apps when relaunched.";
+
+    // The pros and cons, shown before every change. Each block is a paragraph, or a heading followed by its bullets.
+    public const string DialogTitle = "Visual effects in macOS";
+    public static string Ok(bool on) => on ? "Turn on visual effects" : "Reduce transparency";
+    public static readonly string[][] Explainer =
+    {
+        new[] { "Liquid Glass and transparency in macOS and in the iOS simulator. Only the Mac changes, never Windows." },
+        new[]
+        {
+            "With visual effects on:",
+            "• macOS looks like a real Mac, with Liquid Glass in the macOS UI and in simulator apps.",
+            "• Apps made for iOS 26 look the way they do on a phone.",
+        },
+        new[]
+        {
+            "What it costs:",
+            "• A little more GPU and CPU work in the VM.",
+            "• More of the screen changes, so the desktop stream to Windows can use a bit more bandwidth.",
+            "• Possible visual glitches with the virtual GPU.",
+        },
+        new[] { "No restart of macOS needed: Mac apps pick it up when they are reopened (or log out and in), simulator apps when they are relaunched. You can also use \"wsm glass on|off\"." },
+    };
+}

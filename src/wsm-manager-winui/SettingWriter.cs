@@ -7,7 +7,8 @@ namespace WsmManager;
 //   - Unanswered in time (busy): sent again after Retry[0], Retry[1], ... (setting a value twice is harmless).
 //   - Refused (wsmd restarting): waits for WSM to answer (the lifecycle host starts it) and sends it then.
 //   - Still unanswered after that: kept as Queued, the page shows it is saved here, and Resume() (called when wsmd
-//     answers again) applies it. Only the newest value per endpoint is kept.
+//     answers again) applies it. Only the newest value per endpoint is kept. Two settings that share an endpoint
+//     (SIP and visual effects, /api/settings/macos) pass their own key, so one never replaces the other.
 //   - Answered with an error: the error text wsmd gave, or its HTTP status; never "could not be set".
 //   - Answered ok: read back with the caller's check, if any, and a value that didn't stick is an error too.
 // Applying and Queued drive the "Applying…" note in the title bar.
@@ -22,14 +23,14 @@ public sealed class SettingWriter
     // Reads the value back after an ok answer: null when it took, else what is wrong.
     public delegate Task<string?> Verify();
 
-    sealed class Change { public string Body = ""; public Verify? Check; }
+    sealed class Change { public string Path = "", Body = ""; public Verify? Check; }
 
     readonly Send send;
     readonly Func<TimeSpan, Task<bool>> waitForService;
     readonly Func<TimeSpan, Task> delay;
     readonly TimeSpan[] retry;
     readonly object gate = new();
-    readonly Dictionary<string, Change> latest = new();   // endpoint -> its newest change, while in flight or queued
+    readonly Dictionary<string, Change> latest = new();   // key (the endpoint by default) -> its newest change, while in flight or queued
     readonly HashSet<string> queued = new();
     int applying;
 
@@ -43,55 +44,57 @@ public sealed class SettingWriter
 
     public int Applying { get { lock (gate) return applying; } }
     public int Queued { get { lock (gate) return queued.Count; } }
-    public bool IsQueued(string path) { lock (gate) return queued.Contains(path); }
+    public bool IsQueued(string key) { lock (gate) return queued.Contains(key); }
     public event Action? Changed;
     public event Action<string, ApiResult>? QueuedFailed;   // a queued change was refused when applied later
 
-    public Task<ApiResult> Apply(string path, JsonNode body, Verify? check = null) => Apply(path, Api.Text(body), check);
-    public async Task<ApiResult> Apply(string path, string body, Verify? check = null)
+    // key: which value a newer change replaces; the endpoint unless several settings share it.
+    public Task<ApiResult> Apply(string path, JsonNode body, Verify? check = null, string? key = null) => Apply(path, Api.Text(body), check, key);
+    public async Task<ApiResult> Apply(string path, string body, Verify? check = null, string? key = null)
     {
-        var c = new Change { Body = body, Check = check };
-        lock (gate) { latest[path] = c; queued.Remove(path); applying++; }
+        key ??= path;
+        var c = new Change { Path = path, Body = body, Check = check };
+        lock (gate) { latest[key] = c; queued.Remove(key); applying++; }
         Changed?.Invoke();
-        try { return await Run(path, c); }
+        try { return await Run(key, c); }
         finally { lock (gate) applying--; Changed?.Invoke(); }
     }
 
-    // wsmd answers again: apply what was queued, newest value per endpoint.
+    // wsmd answers again: apply what was queued, newest value per key.
     public async Task Resume()
     {
-        string[] paths;
-        lock (gate) paths = queued.ToArray();
-        foreach (var path in paths)
+        string[] keys;
+        lock (gate) keys = queued.ToArray();
+        foreach (var key in keys)
         {
             Change? c;
             lock (gate)
             {
-                if (!queued.Remove(path) || !latest.TryGetValue(path, out c)) continue;
+                if (!queued.Remove(key) || !latest.TryGetValue(key, out c)) continue;
                 applying++;
             }
             Changed?.Invoke();
             try
             {
-                var r = await Run(path, c);
-                if (!r.Ok && !r.Queued && !r.Offline) QueuedFailed?.Invoke(path, r);
+                var r = await Run(key, c);
+                if (!r.Ok && !r.Queued && !r.Offline) QueuedFailed?.Invoke(c.Path, r);
             }
             finally { lock (gate) applying--; Changed?.Invoke(); }
         }
     }
 
-    bool Current(string path, Change c) { lock (gate) return latest.TryGetValue(path, out var x) && ReferenceEquals(x, c); }
-    void Done(string path, Change c) { lock (gate) if (Current(path, c)) latest.Remove(path); }
+    bool Current(string key, Change c) { lock (gate) return latest.TryGetValue(key, out var x) && ReferenceEquals(x, c); }
+    void Done(string key, Change c) { lock (gate) if (Current(key, c)) latest.Remove(key); }
 
-    async Task<ApiResult> Run(string path, Change c)
+    async Task<ApiResult> Run(string key, Change c)
     {
         ApiResult r;
         int busy = 0, refused = 0;
         for (;;)
         {
-            // A newer value for the same endpoint replaced this one: it carries the user's latest choice.
-            if (!Current(path, c)) return new ApiResult { Status = 200, Superseded = true };
-            r = await send(path, c.Body, SendTimeoutMs);
+            // A newer value for the same setting replaced this one: it carries the user's latest choice.
+            if (!Current(key, c)) return new ApiResult { Status = 200, Superseded = true };
+            r = await send(c.Path, c.Body, SendTimeoutMs);
             if (r.Reach == Reach.Up)                         // answered (a 503 "too busy" is retried like a stall)
             {
                 if (r.Ok && c.Check != null)
@@ -99,7 +102,7 @@ public sealed class SettingWriter
                     var wrong = await c.Check();
                     if (wrong != null) r = new ApiResult { Status = r.Status, Json = new JsonObject { ["ok"] = false, ["error"] = wrong } };
                 }
-                Done(path, c);
+                Done(key, c);
                 return r;
             }
             if (r.Refused && refused++ < MaxRefusedRounds)
@@ -111,7 +114,7 @@ public sealed class SettingWriter
             break;
         }
         // Still unanswered: keep it and apply it when wsmd answers again.
-        lock (gate) if (Current(path, c)) queued.Add(path);
+        lock (gate) if (Current(key, c)) queued.Add(key);
         r.Queued = true;
         return r;
     }
