@@ -24,7 +24,7 @@ elif [ "$n" = wsm-agent ]; then
     # answers `modes` like the real one (wsmg checks for a mode before it runs it); MOCK_AGENT_MODES overrides the list
     cat > "$out" <<'AGENT'
 #!/bin/sh
-if [ "$1" = modes ]; then printf '%s\n' ${MOCK_AGENT_MODES:-winshot apps notify netwatch winbus guest sim}; exit 0; fi
+if [ "$1" = modes ]; then printf '%s\n' ${MOCK_AGENT_MODES:-winshot apps notify netwatch winbus guest sim watchdog}; exit 0; fi
 echo "wsm-agent $*"
 AGENT
 else

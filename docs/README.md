@@ -58,6 +58,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [Per-window capture](per-window-capture.md) | `wsm_winshot` design and measurements |
 | [Window resize](window-resize.md) | Snap/Maximize sync and Accessibility placement |
 | [Guest notifications](guest-notifications.md) | The Mac side of notifications |
+| [Guest watchdog](guest-watchdog.md) | Panics, crashes, crash loops and load in the Mac, reported to Windows |
 | [Unattended setup](unattended-setup.md) and [grants](unattended-grants.md) | First-boot provisioning and privacy grants |
 | [SIP in the VM](sip.md) | The System Integrity Protection toggle: pros and cons, the csr-active-config value, undo |
 | [Visual effects](glass.md) | The Liquid Glass / Reduce Transparency toggle for macOS and simulated iOS devices |

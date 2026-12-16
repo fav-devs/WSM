@@ -25,6 +25,7 @@ The full-session account (docs/full-session.md) gets its own small menu. Its mai
 | `companion` | on/off | WSM Companion at login | `wsmg agents enable\|disable companion` (the menu asks first, because it closes itself) |
 | `memory-headroom` | small/normal/large | Adaptive memory: room to spare | `wsmg memory set headroom_mib 512\|1024\|2048` (Manager > Resources > Memory > Advanced) |
 | `memory-shrink` | slow/normal/fast | Adaptive memory: giving back | `wsmg memory set shrink_step_max_mib 256\|1024\|2048` (Manager > Resources > Memory > Advanced) |
+| `watchdog` | on/off | The guest watchdog: Windows notifications for kernel panics, crashes, crash loops and a slow Mac ([guest-watchdog.md](guest-watchdog.md)) | `wsmg agents enable\|disable watchdog` |
 
 | Action | What it does |
 |---|---|

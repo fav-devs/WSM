@@ -18,7 +18,7 @@ work. The old names are now thin shims that run `wsmg`.
         build/...                helpers compiled at install time (or copied from bin/)
     current -> 0.3.0             symlink, swapped atomically
     previous -> 0.2.9            what `wsmg rollback` returns to
-    agents                       the user's enabled LaunchAgents (notify winshot apps companion)
+    agents                       the user's enabled LaunchAgents (notify winshot apps companion watchdog)
     published                    what was published where (uninstall removes exactly these)
     install.log
 ~/bin/wsmg -> ~/Library/Application Support/WSM/guest/current/wsmg
@@ -32,8 +32,8 @@ stable paths, and each copy is replaced atomically, and only when its bytes chan
 
 | Built as | Published at | Identifier |
 |---|---|---|
-| `wsm-agent` (modes `winshot`, `apps`, `notify`, `netwatch`, `winbus`, `guest`, `sim`) | `~/bin/wsm-agent` | com.wsm.agent |
-| shims `wsm-guest-agent`, `wsm_notify`, `wsm_winshot`, `wsm_netwatch`, `wsm-winbus`, `wsm_apps` | `~/bin/<same name>` | (forwarding shell scripts, see below) |
+| `wsm-agent` (modes `winshot`, `apps`, `notify`, `netwatch`, `winbus`, `guest`, `sim`, `watchdog`) | `~/bin/wsm-agent` | com.wsm.agent |
+| shims `wsm-guest-agent`, `wsm_notify`, `wsm_winshot`, `wsm_netwatch`, `wsm-winbus`, `wsm_apps`, `wsm-watchdog` | `~/bin/<same name>` | (forwarding shell scripts, see below) |
 | `wsm_dropper` | `~/Library/Caches/WSM/wsm_dropper` | com.wsm.dropper |
 | `WSM Companion.app` | `~/Applications/WSM Companion.app` | com.wsm.companion |
 | `WSM Link Router.app` | `~/Applications/WSM Link Router.app` (only if the user installed it) | com.wsm.linkrouter |
@@ -52,6 +52,7 @@ is a **mode of one executable**, `~/bin/wsm-agent` (source: `src/wsm-guest-agent
 | `wsm-agent netwatch` | `wsm_netwatch` | `wsmg netwatch` (`sudo -n`, root, over the host's ssh) |
 | `wsm-agent winbus ...` | `wsm-winbus` | LaunchAgent `com.wsm.winbus` (`winbus run --port 4445`) |
 | `wsm-agent guest ...` | `wsm-guest-agent` | the host's reporter (`guest pump`), `wsmg pump/bridge/drain/cmd/route/emit-url` |
+| `wsm-agent watchdog ...` | `wsm-watchdog` | LaunchAgent `com.wsm.watchdog` (`watchdog run`), `wsmg watchdog` ([guest-watchdog.md](guest-watchdog.md)) |
 
 `wsm-agent <mode> --help` prints that mode's usage; `wsm-agent self-check [--request]` prints the modes compiled in and
 which permissions this executable has (`screen=... accessibility=... postevent=...`); `--request` triggers the prompts.
@@ -65,9 +66,9 @@ Rules:
 - The LaunchAgents keep their separate jobs (isolation: a crash in one mode does not take the others down) but each
   runs `~/bin/wsm-agent <mode> ...` itself. **A script that execs wsm-agent is not enough**: TCC checks the real
   executable of the process, so plists and `wsmg` exec the real `~/bin/wsm-agent`.
-- The old names (`~/bin/wsm_winshot`, `wsm_notify`, `wsm_apps`, `wsm_netwatch`, `wsm-winbus`, `wsm-guest-agent`) are
-  small forwarding shell scripts (`exec "$(dirname "$0")/wsm-agent" <mode> "$@"`) written by `build-all.sh`, for older
-  callers and people. `wsmg` falls back to a separate old helper only when no `wsm-agent` is installed.
+- The old names (`~/bin/wsm_winshot`, `wsm_notify`, `wsm_apps`, `wsm_netwatch`, `wsm-winbus`, `wsm-guest-agent`,
+  `wsm-watchdog`) are small forwarding shell scripts (`exec "$(dirname "$0")/wsm-agent" <mode> "$@"`) written by
+  `build-all.sh`, for older callers and people. `wsmg` falls back to a separate old helper only when no `wsm-agent` is installed.
 - A new compiled module is a new **mode** (rename its `main` to `<mode>_main`, add a row to `kModes` in
   `wsm_agent_main.m`, add its sources to `build-all.sh`), never a new executable.
 - Left separate on purpose: `wsm-memd` (root LaunchDaemon with its own core and tests, holds no TCC grant),
@@ -89,9 +90,10 @@ warns that grants will not survive updates.
 | `doctor [--quick] [--json]` | Check the version link, manifest, payload hashes, build, `~/bin/wsmg`, agents, signatures, toolchain and outbox. Each check is `ok`, `warn` or `fail`; any `fail` gives exit 1 |
 | `status [--json]` | `{"installed":true,"version","content_id","min_host_version","previous","built","agents":[...]}` or `{"installed":false}` |
 | `uninstall [--purge]` | Remove the agents, the published copies, `~/bin/wsmg` and the payload. The link router restores the previous default apps. `--purge` also removes the outbox, the command spool and `host-windows.json` |
-| `agents list\|enable NAME\|disable NAME` | `notify`, `winshot`, `apps`, `companion` (default: apps, companion) |
+| `agents list\|enable NAME\|disable NAME` | `notify`, `winshot`, `winbus`, `apps`, `companion`, `watchdog` (default: apps, companion, watchdog). An older install gets `watchdog` added once on update, unless the user turned it off |
+| `watchdog [status\|history\|top\|scan\|config\|set\|test-notify\|on\|off\|log]` | The guest watchdog: crashes, panics, crash loops, load ([guest-watchdog.md](guest-watchdog.md)) |
 | `build [--out DIR]` | Compile the helpers (`src/wsm-guest-agent/build-all.sh`) |
-| `settings [list\|--json\|get ID\|set ID VALUE\|run ACTION]` | The switches (notifications, notify-content, links, apps, companion, memory-headroom, memory-shrink) and actions (restart-helpers, doctor); docs/wsm-menu.md |
+| `settings [list\|--json\|get ID\|set ID VALUE\|run ACTION]` | The switches (notifications, notify-content, links, apps, companion, memory-headroom, memory-shrink, watchdog) and actions (restart-helpers, doctor); docs/wsm-menu.md |
 | `menu` | The same as a numbered menu in a terminal |
 | `session-menu install\|remove\|status` | WSM Companion for the full-session account (system-wide copy + LaunchAgent); needs passwordless sudo |
 | `fs status [--json]\|mount\|unmount` | The Windows drive over wsmfs (kext, PCI device, mount, LaunchDaemon) |
@@ -262,6 +264,7 @@ In the payload, each old name is a shim, `shims/<old name>`, that runs `wsmg <su
 | `~/bin/wsm_netwatch` | `wsmg netwatch` (sudo -n inside; = `wsm-agent netwatch`) | `sudo -n ~/bin/wsm_netwatch` -> `~/bin/wsmg netwatch` |
 | `~/bin/wsm_apps` | `wsmg apps`, `wsmg menubar` (`apps-raw` for the shim; = `wsm-agent apps`) | |
 | `~/bin/wsm-agent MODE ARGS` | `wsmg agent MODE ARGS` | |
+| `~/bin/wsm-watchdog` (a separate signed binary, com.wsm.watchdog, before it was merged) | `wsmg watchdog ARGS` (= `wsm-agent watchdog ARGS`) | LaunchAgent `com.wsm.watchdog` runs `wsm-agent watchdog run` |
 | `wsm_session`, `~/Library/Caches/WSM/wsm_dropper` | `wsmg session ARGS`, `wsmg dropper X Y FILE..` | |
 | (new) | `wsmg open-on-windows PATH`, `wsmg launch-on-windows KIND TARGET`, `wsmg companion open\|quit\|status` | |
 | (new) | `wsmg sim list\|boot\|tap\|swipe\|scroll\|type\|home\|screenshot\|geometry\|fps` (= `wsm-agent sim`, [ios-simulator.md](ios-simulator.md)) | `wsm sim ...` runs `~/bin/wsmg sim ...` |
@@ -296,7 +299,7 @@ Every file WSM runs inside a set-up Mac comes from the payload, so a new Mac get
 |---|---|---|
 | zsh/sh scripts in `src/wsm-guest/agent` (trim, desktop, icons, app check and install, shrink, simulator tuning, full-session account, `wsm.toml` `[guest]`, the app library) | yes | `wsmg <command>` |
 | first boot, network setup | yes | `wsmg firstboot`, `wsmg stage-firstboot`, `wsmg network-setup` |
-| compiled helpers: `wsm-agent` (modes winshot, apps, notify, netwatch, winbus, guest, sim), wsm_session, wsm_dropper | yes (sources; built at install, or prebuilt) | published copies, `wsmg pump/winshot/apps/ui/sim/...`, `wsmg agent MODE` |
+| compiled helpers: `wsm-agent` (modes winshot, apps, notify, netwatch, winbus, guest, sim, watchdog), wsm_session, wsm_dropper | yes (sources; built at install, or prebuilt) | published copies, `wsmg pump/winshot/apps/ui/sim/...`, `wsmg agent MODE` |
 | apps: WSM Companion, WSM Link Router | yes | `wsmg companion`, `wsmg link` |
 | TCC grants, SIP, signing | yes | `wsmg grants/sip/signing/sign-file` |
 | wsmfs boot mount (script + LaunchDaemon) | yes | `wsmg fs` |

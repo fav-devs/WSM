@@ -88,9 +88,15 @@ Most of this work is **not yet released** and much of it has not run on a real W
 - **Running Mac apps** mirrored in the tray, including windowless ones; **WSM Companion**, a menu-bar app that shows
   Windows from the Mac; one place for the Mac's WSM switches ([mac-apps-mirroring.md](mac-apps-mirroring.md),
   [companion.md](companion.md), [wsm-menu.md](wsm-menu.md)).
+- **Guest watchdog** (`wsm-agent watchdog`, a mode of the one signed agent; on by default): kernel panics, crash
+  reports, launchd crash loops (such as `bluetoothd` with no Bluetooth controller), high load and runaway processes
+  become rate-limited Windows notifications with a suggested fix, an append-only history
+  (`wsmg watchdog status|history`), and a `Mac:` line in `wsm status`. Jobs and processes that WSM turns off or
+  freezes on purpose (`wsm-trim.sh`'s list, or disabled in launchd) are not reported
+  ([guest-watchdog.md](guest-watchdog.md)).
 - **Unattended first boot** (account, locale, SSH, agent) and **unattended privacy grants** for WSM's own helpers
   ([unattended-setup.md](unattended-setup.md), [unattended-grants.md](unattended-grants.md)).
-- **SIP toggle for the macOS VM**: "System Integrity Protection" on the Mac settings page, `wsm sip
+- **SIP toggle for the macOS VM**: "System Integrity Protection" in Manager > Settings > Mac settings, `wsm sip
   status|on|off`, `/api/settings/macos` and `wsmg sip status|off|on`. The value is OpenCore's `csr-active-config`:
   off is 0x67, with the system volume kept sealed. It is off by default for new installs, but nothing changes
   until the user has seen the pros and cons and chosen. With SIP off, the trim really disables and boots out

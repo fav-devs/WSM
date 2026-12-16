@@ -41,6 +41,7 @@ an issue ([SUPPORT.md](../SUPPORT.md)).
 | The macOS runtime remains paused. Save a diagnostic report in Settings. | Save logs and report it. Resume from the tray first. |
 | `WSM is not running (wsmd does not answer on 127.0.0.1:17421)` from `wsm.exe` | Open WSM from the Start menu (it starts the daemon). If it still fails, another program may hold port 17421: `netstat -ano | findstr 17421`. |
 | QEMU fails to start, or WSM talks to the wrong SSH server | Something else used port 2222. WSM now moves the Mac's SSH port to a free one before starting; if you run an old build, stop the other program (Docker, WSL port proxy, another VM). |
+| macOS restarted by itself, a long build stopped, or the Mac is slow | `wsm status` shows the guest watchdog's `Mac:` line; in the Mac, `wsmg watchdog status` and `wsmg watchdog history` name the panic, crash, crash loop or busy process, with a fix ([guest-watchdog.md](guest-watchdog.md)). A kernel panic in `pmap_page_protect` with `bluetoothd`: `sudo launchctl disable system/com.apple.bluetoothd`, then restart macOS. |
 | A Mac app opens but its window is black or the wrong size | Resize or maximize it once; see [window-resize.md](window-resize.md). Check `logs\window-stream.log` for `winshot:` lines. |
 | Typing non-ASCII characters does nothing | The capture helper needs the Accessibility grant in the Mac ([unattended-grants.md](unattended-grants.md)). Without it, only ASCII is typed. |
 | A shortcut does nothing; the Manager says `another program already uses <chord>` | Pick another chord in Manager > Settings > General > Keyboard shortcuts ([hotkeys.md](hotkeys.md)). |
@@ -88,7 +89,7 @@ passwords out of the file. `wsm config rollback` undoes the last apply ([wsmfile
 
 | Symptom or message | What to do |
 |---|---|
-| Stuck at the macOS login window | `wsm session stop`. If that does not help: Manager > Shut down, then start again; the runtime account signs in at boot ([full-session.md](full-session.md#install--test-needs-the-owner)). |
+| Stuck at the macOS login window | `wsm session stop`. If that does not help: Shut down macOS from the status chip in the Manager's title bar, then start again; the runtime account signs in at boot ([full-session.md](full-session.md#install--test-needs-the-owner)). |
 | Stop the full session before changing its account. | Stop it first (tray, or `wsm session stop`). |
 | No full-session password is saved on this PC. | Set the account up again from the Manager's full-session card. |
 

@@ -64,6 +64,8 @@ SOURCES = [
     ("src/wsm-guest-agent/bus", r"^wsm_bus_(client|ring)\.(c|h)$|^wsm_bus_uc\.h$"),
     # window pictures over the bus (docs/window-bus.md): wsm-winbus, its relay core and the class payloads
     ("src/wsm-guest-agent/window", r".*\.(c|h|plist)$"),
+    # the watchdog mode of wsm-agent (docs/guest-watchdog.md): crash / panic reports, crash loops, load
+    ("src/wsm-guest-agent/watchdog", r".*\.(c|h|plist)$"),
     ("src/wsm-runtime/include/wsm/bus", r"^wsm_bus_(proto|devices)\.h$"),
     ("packaging/qemu/virtio-fs-wsm/real-mac", r".*\.(sh|plist)$"),   # wsmfs mount at boot (wsmg fs)
     ("packaging/qemu/virtio-fs-wsm", r"^inject-kext\.sh$"),   # puts WsmBus.kext into OpenCore (wsmg memory kext install)

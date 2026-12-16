@@ -11,11 +11,11 @@
 #   ~/Library/Application Support/WSM/guest/previous     -> the version before (rollback target)
 #   ~/bin/wsmg                                           -> current/wsmg
 # Every compiled module that needs a macOS permission is a mode of ONE executable, wsm-agent (winshot, apps, notify,
-# netwatch, winbus, guest, sim), published as a real file at one stable path (~/bin/wsm-agent), together with ~/Applications/*.app
+# netwatch, winbus, guest, sim, watchdog), published as a real file at one stable path (~/bin/wsm-agent), together with ~/Applications/*.app
 # and ~/Library/Caches/WSM/wsm_dropper: TCC keys path grants on the executable's real path, so a versioned path would lose
 # every grant on each update, and one path means each permission is granted once. The old names (~/bin/wsm_winshot,
-# wsm_notify, wsm_apps, wsm_netwatch, wsm-winbus, wsm-guest-agent) are forwarding shell scripts for older callers; the
-# LaunchAgents and wsmg run wsm-agent itself (TCC does not follow a script).
+# wsm_notify, wsm_apps, wsm_netwatch, wsm-winbus, wsm-guest-agent, wsm-watchdog) are forwarding shell scripts for older
+# callers; the LaunchAgents and wsmg run wsm-agent itself (TCC does not follow a script).
 #
 # POSIX sh on purpose: it runs before anything is compiled, over ssh, and is tested on Linux.
 set -eu
@@ -43,8 +43,8 @@ SUPPORT=${WSM_SUPPORT_DIR:-$HOME/Library/Application Support/WSM}
 UID_NUM=$(id -u)
 LOG="$ROOT/install.log"
 VERSION_RE='^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*(-[0-9A-Za-z.]+)?$'
-ALL_AGENTS="notify winshot winbus apps companion"
-DEFAULT_AGENTS="apps companion"
+ALL_AGENTS="notify winshot winbus apps companion watchdog"
+DEFAULT_AGENTS="apps companion watchdog"
 
 say() { printf '%s\n' "$*"; }
 err() { printf 'wsmg: %s\n' "$*" >&2; }
@@ -174,6 +174,7 @@ wsm_netwatch|wsm_netwatch|$BIN/wsm_netwatch
 wsm-winbus|wsm-winbus|$BIN/wsm-winbus
 wsm_apps|wsm_apps|$BIN/wsm_apps
 wsm_dropper|wsm_dropper|$CACHES/wsm_dropper
+wsm-watchdog|wsm-watchdog|$BIN/wsm-watchdog
 companion|WSM Companion.app|$APPS_DIR/WSM Companion.app
 linkrouter|WSM Link Router.app|$APPS_DIR/WSM Link Router.app
 EOF
@@ -256,14 +257,15 @@ agent_template() {   # <name> <payload dir>
         winbus) echo "$2/src/wsm-guest-agent/window/com.wsm.winbus.plist" ;;
         apps) echo "$2/src/wsm-guest-agent/com.wsm.apps.plist" ;;
         companion) echo "$2/src/wsm-guest-agent/companion/com.wsm.companion.plist" ;;
+        watchdog) echo "$2/src/wsm-guest-agent/watchdog/com.wsm.watchdog.plist" ;;
     esac
 }
 agent_published() {
-    case "$1" in notify|winshot|winbus|apps) echo wsm-agent ;; companion) echo companion ;; esac
+    case "$1" in notify|winshot|winbus|apps|watchdog) echo wsm-agent ;; companion) echo companion ;; esac
 }
 agent_binary() {
     case "$1" in
-        notify|winshot|winbus|apps) echo "$BIN/wsm-agent" ;;
+        notify|winshot|winbus|apps|watchdog) echo "$BIN/wsm-agent" ;;
         companion) echo "$APPS_DIR/WSM Companion.app/Contents/MacOS/WSMCompanion" ;;
     esac
 }
@@ -384,11 +386,15 @@ cmd_install() {
     old=$(cur_version || true)
     if [ -n "$old" ] && [ "$old" != "$ver" ]; then swap_link "$old" "$ROOT/previous"; fi
     swap_link "$ver" "$ROOT/current"
+    # The watchdog is on by default, also for a Mac that installed WSM before it existed (unless turned off).
+    if [ -f "$ROOT/agents" ] && [ ! -f "$ROOT/watchdog-off-by-user" ] && ! grep -qx watchdog "$ROOT/agents"; then
+        echo watchdog >> "$ROOT/agents"
+    fi
     if [ -n "$enable$disable" ]; then
         en=$(enabled_agents)
-        for a in $(printf '%s' "$enable" | tr ',' ' '); do en=$(printf '%s\n%s' "$en" "$a"); done
-        for a in $(printf '%s' "$disable" | tr ',' ' '); do en=$(printf '%s\n' "$en" | grep -vx "$a" || true); done
-        printf '%s\n' "$en" | grep -E '^(notify|winshot|winbus|apps|companion)$' | sort -u > "$ROOT/agents" || true
+        for a in $(printf '%s' "$enable" | tr ',' ' '); do en=$(printf '%s\n%s' "$en" "$a"); [ "$a" = watchdog ] && rm -f "$ROOT/watchdog-off-by-user"; done
+        for a in $(printf '%s' "$disable" | tr ',' ' '); do en=$(printf '%s\n' "$en" | grep -vx "$a" || true); [ "$a" = watchdog ] && : > "$ROOT/watchdog-off-by-user"; done
+        printf '%s\n' "$en" | grep -E '^(notify|winshot|winbus|apps|companion|watchdog)$' | sort -u > "$ROOT/agents" || true
     fi
     publish "$vd"
     apply_agents "$vd"
@@ -460,7 +466,7 @@ cmd_doctor() {
         else check fail payload "$why"; fi
         if [ -x "$vd/build/wsm-guest-agent" ]; then check ok build "wsm-guest-agent built"
         else check fail build "wsm-guest-agent missing in $vd/build"; fi
-        for b in wsm-agent wsm_notify wsm_winshot wsm_netwatch wsm-winbus wsm_apps wsm_dropper "WSM Companion.app"; do
+        for b in wsm-agent wsm_notify wsm_winshot wsm_netwatch wsm-winbus wsm_apps wsm-watchdog wsm_dropper "WSM Companion.app"; do
             [ -e "$vd/build/$b" ] || check warn build "$b not built"
         done
         published_list | while IFS='|' read -r name out dst; do
@@ -494,6 +500,17 @@ cmd_doctor() {
         else check warn toolchain "no clang (Command Line Tools): updates must ship prebuilt helpers"; fi
         if mkdir -p "$SUPPORT/outbox" 2>/dev/null && [ -w "$SUPPORT/outbox" ]; then check ok outbox "$SUPPORT/outbox"
         else check fail outbox "$SUPPORT/outbox not writable"; fi
+        # the watchdog: on, and its state fresh (it rewrites state.json at least every 5 minutes)
+        if enabled_agents | grep -qx watchdog; then
+            wst="$SUPPORT/watchdog/state.json"
+            if [ ! -f "$wst" ]; then check warn watchdog "on, but no state yet (wsmg watchdog status; log: /tmp/wsm-watchdog.log)"
+            else
+                wup=$(json_num "$(cat "$wst")" updated) wnow=$(date +%s)
+                wsum=$(json_str "$(cat "$wst")" summary)
+                if [ -n "$wup" ] && [ $((wnow - wup)) -lt 900 ]; then check ok watchdog "${wsum:-running}"
+                else check warn watchdog "state is old: not running? (log: /tmp/wsm-watchdog.log)"; fi
+            fi
+        else check ok watchdog "off (wsmg watchdog on)"; fi
         # adaptive memory (optional): its problems are warnings here; wsmg memory doctor has the fixes
         ml=$(memory_doctor_lines 2>/dev/null || true)
         while IFS='|' read -r lv nm dt; do
@@ -550,7 +567,7 @@ cmd_uninstall() {
         while IFS='|' read -r _ dst; do [ -n "$dst" ] && [ -e "$dst" ] && rm -rf "$dst" && say "removed $dst"; done < "$ROOT/published"
     fi
     case "$(readlink "$BIN/wsmg" 2>/dev/null || true)" in "$ROOT"/*) rm -f "$BIN/wsmg" ;; esac
-    if [ "$purge" = 1 ]; then rm -rf "$SUPPORT/outbox" "$SUPPORT/apps-cmd" "$SUPPORT/host-windows.json"; fi
+    if [ "$purge" = 1 ]; then rm -rf "$SUPPORT/outbox" "$SUPPORT/apps-cmd" "$SUPPORT/host-windows.json" "$SUPPORT/watchdog"; fi
     trap - EXIT INT TERM
     rm -rf "$ROOT"
     say "wsmg uninstalled"
@@ -566,6 +583,8 @@ cmd_agents() {
             vd=$(cur_dir) || die "agents: not installed" 3
             en=$(enabled_agents)
             if [ "$1" = enable ]; then en=$(printf '%s\n%s' "$en" "$2"); else en=$(printf '%s\n' "$en" | grep -vx "$2" || true); fi
+            # on by default: remember that the user turned it off, so an update does not turn it on again
+            if [ "$2" = watchdog ]; then mkdir -p "$ROOT"; if [ "$1" = enable ]; then rm -f "$ROOT/watchdog-off-by-user"; else : > "$ROOT/watchdog-off-by-user"; fi; fi
             mkdir -p "$ROOT"; printf '%s\n' "$en" | grep . | sort -u > "$ROOT/agents" || : > "$ROOT/agents"
             apply_agents "$vd" ;;
         *) die "usage: wsmg agents [list | enable <name> | disable <name>]" 2 ;;
@@ -577,7 +596,7 @@ cmd_agents() {
 # also from Windows through `wsm`) and the Settings submenu of WSM Companion. Each switch is read from the place
 # that owns it (the notification switch file, the LaunchServices default, the agent list), so the menu always
 # shows what the helper really does.
-SETTINGS="notifications notify-content links apps companion memory-headroom memory-shrink"
+SETTINGS="notifications notify-content links apps companion memory-headroom memory-shrink watchdog"
 ACTIONS="restart-helpers doctor"
 NOTIFY_SWITCH="$SUPPORT/notifications"
 NOTIFY_SH=src/wsm-guest-agent/install-notify.sh
@@ -592,6 +611,7 @@ setting_info() {   # <id>: kind|title|detail (kind: toggle, choice:<a,b,..>, act
         companion) echo "toggle|WSM Companion at login|The WSM menu in the Mac menu bar: Windows apps, windows and folders." ;;
         memory-headroom) echo "choice:small,normal,large|Adaptive memory: room to spare|How much free memory macOS keeps above what it uses: small 512 MB, normal 1 GB, large 2 GB." ;;
         memory-shrink) echo "choice:slow,normal,fast|Adaptive memory: giving back|How fast macOS gives unused memory back to Windows: slow 256 MB, normal 1 GB, fast 2 GB at most per step." ;;
+        watchdog) echo "toggle|Watchdog: crashes and slowdowns|Tells Windows about kernel panics, crashes, crash loops and a slow Mac (wsmg watchdog status)." ;;
         restart-helpers) echo "action|Restart WSM helpers|Restarts the helpers that are on." ;;
         doctor) echo "action|Check WSM|Checks the installed tools and says what is wrong." ;;
         *) return 1 ;;
@@ -619,7 +639,7 @@ setting_get() {   # <id>: on, off, a choice, unavailable ("" for actions)
                run_script /bin/sh "$LINK_SH" --status 2>/dev/null | grep -q '^link-router: https -> com.wsm.linkrouter'; then echo on
             elif [ -d "$APPS_DIR/WSM Link Router.app" ] || link_router_built; then echo off
             else echo unavailable; fi ;;
-        apps|companion) if enabled_agents | grep -qx "$1"; then echo on; else echo off; fi ;;
+        apps|companion|watchdog) if enabled_agents | grep -qx "$1"; then echo on; else echo off; fi ;;
         memory-headroom)
             v=$(mem_conf_get headroom_mib)
             if [ -z "$v" ]; then echo normal; elif [ "$v" -le 768 ]; then echo small; elif [ "$v" -ge 1536 ]; then echo large; else echo normal; fi ;;
@@ -644,7 +664,7 @@ setting_set() {   # <id> <value>
         links)
             if [ "$2" = on ]; then pd=$(payload_dir); run_script /bin/sh "$LINK_SH" --install --from "$pd/build"
             else run_script /bin/sh "$LINK_SH" --uninstall; fi ;;
-        apps|companion) if [ "$2" = on ]; then cmd_agents enable "$1"; else cmd_agents disable "$1"; fi ;;
+        apps|companion|watchdog) if [ "$2" = on ]; then cmd_agents enable "$1"; else cmd_agents disable "$1"; fi ;;
         memory-headroom) case "$2" in small) memory_set headroom_mib 512 ;; large) memory_set headroom_mib 2048 ;; *) memory_set headroom_mib 1024 ;; esac ;;
         memory-shrink) case "$2" in slow) memory_set shrink_step_max_mib 256 ;; fast) memory_set shrink_step_max_mib 2048 ;; *) memory_set shrink_step_max_mib 1024 ;; esac ;;
     esac
@@ -1319,6 +1339,26 @@ cmd_memory() {
     esac
 }
 
+# ------------------------------------------------------------------ the watchdog (docs/guest-watchdog.md)
+# `wsm-agent watchdog run` (LaunchAgent com.wsm.watchdog, on by default) writes $SUPPORT/watchdog/{state.json,
+# history.jsonl}; these commands read them through the same mode, which also formats them. A mode of wsm-agent (the
+# one WSM executable), not a program of its own: `wsmg watchdog X` = `wsmg agent watchdog X` = `wsm-agent watchdog X`.
+cmd_watchdog() {
+    a=${1:-status}
+    [ $# -gt 0 ] && shift
+    case "$a" in
+        status|history|scan|top|config|set|test-notify)
+            w=$(agent_bin) || die "wsm-agent is not installed (wsmg install, or wsmg doctor)" 127
+            "$w" modes 2>/dev/null | grep -qx watchdog ||
+                die "this wsm-agent has no watchdog mode: reinstall the payload (wsmg install --rebuild)" 127
+            exec "$w" watchdog "$a" "$@" ;;
+        on) cmd_agents enable watchdog ;;
+        off) cmd_agents disable watchdog ;;
+        log) if [ -f /tmp/wsm-watchdog.log ]; then tail -n "${1:-50}" /tmp/wsm-watchdog.log; else say "no log yet (/tmp/wsm-watchdog.log)"; fi ;;
+        *) die "usage: wsmg watchdog [status [--json]|history [-n N] [--json]|scan FILE..|top [S]|config|set KEY VALUE|test-notify|on|off|log [N]]" 2 ;;
+    esac
+}
+
 # ------------------------------------------------------------------ dispatch
 # The helper binary: the published copy (the one TCC knows), else the current build, else the
 # payload's prebuilt one.
@@ -1374,7 +1414,7 @@ usage: wsmg <command> [args]
 payload:   install [--from DIR] [--host-version V] [--expect-content-id ID] [--no-build|--rebuild] [--force]
                    [--enable a,b] [--disable a,b]
            rollback | doctor [--quick] [--json] | status [--json] | uninstall [--purge] | version [--json]
-           agents [list|enable NAME|disable NAME]     (notify winshot winbus apps companion)
+           agents [list|enable NAME|disable NAME]     (notify winshot winbus apps companion watchdog)
            build [--out DIR] | commands
 helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | system-icons OUT.tar
            app-check APP | install-app FILE ICONDIR | shrink [--leftovers-only] | sim-tune
@@ -1383,6 +1423,9 @@ helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | s
            eas env|easignore|archive|bench|rv-inputs|timings|cache ARGS   (local EAS builds; needs node)
            memory [status [--json]|setup [--json] [--force]|doctor [--json]|kext [status|install]|enable|disable|set KEY VALUE|config|sample|dry-run]
                                                       (adaptive memory; setup checks every piece, then enables)
+           watchdog [status [--json]|history [-n N] [--json]|scan FILE..|top [S]|config|set KEY VALUE|test-notify|on|off|log]
+                                                      (wsm-agent watchdog: crashes, panics, crash loops, a slow Mac;
+                                                      docs/guest-watchdog.md)
            bluetooth [status|diag [MINUTES]|ports|nvram|install [DIR] [--boardid]|usbmap|remove]
                                                       (the virtual dongle: diagnostics; Lilu + BlueToolFixup and an
                                                       internal-port USB map in OpenCore)
@@ -1445,6 +1488,7 @@ main() {
         lib-inspect|lib-meta|lib-pkg|lib-update) script /bin/sh "src/wsm-guest/agent/wsm-$c.sh" "$@" ;;
         fs) cmd_fs "$@" ;;
         memory) cmd_memory "$@" ;;
+        watchdog) cmd_watchdog "$@" ;;
         bluetooth) cmd_bluetooth "$@" ;;
         # --- local EAS builds: archive / runtime-version caches, .easignore (docs/eas-prestage.md)
         eas) command -v "${WSM_NODE:-node}" >/dev/null 2>&1 || die "eas: node not found (set WSM_NODE)" 127

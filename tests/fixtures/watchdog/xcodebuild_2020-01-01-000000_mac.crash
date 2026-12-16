@@ -1,0 +1,14 @@
+Process:               xcodebuild [8812]
+Path:                  /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild
+Identifier:            xcodebuild
+Date/Time:             2020-01-01 00:00:00.000 +0000
+
+Crashed Thread:        3
+
+Exception Type:        EXC_CRASH (SIGABRT)
+Exception Codes:       0x0000000000000000, 0x0000000000000000
+
+Application Specific Information:
+*** Terminating app due to uncaught exception 'NSInternalInconsistencyException'
+
+Thread 0:

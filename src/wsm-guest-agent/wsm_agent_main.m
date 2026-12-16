@@ -12,6 +12,7 @@
 //   wsm-agent winbus ...     window pictures over the WSM bus (was wsm-winbus)
 //   wsm-agent guest ...      the legacy wsm-guest-agent verbs: pump bridge drain cmd route emit-url ... (was wsm-guest-agent)
 //   wsm-agent sim ...        the iOS Simulator for agents: list boot tap swipe scroll type home screenshot geometry fps (docs/ios-simulator.md)
+//   wsm-agent watchdog ...   crashes, panics, crash loops and a slow Mac, told to Windows (docs/guest-watchdog.md)
 //
 // The launch agents keep their separate jobs (isolation) and each runs `wsm-agent <mode> ...`. The old names
 // (~/bin/wsm_winshot and so on) are forwarding shell scripts for people and older callers; a LaunchAgent must run
@@ -30,6 +31,7 @@ int guest_main(int argc, const char *argv[]);
 int notify_main(int argc, const char *argv[]);
 int netwatch_main(int argc, const char **argv);
 int sim_main(int argc, const char **argv);
+int watchdog_main(int argc, char **argv);
 #ifdef WSM_WITH_WINBUS
 int winbus_main(int argc, char **argv);
 #endif
@@ -63,6 +65,9 @@ static const Mode kModes[] = {
     {"sim", "wsm_sim",
      "wsm-agent sim list | boot NAME|UDID | tap X Y | swipe X1 Y1 X2 Y2 | scroll up|down|left|right | type TEXT | home\n"
      "              | screenshot [--out FILE] | geometry | fps [--scroll DIR]   [--device NAME|UDID]   (the iOS Simulator, docs/ios-simulator.md)"},
+    {"watchdog", "wsm-watchdog",
+     "wsm-agent watchdog run | status [--json] | history [-n N] [--json] | scan FILE... | top [SECONDS]\n"
+     "                   | config | set KEY VALUE | test-notify   [--support DIR]   (docs/guest-watchdog.md)"},
 };
 #define NMODES (sizeof kModes / sizeof kModes[0])
 
@@ -135,6 +140,7 @@ int main(int argc, const char *argv[]) {
     if (!strcmp(m->name, "netwatch")) return netwatch_main(n, a);
     if (!strcmp(m->name, "guest")) return guest_main(n, a);
     if (!strcmp(m->name, "sim")) return sim_main(n, a);
+    if (!strcmp(m->name, "watchdog")) return watchdog_main(n, (char **)a);
     if (!strcmp(m->name, "winbus")) {
 #ifdef WSM_WITH_WINBUS
         return winbus_main(n, (char **)a);

@@ -21,6 +21,7 @@
 #include "wsm/companion_model.hpp"
 #include "wsm/mac_apps_model.hpp"
 #include "wsm/progress_model.hpp"
+#include "wsm/watchdog_model.hpp"
 
 namespace wsm::runtime::guestint {
 
@@ -72,6 +73,11 @@ public:
             else ++bad_lines_;
             return std::nullopt;
         }
+        if (kind == 'G') {   // the watchdog's state (docs/guest-watchdog.md); kept across disconnects
+            if (auto r = macwatch::parse(payload)) watchdog_.on_report(std::move(*r), now_ms);
+            else ++bad_lines_;
+            return std::nullopt;
+        }
         if (kind == 'L') {
             if (!companion_on_) { ++refused_; return std::nullopt; }
             companion::Decision d = hub_.on_launch(payload, now_ms);
@@ -79,6 +85,12 @@ public:
             return d;
         }
         return std::nullopt;
+    }
+
+    // ---- the Mac's watchdog: the "watchdog" member of GET /api/vm/status (null before its first report)
+    std::string watchdog_json(int64_t now_ms) const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return watchdog_.json(now_ms);
     }
 
     // ---- host state the models need
@@ -190,6 +202,7 @@ private:
     std::vector<macapps::HostWindow> host_windows_;
     macapps::BadgeTracker badges_;
     macprogress::Tracker progress_;
+    macwatch::Tracker watchdog_;
     macapps::Model model_;
     companion::Hub hub_;
     bool companion_on_ = true;

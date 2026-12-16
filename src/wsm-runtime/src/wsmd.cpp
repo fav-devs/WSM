@@ -2049,7 +2049,9 @@ int main(int argc, char** argv) {
              << ",\"qmp_from\":\"" << json_escape_str(rt.qmp_from) << "\""
              << ",\"guest_connected\":" << (streamer.watching() ? "true" : "false")
              << ",\"open_windows\":" << streamer.window_count()
-             << ",\"sip\":" << macos_sip.event_json();   // restart_needed: the Manager says "fully shut down and start macOS"
+             << ",\"sip\":" << macos_sip.event_json()   // restart_needed: the Manager says "fully shut down and start macOS"
+             // the Mac's watchdog (G lines, docs/guest-watchdog.md): level, one-line summary, age; null until it reports
+             << ",\"watchdog\":" << integ.watchdog_json(steady_now_ms());
         return body.str();
     };
     auto refresh_vm_snapshot = [&] {

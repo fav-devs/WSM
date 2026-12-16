@@ -9,7 +9,7 @@ setting lives in the VM's own boot loader (OpenCore, `opencore.qcow2`).
 - In the Mac: `wsmg sip status [--json]|off|on`.
 
 The default for new installs is **off**, but WSM changes nothing in the VM until the user has chosen once. The
-Manager shows the pros and cons (below) the first time it opens the Mac settings page, and again before every
+Manager shows the pros and cons (below) the first time it opens Settings > Mac settings, and again before every
 change. `wsm sip on|off` counts as a choice.
 
 ## Why

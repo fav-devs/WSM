@@ -6,9 +6,9 @@
 #   sh build-all.sh [--out <dir>] [--only <name,...>] [--dry-run]
 #
 # Outputs (in --out, default ./build): wsm-agent (the one program with every macOS permission: modes winshot, apps,
-# notify, netwatch, winbus, guest, sim), its forwarding shims under the old names (wsm_winshot, wsm_apps, wsm_notify,
-# wsm_netwatch, wsm-winbus, wsm-guest-agent), wsm_dropper, wsm_session, wsm-memd, "WSM Link Router.app",
-# "WSM Companion.app". `--only` takes any of those names (an old name builds wsm-agent).
+# notify, netwatch, winbus, guest, sim, watchdog), its forwarding shims under the old names (wsm_winshot, wsm_apps,
+# wsm_notify, wsm_netwatch, wsm-winbus, wsm-guest-agent, wsm-watchdog), wsm_dropper, wsm_session, wsm-memd,
+# "WSM Link Router.app", "WSM Companion.app". `--only` takes any of those names (an old name builds wsm-agent).
 # One helper that does not build (an older SDK without ScreenCaptureKit, say) does not stop the others:
 # the failures are listed at the end and the exit code is 1. wsm-agent is the one that matters most (the host's
 # window reporter runs `wsm-guest-agent pump`, which is `wsm-agent guest pump`).
@@ -43,11 +43,11 @@ run mkdir -p "$OUT"
 
 # wsm-agent: ONE executable holding every compiled module that needs a macOS permission (TCC keys grants on the
 # executable's path + designated requirement, so one program means each permission is granted once). Modes:
-# winshot, apps, notify, netwatch, winbus, guest (the legacy wsm-guest-agent verbs), sim. A new compiled module is added as a
-# mode in wsm_agent_main.m, never as another executable. The old names are written as forwarding shell scripts for
+# winshot, apps, notify, netwatch, winbus, guest (the legacy wsm-guest-agent verbs), sim, watchdog. A new compiled
+# module is added as a mode in wsm_agent_main.m, never as another executable. The old names are written as forwarding shell scripts for
 # people and older callers; LaunchAgents run wsm-agent itself (TCC looks at the real executable of the process).
 PROTO_DIR=$HERE/../wsm-runtime/include/wsm/bus
-LEGACY_NAMES="wsm-guest-agent wsm_notify wsm_winshot wsm_apps wsm_netwatch wsm-winbus"
+LEGACY_NAMES="wsm-guest-agent wsm_notify wsm_winshot wsm_apps wsm_netwatch wsm-winbus wsm-watchdog"
 want_agent() {
     want wsm-agent && return 0
     for n in $LEGACY_NAMES; do want "$n" && return 0; done
@@ -61,6 +61,8 @@ NOTIFY="$HERE/notify/wsm_bplist.c $HERE/notify/wsm_notify_core.c $HERE/notify/ws
 MODES="$HERE/wsm_agent_main.m $HERE/wsm_winshot.m $HERE/wsm_apps.m $HERE/notify/wsm_notify.m $HERE/wsm_netwatch.m $HERE/wsm_guest_agent.m $HERE/wsm_bridge.c"
 # sim (docs/ios-simulator.md): the iOS Simulator for agents, a client of the apps mode's ui spool
 MODES="$MODES $HERE/wsm_sim.m $HERE/common/wsm_sim.c"
+# watchdog (docs/guest-watchdog.md): crashes, panics, crash loops and load, told to Windows; plain C
+MODES="$MODES $HERE/watchdog/wsm_watchdog_main.c $HERE/watchdog/wsm_watchdog_engine.c $HERE/watchdog/wsm_watchdog_core.c"
 BUSFLAGS=""
 if [ -f "$PROTO_DIR/wsm_bus_proto.h" ] || [ "$DRY" = 1 ]; then
     # the window bus relay (docs/window-bus.md): plain C, libwsmbus + the relay core
@@ -93,6 +95,7 @@ if want_agent; then
         write_shim "$OUT/wsm_netwatch" netwatch
         write_shim "$OUT/wsm-winbus" winbus
         write_shim "$OUT/wsm-guest-agent" guest
+        write_shim "$OUT/wsm-watchdog" watchdog
     else fail wsm-agent; fi
 fi
 # shellcheck disable=SC2086

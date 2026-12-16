@@ -782,7 +782,7 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 200,
-              "description": "Windows playback device (its name as the Devices page shows it) or \"default\".",
+              "description": "Windows playback device (its name as Manager > Devices & Notifications > Devices shows it) or \"default\".",
               "not": {
                 "const": "off"
               }

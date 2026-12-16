@@ -1,0 +1,8 @@
+gui/501 = {
+	type = gui
+	handle = 501
+	services = {
+		     733       0 	com.apple.Finder
+		       0       - 	com.wsm.apps
+	}
+}

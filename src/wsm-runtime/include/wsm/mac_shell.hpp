@@ -226,6 +226,10 @@ struct VmStatus {
     bool guest_connected = false;
     int64_t pid = 0, uptime_ms = 0;
     int vcpus = 0, ram_mb = 0, working_set_mb = 0;
+    // The Mac's watchdog (docs/guest-watchdog.md), when it has reported: level ok|warn|alert and one line.
+    std::string watchdog_level, watchdog_summary;
+    int64_t watchdog_age_ms = -1;   // -1: no report
+    bool watchdog_stale = false;
 };
 inline VmStatus parse_status(const std::string& json) {
     VmStatus s;
@@ -239,6 +243,13 @@ inline VmStatus parse_status(const std::string& json) {
     s.vcpus = static_cast<int>(v.num("vcpus", 0));
     s.ram_mb = static_cast<int>(v.num("ram_mb", 0));
     s.working_set_mb = static_cast<int>(v.num("working_set_mb", 0));
+    if (const mj::Value* w = v.get("watchdog"); w && w->is_obj()) {
+        s.watchdog_level = w->str("level");
+        s.watchdog_summary = w->str("summary");
+        s.watchdog_age_ms = static_cast<int64_t>(w->num("age_ms", 0));
+        s.watchdog_stale = w->boolean("stale", false);
+        if (s.watchdog_level.empty()) s.watchdog_age_ms = -1;
+    }
     return s;
 }
 // Ready for commands: macOS up and WSM's helper inside it connected (so the user session and network are up).
@@ -261,7 +272,12 @@ inline std::string status_json(const VmStatus& s, int ssh_port) {
            ",\"guest_connected\":" + (s.guest_connected ? "true" : "false") + ",\"pid\":" + std::to_string(s.pid) +
            ",\"uptime_ms\":" + std::to_string(s.uptime_ms) + ",\"vcpus\":" + std::to_string(s.vcpus) +
            ",\"ram_mb\":" + std::to_string(s.ram_mb) + ",\"working_set_mb\":" + std::to_string(s.working_set_mb) +
-           ",\"ssh_port\":" + std::to_string(ssh_port) + "}";
+           ",\"ssh_port\":" + std::to_string(ssh_port) + ",\"watchdog\":" +
+           (s.watchdog_age_ms < 0 ? std::string("null")
+                                  : "{\"level\":" + mj::quote(s.watchdog_level) + ",\"summary\":" + mj::quote(s.watchdog_summary) +
+                                        ",\"age_s\":" + std::to_string(s.watchdog_age_ms / 1000) + ",\"stale\":" +
+                                        (s.watchdog_stale ? "true" : "false") + "}") +
+           "}";
 }
 inline std::string status_text(const VmStatus& s) {
     static const std::pair<const char*, const char*> names[] = {
@@ -274,6 +290,12 @@ inline std::string status_text(const VmStatus& s) {
     std::string o = "macOS: " + t;
     if (s.vcpus > 0) o += "\nSize:  " + std::to_string(s.vcpus) + " CPUs, " + std::to_string(s.ram_mb / 1024) + " GB";
     if (s.uptime_ms > 0 && (s.state == "ready" || s.state == "paused")) o += "\nUp:    " + std::to_string(s.uptime_ms / 60000) + " min";
+    // "Mac:   ok: load 1.2 on 8 CPUs" / "Mac:   ALERT crash loop: ..." (wsmg watchdog status in the Mac has the rest)
+    if (s.watchdog_age_ms >= 0 && !s.watchdog_summary.empty()) {
+        std::string lv = s.watchdog_level == "alert" ? "ALERT " : s.watchdog_level == "warn" ? "WARN " : "";
+        o += "\nMac:   " + lv + s.watchdog_summary;
+        if (s.watchdog_stale) o += " (" + std::to_string(s.watchdog_age_ms / 60000) + " min old)";
+    }
     return o;
 }
 
