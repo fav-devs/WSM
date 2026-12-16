@@ -158,6 +158,7 @@ int wd_engine_init(wd_engine *e, const wd_ops *ops, const char *support, const c
     if (wd_mkdirs(e->dir)) return -1;
     path_in(e, "watchdog.conf", e->conf_path, sizeof e->conf_path);
     e->conf_mtime = -2;
+    e->quiet_mtime = -2;
     wd_loops_init(&e->loops);
     wd_load_init(&e->load);
     wd_runaways_init(&e->run);
@@ -236,11 +237,53 @@ static void key_for(const wd_event *ev, char *key, size_t n, int64_t *gap, const
     }
 }
 
+// ---------------------------------------------------------------- what WSM turns off on purpose
+
+// Re-reads wsm-quiet when its mtime or size changed (a stat per call; it is small and rarely rewritten).
+static void quiet_reload(wd_engine *e) {
+    char p[1200];
+    path_in(e, "wsm-quiet", p, sizeof p);
+    struct stat st;
+    // mtime and size: a rewrite in the same second with other contents is still seen
+    int64_t m = stat(p, &st) == 0 ? ((int64_t)st.st_mtime << 20) ^ (int64_t)st.st_size : -1;
+    if (m == e->quiet_mtime) return;
+    e->quiet_mtime = m;
+    size_t n = 0;
+    char *t = m >= 0 ? wd_read_file(p, 256 * 1024, &n) : NULL;
+    wd_quiet_parse(&e->quiet, t ? t : "", t ? n : 0);
+    free(t);
+}
+
+// Is this job turned off on purpose? Listed by wsm-trim.sh, or disabled in launchd (by WSM or by the
+// user: a disabled job that still restarts is not something to alert about). Runs print-disabled only
+// here, when a loop starts, so it costs nothing while the Mac is quiet.
+static int job_quiet(wd_engine *e, const char *domain, const char *label) {
+    quiet_reload(e);
+    if (wd_quiet_has_job(&e->quiet, label)) return 1;
+    char user[32];
+    snprintf(user, sizeof user, "user/%d", e->uid);
+    const char *domains[2] = {domain, strcmp(domain, "system") ? user : NULL};
+    for (int i = 0; i < 2 && domains[i]; i++) {
+        const char *argv[] = {"/bin/launchctl", "print-disabled", domains[i], NULL};
+        size_t len;
+        char *out = e->ops.run(e->ops.ctx, argv, &len);
+        int d = out && wd_parse_disabled(out, len, label);
+        free(out);
+        if (d) return 1;
+    }
+    return 0;
+}
+
 int wd_engine_record(wd_engine *e, wd_event *ev, int64_t now_s) {
     char key[200];
     int64_t gap;
     key_for(ev, key, sizeof key, &gap, &e->cfg);
     int want = key[0] && e->cfg.notify && (ev->kind != WD_K_CRASH || e->cfg.notify_crashes);
+    // a process WSM froze on purpose (Spotlight with SIP on) that crashed: kept in the history, no toast
+    if (want && (ev->kind == WD_K_CRASH || ev->kind == WD_K_JETSAM) && ev->process[0]) {
+        quiet_reload(e);
+        if (wd_quiet_has_proc(&e->quiet, ev->process)) { want = 0; e->quieted++; }
+    }
     ev->notified = 0;
     if (want && wd_rate_allow(&e->rate, &e->cfg, key, gap, now_s)) {
         ev->notified = notify_now(e, ev, now_s);
@@ -359,6 +402,13 @@ static void sample_procs(wd_engine *e, int64_t now_s) {
         e->st.top_at = now_s;
         wd_top hot[16], found;
         size_t nh = wd_top_compute(e->prev, e->nprev, cur, nc, dt, e->cfg.runaway_pct, hot, 16);
+        // processes WSM froze or turned off on purpose are not runaways of interest
+        if (nh) quiet_reload(e);
+        size_t kept = 0;
+        for (size_t i = 0; i < nh; i++)
+            if (!wd_quiet_has_proc(&e->quiet, hot[i].name)) hot[kept++] = hot[i];
+            else e->quieted++;
+        nh = kept;
         int64_t since;
         if (e->cfg.enabled && wd_runaways_observe(&e->run, &e->cfg, hot, nh, now_s - e->prev_t, now_s, &found, &since)) {
             wd_event ev;
@@ -413,6 +463,12 @@ static void scan_domain(wd_engine *e, const char *domain, int64_t now_s, int *bu
         if (!jo || wd_parse_job(jo, len, &job) != 0) { free(jo); continue; }
         free(jo);
         if (!wd_loops_observe(&e->loops, &e->cfg, domain, sv[i].label, job.runs, job.last_exit, now_s)) continue;
+        if (job_quiet(e, domain, sv[i].label)) {
+            wd_loops_set_quiet(&e->loops, domain, sv[i].label);
+            e->quieted++;
+            logf_(e, "loop %s: not reported (WSM, or the user, turned it off on purpose)", target);
+            continue;
+        }
         wd_event ev;
         memset(&ev, 0, sizeof ev);
         ev.kind = WD_K_LOOP;

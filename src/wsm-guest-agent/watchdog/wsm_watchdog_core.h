@@ -91,6 +91,7 @@ typedef struct {
     int64_t active_since;     // in a loop since (0: not in a loop)
     int last_exit;
     int last_pid;             // from the services list
+    int quiet;                // this loop is of a job WSM disabled on purpose: not counted, not shown
     int64_t used;             // LRU
 } wd_loop_entry;
 typedef struct { wd_loop_entry e[WD_LOOP_MAX]; int64_t clock; } wd_loops;
@@ -108,8 +109,28 @@ int wd_loops_observe(wd_loops *l, const wd_config *c, const char *domain, const 
 // Restarts within the window for a label (for the message), -1 when unknown.
 long wd_loops_growth(const wd_loops *l, const char *domain, const char *label, int64_t window_s, int64_t now_s);
 // Ends "active" for loops that stopped growing (no growth for a whole window). Number still active;
-// the most restarted active one is written to *top (may be NULL).
+// the most restarted active one is written to *top (may be NULL). Quiet loops are not counted.
 int wd_loops_settle(wd_loops *l, const wd_config *c, int64_t now_s, const wd_loop_entry **top);
+// Marks the active loop of a label as quiet (until it ends; a new loop is looked at again).
+void wd_loops_set_quiet(wd_loops *l, const char *domain, const char *label);
+
+// ---------------------------------------------------------------- what WSM turns off on purpose
+// wsm-trim.sh writes <support>/watchdog/wsm-quiet at every connect: "job <label>" for the launchd jobs it
+// disables or boots out, "proc <name>" for the processes it freezes (SIGSTOP). Their crash loops and
+// runaways are WSM's own doing, not news: they are not reported. '#' starts a comment; a name is the
+// rest of the line (process names may contain spaces).
+#define WD_QUIET_JOBS 256
+#define WD_QUIET_PROCS 64
+typedef struct {
+    char job[WD_QUIET_JOBS][128]; int njob;
+    char proc[WD_QUIET_PROCS][64]; int nproc;
+} wd_quiet;
+void wd_quiet_parse(wd_quiet *q, const char *text, size_t n);   // replaces what q held
+int wd_quiet_has_job(const wd_quiet *q, const char *label);
+int wd_quiet_has_proc(const wd_quiet *q, const char *name);
+// `launchctl print-disabled <domain>` output: 1 when label is listed as disabled ("label" => disabled,
+// or => true on older macOS), 0 otherwise.
+int wd_parse_disabled(const char *text, size_t n, const char *label);
 
 // ---------------------------------------------------------------- processes and load
 #define WD_PROC_NAME 64

@@ -232,6 +232,72 @@ static void test_launchd(void) {
         wd_loops_observe(&L, &c, "system", lb, 1, 1, i);
     }
     CHECK(wd_loops_growth(&L, "system", "job.0", 600, 300) < 0);
+
+    // a loop of a job WSM turned off on purpose: marked quiet, not counted, until it ends
+    wd_loops_init(&L);
+    int qh = 0;
+    for (int i = 0; i < 6; i++) qh += wd_loops_observe(&L, &c, "system", "com.apple.bluetoothd", 10 + 2 * i, 1, 1000 + i * 60);
+    CHECK_INT(qh, 1);
+    wd_loops_set_quiet(&L, "system", "com.apple.bluetoothd");
+    wd_loops_set_quiet(&L, "system", "not.tracked");   // unknown: nothing happens
+    const wd_loop_entry *qt = (const wd_loop_entry *)1;
+    CHECK_INT(wd_loops_settle(&L, &c, 1000 + 6 * 60, &qt), 0);
+    CHECK(qt == NULL);
+    // it stops, then loops again: a new loop is looked at afresh (not quiet until told so)
+    int64_t q2 = 1000 + 6 * 60;
+    for (int i = 0; i < 8; i++) { q2 += 120; wd_loops_observe(&L, &c, "system", "com.apple.bluetoothd", 22, 1, q2); }
+    CHECK_INT(wd_loops_settle(&L, &c, q2, NULL), 0);
+    qh = 0;
+    for (int i = 0; i < 6; i++) { q2 += 60; qh += wd_loops_observe(&L, &c, "system", "com.apple.bluetoothd", 24 + 2 * i, 1, q2); }
+    CHECK_INT(qh, 1);
+    CHECK_INT(wd_loops_settle(&L, &c, q2, NULL), 1);
+}
+
+static void test_quiet(void) {
+    static wd_quiet q;
+    const char *f = "# Written by wsm-trim.sh\njob com.apple.bluetoothd\n  job   com.apple.Siri.agent  # trailing\n"
+                    "proc corespotlightd\nproc spotlightknowledged\njob com.apple.bluetoothd\nbogus line\njob\n"
+                    "proc Some App  \njob   \n";
+    wd_quiet_parse(&q, f, strlen(f));
+    CHECK_INT(q.njob, 2);       // duplicates once; "job" alone and junk ignored
+    CHECK_INT(q.nproc, 3);
+    CHECK(wd_quiet_has_proc(&q, "Some App"));               // spaces inside a name are kept
+    CHECK(!wd_quiet_has_proc(&q, "Some"));
+    CHECK(wd_quiet_has_job(&q, "com.apple.bluetoothd"));
+    CHECK(wd_quiet_has_job(&q, "com.apple.Siri.agent"));
+    CHECK(!wd_quiet_has_job(&q, "com.apple.bluetooth"));   // whole labels only
+    CHECK(wd_quiet_has_proc(&q, "corespotlightd"));
+    CHECK(!wd_quiet_has_proc(&q, "com.apple.bluetoothd"));  // a job is not a process name
+    wd_quiet_parse(&q, "", 0);                                // a missing file: nothing is quiet
+    CHECK_INT(q.njob + q.nproc, 0);
+    // more lines than slots: no overflow
+    char *big = malloc(400 * 40);
+    big[0] = 0;
+    for (int i = 0; i < 400; i++) { char l[40]; snprintf(l, sizeof l, "job j.%d\nproc p%d\n", i, i); strcat(big, l); }
+    wd_quiet_parse(&q, big, strlen(big));
+    CHECK_INT(q.njob, WD_QUIET_JOBS);
+    CHECK_INT(q.nproc, WD_QUIET_PROCS);
+    free(big);
+
+    size_t n;
+    char *t = fixture("launchctl-print-disabled-system.txt", &n);
+    CHECK(t != NULL);
+    if (t) {
+        CHECK(wd_parse_disabled(t, n, "com.apple.bluetoothd"));
+        CHECK(wd_parse_disabled(t, n, "com.apple.ftp-proxy"));
+        CHECK(!wd_parse_disabled(t, n, "com.apple.cvmsServ"));        // => enabled
+        CHECK(!wd_parse_disabled(t, n, "com.apple.bluetooth"));       // a prefix is not the label
+        CHECK(!wd_parse_disabled(t, n, "com.apple.coreservicesd"));   // not listed
+        free(t);
+    }
+    t = fixture("launchctl-print-disabled-user-old.txt", &n);   // older macOS: true/false
+    CHECK(t != NULL);
+    if (t) {
+        CHECK(wd_parse_disabled(t, n, "com.apple.Siri.agent"));
+        CHECK(!wd_parse_disabled(t, n, "com.apple.photoanalysisd"));
+        free(t);
+    }
+    CHECK(!wd_parse_disabled("", 0, "x"));
 }
 
 // ---------------------------------------------------------------- processes and load
@@ -488,7 +554,8 @@ typedef struct {
     double sim_cpu, app_cpu, mds_cpu;   // their CPU time so far
     long bt_runs;
     int bt_step;
-    unsigned ps_calls, print_calls;
+    unsigned ps_calls, print_calls, disabled_calls;
+    char disabled_sys[2048], disabled_user[2048];
     char print_sys[64 * 1024], print_bt[8 * 1024], print_gui[4096];
 } fake;
 
@@ -513,6 +580,12 @@ static char *f_run(void *ctx, const char *const argv[], size_t *len) {
                  f->app_cpu - (double)((long)f->app_cpu / 60 * 60), (long)f->mds_cpu / 60,
                  f->mds_cpu - (double)((long)f->mds_cpu / 60 * 60));
         return dupn(b, len);
+    }
+    if (!strcmp(argv[1], "print-disabled")) {
+        f->disabled_calls++;
+        if (!strcmp(argv[2], "system")) return dupn(f->disabled_sys, len);
+        if (!strcmp(argv[2], "user/501")) return dupn(f->disabled_user, len);
+        return dupn("disabled services = {\n}\n", len);
     }
     if (!strcmp(argv[2], "system")) return dupn(f->print_sys, len);
     if (!strncmp(argv[2], "gui/", 4) && !strchr(argv[2] + 4, '/')) return dupn(f->print_gui, len);
@@ -713,6 +786,68 @@ static void test_engine(void) {
     wd_engine_free(&E);
 }
 
+// WSM's own doing is not news: jobs wsm-trim.sh turned off (wsm-quiet, or disabled in launchd) and the
+// processes it froze are left out of crash loops, runaways and crash toasts.
+static void quiet_engine_run(const char *name, const char *quiet, const char *disabled_sys, int want_loops) {
+    char sup[1024], rep[1100], hist[1200], outbox[1200], cmd[1200], qp[1200];
+    snprintf(sup, sizeof sup, "%s/wd-quiet-%s", g_tmp, name);
+    snprintf(cmd, sizeof cmd, "rm -rf '%s'", sup);
+    if (system(cmd) != 0) return;
+    snprintf(rep, sizeof rep, "%s/reports", sup);
+    wd_mkdirs(rep);
+    snprintf(hist, sizeof hist, "%s/watchdog/history.jsonl", sup);
+    snprintf(outbox, sizeof outbox, "%s/outbox", sup);
+    snprintf(qp, sizeof qp, "%s/watchdog", sup);
+    wd_mkdirs(qp);
+    snprintf(qp, sizeof qp, "%s/watchdog/wsm-quiet", sup);
+    if (quiet) { FILE *qf = fopen(qp, "w"); if (qf) { fputs(quiet, qf); fclose(qf); } }
+    static fake F;
+    memset(&F, 0, sizeof F);
+    size_t n;
+    char *t;
+    if ((t = fixture("launchctl-print-system.txt", &n))) { snprintf(F.print_sys, sizeof F.print_sys, "%s", t); free(t); }
+    if ((t = fixture("launchctl-print-bluetoothd.txt", &n))) { snprintf(F.print_bt, sizeof F.print_bt, "%s", t); free(t); }
+    if ((t = fixture("launchctl-print-gui.txt", &n))) { snprintf(F.print_gui, sizeof F.print_gui, "%s", t); free(t); }
+    if (disabled_sys) snprintf(F.disabled_sys, sizeof F.disabled_sys, "%s", disabled_sys);
+    int64_t boot = 1797300000, now = boot + 600;
+    F.now = now;
+    F.load = 1.0;
+    F.bt_runs = 900;
+    wd_ops ops = {&F, f_load, f_run, NULL};
+    const char *dirs[1] = {rep};
+    static wd_engine E;
+    CHECK(wd_engine_init(&E, &ops, sup, dirs, 1, 501, 8, boot, now) == 0);
+    // bluetoothd restarts twice a minute; "Some App" spins at 99 % for 15 minutes
+    F.app_rate = 0.99;
+    for (int i = 0; i < 15; i++) { F.now = now; F.bt_runs += 2; wd_engine_tick(&E, now); now += 60; }
+    CHECK_INT(count_lines(hist, "\"kind\":\"crash_loop\""), want_loops);
+    CHECK_INT(E.st.loops_active, want_loops);
+    CHECK(F.disabled_calls <= 2);   // print-disabled only when a loop starts, not every scan
+    int quiet_app = quiet && strstr(quiet, "proc Some App") != NULL;
+    CHECK_INT(count_lines(hist, "\"kind\":\"runaway\""), quiet_app ? 0 : 1);
+    CHECK_INT(E.st.runaways, quiet_app ? 0 : 1);
+    // a crash of a frozen process: in the history, no toast
+    int before = count_files(outbox, "-N-");
+    copy_fixture("swift-frontend-2026-12-14-120041.ips", rep, now);
+    CHECK_INT(wd_engine_scan_reports(&E, now + 10), 1);
+    int quiet_swift = quiet && strstr(quiet, "proc swift-frontend") != NULL;
+    CHECK_INT(count_files(outbox, "-N-"), before + (quiet_swift ? 0 : 1));
+    CHECK_INT(count_lines(hist, "\"kind\":\"crash\""), 1);
+    wd_engine_free(&E);
+}
+
+static void test_engine_quiet(void) {
+    size_t n;
+    char *dis = fixture("launchctl-print-disabled-system.txt", &n);
+    // listed by wsm-trim.sh: no loop, no runaway of the frozen app, no crash toast
+    quiet_engine_run("listed", "# wsm-trim.sh\njob com.apple.bluetoothd\nproc Some App\nproc swift-frontend\n", NULL, 0);
+    // not listed, but disabled in launchd: no loop either (runaways and crashes still reported)
+    quiet_engine_run("disabled", NULL, dis, 0);
+    // neither: reported as before
+    quiet_engine_run("none", "job com.apple.other\n", "disabled services = {\n}\n", 1);
+    free(dis);
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) { fprintf(stderr, "usage: test_watchdog <fixtures> <tmp>\n"); return 2; }
     g_fix = argv[1];
@@ -725,5 +860,7 @@ int main(int argc, char **argv) {
     test_rate_seen();
     test_events();
     test_engine();
+    test_quiet();
+    test_engine_quiet();
     return test_summary("test_watchdog");
 }

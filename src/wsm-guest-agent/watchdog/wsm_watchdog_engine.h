@@ -40,6 +40,8 @@ typedef struct {
     int64_t started;
     wd_seen seen; wd_rate rate; wd_loops loops; wd_load load; wd_runaways run; wd_state st;
     wd_proc *prev; size_t nprev; int64_t prev_t;
+    wd_quiet quiet; int64_t quiet_mtime;  // wsm-quiet (written by wsm-trim.sh), re-read when it changes
+    unsigned quieted;                   // loops, runaways and crash toasts left out because of it
     int64_t next_loops, next_ps;
     char state_sum[400]; int state_level; int64_t state_at;
     char host_sum[400]; int host_level; int64_t host_at;

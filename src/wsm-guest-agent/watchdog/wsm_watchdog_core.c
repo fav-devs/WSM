@@ -672,8 +672,13 @@ int wd_loops_observe(wd_loops *l, const wd_config *c, const char *domain, const 
     e->ns++;
     // the baseline may be just outside the window: growth over at most window + one scan
     long g = growth_since(e, now_s - c->loop_window_s - base);
-    if (g >= c->loop_runs && !e->active_since) { e->active_since = now_s; return 1; }
+    if (g >= c->loop_runs && !e->active_since) { e->active_since = now_s; e->quiet = 0; return 1; }
     return 0;
+}
+
+void wd_loops_set_quiet(wd_loops *l, const char *domain, const char *label) {
+    wd_loop_entry *e = loop_find(l, domain, label, 0);
+    if (e) e->quiet = 1;
 }
 
 long wd_loops_growth(const wd_loops *l, const char *domain, const char *label, int64_t window_s, int64_t now_s) {
@@ -692,12 +697,69 @@ int wd_loops_settle(wd_loops *l, const wd_config *c, int64_t now_s, const wd_loo
     for (int i = 0; i < WD_LOOP_MAX; i++) {
         wd_loop_entry *e = &l->e[i];
         if (!e->label[0] || !e->active_since) continue;
-        if (now_s - e->last_growth >= c->loop_window_s) { e->active_since = 0; continue; }
+        if (now_s - e->last_growth >= c->loop_window_s) { e->active_since = 0; e->quiet = 0; continue; }
+        if (e->quiet) continue;
         n++;
         long g = growth_since(e, now_s - c->loop_window_s - c->loop_scan_s);
         if (top && g > best) { best = g; *top = e; }
     }
     return n;
+}
+
+// ---------------------------------------------------------------- what WSM turns off on purpose
+
+void wd_quiet_parse(wd_quiet *q, const char *text, size_t n) {
+    q->njob = q->nproc = 0;
+    const char *p = text, *end = text + n;
+    while (p < end) {
+        const char *e = line_end(p, end);
+        char line[256];
+        line_copy(line, sizeof line, p, (size_t)(e - p));
+        p = e < end ? e + 1 : e;
+        char *h = strchr(line, '#');
+        if (h) *h = 0;
+        // "<kind> <name>": the name is the rest of the line (process names may have spaces)
+        char *sp = strchr(line, ' ');
+        if (!sp) continue;
+        *sp = 0;
+        const char *kind = line;
+        char name[200];
+        str_copy(name, sizeof name, sp + 1);
+        if (!name[0]) continue;
+        if (!strcmp(kind, "job") && q->njob < WD_QUIET_JOBS && !wd_quiet_has_job(q, name))
+            str_copy(q->job[q->njob++], sizeof q->job[0], name);
+        else if (!strcmp(kind, "proc") && q->nproc < WD_QUIET_PROCS && !wd_quiet_has_proc(q, name))
+            str_copy(q->proc[q->nproc++], sizeof q->proc[0], name);
+    }
+}
+
+int wd_quiet_has_job(const wd_quiet *q, const char *label) {
+    for (int i = 0; i < q->njob; i++) if (!strcmp(q->job[i], label)) return 1;
+    return 0;
+}
+
+int wd_quiet_has_proc(const wd_quiet *q, const char *name) {
+    for (int i = 0; i < q->nproc; i++) if (!strcmp(q->proc[i], name)) return 1;
+    return 0;
+}
+
+int wd_parse_disabled(const char *text, size_t n, const char *label) {
+    const char *p = text, *end = text + n;
+    size_t ll = strlen(label);
+    while (p < end) {
+        const char *e = line_end(p, end);
+        char line[512];
+        line_copy(line, sizeof line, p, (size_t)(e - p));
+        p = e < end ? e + 1 : e;
+        // "com.apple.foo" => disabled
+        if (line[0] != '"' || strncmp(line + 1, label, ll) || line[ll + 1] != '"') continue;
+        const char *v = strstr(line + ll + 2, "=>");
+        if (!v) continue;
+        v += 2;
+        while (*v == ' ') v++;
+        return !strcmp(v, "disabled") || !strcmp(v, "true");
+    }
+    return 0;
 }
 
 // ---------------------------------------------------------------- processes and load
