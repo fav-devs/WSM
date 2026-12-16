@@ -73,6 +73,17 @@
 
       <!-- The macOS runtime at a glance, two lines so the pane never clips it at 900 x 600. Hidden while the pane is compact. -->
       <NavigationView.PaneFooter>
+        <StackPanel>
+          <!-- One banner on every page, most important first: WSM starting or not starting, macOS needs attention (LifeView),
+               a restart for the Mac desktop profile, or the Mac desktop is open. -->
+          <Grid x:Name="BannerHost" Visibility="Collapsed" Margin="8,4,8,0"><InfoBar x:Name="Banner" IsOpen="False" IsClosable="False">
+            <InfoBar.Content>
+              <StackPanel Margin="0,0,0,10" Spacing="4">
+                <ProgressBar x:Name="BannerProgress" IsIndeterminate="True" Visibility="Collapsed"/>
+                <HyperlinkButton x:Name="BannerLogs" Content="Open logs" Padding="0" Visibility="Collapsed" Click="MiLogs_Click"/>
+              </StackPanel>
+            </InfoBar.Content>
+          </InfoBar></Grid>
         <Grid x:Name="RuntimePanel" Margin="8,4,8,8" Padding="12,8,8,10" RowSpacing="6" ColumnSpacing="4" CornerRadius="8"
               Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
           <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -95,22 +106,12 @@
             <TextBlock x:Name="RtMem" Grid.Column="1" Text="–" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
           </Grid>
         </Grid>
+        </StackPanel>
       </NavigationView.PaneFooter>
 
       <Grid>
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-        <!-- One banner on every page, most important first: WSM starting or not starting, macOS needs attention (LifeView),
-             a restart for the Mac desktop profile, or the Mac desktop is open. -->
-        <Grid x:Name="BannerHost" Visibility="Collapsed" MaxWidth="960" Padding="30,8,30,0" HorizontalAlignment="Stretch"><InfoBar x:Name="Banner" IsOpen="False" IsClosable="False">
-          <InfoBar.Content>
-            <StackPanel Margin="0,0,0,10" Spacing="4">
-              <ProgressBar x:Name="BannerProgress" IsIndeterminate="True" Visibility="Collapsed"/>
-              <HyperlinkButton x:Name="BannerLogs" Content="Open logs" Padding="0" Visibility="Collapsed" Click="MiLogs_Click"/>
-            </StackPanel>
-          </InfoBar.Content>
-        </InfoBar></Grid>
         <!-- A Mac app dropped on any page installs (the Apps section draws its own drop target and handles it there). -->
-        <Frame x:Name="PageFrame" Grid.Row="1" AllowDrop="True" DragOver="PageFrame_DragOver" Drop="PageFrame_Drop"/>
+        <Frame x:Name="PageFrame" AllowDrop="True" DragOver="PageFrame_DragOver" Drop="PageFrame_Drop"/>
       </Grid>
     </NavigationView>
 

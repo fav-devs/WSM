@@ -7,7 +7,7 @@ public sealed partial class DevicesNotificationsPage : SectionPage
     public DevicesNotificationsPage()
     {
         InitializeComponent();
-        Build("Devices & Notifications", useTabs: false, searchable: false,
+        Build("Devices & Notifications", useTabs: true, searchable: false,
             new("devices", "Devices", () => new DevicesSection()),
             new("notifications", "Notifications", () => new NotificationsSection()));
     }

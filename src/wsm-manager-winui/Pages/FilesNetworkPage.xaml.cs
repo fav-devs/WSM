@@ -7,7 +7,7 @@ public sealed partial class FilesNetworkPage : SectionPage
     public FilesNetworkPage()
     {
         InitializeComponent();
-        Build("Files & Network", useTabs: false, searchable: false,
+        Build("Files & Network", useTabs: true, searchable: false,
             new("files", "Files", () => new FilesSection()),
             new("network", "Network", () => new NetworkSection()),
             new("links", "Links", () => new LinksSection()));

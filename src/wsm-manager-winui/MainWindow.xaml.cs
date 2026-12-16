@@ -108,6 +108,7 @@ public sealed partial class MainWindow : Window
         // A page that fails to load (its XAML, its constructor) is reported, not left as a blank frame.
         PageFrame.NavigationFailed += (_, e) => { e.Handled = true; Diag.Error($"Couldn't show {e.SourcePageType?.Name}", e.Exception); };
 
+        BuildNavChildren();
         var tag = StartOptions.PageTag(startPage) ?? NavMap.Default;
         // --isolate with --page Tag/section: that page makes only that section (SectionPage.Only).
         if (App.Options.Isolate && NavMap.Resolve(startPage) is { Section: { } only } to && PageList.FirstOrDefault(p => p.Tag == to.Tag).Page is { } isolated)
@@ -241,13 +242,33 @@ public sealed partial class MainWindow : Window
     public void Navigate(string name)
     {
         if (NavMap.Resolve(name) is not { } to) return;
-        var item = Nav.MenuItems.Concat(Nav.FooterMenuItems).OfType<NavigationViewItem>().FirstOrDefault(n => (string?)n.Tag == to.Tag);
-        if (item != null && !ReferenceEquals(Nav.SelectedItem, item)) Nav.SelectedItem = item;   // Nav_SelectionChanged shows the page
+        // The sidebar item of the section (each page lists its sections under it); a page alone means its first one.
+        var parent = Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(n => (string?)n.Tag == to.Tag);
+        var item = parent?.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(n => (string?)n.Tag == $"{to.Tag}/{to.Section}")
+                   ?? parent?.MenuItems.OfType<NavigationViewItem>().FirstOrDefault() ?? parent;
+        if (item != null && !ReferenceEquals(Nav.SelectedItem, item)) Nav.SelectedItem = item;   // Nav_SelectionChanged shows it
         Go(to.Tag, to.Section);
+    }
+    // Each page lists its sections in the sidebar, under it (the sections of the pages that were merged).
+    static readonly Dictionary<string, string> SectionLabel = new() { ["apps"] = "Installed", ["running"] = "Running", ["mac"] = "Mac", ["storage"] = "Disk space" };
+    void BuildNavChildren()
+    {
+        foreach (var page in Nav.MenuItems.OfType<NavigationViewItem>())
+        {
+            if (page.Tag is not string tag || page.MenuItems.Count > 0) continue;
+            var secs = NavMap.Moved.Where(m => m.Tag == tag).Select(m => (m.Section, m.OldTitle))
+                .Concat(NavMap.Added.Where(a => a.Tag == tag).Select(a => (a.Section, a.Label)));
+            foreach (var (sec, title) in secs)
+                page.MenuItems.Add(new NavigationViewItem { Content = SectionLabel.GetValueOrDefault(sec, title), Tag = $"{tag}/{sec}" });
+            page.IsExpanded = true;
+            page.SelectsOnInvoked = false;     // the page item expands and collapses; its sections are what open
+        }
     }
     void Nav_SelectionChanged(NavigationView s, NavigationViewSelectionChangedEventArgs e)
     {
-        if (e.SelectedItem is NavigationViewItem i && i.Tag is string t) Go(t, null);
+        if (e.SelectedItem is not NavigationViewItem { Tag: string t }) return;
+        var slash = t.IndexOf('/');
+        if (slash > 0) Go(t[..slash], t[(slash + 1)..]); else Go(t, null);
     }
     void Go(string tag, string? section)
     {

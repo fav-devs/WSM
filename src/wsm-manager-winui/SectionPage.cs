@@ -45,7 +45,8 @@ public class SectionPage : Page
 
     public SectionPage() { }
 
-    public string Title => shell.Title;
+    string pageTitle = "";
+    public string Title => pageTitle;
     public IReadOnlyList<Part> Sections => sections;
     public string? CurrentSection => current?.Key;
 
@@ -53,7 +54,8 @@ public class SectionPage : Page
     protected void Build(string title, bool useTabs, bool searchable, params Section[] list)
     {
         Content = shell;
-        shell.Title = title;
+        pageTitle = title;
+        shell.Title = useTabs ? "" : title;   // a tabbed page is told apart by its sidebar item; the section has its own heading
         tabs = useTabs;
         if (Only is { } only && only.Page == GetType() && list.Any(s => s.Key == only.Key))
             list = list.Where(s => s.Key == only.Key).ToArray();
@@ -61,31 +63,11 @@ public class SectionPage : Page
         if (tabs)
         {
             shell.Scrolls = false;
-            bar = new SelectorBar { Margin = new Thickness(-12, -8, 0, 12) };
-            foreach (var s in sections) bar.Items.Add(new SelectorBarItem { Text = s.Label, Tag = s.Key });
-            bar.SelectionChanged += (_, _) => { if (bar.SelectedItem?.Tag is string k) Select(k); };
-            var g = new Grid();
-            g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            g.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            g.Children.Add(bar);
-            Grid.SetRow(tabContent, 1);
-            g.Children.Add(tabContent);
-            shell.Body = g;
+            shell.Body = tabContent;
         }
         else
         {
             var column = new StackPanel { Spacing = 40 };
-            if (sections.Count > 1)
-            {
-                var jump = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Margin = new Thickness(-12, -12, 0, -24) };
-                foreach (var s in sections)
-                {
-                    var b = new HyperlinkButton { Content = s.Label, Tag = s.Key };
-                    b.Click += (_, _) => ShowSection(s.Key);
-                    jump.Children.Add(b);
-                }
-                column.Children.Add(jump);
-            }
             foreach (var s in sections) column.Children.Add(s.View);
             shell.Body = column;
             // A section made to fill the window (the wsm.toml editor) gets the window's height here, where the
@@ -188,12 +170,16 @@ public class SectionPage : Page
             // A section that does not scroll by itself gets a ScrollViewer of its own in a tab.
             shown = IsFill(next.View)
                 ? next.View
-                : new ScrollViewer { Content = next.View, HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 0, 40) };
+                : new ScrollViewer { Content = Column(next.View), HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 0, 40) };
             tabViews[key] = shown;
         }
         tabContent.Content = shown;
         if (onScreen) Notify(next, true);
     }
+
+    // A section that does not fill the window sits in a centered column of at most 960 px (the Apps grid uses the width).
+    FrameworkElement Column(FrameworkElement v) =>
+        GetType().Name == "AppsPage" ? v : new Grid { MaxWidth = PageShell.ColumnWidth, Padding = new Thickness(30, 0, 30, 0), HorizontalAlignment = HorizontalAlignment.Stretch, Children = { v } };
 
     static bool IsFill(FrameworkElement v) => v is SectionShell { Fill: true } || (v as UserControl)?.Content is SectionShell { Fill: true };
 
