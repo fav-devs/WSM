@@ -80,6 +80,11 @@ Most of this work is **not yet released** and much of it has not run on a real W
   off is 0x67, with the system volume kept sealed. It is off by default for new installs, but nothing changes
   until the user has seen the pros and cons and chosen. With SIP off, the trim really disables and boots out
   Apple's Spotlight helpers instead of freezing them after each start ([sip.md](sip.md)).
+- **Visual effects toggle (Liquid Glass)**: "Visual effects (Liquid Glass and transparency)" on the Mac settings
+  page, `wsm glass status|on|off`, the `transparency` key of `/api/settings/macos` and `wsmg glass status|on|off`.
+  The default is now full: WSM no longer forces Reduce Transparency on in macOS and in simulated iOS devices, so
+  macOS 26 and iOS 26 apps show Liquid Glass. The trim, the first-boot setup and the simulator tune follow the
+  setting; simulated devices pick a change up when the app is relaunched ([glass.md](glass.md)).
 
 ### Devices
 

@@ -1374,6 +1374,8 @@ menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | 
            menu   (numbered, in Terminal) | session-menu [install|remove|status]   (the full-session account's menu)
            sip [status [--json]|off [--value V]|on]   (System Integrity Protection in the VM, from its next start;
                                                       also --relax/--restore for grants)
+           glass [status [--json]|on|off]   (visual effects: Liquid Glass and transparency in macOS and the iOS
+                                                      Simulator devices; on = full, off = reduced; aliases full|reduced)
            grants ARGS | signing ARGS | sign-file FILE ID
            firstboot | stage-firstboot ARGS | network-setup ARGS
            notify ARGS (install-notify.sh) | notify-tap ARGS (wsm-agent notify) | link ARGS (install-link-router.sh)
@@ -1433,6 +1435,7 @@ main() {
         # --- sh scripts
         grants) script /bin/sh src/wsm-guest-agent/grants/wsm-grants.sh "$@" ;;
         sip) cmd_sip "$@" ;;
+        glass) script /bin/sh src/wsm-guest/agent/wsm-glass.sh "$@" ;;   # as the user (no sudo); docs/guest-bundle.md
         signing) script /bin/sh src/wsm-guest-agent/grants/wsm-signing.sh "$@" ;;
         sign-file) script /bin/sh src/wsm-guest-agent/grants/wsm-sign-file.sh "$@" ;;
         firstboot) script /bin/sh src/wsm-guest/firstboot/wsm-firstboot.sh "$@" ;;

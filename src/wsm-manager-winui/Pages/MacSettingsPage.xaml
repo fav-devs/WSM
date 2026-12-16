@@ -48,6 +48,20 @@
         </Border>
       </StackPanel>
 
+      <!-- Visual effects in macOS (MacSettings.cs, Glass): "transparency" in GET/POST /api/settings/macos. wsmd keeps the
+           choice, so the row works while macOS is off. Every change asks first, with the pros and cons. -->
+      <TextBlock Text="Appearance" Style="{StaticResource SectionHeader}"/>
+      <tk:SettingsCard Header="Visual effects (Liquid Glass and transparency)">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE771;"/></tk:SettingsCard.HeaderIcon>
+        <tk:SettingsCard.Description>
+          <StackPanel Spacing="2">
+            <TextBlock Text="In macOS and the iOS simulator. Off reduces transparency." TextWrapping="Wrap"/>
+            <TextBlock x:Name="GlassStatus" TextWrapping="Wrap" Text="Checking…" AutomationProperties.LiveSetting="Polite"/>
+          </StackPanel>
+        </tk:SettingsCard.Description>
+        <ToggleSwitch x:Name="GlassSwitch" IsEnabled="False" Toggled="Glass_Toggled" AutomationProperties.Name="Visual effects (Liquid Glass and transparency)"/>
+      </tk:SettingsCard>
+
       <!-- SIP in the macOS VM (MacSettings.cs, Sip): GET/POST /api/settings/macos. wsmd keeps the choice, so the row works
            while macOS is off. Every change asks first, with the pros and cons. -->
       <TextBlock Text="Security" Style="{StaticResource SectionHeader}"/>

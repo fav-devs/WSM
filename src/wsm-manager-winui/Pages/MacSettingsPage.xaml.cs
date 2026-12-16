@@ -14,13 +14,17 @@ public sealed partial class MacSettingsPage : Page
     Sip.State? sip;
     bool sipQuiet, sipBusy;
     static bool sipAsked;   // the first-time question, once per Manager session
+    // Visual effects (Glass in MacSettings.cs): the same, with its own flags and SettingWriter key, so a change to one
+    // switch in flight never holds up or replaces the other.
+    Glass.State? glass;
+    bool glassQuiet, glassBusy;
 
     public MacSettingsPage() => InitializeComponent();
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
-        var sipLoad = RefreshSip(firstLook: true);
+        var macosLoad = RefreshMacos(firstLook: true);
         await Refresh();
-        await sipLoad;
+        await macosLoad;
     }
 
     async Task Refresh()
@@ -143,15 +147,17 @@ public sealed partial class MacSettingsPage : Page
         else await Refresh();
     }
 
-    async void Refresh_Click(object sender, RoutedEventArgs e) => await Task.WhenAll(Refresh(), RefreshSip());
+    async void Refresh_Click(object sender, RoutedEventArgs e) => await Task.WhenAll(Refresh(), RefreshMacos());
     void CopyReport_Click(object sender, RoutedEventArgs e) => Ui.Copy(ReportText.Text, "Report copied.");
 
-    // ---------- System Integrity Protection in the macOS VM ----------
-    async Task RefreshSip(bool firstLook = false)
+    // ---------- GET /api/settings/macos: SIP and visual effects ----------
+    async Task RefreshMacos(bool firstLook = false)
     {
         var r = await Api.Get(Sip.Path);
         var s = Sip.Parse(r.Json);
         ShowSip(s, s == null ? Sip.Unavailable(r, Wsm.Waiting) : "");
+        var g = Glass.Parse(r.Json);
+        ShowGlass(g, g == null ? Glass.Unavailable(r, Wsm.Waiting) : "");
         // Not chosen yet: ask once per session (not while --screenshot draws the page unattended).
         if (firstLook && s is { Acknowledged: false } && !sipAsked && App.Options.Screenshot == null)
         {
@@ -206,8 +212,12 @@ public sealed partial class MacSettingsPage : Page
                 if (s?.RestartNeeded == true) SipRestartNotice.IsOpen = true;
             }
             else Ui.Fail(r, "Couldn't change System Integrity Protection.");
-            if (s != null) ShowSip(s, "");
-            else await RefreshSip();
+            if (s != null)
+            {
+                ShowSip(s, "");
+                if (Glass.Parse(r.Json) is { } g) ShowGlass(g, "");   // the answer is the whole object
+            }
+            else await RefreshMacos();
         }
         finally
         {
@@ -219,8 +229,88 @@ public sealed partial class MacSettingsPage : Page
     // "off" (Turn off SIP), "on" (Keep SIP on), or null when closed with Escape.
     static async Task<string?> AskSip()
     {
+        var d = new ContentDialog
+        {
+            Title = Sip.DialogTitle,
+            Content = Explainer(Sip.Explainer),
+            PrimaryButtonText = "Turn off SIP",
+            CloseButtonText = "Keep SIP on",
+            DefaultButton = ContentDialogButton.Close,   // the safe choice
+        };
+        // Close and Escape both end with ContentDialogResult.None: only the button counts as a choice.
+        var kept = false;
+        d.CloseButtonClick += (_, _) => kept = true;
+        var result = await Ui.ShowDialog(d);
+        return result == ContentDialogResult.Primary ? "off" : kept ? "on" : null;
+    }
+
+    // ---------- Visual effects in macOS (Liquid Glass and transparency) ----------
+    void ShowGlass(Glass.State? g, string why)
+    {
+        glass = g;
+        var line = g != null ? Glass.Line(g) : why;
+        GlassStatus.Text = line;
+        GlassStatus.Visibility = line.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        GlassSwitch.IsEnabled = g != null && !glassBusy;
+        if (g != null && !glassBusy) SetGlassSwitch(g.On);   // while asking, the switch shows the user's pick
+    }
+
+    void SetGlassSwitch(bool on)
+    {
+        glassQuiet = true;
+        try { GlassSwitch.IsOn = on; }
+        finally { glassQuiet = false; }
+    }
+
+    // The switch stays where the user put it while the dialog asks; Cancel (or a failed change) puts it back.
+    async void Glass_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (glassQuiet || glass == null) return;
+        var on = GlassSwitch.IsOn;
+        if (glassBusy || on == glass.On) return;
+        glassBusy = true;
+        GlassSwitch.IsEnabled = false;
+        try
+        {
+            if (!await AskGlass(on)) return;
+            var value = on ? "full" : "reduced";
+            var r = await Lifecycle.Settings.Apply(Glass.Path, Glass.Change(value), Glass.ReadBack(p => Api.Get(p), value), Glass.Key);
+            var g = r.Ok ? Glass.Parse(r.Json) : null;
+            if (r.Ok) Ui.Toast(Glass.Done(value), InfoBarSeverity.Success);
+            else Ui.Fail(r, "Couldn't change the visual effects.");
+            if (g != null)
+            {
+                glass = g;
+                if (Sip.Parse(r.Json) is { } s) ShowSip(s, "");   // the answer is the whole object
+            }
+            else await RefreshMacos();
+        }
+        finally
+        {
+            glassBusy = false;
+            ShowGlass(glass, GlassStatus.Text);
+        }
+    }
+
+    // true when the user confirms the change.
+    static async Task<bool> AskGlass(bool on)
+    {
+        var d = new ContentDialog
+        {
+            Title = Glass.DialogTitle,
+            Content = Explainer(Glass.Explainer),
+            PrimaryButtonText = Glass.Ok(on),
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        return await Ui.ShowDialog(d) == ContentDialogResult.Primary;
+    }
+
+    // A dialog's pros and cons: each block is a paragraph, or a heading followed by its bullets.
+    static ScrollViewer Explainer(string[][] blocks)
+    {
         var panel = new StackPanel { Spacing = 12 };
-        foreach (var block in Sip.Explainer)
+        foreach (var block in blocks)
         {
             var group = new StackPanel { Spacing = 4 };
             for (var i = 0; i < block.Length; i++)
@@ -232,18 +322,6 @@ public sealed partial class MacSettingsPage : Page
             }
             panel.Children.Add(group);
         }
-        var d = new ContentDialog
-        {
-            Title = Sip.DialogTitle,
-            Content = new ScrollViewer { Content = panel, MaxHeight = 480 },
-            PrimaryButtonText = "Turn off SIP",
-            CloseButtonText = "Keep SIP on",
-            DefaultButton = ContentDialogButton.Close,   // the safe choice
-        };
-        // Close and Escape both end with ContentDialogResult.None: only the button counts as a choice.
-        var kept = false;
-        d.CloseButtonClick += (_, _) => kept = true;
-        var result = await Ui.ShowDialog(d);
-        return result == ContentDialogResult.Primary ? "off" : kept ? "on" : null;
+        return new ScrollViewer { Content = panel, MaxHeight = 480 };
     }
 }

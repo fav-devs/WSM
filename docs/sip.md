@@ -107,7 +107,9 @@ it shows "Filesystem Protections: disabled". The trim treats either form as SIP 
 The model is `src/wsm-runtime/include/wsm/macos_sip.hpp`, tested in `tests/bus/wsm_sip_settings_tests.cpp`.
 
 **Settings.** `runtime\config\macos.json` holds `{"sip":"off"|"on","sip_acknowledged":bool}`. The default is
-off / false. While `sip_acknowledged` is false, wsmd never changes SIP in macOS.
+off / false. While `sip_acknowledged` is false, wsmd never changes SIP in macOS. The same file also holds
+`"transparency"`, the visual effects setting ([glass.md](glass.md)); saving either setting keeps the other, and the
+GET/POST answers below carry a `transparency` object too.
 
 **`GET /api/settings/macos`** returns:
 

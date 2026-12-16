@@ -1,0 +1,5 @@
+#!/bin/sh
+# Mock xcode-select -p: Xcode is installed, unless MOCK_NO_XCODE=1 (exit 2, as with no developer folder).
+echo "xcode-select $*" >> "${MOCK_LOG:-/dev/null}"
+[ "${MOCK_NO_XCODE:-0}" = 1 ] && { echo "xcode-select: error: unable to get active developer directory" >&2; exit 2; }
+echo /Applications/Xcode.app/Contents/Developer

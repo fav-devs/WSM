@@ -43,6 +43,13 @@ static void test_settings_json() {
     CHECK(!sip::merge_settings(w, "[]").empty());
     CHECK_EQ(w.sip, std::string("on"));
     CHECK(w.acknowledged);
+    // the file also holds the visual effects setting (macos_glass.hpp): SIP skips it, whatever its value
+    sip::Settings x;
+    CHECK_EQ(sip::merge_settings(x, "{\"sip\":\"on\",\"sip_acknowledged\":true,\"transparency\":\"reduced\"}"), std::string());
+    CHECK_EQ(x.sip, std::string("on"));
+    CHECK(x.acknowledged);
+    CHECK_EQ(sip::merge_settings(x, "{\"transparency\":\"bogus\"}"), std::string());
+    CHECK_EQ(x.sip, std::string("on"));
     // a partial file keeps the rest
     sip::Settings p;
     CHECK_EQ(sip::merge_settings(p, "{\"sip_acknowledged\":true}"), std::string());
