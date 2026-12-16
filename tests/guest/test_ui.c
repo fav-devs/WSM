@@ -8,6 +8,7 @@
 #pragma GCC diagnostic ignored "-Wformat-truncation"
 #endif
 #include "wsm_test.h"
+#include "../../src/wsm-guest-agent/common/wsm_motion.h"
 #include "../../src/wsm-guest-agent/common/wsm_json.h"
 #include "../../src/wsm-guest-agent/common/wsm_ui.h"
 #include "../../src/wsm-guest-agent/common/wsm_apps.h"
@@ -390,6 +391,145 @@ static void test_sim_ops(void) {
     CHECK(args8(&r, &st, &om, of, a12) == -1);   // a dangling --at
 }
 
+static int argsn(wsm_ui_req *r, const char *const *v) {   // up to 16 words, NULL-terminated
+    int n = 0, st, om;
+    char of[512], err[200];
+    while (n < 16 && v[n]) n++;
+    return wsm_ui_parse_args(n, v, r, &st, &om, of, sizeof of, err, sizeof err);
+}
+
+// hz, ease and retry on drag; move; fps.
+static void test_motion_ops(void) {
+    wsm_ui_req r, b;
+    wsm_ui_req_init(&r);
+    CHECK(r.ease == -1 && r.hz == 0 && !r.retry);
+    snprintf(r.id, sizeof r.id, "%s", "g1");
+    r.op = WSM_UI_DRAG;
+    snprintf(r.app, sizeof r.app, "%s", "com.apple.iphonesimulator");
+    r.window = 77;
+    r.npath = 2;
+    r.path[0][0] = 10.25; r.path[0][1] = 700;
+    r.path[1][0] = 10.25; r.path[1][1] = 300;
+    r.ms = 250;
+    r.hz = 120;
+    r.ease = WSM_EASE_FLING;
+    char *j = wsm_ui_req_json(&r);
+    CHECK_STR(j, "{\"v\":1,\"id\":\"g1\",\"op\":\"drag\",\"app\":\"com.apple.iphonesimulator\",\"path\":[[10.25,700],[10.25,300]],"
+                 "\"ms\":250,\"hz\":120,\"ease\":\"fling\",\"window\":77}");
+    CHECK(j && wsm_ui_req_parse(j, strlen(j), &b) == 0 && b.hz == 120 && b.ease == WSM_EASE_FLING && !b.retry && b.path[0][0] == 10.25);
+    free(j);
+    r.hz = WSM_MOTION_HZ_DISPLAY;
+    j = wsm_ui_req_json(&r);
+    CHECK(j && strstr(j, "\"hz\":-1") && wsm_ui_req_parse(j, strlen(j), &b) == 0 && b.hz == WSM_MOTION_HZ_DISPLAY);
+    free(j);
+    r.hz = 9;
+    CHECK(wsm_ui_req_json(&r) == NULL);
+    r.hz = 481;
+    CHECK(wsm_ui_req_json(&r) == NULL);
+    r.hz = 0;
+    r.ease = WSM_EASE_N;
+    CHECK(wsm_ui_req_json(&r) == NULL);
+    r.ease = -1;
+    r.retry = 1;                 // retry is for a tap
+    CHECK(wsm_ui_req_json(&r) == NULL);
+    r.npath = 1;
+    r.ms = 100;
+    j = wsm_ui_req_json(&r);
+    CHECK(j && strstr(j, "\"retry\":true") && wsm_ui_req_parse(j, strlen(j), &b) == 0 && b.retry && b.npath == 1);
+    free(j);
+    r.window = 0;                // ... in a window
+    CHECK(wsm_ui_req_json(&r) == NULL);
+
+    // move
+    wsm_ui_req_init(&r);
+    snprintf(r.id, sizeof r.id, "%s", "m1");
+    r.op = WSM_UI_MOVE;
+    snprintf(r.app, sizeof r.app, "%s", "com.apple.iphonesimulator");
+    r.window = 5;
+    CHECK(wsm_ui_req_json(&r) == NULL);   // no place
+    r.has_xy = 1;
+    r.x = 340;
+    r.y = 25;
+    j = wsm_ui_req_json(&r);
+    CHECK_STR(j, "{\"v\":1,\"id\":\"m1\",\"op\":\"move\",\"app\":\"com.apple.iphonesimulator\",\"x\":340,\"y\":25,\"window\":5}");
+    CHECK(j && wsm_ui_req_parse(j, strlen(j), &b) == 0 && b.op == WSM_UI_MOVE && b.x == 340 && b.y == 25 && b.window == 5);
+    free(j);
+    r.window = 0;
+    CHECK(wsm_ui_req_json(&r) == NULL);
+
+    // fps
+    wsm_ui_req_init(&r);
+    snprintf(r.id, sizeof r.id, "%s", "f1");
+    r.op = WSM_UI_FPS;
+    snprintf(r.app, sizeof r.app, "%s", "com.apple.iphonesimulator");
+    r.window = 5;
+    r.ms = 5000;
+    j = wsm_ui_req_json(&r);
+    CHECK_STR(j, "{\"v\":1,\"id\":\"f1\",\"op\":\"fps\",\"app\":\"com.apple.iphonesimulator\",\"ms\":5000,\"window\":5}");
+    CHECK(j && wsm_ui_req_parse(j, strlen(j), &b) == 0 && b.op == WSM_UI_FPS && b.ms == 5000);
+    free(j);
+    r.ms = WSM_UI_FPS_MAX_MS + 1;
+    CHECK(wsm_ui_req_json(&r) == NULL);
+    r.ms = 499;
+    CHECK(wsm_ui_req_json(&r) == NULL);
+
+    const char *bad[] = {
+        "{\"v\":1,\"id\":\"x\",\"op\":\"drag\",\"path\":[[1,2]],\"ease\":\"bounce\"}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"drag\",\"path\":[[1,2]],\"ease\":3}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"drag\",\"path\":[[1,2]],\"hz\":1000}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"drag\",\"path\":[[1,2]],\"retry\":true}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"click\",\"x\":1,\"y\":2,\"hz\":120}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"click\",\"x\":1,\"y\":2,\"ease\":\"linear\"}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"move\",\"x\":1,\"y\":2,\"window\":3}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"move\",\"app\":\"a.b\",\"x\":1,\"window\":3}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"fps\",\"app\":\"a.b\",\"window\":3}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"fps\",\"app\":\"a.b\",\"ms\":1000}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"windows\",\"app\":\"a.b\",\"x\":1,\"y\":2}",
+        "{\"v\":1,\"id\":\"x\",\"op\":\"key\",\"keys\":\"return\",\"ms\":5}",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        int rc = wsm_ui_req_parse(bad[i], strlen(bad[i]), &b);
+        CHECK(rc == -1);
+        if (rc != -1) fprintf(stderr, "  accepted: %s\n", bad[i]);
+    }
+
+    // arguments
+    const char *a1[] = {"drag", "--app", "a.b", "--window", "3", "--at", "1,2", "--at", "1,9", "--hz", "240", "--ease", "in-out", NULL};
+    CHECK(argsn(&r, a1) == 0 && r.hz == 240 && r.ease == WSM_EASE_INOUT && r.npath == 2);
+    const char *a2[] = {"drag", "--at", "1,2", "--hz", "display", NULL};
+    CHECK(argsn(&r, a2) == 0 && r.hz == WSM_MOTION_HZ_DISPLAY);
+    const char *a3[] = {"drag", "--at", "1,2", "--hz", "0", NULL};
+    CHECK(argsn(&r, a3) == -1);
+    const char *a4[] = {"drag", "--at", "1,2", "--hz", "120x", NULL};
+    CHECK(argsn(&r, a4) == -1);
+    const char *a5[] = {"drag", "--at", "1,2", "--ease", "bounce", NULL};
+    CHECK(argsn(&r, a5) == -1);
+    const char *a6[] = {"drag", "--app", "a.b", "--window", "3", "--at", "1,2", "--retry", NULL};
+    CHECK(argsn(&r, a6) == 0 && r.retry);
+    const char *a7[] = {"drag", "--app", "a.b", "--window", "3", "--at", "1,2", "--at", "3,4", "--retry", NULL};
+    CHECK(argsn(&r, a7) == -1);
+    const char *a8[] = {"drag", "--at", "1,2", "--retry", NULL};
+    CHECK(argsn(&r, a8) == -1);
+    const char *a9[] = {"click", "--at", "1,2", "--hz", "120", NULL};
+    CHECK(argsn(&r, a9) == -1);
+    const char *m1[] = {"move", "--app", "a.b", "--window", "3", "--to", "340,25", NULL};
+    CHECK(argsn(&r, m1) == 0 && r.op == WSM_UI_MOVE && r.x == 340 && r.y == 25 && r.has_xy);
+    const char *m2[] = {"move", "--app", "a.b", "--to", "340,25", NULL};
+    CHECK(argsn(&r, m2) == -1);
+    const char *m3[] = {"move", "--app", "a.b", "--window", "3", "--at", "340,25", NULL};
+    CHECK(argsn(&r, m3) == -1);
+    const char *f1[] = {"fps", "--app", "a.b", "--window", "3", NULL};
+    CHECK(argsn(&r, f1) == 0 && r.op == WSM_UI_FPS && r.ms == 5000);
+    const char *f2[] = {"fps", "--app", "a.b", "--window", "3", "--ms", "2000", NULL};
+    CHECK(argsn(&r, f2) == 0 && r.ms == 2000);
+    const char *f3[] = {"fps", "--app", "a.b", "--window", "3", "--ms", "26000", NULL};
+    CHECK(argsn(&r, f3) == -1);
+    const char *f4[] = {"fps", "--app", "a.b", NULL};
+    CHECK(argsn(&r, f4) == -1);
+    CHECK_STR(wsm_ui_op_name(WSM_UI_MOVE), "move");
+    CHECK_INT(wsm_ui_op_from_name("fps"), WSM_UI_FPS);
+}
+
 static void test_char_keys(void) {
     uint16_t k = 0;
     uint32_t f = 0;
@@ -466,6 +606,7 @@ int main(int argc, char **argv) {
     test_spool();
     test_tree();
     test_sim_ops();
+    test_motion_ops();
     test_char_keys();
     test_call();
     return test_summary("test_ui");

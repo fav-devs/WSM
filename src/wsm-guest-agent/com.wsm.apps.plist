@@ -23,10 +23,11 @@
     <integer>10</integer>
     <key>LimitLoadToSessionType</key>
     <string>Aqua</string>
+    <!-- Interactive, not Background: it posts the pointer gestures of `wsmg ui drag` and `wsmg sim` on a 120 Hz clock,
+         and a Background job's timers are coalesced (an 8 ms wait became 30-60 ms). Idle, it only reads a few files a
+         second. -->
     <key>ProcessType</key>
-    <string>Background</string>
-    <key>Nice</key>
-    <integer>5</integer>
+    <string>Interactive</string>
     <key>StandardOutPath</key>
     <string>/tmp/wsm-apps.log</string>
     <key>StandardErrorPath</key>

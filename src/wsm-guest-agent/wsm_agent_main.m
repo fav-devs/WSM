@@ -50,7 +50,7 @@ static const Mode kModes[] = {
      "                  | serve [--port 4445] [--bind-any] [--interval ms]   (the window server the host talks to)"},
     {"apps", "wsm_apps",
      "wsm-agent apps list | menubar [--pid N] | watch | check | activate|hide|unhide|quit <bundle>\n"
-     "               | ui tree|click|type|key|screenshot|windows|drag ...   (docs/agents.md)"},
+     "               | ui tree|click|type|key|screenshot|windows|drag|move|fps ...   (docs/agents.md)"},
     {"notify", "wsm_notify",
      "wsm-agent notify [run|check|once [--print] [--from-now]|dump [rec_id]] [--db <path>] [--interval <ms>]"},
     {"netwatch", "wsm_netwatch",
