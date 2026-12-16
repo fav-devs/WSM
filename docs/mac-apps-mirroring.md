@@ -168,8 +168,8 @@ is open, with Show, Hide and Quit (Quit asks first and is missing for `can_quit:
 WSM Companion log (`/api/companion/log`, with `now_ms` for "2 min ago") and a "Send now" button
 (`/api/companion/push`).
 
-It is the first item of the Mac group, with the count
-as an info badge: `src/wsm-manager-winui/Pages/RunningPage.xaml(.cs)`. One card per app, rebuilt only when
+It is the first section of the Mac page, with the count
+as an info badge on the Mac item: `src/wsm-manager-winui/Sections/RunningSection.xaml(.cs)`. One card per app, rebuilt only when
 the answer changes so a poll never moves the keyboard focus. The texts and which buttons show come from
 `MacApps.cs`, which has no WinUI in it and is unit-tested on Linux (`tests/manager-winui`).
 

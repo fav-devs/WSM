@@ -56,7 +56,7 @@ Fast user switching is kept as an open item: if Apple ships a scriptable entry a
 | | |
 |---|---|
 | Start menu | **macOS (full session)** (created once at first start of the daemon; `runtime\config\full-session-shortcut` records that, so deleting the shortcut by hand sticks; the Manager switch recreates it). Runs `wsmlaunch.exe --full-session`; with resource profiles on and a restart needed, it asks first. |
-| Manager | Desktop page -> **macOS full session** card, and the **macOS full session** button in the Apps header. |
+| Manager | Mac > Desktop -> **macOS full session** card, and the **macOS full session** button in the Apps header. |
 | Tray | "macOS full session (start / stop)": starts; shows the screen when it is running without one; stops when the screen is open. |
 | CLI | `wsm session start [--restart-for-profile] | stop | show | status | settings [json]` (exit code 3 = restart needed, same as `wsm desktop`). |
 | Mac menu bar (in the full session) | WSM Companion > **Log Out and Go Back to Windows Apps**: the same as Stop (docs/wsm-menu.md). Installed by `wsmg session-menu install` at every start; without passwordless sudo or a current guest payload it is missing and Stop stays on Windows. |
@@ -87,7 +87,7 @@ answers: `restart_required` (with `from`/`to`), `busy`, or the reason.
   (`runtime\config\full-session\password.dpapi`, current Windows user, with an entropy tag). It travels to macOS only inside the
   stdin of an ssh session as base64, never in a command line, never in the HTTP API (`GET /api/session` has `password_saved` only),
   never in a log (tested: status JSON and every log line are checked against the real password). The Manager shows it only after
-  **Reveal** (Desktop page; read natively through `wsm_manager_bridge.dll`, `wsm_bridge_session_password_read`, never over
+  **Reveal** (Mac > Desktop; read natively through `wsm_manager_bridge.dll`, `wsm_bridge_session_password_read`, never over
   HTTP; it hides again after 30 s).
   If the saved password is lost, the next start resets the account's password to a new one (`dscl . -passwd`, root).
 - The rootless account `wsm` is never modified: not its password, groups, keychain, `kcpassword` or auto login.
@@ -141,10 +141,10 @@ desktop: a running macOS with less is **never** restarted silently (`409 restart
 
 ## Manager
 
-Desktop page -> **macOS full session**: status and Start/Stop/Show screen; Sign in (Login window / Sign in automatically); account
+Mac > Desktop -> **macOS full session**: status and Start/Stop/Show screen; Sign in (Login window / Sign in automatically); account
 name (validated while typing, locked while the session runs); Administrator; **Account password** with Reveal/Copy; use my
 Windows language and keyboard; also set the Mac time zone; force the app-window session to log out; Start menu shortcut.
-In the WinUI Manager this is the full session section of the Desktop page (`Pages/DesktopPage.xaml`). The mock daemon
+In the WinUI Manager this is the full session part of the Desktop section of the Mac page (`Sections/DesktopSection.xaml`). The mock daemon
 (`node tools/mock-wsmd/server.mjs 17421`, `/mock?scenario=session`; `&signin=auto`, `&fail=1`, `&speed=8`) serves its states.
 
 ## Tests
@@ -191,7 +191,7 @@ second session exists. A fast-user-switching design would keep every rootless pr
 1. Close macOS cleanly (Manager *Shut down*), swap `wsmd.exe`, `wsm.exe`, `wsmlaunch.exe`, `WsmManager.exe` and the `ui` and
    `src\wsm-guest` folders for the build of this branch, start WSM.
 2. Start menu -> **macOS (full session)** (or `wsm session start`). Expect: macOS boots (if off), the screen opens full screen
-   on the login window; sign in with the password from the Manager's Desktop page -> Reveal (or let *Sign in automatically* do it).
+   on the login window; sign in with the password from the Manager's Mac > Desktop -> Reveal (or let *Sign in automatically* do it).
 3. In the session: Dock and menu bar visible; **Ctrl+Alt+M** closes/opens the picture, `wsm session stop` (or the tray) logs out and
    returns to app windows; open a Mac app from the Start menu to confirm rootless is back.
 4. If anything is stuck at the login window: `wsm session stop`; worst case Manager *Shut down* then start again (the rootless

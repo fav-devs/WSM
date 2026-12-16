@@ -19,6 +19,16 @@ Most of this work is **not yet released** and much of it has not run on a real W
   to the WinUI app in [webview-removal-parity.md](webview-removal-parity.md). WebView2 is no longer needed to build or run WSM.
 - `scripts/smoke-winui.ps1` checks that the Manager starts and every page draws, against the real daemon or
   `tools/mock-wsmd`. `tests/manager-winui/check.sh` type-checks it off Windows.
+- **Six pages instead of sixteen** (Dec 2026): the navigation pane has Apps, Mac, Resources, Files & Network,
+  Devices & Notifications and Settings, no groups. Each former page is now a section of one of them (stacked with
+  "jump to" links; Apps has tabs; Settings has a search box over all its settings). Old page names keep working
+  (`--page`, the tray's Snapshots, title-bar search, Ctrl+K "Go to Network"), through `NavMap.cs`:
+  Apps (Library) -> Apps > Apps; Developer -> Apps > Developer; Running -> Mac > Running; Desktop -> Mac > Desktop;
+  Snapshots -> Mac > Snapshots; Performance -> Resources > Performance; Memory -> Resources > Memory; General's disk
+  space card -> Resources > Disk space; Files -> Files & Network > Files; Network -> Files & Network > Network;
+  Links -> Files & Network > Links; Devices -> Devices & Notifications > Devices; Notifications -> Devices &
+  Notifications > Notifications; General (Settings) -> Settings > General; Mac settings (MacSettings) -> Settings >
+  Mac; Configuration -> Settings > Configuration. `--page` also takes `Page/section` (`Mac/desktop`).
 
 ### Windows and the whole Mac
 

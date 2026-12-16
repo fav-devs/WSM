@@ -115,7 +115,7 @@ removed with `prune_forwards = true`.
 the QEMU-level settings (`bus`, `wifi_status`, `audio`, `camera`; the plan says "takes effect at the next macOS
 start"), then `input`, then `usb.remember`, which apply at once. `usb.remember` is compared as a set and *replaces*
 WSM's remembered USB choices; a `choice = "ask"` entry is the same as leaving the device out. Device names are the
-Windows friendly names the Manager's Devices page shows; a name that is not found falls back to the Windows default
+Windows friendly names the Manager's Devices section (Devices & Notifications) shows; a name that is not found falls back to the Windows default
 device (wsmd logs it). A warning is given when `vm.audio_input = true` and the WSM Microphone is on too (the Mac would
 see two microphones). Everything is off by default, and a device the installed QEMU was not built with is left out
 at start (wsmd logs it) instead of stopping macOS.

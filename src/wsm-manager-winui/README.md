@@ -74,11 +74,16 @@ the open one to the front), starts `bin\winui\WsmManagerWinUI.exe` with `WSM_ROO
 wsmd while the app is open if it crashes. If the app is missing or dies while starting, it shows an error that says to
 repair WSM. `--winui`, `--webview`, `WSM_MANAGER_UI` and `runtime\config\manager-ui` are ignored now.
 
-- `--page <name>`: a page tag or title (`Library`/`Apps`, `Settings`/`General`, `Desktop`, `Files`, `Network`,
-  `Snapshots`, `Performance`, `Memory`, `MacSettings`, `Notifications`, `Links`, `Devices`, `Developer`, `Configuration`) or `Setup`.
-  Without setup done, every page but Setup falls back to the wizard.
+- `--page <name>`: anything `NavMap.Resolve` takes, any case: one of the six pages by tag or title (`Apps`, `Mac`,
+  `Resources`, `FilesNetwork`/`Files & Network`, `DevicesNotifications`/`Devices & Notifications`, `Settings`), a
+  former page by its old tag or title, which opens its page scrolled to (or tabbed to) its section (`Library`,
+  `Developer`, `Running`, `Desktop`, `Snapshots`, `Performance`, `Memory`, `Files`, `Network`, `Links`, `Devices`,
+  `Notifications`, `General`, `MacSettings`, `Configuration`; table below), `Page/section` (`Mac/desktop`,
+  `Resources/storage`), or `Setup`. `--snapshots` is `Snapshots`, `--settings` is `Settings`. Without setup done,
+  every page but Setup falls back to the wizard.
 - `--screenshot <file.png>`: waits ~6 s for the page's data, saves the window content (RenderTargetBitmap, no title
-  bar caption buttons) and exits: 0 saved, 2 unknown page, 3 crash (reason in `<file>.error.txt`), 4 no picture.
+  bar caption buttons), writes what was shown to `<file>.page.txt` (`Setup`, `Mac`, `Mac/snapshots`) and exits: 0
+  saved, 2 unknown page, 3 crash (reason in `<file>.error.txt`), 4 no picture.
   `scripts/smoke-winui.ps1` runs it for every page, against the live wsmd or `tools/mock-wsmd` (`-Mock ready`).
 
 ## Layout
@@ -95,27 +100,52 @@ repair WSM. `--winui`, `--webview`, `WSM_MANAGER_UI` and `runtime\config\manager
 - `Visuals.cs`: `Badge` (colored status pill with a glyph), `MonitorPreview` (drawn monitor showing the Mac desktop's
   scaling and fullscreen state), the node and link pieces of the Network diagram, and `Note()`, which sets or clears a
   card's description.
-- `MacApps.cs`: what the Running page and General's "WSM tools in macOS" row show, decided from wsmd's JSON. No
+- `MacApps.cs`: what the Running section and General's "WSM tools in macOS" row show, decided from wsmd's JSON. No
   WinUI in it, so `tests/manager-winui` unit-tests it on any OS.
 - `Integration.cs`: Windows Terminal, the Mac Files provider and the developer tools check (shared by pages and Ctrl+K),
   `KeyCaps` (a shortcut drawn as keys) and the shortcut capture dialog. Key names follow wsmd's chord parser.
 - `MainWindow.xaml`: title bar with the search box and a command palette button (Ctrl+K) centered on the window
-  (passthrough regions, so they take clicks inside the drag area), and the navigation pane: Apps and General; a Mac
-  group (Running, Desktop, Files, Network, Snapshots, Performance, Memory, Settings); an Integration group (Notifications, Links, Devices);
-  Developer. The pane ends with a compact runtime panel (status, sleep/wake and shut down buttons, memory meter).
-  Repair and bug report details live on General only.
-- `Pages/`: Setup wizard, Apps, General (`SettingsPage`, with the "WSM tools in macOS" row), Running (every app open
-  in macOS: Show, Hide, Quit, Dock badges, and the WSM Companion log; polled every 3 s while shown), Desktop (with the full session), Files, Network, Snapshots,
-  Performance, Memory (`MemoryPage`, model in `Memory.cs`: adaptive memory on/off, the ceiling slider, how Windows takes
-  memory back, Check now, live numbers and a 10-minute chart from `/api/vm/status`, the status line, and Advanced
-  settings set in macOS through `wsmg settings`; docs/adaptive-memory.md), Mac settings (`MacSettingsPage`: the Mac's own WSM switches and checks from `wsmg settings`, built from the
-  list the Mac sends, docs/wsm-menu.md; Visual effects (Liquid Glass and transparency) in macOS and its simulators, `Glass`
-  in `MacSettings.cs`, the "transparency" key of `/api/settings/macos` (on = full, off = reduced), with a pros-and-cons
-  dialog before every change; and System Integrity Protection in the macOS VM, `Sip` in `MacSettings.cs`,
-  from `/api/settings/macos`, with a pros-and-cons dialog before every change and once until it is chosen; the two
-  switches post to the same endpoint under their own `SettingWriter` keys, so one never replaces the other), Developer, Notifications, Links, Devices.
+  (passthrough regions, so they take clicks inside the drag area), and the navigation pane: six pages, no groups
+  (Apps, with the count of installed apps; Mac, with the count of apps open in macOS; Resources; Files & Network;
+  Devices & Notifications; Settings). The pane ends with a compact runtime panel (status, sleep/wake and shut down
+  buttons, memory meter). Repair and bug report details live in Settings > General only. `MainWindow.Navigate(name)`
+  takes any name `NavMap.Resolve` takes and `Section<T>()` returns a section of the page shown (Ctrl+K uses it to
+  run Test connection or start the full session).
+- `NavMap.cs` (no WinUI, unit-tested): the six pages and where each former page now lives; `Resolve` turns a new or
+  old tag or title, or `Page/section`, into a page and section for `--page`, the tray, search, Ctrl+K and `Navigate`.
+- `SectionPage.cs`, `SectionShell.cs`: the section framework. A page (`Pages/<Name>Page.cs`, code only) derives from
+  `SectionPage` and lists its sections: stacked in one scrolling column with "jump to" links (every section is shown,
+  and polls, while the page is), or as tabs (`Apps`: the apps grid scrolls by itself; only the picked tab is shown).
+  `ShowSection(key)` brings a section into view or picks its tab. Each section (`Sections/<Name>Section.xaml(.cs)`) is
+  a former page as a `UserControl` with `ISection.Shown()/Hidden()` in place of `OnNavigatedTo/From`, inside a
+  `SectionShell` (its old page title as a subheading, its buttons beside it). Settings has a search box over every
+  setting of its sections.
+- `Pages/`: the six host pages and the Setup wizard (`SetupPage`, the first-run flow, not in the pane).
+- `Sections/`: the former pages:
 
-Devices (`DevicesPage.Virtual.cs`) adds the virtual devices shared with Windows (docs/virtual-devices.md): WSM
+  | Page (tag) | Section (key) | Was |
+  | --- | --- | --- |
+  | Apps (`Apps`), tabs | Apps (`apps`), Developer (`developer`) | `Library`, `Developer` |
+  | Mac (`Mac`) | Running (`running`), Desktop (`desktop`), Snapshots (`snapshots`) | `Running`, `Desktop`, `Snapshots` |
+  | Resources (`Resources`) | Performance (`performance`), Memory (`memory`), Disk space (`storage`) | `Performance`, `Memory`, General's Storage card |
+  | Files & Network (`FilesNetwork`) | Files (`files`), Network (`network`), Links (`links`) | `Files`, `Network`, `Links` |
+  | Devices & Notifications (`DevicesNotifications`) | Devices (`devices`), Notifications (`notifications`) | `Devices`, `Notifications` |
+  | Settings (`Settings`), searchable | General (`general`), Mac (`mac`), Configuration (`configuration`) | `Settings` (General), `MacSettings`, `Configuration` |
+
+  Apps (`LibrarySection`: the shelf, install, updates in `LibrarySection.Updates.cs`; drop a Mac app on it to
+  install). General (`GeneralSection`, with the "WSM tools in macOS" row). Running (every app open in macOS: Show,
+  Hide, Quit, Dock badges, and the WSM Companion log; polled every 3 s while shown). Desktop (with the full session).
+  Memory (`MemorySection`, model in `Memory.cs`: adaptive memory on/off, the ceiling slider, how Windows takes memory
+  back, Check now, live numbers and a 10-minute chart from `/api/vm/status`, the status line, and Advanced settings set
+  in macOS through `wsmg settings`; docs/adaptive-memory.md). Mac settings (`MacSettingsSection`: the Mac's own WSM
+  switches and checks from `wsmg settings`, built from the list the Mac sends, docs/wsm-menu.md; Visual effects (Liquid
+  Glass and transparency) in macOS and its simulators, `Glass` in `MacSettings.cs`, the "transparency" key of
+  `/api/settings/macos` (on = full, off = reduced), with a pros-and-cons dialog before every change; and System
+  Integrity Protection in the macOS VM, `Sip` in `MacSettings.cs`, from `/api/settings/macos`, with a pros-and-cons
+  dialog before every change and once until it is chosen; the two switches post to the same endpoint under their own
+  `SettingWriter` keys, so one never replaces the other).
+
+Devices (`DevicesSection.Virtual.cs`) adds the virtual devices shared with Windows (docs/virtual-devices.md): WSM
 Speakers/Microphone with Windows device pickers, the webcam (USB webcam or camera extension), controllers/keyboards/mice
 rules, Wi-Fi status, and "Devices for macOS only" (the dedicated USB flow with its warnings and remembered choices). It
 is hidden on a wsmd without `/api/settings/devices`, and the older "Coming soon" webcam card shows instead.

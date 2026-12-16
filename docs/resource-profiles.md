@@ -71,14 +71,14 @@ allows the restart.
 
 ## Manager UI
 
-Performance page -> **Resource profiles** (hidden when the daemon has no such endpoint): the toggle, two small steppers
+Resources > Performance -> **Resource profiles** (hidden when the daemon has no such endpoint): the toggle, two small steppers
 per profile (CPU cores in steps of 1, memory in steps of 1 GB) with the PC's limits shown, plain explanation
 text. Changes save after a short pause ("Saved. The new sizes apply the next time macOS starts."). The runtime
 card shows **Resource profile** (`Lean · 6 GB, 3 CPUs`, or "changes at next start"). Opening the Mac desktop
 when a restart is needed shows the dialog "Restart macOS with more resources? Open Mac apps will close. (6 GB,
 3 CPUs -> 10 GB, 5 CPUs)" with Cancel / **Restart and open**, then a progress notice in the desktop bar. Mock
 scenario `profiles` (now `tools/mock-wsmd`), screenshots in `docs/media/resource-profiles/`; the flow checks were in
-`tools/ui-mock/flows.mjs`, removed with the web Manager. In the WinUI Manager: Performance page, resource profiles.
+`tools/ui-mock/flows.mjs`, removed with the web Manager. In the WinUI Manager: Resources > Performance, resource profiles.
 
 ## The inherited-socket bug (fixed here)
 
@@ -104,7 +104,7 @@ ready wait), the Yes/No box, the CLI against a daemon, idle-shutdown interplay.
 
 1. Close macOS cleanly first (Manager "Shut down"), then replace `wsmd.exe`, `wsm.exe` (and the Manager files if
    you want the UI) with the build from this branch and start WSM. Back up `runtime\reims-ctl\vms\wsm-default\vm.toml`.
-2. Manager > Performance > Resource profiles: turn on. `resource-profiles.json` now has `enabled:true` and `original`.
+2. Manager > Resources > Performance > Resource profiles: turn on. `resource-profiles.json` now has `enabled:true` and `original`.
    vm.toml is unchanged until the next start. `GET /api/vm/profile` shows `restart_pending` if the running size
    differs from lean.
 3. Shut macOS down, open a Mac app: vm.toml now says `cpus = 3`, `memory_mib = 6144`; the runtime card shows

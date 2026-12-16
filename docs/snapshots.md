@@ -131,7 +131,7 @@ the end and print progress.
   busy refusal, space gate, retention, rename, delete, clone (new MAC/port/paths, from a point), VM switch, and
   recovery of an interrupted restore, create, clone and half-done switch. Never touches a real VM.
 - `tools/ui-mock`: `flows-snapshots.mjs` (removed with the web Manager) and the `snapshots*` scenarios (now in `tools/mock-wsmd`);
-  screenshots in `docs/media/snapshots`. The WinUI Snapshots page: `pwsh scripts/smoke-winui.ps1 -Mock snapshots -Pages Snapshots`.
+  screenshots in `docs/media/snapshots`. The WinUI Snapshots section (Mac page): `pwsh scripts/smoke-winui.ps1 -Mock snapshots -Pages Snapshots`.
 
 ## Not verified
 
@@ -142,7 +142,7 @@ Mac: shut it down, `wsm snapshot create --name "test"`, `wsm snapshot list`, the
 ## Export and import: backups outside the PC
 
 A restore point lives inside `disk.qcow2`, so a dead disk takes it too. **Export** writes one restore point to a folder you choose
-(a USB drive, a NAS share): `wsm snapshot export <id> <folder> [--no-compress]`, or **Export** on a restore point in the Snapshots page
+(a USB drive, a NAS share): `wsm snapshot export <id> <folder> [--no-compress]`, or **Export** on a restore point in Mac > Snapshots
 (enter the folder under "Backups outside this PC"). **Import** makes a new Mac from such a folder: `wsm snapshot import <backup folder> [--name N]`
 or the Import box. Code: `SnapshotManager::export_point` / `import_backup` (`restore_export.inc`), pure rules in `backup_export.hpp`,
 tests in `wsm_backup_export_tests` and the export/import block of `wsm_restore_manager_tests` (scratch qcow2 images only).

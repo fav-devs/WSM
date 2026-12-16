@@ -207,7 +207,7 @@ bicubic 12.0 (+20 %), Lanczos 13.2 (+32 %), Lanczos+sharpen 0.35 16.5 (+65 %). S
   guest it is stretched, i.e. only useful once the guest size matches (`set-guest-display.ps1 -Resolution 4480x1440` for the
   1440p + right 1080p pair), which needs a restart.
 - **True extra Mac displays** (one real Mac display per Windows monitor): wired on heads 2 and 3 of the vGPU, off by default, restart-bound:
-  see [multi-display.md](multi-display.md) (`wsm display on`, `[vm.display.extra]`, Manager > Devices). With it on and a Desktop open
+  see [multi-display.md](multi-display.md) (`wsm display on`, `[vm.display.extra]`, Manager > Devices & Notifications > Devices). With it on and a Desktop open
   without `--span`, each monitor gets its own borderless window (monitor 0..2 -> head 0, 2, 3 by index order, head 0 on the primary
   monitor by default) and its own pointer routing. **Span all keeps working exactly as before** and wins when a span is requested;
   `wsm desktop --single` opens one display although the feature is on.

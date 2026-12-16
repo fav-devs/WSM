@@ -227,7 +227,7 @@ Settings: `"bluetooth": {"mode": "off" | "virtual", "identity": "bcm20702" | "ap
 "layout": "" | "bluetooth" | "broadcom" | "composite", "product": "" | NAME}` (`""`: the identity's default; NAME is
 at most 31 of `A-Z a-z 0-9 . _ -`, because it is one QEMU argument word) in
 `POST /api/settings/devices` (stored in `devices.json`). Like the camera it is a QEMU device: it applies at the next
-cold start. Not yet on the Manager's Devices page nor in `wsm.toml` (`[devices]`); set it through the API for now.
+cold start. Not yet on the Manager's Devices section (Devices & Notifications) nor in `wsm.toml` (`[devices]`); set it through the API for now.
 `GET /api/settings/devices` (`status.devices`) shows the controller's line: macOS heartbeat, HCI commands, unknown
 commands macOS sent (with their opcodes), vendor commands answered, what the USB side saw ("USB: configuration 1, 12
 HCI commands, 0 refused requests", or the last refused setup packet), scanning, advertisement and connection counts, and Windows' last remark ("Bluetooth is

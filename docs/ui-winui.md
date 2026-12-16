@@ -11,7 +11,8 @@ Code layout, build and the startup switches: [src/wsm-manager-winui/README.md](.
   window. It starts wsmd if needed, keeps one Manager per WSM root (a second start brings the open one forward),
   starts `bin\winui\WsmManagerWinUI.exe` and restarts wsmd while the Manager is open if it crashes (at most 3
   times a minute). Without the app it shows an error that says to repair WSM; there is no other UI.
-- Switches: `--settings` (General), `--setup` (the wizard), `--snapshots`, `--page <name>`, and
+- Switches: `--settings` (Settings), `--setup` (the wizard), `--snapshots` (Mac > Snapshots), `--page <name>` (a
+  page, a former page's name such as `Network`, or `Page/section`; `src/wsm-manager-winui/NavMap.cs`), and
   `--screenshot <file.png>` (draws the page, saves it and exits; see `scripts/smoke-winui.ps1`).
 - The app talks to wsmd only over `http://127.0.0.1:17421/api/*`. The runtime and full-session passwords never go
   over HTTP: the app reads and changes them through `bin\wsm_manager_bridge.dll`.
@@ -24,12 +25,15 @@ PowerToys Settings is the model: a Windows 11 utility, not a web page.
 - **Window:** Mica backdrop, content extended into a tall title bar with the app icon and name on the left and,
   centred, a settings search box (Ctrl+E) and the command palette button (Ctrl+K). Light, dark and high-contrast
   themes follow Windows; nothing forces a theme. Minimum 900 x 600 effective pixels, 1100 x 720 at first.
-- **Navigation pane:** Apps and General; a Mac group (Desktop, Files, Network, Snapshots, Performance); an
-  Integration group (Notifications, Links, Devices); Developer; Configuration. Groups only expand, they aren't
-  pages. The pane ends with the runtime panel: status dot and state, Sleep/Wake and Shut down, memory meter
-  (uptime and the resource profile in its tooltip). Hidden while the pane is compact.
-- **Pages** (`PageShell`): a fixed page title (with at most a few buttons beside it) over one column of cards,
-  900 px wide at most, centred. No intro paragraph under the title.
+- **Navigation pane:** six pages, no groups: Apps (Apps and Developer tabs), Mac (Running, Desktop, Snapshots),
+  Resources (Performance, Memory, Disk space), Files & Network (Files, Network, Links), Devices & Notifications,
+  Settings (General, Mac, Configuration, with a search box). The pane ends with the runtime panel: status dot and
+  state, Sleep/Wake and Shut down, memory meter (uptime and the resource profile in its tooltip). Hidden while the
+  pane is compact.
+- **Pages** (`PageShell`, `SectionPage`): a fixed page title (with at most a few buttons beside it) over one column of
+  cards, 900 px wide at most, centred. No intro paragraph under the title. A page is made of sections (`SectionShell`:
+  a subheading with its own buttons beside it), stacked with "jump to" links at the top, or as tabs on Apps. Old page
+  names (`Network`, `Snapshots`, ...) still open their section: `--page`, search, Ctrl+K.
 - **Cards:** one setting per `SettingsCard`: header and at most one short description line on the left, one control
   on the right. Related settings go in a `SettingsExpander`. Section headers are sentence case.
 - **First-time setup** replaces the whole shell with the wizard (`SetupPage`).
@@ -56,16 +60,16 @@ PowerToys Settings is the model: a Windows 11 utility, not a web page.
   regions (`AutomationProperties.LiveSetting="Polite"`); everything is reachable by keyboard; the layout holds at
   900 x 600 and at 100 to 200 percent scaling.
 - **Drag and drop:** a Mac app or installer (.dmg, .pkg, .zip, .app) dropped anywhere on the Manager installs; the
-  Apps page draws a drop target, other pages switch to Apps to show the progress. wsmd checks the file.
+  Apps section draws a drop target, other pages and tabs switch to it to show the progress. wsmd checks the file.
 
 ## Mac desktop mode
 
 Mac desktop is a second way to see macOS: the whole desktop in one Windows window or full screen, instead of one
-window per app. It is an entry point (Apps header button, Desktop page, tray, palette), not a buried setting.
+window per app. It is an entry point (Apps header button, Mac > Desktop, tray, palette), not a buried setting.
 
 - **Apps header:** "Open Mac desktop" beside "Install app". While the desktop is open the button reads "Back to app
-  windows" and a banner on every page but Desktop says which monitor it is on and which shortcut switches back.
-- **Desktop page:** status card (open or closed, Mac screen size, window size, whether keys go to the Mac), then
+  windows" and a banner on every page but Mac (whose Desktop section says so) says which monitor it is on and which shortcut switches back.
+- **Desktop section (Mac page):** status card (open or closed, Mac screen size, window size, whether keys go to the Mac), then
   Display (monitor, scaling, window style, picture sharpness, hide the Windows cursor, match resolution) and
   Keyboard (Ctrl as Command, send system keys, the rebindable toggle shortcut with Turn off, the fixed release
   shortcut), then the macOS full session. Closed: choices are stored and applied on the next Open; open: each change
