@@ -1,9 +1,10 @@
-<Page x:Class="WsmManager.Pages.LinksPage"
+<!-- A section of the Files & Network page (Pages/FilesNetworkPage.cs). -->
+<UserControl x:Class="WsmManager.Sections.LinksSection"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:tk="using:CommunityToolkit.WinUI.Controls"
       xmlns:local="using:WsmManager">
-  <local:PageShell Title="Links">
+  <local:SectionShell Title="Links">
     <StackPanel Style="{StaticResource CardStack}">
       <tk:SettingsCard x:Name="LinksCard" Header="Open Mac links in Windows">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE71B;"/></tk:SettingsCard.HeaderIcon>
@@ -40,5 +41,5 @@
       <TextBlock Style="{StaticResource Note}" Margin="2,4,0,0" TextWrapping="Wrap"
                  Text="To send a Windows link to macOS, use &quot;Open in macOS&quot; on a .url shortcut, or wsm open-url in a terminal."/>
     </StackPanel>
-  </local:PageShell>
-</Page>
+  </local:SectionShell>
+</UserControl>

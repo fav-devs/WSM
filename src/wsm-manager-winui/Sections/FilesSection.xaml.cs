@@ -1,15 +1,16 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Navigation;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
-public sealed partial class FilesPage : Page
+// A section of the Files & Network page (Pages/FilesNetworkPage.cs).
+public sealed partial class FilesSection : UserControl, ISection
 {
     bool rendering;
     string path = Diagnostics.MacFilesPath;
 
-    public FilesPage() => InitializeComponent();
-    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Refresh();
+    public FilesSection() => InitializeComponent();
+    public async void Shown() => await Refresh();
+    public void Hidden() { }
 
     async Task Refresh()
     {

@@ -3,17 +3,18 @@ using System.Text.RegularExpressions;
 using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Navigation;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
+// A section of the Files & Network page (Pages/FilesNetworkPage.cs).
 // GET/POST /api/settings/links: mac_to_windows, default ("windows" or "mac"), rules [{ match, target }].
-public sealed partial class LinksPage : Page
+public sealed partial class LinksSection : UserControl, ISection
 {
     bool rendering;
     JsonNode? links;
 
-    public LinksPage() => InitializeComponent();
-    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Refresh();
+    public LinksSection() => InitializeComponent();
+    public async void Shown() => await Refresh();
+    public void Hidden() { }
 
     async Task Refresh()
     {

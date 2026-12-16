@@ -2,19 +2,20 @@ using System.Text.Json.Nodes;
 using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Navigation;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
+// A section of the Files & Network page (Pages/FilesNetworkPage.cs).
 // GET /api/net/status; POST /api/net/mode { mode, adapter }, /api/net/forward { host, guest, proto, bind, label },
 // /api/net/forward/remove { proto, host }, /api/net/test. A daemon without them shows "Not available".
-public sealed partial class NetworkPage : Page
+public sealed partial class NetworkSection : UserControl, ISection
 {
     bool rendering;
     JsonNode? net;
     string shownMode = "";          // "bridged" before an adapter is picked shows the picker without saving
 
-    public NetworkPage() => InitializeComponent();
-    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Refresh();
+    public NetworkSection() => InitializeComponent();
+    public async void Shown() => await Refresh();
+    public void Hidden() { }
 
     async Task Refresh()
     {
