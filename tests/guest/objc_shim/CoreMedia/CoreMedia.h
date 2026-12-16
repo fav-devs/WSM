@@ -3,6 +3,7 @@
 #include <CoreGraphics/CoreGraphics.h>
 typedef struct { int64_t value; int32_t timescale; uint32_t flags; int64_t epoch; } CMTime;
 CMTime CMTimeMake(int64_t, int32_t);
+extern const CMTime kCMTimeZero;
 typedef struct opaqueCMSampleBuffer *CMSampleBufferRef;
 CFArrayRef CMSampleBufferGetSampleAttachmentsArray(CMSampleBufferRef, bool);
 CFIndex CFArrayGetCount(CFArrayRef);

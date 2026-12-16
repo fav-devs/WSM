@@ -20,6 +20,15 @@
 
 static const char *const kOps[WSM_UI_NOPS] = { "tree", "click", "type", "key", "screenshot", "windows", "drag", "move", "fps" };
 
+static const char *const kCaptures[WSM_UI_CAPTURE_N] = {"auto", "screencapturekit", "display-stream", "window-poll"};
+const char *wsm_ui_capture_name(int c) { return c >= 0 && c < WSM_UI_CAPTURE_N ? kCaptures[c] : NULL; }
+int wsm_ui_capture_from_name(const char *name) {
+    if (!name) return -1;
+    if (!strcmp(name, "sck")) return WSM_UI_CAPTURE_SCK;
+    for (int i = 0; i < WSM_UI_CAPTURE_N; i++) if (!strcmp(name, kCaptures[i])) return i;
+    return -1;
+}
+
 const char *wsm_ui_op_name(int op) { return op >= 0 && op < WSM_UI_NOPS ? kOps[op] : NULL; }
 
 int wsm_ui_op_from_name(const char *name) {
@@ -86,6 +95,7 @@ static int req_valid(const wsm_ui_req *r) {
     if (r->keycodes && r->op != WSM_UI_TYPE) return 0;
     if (r->op != WSM_UI_DRAG && (r->npath || r->hz || r->ease != -1 || r->retry)) return 0;
     if (r->op != WSM_UI_DRAG && r->op != WSM_UI_FPS && r->ms) return 0;
+    if (r->capture < 0 || r->capture >= WSM_UI_CAPTURE_N || (r->capture && r->op != WSM_UI_FPS)) return 0;
     if (r->op != WSM_UI_CLICK && r->op != WSM_UI_MOVE && r->has_xy) return 0;
     switch (r->op) {
         case WSM_UI_TREE: return r->depth >= 1 && r->depth <= 30 && r->max_nodes >= 1 && r->max_nodes <= 3000;
@@ -130,7 +140,10 @@ char *wsm_ui_req_json(const wsm_ui_req *r) {
     switch (r->op) {
         case WSM_UI_TREE: put_num(&b, "depth", r->depth); put_num(&b, "max", r->max_nodes); break;
         case WSM_UI_MOVE: put_num(&b, "x", r->x); put_num(&b, "y", r->y); break;
-        case WSM_UI_FPS: put_num(&b, "ms", r->ms); break;
+        case WSM_UI_FPS:
+            put_num(&b, "ms", r->ms);
+            if (r->capture) wsm_buf_json_kv(&b, 1, "capture", wsm_ui_capture_name(r->capture));
+            break;
         case WSM_UI_CLICK:
             if (r->target[0]) wsm_buf_json_kv(&b, 1, "target", r->target);
             else { put_num(&b, "x", r->x); put_num(&b, "y", r->y); }
@@ -199,8 +212,9 @@ int wsm_ui_req_parse(const char *json, size_t len, wsm_ui_req *r) {
         get_bool(v, "right", &r->right) || get_bool(v, "double", &r->dbl) || get_int(v, "ms", &r->ms) ||
         get_bool(v, "keycodes", &r->keycodes) || get_int(v, "hz", &r->hz) || get_bool(v, "retry", &r->retry))
         goto out;
-    const wj *ease = wj_get(v, "ease");
+    const wj *ease = wj_get(v, "ease"), *cap = wj_get(v, "capture");
     if (ease && (r->ease = wsm_ease_from_name(wj_str(ease))) < 0) goto out;
+    if (cap && (r->capture = wsm_ui_capture_from_name(wj_str(cap))) < 0) goto out;
     const wj *win = wj_get(v, "window"), *path = wj_get(v, "path");
     if (win) {
         if (win->t != WJ_NUM || !(win->n >= 0 && win->n <= WSM_UI_MAX_WINDOW) || (double)(long)win->n != win->n) goto out;
@@ -305,6 +319,10 @@ int wsm_ui_parse_args(int argc, const char *const *argv, wsm_ui_req *r, int *wan
         } else if (!strcmp(a, "--ease") && next && r->op == WSM_UI_DRAG) {
             if ((r->ease = wsm_ease_from_name(next)) < 0) return set_err(err, errlen, "--ease is linear, in-out, out or fling");
             i++;
+        } else if (!strcmp(a, "--capture") && next && r->op == WSM_UI_FPS) {
+            if ((r->capture = wsm_ui_capture_from_name(next)) < 0)
+                return set_err(err, errlen, "--capture is auto, screencapturekit (sck), display-stream or window-poll");
+            i++;
         } else if (!strcmp(a, "--retry") && r->op == WSM_UI_DRAG) {
             r->retry = 1;
         } else if (!strcmp(a, "--window") && next && window_op(r->op)) {
@@ -377,7 +395,7 @@ int wsm_ui_parse_args(int argc, const char *const *argv, wsm_ui_req *r, int *wan
             if (!(isfinite(r->x) && isfinite(r->y) && in_screen(r->x) && in_screen(r->y))) return set_err(err, errlen, "--to is off any screen");
             break;
         case WSM_UI_FPS:
-            if (!r->app[0] || !r->window) return set_err(err, errlen, "fps takes --app B --window N [--ms N]");
+            if (!r->app[0] || !r->window) return set_err(err, errlen, "fps takes --app B --window N [--ms N] [--capture C]");
             if (!r->ms) r->ms = 5000;
             break;
     }
@@ -538,6 +556,7 @@ int wsm_ui_poll(const char *support, const char *id, char **out, size_t *len) {
     if (lstat(path, &st) != 0) return errno == ENOENT ? 0 : -1;
     char *body = read_small(path, WSM_UI_MAX_RESP, len);
     unlink(path);
+    if (!ui_file(path, sizeof path, support, id, "started")) unlink(path);
     if (!body) return -1;
     *out = body;
     return 1;
@@ -548,6 +567,21 @@ void wsm_ui_cancel(const char *support, const char *id) {
     if (!ui_file(path, sizeof path, support, id, "req")) unlink(path);
     if (!ui_file(path, sizeof path, support, id, "resp")) unlink(path);
     if (!ui_file(path, sizeof path, support, id, "png")) unlink(path);
+    if (!ui_file(path, sizeof path, support, id, "started")) unlink(path);
+}
+
+int wsm_ui_mark_started(const char *support, const char *id) {
+    char path[1300];
+    if (ui_file(path, sizeof path, support, id, "started")) return -1;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    return close(fd);
+}
+
+int wsm_ui_started(const char *support, const char *id) {
+    char path[1300];
+    struct stat st;
+    return !ui_file(path, sizeof path, support, id, "started") && lstat(path, &st) == 0;
 }
 
 void wsm_ui_new_id(char *out, size_t n, int64_t now_ms) {
@@ -599,8 +633,9 @@ int wsm_ui_prune(const char *support, int64_t now_ms, int64_t max_age_ms) {
         size_t l = strlen(e->d_name);
         int png = l > 4 && !strcmp(e->d_name + l - 4, ".png");
         int resp = l > 5 && !strcmp(e->d_name + l - 5, ".resp");
+        int started = l > 8 && !strcmp(e->d_name + l - 8, ".started");
         int tmp = strstr(e->d_name, ".tmp.") != NULL;
-        if (e->d_name[0] == '.' || !(png || resp || tmp)) continue;
+        if (e->d_name[0] == '.' || !(png || resp || started || tmp)) continue;
         char p[1400];
         struct stat st;
         snprintf(p, sizeof p, "%s/%s", dir, e->d_name);

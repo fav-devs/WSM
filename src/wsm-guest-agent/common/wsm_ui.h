@@ -31,11 +31,26 @@ extern "C" {
 // windows: the app's on-screen windows (number, title, bounds) and the displays, for tools that aim inside one
 //          window (wsmg sim). drag: a pointer gesture along waypoints (one point: press and hold, a tap), posted on a
 //          clock of hz events a second (common/wsm_motion.h). move: puts one of the app's windows at x,y.
-//          fps: counts the frames one window shows for ms milliseconds (ScreenCaptureKit; answered when done).
+//          fps: counts the frames one window shows for ms milliseconds (ScreenCaptureKit, else a fallback; answered
+//          when done; <id>.started appears once counting has begun).
 typedef enum { WSM_UI_TREE, WSM_UI_CLICK, WSM_UI_TYPE, WSM_UI_KEY, WSM_UI_SHOT, WSM_UI_WINDOWS, WSM_UI_DRAG, WSM_UI_MOVE, WSM_UI_FPS,
                WSM_UI_NOPS } wsm_ui_op;
 #define WSM_UI_FPS_MIN_MS 500
-#define WSM_UI_FPS_MAX_MS 25000              // under WSM_UI_TTL_MS with room for the answer
+#define WSM_UI_FPS_MAX_MS 25000
+
+// fps: how to count a window's frames. auto = ScreenCaptureKit, else display-stream, else window-poll.
+// screencapturekit: an SCStream of the window, a frame when its content changed. display-stream: a CGDisplayStream
+// of the window's display, a frame when its update touches the window. window-poll: CGWindowListCreateImage as fast
+// as it goes, a frame when the picture differs from the last (a lower bound: it can't count more than it polls).
+typedef enum { WSM_UI_CAPTURE_AUTO, WSM_UI_CAPTURE_SCK, WSM_UI_CAPTURE_DISPLAY, WSM_UI_CAPTURE_POLL, WSM_UI_CAPTURE_N } wsm_ui_capture;
+const char *wsm_ui_capture_name(int c);          // "auto", "screencapturekit", "display-stream", "window-poll"
+int wsm_ui_capture_from_name(const char *name);  // -1 when unknown ("sck" is short for screencapturekit)
+#define WSM_UI_FPS_START_MS 30000            // how long the agent waits for ScreenCaptureKit to start
+
+// fps: the agent marks the request as counting (<id>.started); a client that drives the window meanwhile starts
+// then. wsm_ui_started: 1 when marked. wsm_ui_poll and wsm_ui_cancel remove the mark.
+int wsm_ui_mark_started(const char *support, const char *id);
+int wsm_ui_started(const char *support, const char *id);
 
 // Exit codes of `wsm_apps ui` (and the "code" of a failed response).
 enum { WSM_UI_EXIT_FAIL = 1, WSM_UI_EXIT_USAGE = 2, WSM_UI_EXIT_NOTFOUND = 3, WSM_UI_EXIT_NOAGENT = 5, WSM_UI_EXIT_NOGRANT = 6 };
@@ -63,6 +78,7 @@ typedef struct {
     int ease;               // drag: a wsm_ease, -1 = linear
     int retry;              // drag with one point (a tap) and a window: tap once more if the window showed no new
                             // frame within 0.7 s (needs Screen Recording)
+    int capture;            // fps: a wsm_ui_capture
 } wsm_ui_req;
 
 const char *wsm_ui_op_name(int op);

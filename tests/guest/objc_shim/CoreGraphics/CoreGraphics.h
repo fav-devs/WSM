@@ -129,6 +129,19 @@ typedef long dispatch_once_t;
 void dispatch_once(dispatch_once_t *, void (^)(void));
 #define DISPATCH_TIME_NOW 0ull
 #define NSEC_PER_SEC 1000000000ull
+#define NSEC_PER_MSEC 1000000ull
+typedef const struct __CFData *CFDataRef;
+const uint8_t *CFDataGetBytePtr(CFDataRef); CFIndex CFDataGetLength(CFDataRef);
+typedef struct CGDataProvider *CGDataProviderRef;
+CGDataProviderRef CGImageGetDataProvider(CGImageRef); CFDataRef CGDataProviderCopyData(CGDataProviderRef);
+void CGImageRelease(CGImageRef);
+id CFBridgingRelease(CFTypeRef);
+typedef uint32_t CGWindowListOption; typedef uint32_t CGWindowImageOption;
+enum { kCGWindowImageBoundsIgnoreFraming = 1, kCGWindowImageNominalResolution = 16 };
+extern const CGRect CGRectNull; extern const CGRect CGRectZero;
+CGRect CGRectIntersection(CGRect, CGRect); bool CGRectIsNull(CGRect); CGRect CGRectOffset(CGRect, double, double);
+double CGRectGetMaxX(CGRect); bool CGRectIntersectsRect(CGRect, CGRect);
+size_t CGDisplayModeGetPixelWidth(CGDisplayModeRef);
 #define DISPATCH_QUEUE_SERIAL ((void *)0)
 dispatch_semaphore_t dispatch_semaphore_create(long);
 long dispatch_semaphore_wait(dispatch_semaphore_t, dispatch_time_t);
