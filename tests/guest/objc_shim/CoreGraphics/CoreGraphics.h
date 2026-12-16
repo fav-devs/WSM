@@ -38,6 +38,9 @@ typedef int AXError; enum { kAXErrorSuccess = 0 };
 AXError AXUIElementCopyAttributeValue(AXUIElementRef, CFStringRef, CFTypeRef *);
 AXError AXUIElementSetMessagingTimeout(AXUIElementRef, float);
 AXUIElementRef AXUIElementCreateApplication(int);
+AXUIElementRef AXUIElementCreateSystemWide(void);
+AXError AXUIElementGetPid(AXUIElementRef, int *);
+CFTypeID AXUIElementGetTypeID(void);
 AXError AXUIElementPerformAction(AXUIElementRef, CFStringRef);
 bool AXIsProcessTrusted(void);
 bool AXIsProcessTrustedWithOptions(CFDictionaryRef options);
@@ -103,6 +106,7 @@ extern const CFBooleanRef kCFBooleanTrue, kCFBooleanFalse;
 #define CFSTR(s) ((CFStringRef)__builtin___CFStringMakeConstantString(s))
 // Gestures on a clock, displays, window moves (wsm_apps.m).
 #define kAXFocusedWindowAttribute CFSTR("AXFocusedWindow")
+#define kAXFocusedApplicationAttribute CFSTR("AXFocusedApplication")
 AXValueRef AXValueCreate(AXValueType, const void *);
 typedef int32_t CGError; enum { kCGErrorSuccess = 0 };
 typedef struct CGDisplayMode *CGDisplayModeRef;
@@ -121,6 +125,8 @@ typedef enum { CLOCK_UPTIME_RAW_SHIM = 8 } wsm_shim_clock;
 uint64_t clock_gettime_nsec_np(int);
 typedef struct dispatch_semaphore_s *dispatch_semaphore_t;
 typedef uint64_t dispatch_time_t;
+typedef long dispatch_once_t;
+void dispatch_once(dispatch_once_t *, void (^)(void));
 #define DISPATCH_TIME_NOW 0ull
 #define NSEC_PER_SEC 1000000000ull
 #define DISPATCH_QUEUE_SERIAL ((void *)0)

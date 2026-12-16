@@ -293,12 +293,12 @@ int wsm_ui_parse_args(int argc, const char *const *argv, wsm_ui_req *r, int *wan
             long v = strtol(next, &end, 10);
             if (r->op == WSM_UI_FPS && (*end || end == next || v < WSM_UI_FPS_MIN_MS || v > WSM_UI_FPS_MAX_MS))
                 return set_err(err, errlen, "fps --ms is 500..25000");
-            if (*end || end == next || v < 0 || v > WSM_UI_MAX_DRAG_MS) return set_err(err, errlen, "--ms is 0..10000");
+            if (r->op == WSM_UI_DRAG && (*end || end == next || v < 0 || v > WSM_UI_MAX_DRAG_MS)) return set_err(err, errlen, "--ms is 0..10000");
             r->ms = (int)v;
             i++;
         } else if (!strcmp(a, "--hz") && next && r->op == WSM_UI_DRAG) {
             long v = !strcmp(next, "display") ? WSM_MOTION_HZ_DISPLAY : strtol(next, &end, 10);
-            if ((strcmp(next, "display") && (*end || end == next)) || v == 0 || !wsm_motion_hz_valid((int)v))
+            if ((strcmp(next, "display") && (*end || end == next)) || v == 0 || v < -1 || v > WSM_MOTION_HZ_MAX || !wsm_motion_hz_valid((int)v))
                 return set_err(err, errlen, "--hz is 10..480, or display");
             r->hz = (int)v;
             i++;

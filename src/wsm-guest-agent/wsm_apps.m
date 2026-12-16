@@ -706,14 +706,34 @@ static void postText(NSString *s) {
     }
 }
 
+// Whether a is the active app, asked of Accessibility now. Not a.active: NSRunningApplication's properties change
+// only when this thread's run loop turns, and a ui request is handled in one timer callout (spinning the run loop
+// here would run the next request in the middle of this one).
+static BOOL isActiveNow(NSRunningApplication *a) {
+    if (!a) return NO;
+    AXUIElementRef sys = AXUIElementCreateSystemWide();
+    if (!sys) return a.active;
+    AXUIElementSetMessagingTimeout(sys, 0.5f);
+    CFTypeRef app = NULL;
+    BOOL yes = a.active;   // the stale answer, when Accessibility can't say
+    if (AXUIElementCopyAttributeValue(sys, kAXFocusedApplicationAttribute, &app) == kAXErrorSuccess && app) {
+        pid_t pid = 0;
+        if (CFGetTypeID(app) == AXUIElementGetTypeID() && AXUIElementGetPid((AXUIElementRef)app, &pid) == kAXErrorSuccess)
+            yes = pid == a.processIdentifier;
+        CFRelease(app);
+    }
+    CFRelease(sys);
+    return yes;
+}
+
 static void bringForward(NSRunningApplication *a) {
-    if (!a || a.active) return;
+    if (!a || isActiveNow(a)) return;
     if (a.hidden) [a unhide];
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     [a activateWithOptions:NSApplicationActivateIgnoringOtherApps];
 #pragma clang diagnostic pop
-    for (int i = 0; i < 20 && !a.active; i++) usleep(25000);   // up to 0.5 s
+    for (int i = 0; i < 20 && !isActiveNow(a); i++) usleep(25000);   // up to 0.5 s
 }
 
 // A key with its modifiers pressed as keys of their own: apps that read raw key codes (the iOS Simulator
@@ -883,8 +903,9 @@ static uint64_t monoNs(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 // Sleeps until t (monoNs) on an absolute deadline (mach_wait_until): a late wake-up does not push the next one back.
 static void sleepUntilNs(uint64_t t) {
-    static mach_timebase_info_data_t tb;
-    if (!tb.denom) mach_timebase_info(&tb);
+    static mach_timebase_info_data_t tb;   // read on the gesture thread and the fps queue at once: set up once
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ mach_timebase_info(&tb); });
     const uint64_t now = monoNs();
     if (t <= now) return;
     mach_wait_until(mach_absolute_time() + (t - now) * tb.denom / tb.numer);
@@ -984,7 +1005,7 @@ static BOOL ensureFront(NSRunningApplication *a, long wid, CGPoint p0) {
         CGRect want;
         if (!cgWindowBounds(wid, a.processIdentifier, &want)) return NO;
         NSString *owner = nil;
-        if (a.active && windowAt(p0, &owner) == wid && isFocusedWindow(a, want)) return YES;
+        if (isActiveNow(a) && windowAt(p0, &owner) == wid && isFocusedWindow(a, want)) return YES;
         if (i) {
             NSString *why = nil;
             raiseWindow(a, wid, &why);
@@ -1002,6 +1023,7 @@ static BOOL ensureFront(NSRunningApplication *a, long wid, CGPoint p0) {
 API_AVAILABLE(macos(12.3))
 @interface WsmFrames : NSObject <SCStreamOutput, SCStreamDelegate>
 @property(copy) NSString *error;
+@property(atomic) BOOL abandoned;      // start timed out: stop the stream if it starts after all
 - (BOOL)startWindow:(CGWindowID)wid;   // blocks until the stream runs (up to 5 s)
 - (void)stop;                          // blocks until it stopped (up to 2 s)
 - (int)copyTimes:(uint64_t *)out max:(int)max;
@@ -1050,11 +1072,21 @@ API_AVAILABLE(macos(12.3))
         return NO;
     }
     __block NSString *se = nil;
+    SCStream *s = _stream;
+    __weak WsmFrames *weakSelf = self;
     [_stream startCaptureWithCompletionHandler:^(NSError *e2) {
         if (e2) se = e2.localizedDescription ?: @"start failed";
+        else if (weakSelf == nil || weakSelf.abandoned) [s stopCaptureWithCompletionHandler:^(NSError *e3) { (void)e3; }];
         dispatch_semaphore_signal(sem);
     }];
-    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) { self.error = @"ScreenCaptureKit did not start"; return NO; }
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) {
+        // It may still start: the handler above stops it then; stopping now covers a start that just finished.
+        self.abandoned = YES;
+        [s stopCaptureWithCompletionHandler:^(NSError *e3) { (void)e3; }];
+        _stream = nil;
+        self.error = @"ScreenCaptureKit did not start";
+        return NO;
+    }
     if (se) { self.error = [@"ScreenCaptureKit: " stringByAppendingString:se]; _stream = nil; return NO; }
     return YES;
 }
@@ -1328,7 +1360,7 @@ static void uiScreenshot(const wsm_ui_req *r, NSRunningApplication *a) {
 }
 
 static void uiHandle(const wsm_ui_req *r) {
-    if (r->op != WSM_UI_SHOT && !AXIsProcessTrusted()) {
+    if (r->op != WSM_UI_SHOT && r->op != WSM_UI_FPS && !AXIsProcessTrusted()) {   // fps needs Screen Recording only
         wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOGRANT,
                              "WSM's Mac helper (wsm-agent) has no Accessibility permission (wsmg grants, or System Settings > Privacy & Security)");
         return;

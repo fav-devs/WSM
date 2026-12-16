@@ -526,6 +526,14 @@ static void test_motion_ops(void) {
     CHECK(argsn(&r, f3) == -1);
     const char *f4[] = {"fps", "--app", "a.b", NULL};
     CHECK(argsn(&r, f4) == -1);
+    const char *f5[] = {"fps", "--app", "a.b", "--window", "3", "--ms", "25000", NULL};   // past a drag's 10000
+    CHECK(argsn(&r, f5) == 0 && r.ms == 25000);
+    const char *f6[] = {"fps", "--app", "a.b", "--window", "3", "--ms", "499", NULL};
+    CHECK(argsn(&r, f6) == -1);
+    const char *a10[] = {"drag", "--at", "1,2", "--hz", "4294967416", NULL};   // 120 after a cast to int
+    CHECK(argsn(&r, a10) == -1);
+    const char *a11[] = {"drag", "--at", "1,2", "--ms", "10001", NULL};
+    CHECK(argsn(&r, a11) == -1);
     CHECK_STR(wsm_ui_op_name(WSM_UI_MOVE), "move");
     CHECK_INT(wsm_ui_op_from_name("fps"), WSM_UI_FPS);
 }

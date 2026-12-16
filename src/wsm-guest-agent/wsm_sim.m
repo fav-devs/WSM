@@ -366,7 +366,8 @@ static int gesture(const Target *t, const double (*pts)[2], int n, const Motion 
     }
     r.npath = n;
     wj *v = NULL;
-    int rc = uiCall(&r, ms * (r.retry ? 2 : 1) + (r.retry ? 17000 : 15000), &v, NULL, NULL);
+    // --retry: up to 10 s to start watching the window and two taps; wsm_ui_call stops at the agent's 30 s anyway.
+    int rc = uiCall(&r, ms * (r.retry ? 2 : 1) + (r.retry ? 27000 : 15000), &v, NULL, NULL);
     if (rc) return rc;
     const char *cov = wj_str(wj_get(v, "covered_by"));
     if (cov && *cov) {
