@@ -10,10 +10,12 @@
 #   ~/Library/Application Support/WSM/guest/current      -> <version>
 #   ~/Library/Application Support/WSM/guest/previous     -> the version before (rollback target)
 #   ~/bin/wsmg                                           -> current/wsmg
-# Compiled helpers that hold TCC grants are published as real files at their old, stable paths
-# (~/bin/wsm_winshot, ~/bin/wsm_notify, ~/bin/wsm_apps, ~/bin/wsm-guest-agent, ~/Applications/*.app,
-# ~/Library/Caches/WSM/wsm_dropper): TCC keys path grants on the executable's real path, so a
-# versioned path would lose every grant on each update.
+# Every compiled module that needs a macOS permission is a mode of ONE executable, wsm-agent (winshot, apps, notify,
+# netwatch, winbus, guest, sim, watchdog), published as a real file at one stable path (~/bin/wsm-agent), together with ~/Applications/*.app
+# and ~/Library/Caches/WSM/wsm_dropper: TCC keys path grants on the executable's real path, so a versioned path would lose
+# every grant on each update, and one path means each permission is granted once. The old names (~/bin/wsm_winshot,
+# wsm_notify, wsm_apps, wsm_netwatch, wsm-winbus, wsm-guest-agent, wsm-watchdog) are forwarding shell scripts for older
+# callers; the LaunchAgents and wsmg run wsm-agent itself (TCC does not follow a script).
 #
 # POSIX sh on purpose: it runs before anything is compiled, over ssh, and is tested on Linux.
 set -eu
@@ -164,9 +166,11 @@ unlock() { rm -rf "$ROOT/.lock"; }
 # name | build output | stable path
 published_list() {
     cat <<EOF
+wsm-agent|wsm-agent|$BIN/wsm-agent
 wsm-guest-agent|wsm-guest-agent|$BIN/wsm-guest-agent
 wsm_notify|wsm_notify|$BIN/wsm_notify
 wsm_winshot|wsm_winshot|$BIN/wsm_winshot
+wsm_netwatch|wsm_netwatch|$BIN/wsm_netwatch
 wsm-winbus|wsm-winbus|$BIN/wsm-winbus
 wsm_apps|wsm_apps|$BIN/wsm_apps
 wsm_dropper|wsm_dropper|$CACHES/wsm_dropper
@@ -257,16 +261,12 @@ agent_template() {   # <name> <payload dir>
     esac
 }
 agent_published() {
-    case "$1" in notify) echo wsm_notify ;; winshot) echo wsm_winshot ;; winbus) echo wsm-winbus ;; apps) echo wsm_apps ;; companion) echo companion ;; watchdog) echo wsm-watchdog ;; esac
+    case "$1" in notify|winshot|winbus|apps|watchdog) echo wsm-agent ;; companion) echo companion ;; esac
 }
 agent_binary() {
     case "$1" in
-        notify) echo "$BIN/wsm_notify" ;;
-        winshot) echo "$BIN/wsm_winshot" ;;
-        winbus) echo "$BIN/wsm-winbus" ;;
-        apps) echo "$BIN/wsm_apps" ;;
+        notify|winshot|winbus|apps|watchdog) echo "$BIN/wsm-agent" ;;
         companion) echo "$APPS_DIR/WSM Companion.app/Contents/MacOS/WSMCompanion" ;;
-        watchdog) echo "$BIN/wsm-watchdog" ;;
     esac
 }
 enabled_agents() {
@@ -466,7 +466,7 @@ cmd_doctor() {
         else check fail payload "$why"; fi
         if [ -x "$vd/build/wsm-guest-agent" ]; then check ok build "wsm-guest-agent built"
         else check fail build "wsm-guest-agent missing in $vd/build"; fi
-        for b in wsm_notify wsm_winshot wsm-winbus wsm_apps wsm_dropper wsm-watchdog "WSM Companion.app"; do
+        for b in wsm-agent wsm_notify wsm_winshot wsm_netwatch wsm-winbus wsm_apps wsm-watchdog wsm_dropper "WSM Companion.app"; do
             [ -e "$vd/build/$b" ] || check warn build "$b not built"
         done
         published_list | while IFS='|' read -r name out dst; do
@@ -488,7 +488,7 @@ cmd_doctor() {
             else check warn agent "$a not loaded"; fi
         done
         if [ "$quick" = 0 ] && command -v codesign >/dev/null 2>&1; then
-            for f in "$BIN/wsm_winshot" "$BIN/wsm_notify" "$BIN/wsm_apps"; do
+            for f in "$BIN/wsm-agent"; do
                 [ -e "$f" ] || continue
                 if codesign -v "$f" >/dev/null 2>&1; then check ok signature "$(basename "$f")"
                 else check warn signature "$(basename "$f") is not validly signed (TCC grants will not stick)"; fi
@@ -604,7 +604,7 @@ LINK_SH=src/wsm-guest-agent/link_router/install-link-router.sh
 
 setting_info() {   # <id>: kind|title|detail (kind: toggle, choice:<a,b,..>, action)
     case "$1" in
-        notifications) echo "toggle|Mac notifications on Windows|Mac notifications show up as Windows notifications. wsm_notify needs Full Disk Access." ;;
+        notifications) echo "toggle|Mac notifications on Windows|Mac notifications show up as Windows notifications. wsm-agent needs Full Disk Access." ;;
         notify-content) echo "choice:full,title,none|What notifications show|full: title and text. title: the title only. none: only the app's name." ;;
         links) echo "toggle|Open links on Windows|Web and mail links clicked on the Mac open on Windows (rules: link-rules.json). macOS asks once." ;;
         apps) echo "toggle|Mac apps on the Windows taskbar|Running apps and Dock badges on Windows, clipboard pictures, dragging files out, screen control for agents." ;;
@@ -830,6 +830,7 @@ cmd_session_menu() {
 # The native Windows folder: the WsmFsClient kext (put into OpenCore by the host's install-real-mac.ps1) and
 # mount_wsmfs. wsmg only looks and (un)mounts; installing the kext stays on the host, it needs OpenCore.
 WSMFS_KEXT=com.wsm.kext.WsmFsClient
+WSMFS_HELPER=${WSMG_MOUNT_WSMFS:-/usr/local/libexec/mount_wsmfs}   # overridable so tests never see the real one
 cmd_fs() {
     mp=${WSMFS_MOUNTPOINT:-/Volumes/Windows}
     case "${1:-status}" in
@@ -838,7 +839,7 @@ cmd_fs() {
             kmutil showloaded --list-only 2>/dev/null | grep -q "$WSMFS_KEXT" && k=yes
             ioreg -c WsmFsPCI 2>/dev/null | grep -q WsmFsPCI && d=yes
             mount 2>/dev/null | grep -q " on $mp (wsmfs" && m=yes
-            [ -f /Library/LaunchDaemons/com.wsm.wsmfs.mount.plist ] && dm=yes
+            [ -f "${WSMG_SYSTEM_DAEMONS:-/Library/LaunchDaemons}/com.wsm.wsmfs.mount.plist" ] && dm=yes
             if [ "${2:-}" = --json ]; then
                 printf '{"kext_loaded":%s,"device":%s,"mounted":%s,"mount_at_boot":%s,"mountpoint":"%s"}\n' \
                     "$([ $k = yes ] && echo true || echo false)" "$([ $d = yes ] && echo true || echo false)" \
@@ -848,13 +849,64 @@ cmd_fs() {
             fi ;;
         mount)
             mount 2>/dev/null | grep -q " on $mp (wsmfs" && { say "already mounted at $mp"; return 0; }
-            [ -x /usr/local/libexec/mount_wsmfs ] || die "fs: mount_wsmfs is not installed (install-real-mac.ps1 on Windows)" 3
+            [ -x "$WSMFS_HELPER" ] || die "fs: mount_wsmfs is not installed (install-real-mac.ps1 on Windows)" 3
             pd=$(payload_dir)
             sudo -n /bin/bash "$pd/packaging/qemu/virtio-fs-wsm/real-mac/wsmfs-mount.sh" || die "fs: mount failed" 1 ;;
         unmount) mount 2>/dev/null | grep -q " on $mp (wsmfs" || { say "not mounted"; return 0; }
                  sudo -n /sbin/umount "$mp" || die "fs: unmount failed (files open?)" 1 ;;
         *) die "usage: wsmg fs [status [--json]|mount|unmount]" 2 ;;
     esac
+}
+
+# ------------------------------------------------------------------ Bluetooth (docs/virtual-devices.md)
+# WSM's virtual Bluetooth dongle (QEMU wsm-bt): read-only diagnostics, and what macOS 12+ needs beside it to accept a
+# non-Apple controller (Lilu + BlueToolFixup in OpenCore, two NVRAM keys): src/wsm-guest/agent/wsm-bt-*.sh. The kexts
+# are in the payload only when it was built with them in bin/ (packaging/qemu/wsm-bt/oc-kexts.lock).
+BT_REL=src/wsm-guest/agent
+bt_kexts() {   # the folder that holds the shipped BlueToolFixup.kext
+    pd=$(payload_dir)
+    if cd_=$(cur_dir); then set -- "$cd_/bin" "$pd/bin"; else set -- "$pd/bin"; fi
+    for c in "$@"; do [ -f "$c/BlueToolFixup.kext/Contents/Info.plist" ] && { echo "$c"; return 0; }; done
+    return 1
+}
+bt_oc() {   # wsm-bt-opencore.sh ARGS, as root (it edits OpenCore's config and NVRAM)
+    s="$(payload_dir)/$BT_REL/wsm-bt-opencore.sh"
+    [ -f "$s" ] || die "bluetooth: $BT_REL/wsm-bt-opencore.sh is missing from the payload (wsmg install)" 127
+    if [ "$(id -u)" = 0 ]; then exec /bin/bash "$s" "$@"; fi
+    exec sudo -n /bin/bash "$s" "$@"
+}
+cmd_bluetooth() {
+    a=${1:-status}
+    [ $# -gt 0 ] && shift
+    case "$a" in
+        diag) script /bin/bash "$BT_REL/wsm-bt-diag.sh" "$@" ;;   # as the user: read-only, sudo -n only where it helps
+        ports) script /bin/bash "$BT_REL/wsm-bt-usbmap.sh" list ;;   # read-only: is the dongle's port internal?
+        status|nvram|usbmap|remove) bt_oc "$a" ;;
+        install)
+            d=""
+            case "${1:-}" in "" | --boardid) ;; *) d=$1; shift ;; esac
+            [ -n "$d" ] || d=$(bt_kexts) ||
+                die "bluetooth install: this WSM payload has no BlueToolFixup.kext (bin/, pinned in packaging/qemu/wsm-bt/oc-kexts.lock); give the folder that holds it" 3
+            bt_oc install "$d" "$@" ;;
+        *) die "usage: wsmg bluetooth [status|diag [MINUTES]|ports|nvram|install [DIR] [--boardid]|usbmap|remove]" 2 ;;
+    esac
+}
+
+# ------------------------------------------------------------------ SIP in the VM (docs/sip.md)
+# System Integrity Protection, set in OpenCore's csr-active-config (applies at the next start of the VM):
+# status [--json] | off [--value V] | on for the user's setting (the Manager's toggle, `wsm sip`), --relax/--restore
+# for the unattended-grants route. Root: it mounts the OpenCore ESP and edits its config.plist.
+cmd_sip() {
+    s="$(payload_dir)/src/wsm-guest-agent/grants/wsm-sip.sh"
+    [ -f "$s" ] || die "sip: src/wsm-guest-agent/grants/wsm-sip.sh is missing from the payload (wsmg install)" 127
+    [ $# -gt 0 ] || set -- status
+    case "$1" in
+        status|on|off|--status|--relax|--restore|--on|--off) ;;
+        *) die "usage: wsmg sip [status [--json]|off [--value 0x67]|on|--relax|--restore]" 2 ;;
+    esac
+    if [ "$(id -u)" = 0 ]; then exec /bin/sh "$s" "$@"; fi
+    sudo -n true 2>/dev/null || die "sip: needs passwordless sudo (it edits OpenCore's config.plist)" 3
+    exec sudo -n /bin/sh "$s" "$@"
 }
 
 # ------------------------------------------------------------------ adaptive memory (docs/adaptive-memory.md)
@@ -1288,14 +1340,18 @@ cmd_memory() {
 }
 
 # ------------------------------------------------------------------ the watchdog (docs/guest-watchdog.md)
-# wsm-watchdog (LaunchAgent com.wsm.watchdog, on by default) writes $SUPPORT/watchdog/{state.json,history.jsonl};
-# these commands read them through the binary, which also formats them.
+# `wsm-agent watchdog run` (LaunchAgent com.wsm.watchdog, on by default) writes $SUPPORT/watchdog/{state.json,
+# history.jsonl}; these commands read them through the same mode, which also formats them. A mode of wsm-agent (the
+# one WSM executable), not a program of its own: `wsmg watchdog X` = `wsmg agent watchdog X` = `wsm-agent watchdog X`.
 cmd_watchdog() {
     a=${1:-status}
     [ $# -gt 0 ] && shift
     case "$a" in
         status|history|scan|top|config|set|test-notify)
-            h=$(helper "$BIN/wsm-watchdog" wsm-watchdog) || exit 127; exec "$h" "$a" "$@" ;;
+            w=$(agent_bin) || die "wsm-agent is not installed (wsmg install, or wsmg doctor)" 127
+            "$w" modes 2>/dev/null | grep -qx watchdog ||
+                die "this wsm-agent has no watchdog mode: reinstall the payload (wsmg install --rebuild)" 127
+            exec "$w" watchdog "$a" "$@" ;;
         on) cmd_agents enable watchdog ;;
         off) cmd_agents disable watchdog ;;
         log) if [ -f /tmp/wsm-watchdog.log ]; then tail -n "${1:-50}" /tmp/wsm-watchdog.log; else say "no log yet (/tmp/wsm-watchdog.log)"; fi ;;
@@ -1312,11 +1368,39 @@ helper() {   # <published path> <build name>
     for c in "$pd/build/$2" "$pd/bin/$2"; do [ -x "$c" ] && { echo "$c"; return; }; done
     die "$2 is not installed (wsmg install, or wsmg doctor)" 127
 }
+agent_bin() {   # the wsm-agent to run: the published one, else the payload's build/bin; fails when there is none
+    if [ -x "$BIN/wsm-agent" ]; then echo "$BIN/wsm-agent"; return 0; fi
+    pd=$(payload_dir)
+    for c in "$pd/build/wsm-agent" "$pd/bin/wsm-agent"; do [ -x "$c" ] && { echo "$c"; return 0; }; done
+    return 1
+}
+agent_run() {   # <mode> <old published path> <old build name> [args...]: run a wsm-agent mode
+    m=$1 old=$2 oldname=$3; shift 3
+    if a=$(agent_bin); then exec "$a" "$m" "$@"; fi
+    # a guest still on a payload from before wsm-agent: the separate helper
+    h=$(helper "$old" "$oldname") || exit 127
+    exec "$h" "$@"
+}
 script() {   # <shell> <path relative to the payload> [args...]
     sh_=$1 rel=$2; shift 2
     pd=$(payload_dir)
     [ -f "$pd/$rel" ] || die "missing $rel in $pd" 127
     exec "$sh_" "$pd/$rel" "$@"
+}
+# `wsm dev`'s Mac helper (docs/wsm-dev.md): a Node.js script in the payload. It needs no macOS permission, so it is not a
+# wsm-agent mode. Node is looked for where people install it (macbuild's ~/.local/bin, Homebrew), not only on the ssh PATH.
+DEV_NODE_MAJOR=22
+cmd_dev() {
+    pd=$(payload_dir)
+    js="$pd/src/wsm-guest/dev/wsm-dev.mjs"
+    [ -f "$js" ] || die "missing src/wsm-guest/dev/wsm-dev.mjs in $pd (wsmg doctor)" 127
+    PATH="${WSMG_DEV_PATH:-$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin}:$PATH"
+    export PATH
+    command -v node >/dev/null 2>&1 || die "wsm dev needs Node.js $DEV_NODE_MAJOR or newer in the Mac, and there is none (install it, or macbuild, which brings it)" 3
+    major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+    case "$major" in ''|*[!0-9]*) major=0 ;; esac
+    [ "$major" -ge "$DEV_NODE_MAJOR" ] || die "wsm dev needs Node.js $DEV_NODE_MAJOR or newer in the Mac (it has $(node -v 2>/dev/null || echo none))" 4
+    exec node "$js" "$@"
 }
 default_from() {   # adds --from <build dir> to installer args that take one, when not given
     case " $* " in *" --from "*) return 1 ;; esac
@@ -1336,20 +1420,35 @@ helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | s
            app-check APP | install-app FILE ICONDIR | shrink [--leftovers-only] | sim-tune
            fullsession-account | config check|apply (< ops) | lib-inspect|lib-meta|lib-pkg|lib-update ARGS
            fs [status|mount|unmount]   (the native Windows folder, wsmfs)
+           eas env|easignore|archive|bench|rv-inputs|timings|cache ARGS   (local EAS builds; needs node)
            memory [status [--json]|setup [--json] [--force]|doctor [--json]|kext [status|install]|enable|disable|set KEY VALUE|config|sample|dry-run]
                                                       (adaptive memory; setup checks every piece, then enables)
            watchdog [status [--json]|history [-n N] [--json]|scan FILE..|top [S]|config|set KEY VALUE|test-notify|on|off|log]
-                                                      (crashes, panics, crash loops, a slow Mac; docs/guest-watchdog.md)
+                                                      (wsm-agent watchdog: crashes, panics, crash loops, a slow Mac;
+                                                      docs/guest-watchdog.md)
+           bluetooth [status|diag [MINUTES]|ports|nvram|install [DIR] [--boardid]|usbmap|remove]
+                                                      (the virtual dongle: diagnostics; Lilu + BlueToolFixup and an
+                                                      internal-port USB map in OpenCore)
 menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | settings run ACTION
            menu   (numbered, in Terminal) | session-menu [install|remove|status]   (the full-session account's menu)
-           grants ARGS | sip ARGS | signing ARGS | sign-file FILE ID
+           sip [status [--json]|off [--value V]|on]   (System Integrity Protection in the VM, from its next start;
+                                                      also --relax/--restore for grants)
+           glass [status [--json]|on|off]   (visual effects: Liquid Glass and transparency in macOS and the iOS
+                                                      Simulator devices; on = full, off = reduced; aliases full|reduced)
+           grants ARGS | signing ARGS | sign-file FILE ID
            firstboot | stage-firstboot ARGS | network-setup ARGS
-           notify ARGS (install-notify.sh) | notify-tap ARGS (wsm_notify) | link ARGS (install-link-router.sh)
+           notify ARGS (install-notify.sh) | notify-tap ARGS (wsm-agent notify) | link ARGS (install-link-router.sh)
            pump | bridge | drain | cmd CMD [ARG] | route URL | emit-url URL
            open-on-windows PATH | launch-on-windows app|window|file|folder|url TARGET
+           netwatch   (pushes the Mac's TCP listeners to the host: LISTEN/UNLISTEN/READY lines)
            winshot ARGS | apps [--watch|--json] | menubar | session ARGS | dropper X Y FILE..
-           ui tree|click|type|key|screenshot ARGS   (agents: the screen, through the Aqua helper)
+           agent MODE ARGS   (wsm-agent: the one compiled program with the macOS permissions; modes: winshot apps notify
+                              netwatch winbus guest sim. `wsmg agent self-check` shows what it has been granted)
+           ui tree|click|type|key|screenshot|windows|drag|move|fps ARGS   (agents: the screen, through the Aqua helper)
+           sim list|boot|tap|swipe|scroll|type|home|screenshot|geometry|fps ARGS   (the iOS Simulator: wsm-agent sim,
+                              docs/ios-simulator.md)
            companion [open|quit|status]
+           dev session|metro|hmr-probe|probe|version ARGS   (wsm dev's Mac helper: sync, Metro, the dev client; Node.js 22+)
 EOF
 }
 
@@ -1390,12 +1489,17 @@ main() {
         fs) cmd_fs "$@" ;;
         memory) cmd_memory "$@" ;;
         watchdog) cmd_watchdog "$@" ;;
+        bluetooth) cmd_bluetooth "$@" ;;
+        # --- local EAS builds: archive / runtime-version caches, .easignore (docs/eas-prestage.md)
+        eas) command -v "${WSM_NODE:-node}" >/dev/null 2>&1 || die "eas: node not found (set WSM_NODE)" 127
+             script "${WSM_NODE:-node}" src/wsm-guest/eas/wsm-eas.cjs "$@" ;;
         settings) cmd_settings "$@" ;;
         menu) cmd_menu "$@" ;;
         session-menu) cmd_session_menu "$@" ;;
         # --- sh scripts
         grants) script /bin/sh src/wsm-guest-agent/grants/wsm-grants.sh "$@" ;;
-        sip) script /bin/sh src/wsm-guest-agent/grants/wsm-sip.sh "$@" ;;
+        sip) cmd_sip "$@" ;;
+        glass) script /bin/sh src/wsm-guest/agent/wsm-glass.sh "$@" ;;   # as the user (no sudo); docs/guest-bundle.md
         signing) script /bin/sh src/wsm-guest-agent/grants/wsm-signing.sh "$@" ;;
         sign-file) script /bin/sh src/wsm-guest-agent/grants/wsm-sign-file.sh "$@" ;;
         firstboot) script /bin/sh src/wsm-guest/firstboot/wsm-firstboot.sh "$@" ;;
@@ -1409,27 +1513,41 @@ main() {
             script /bin/sh "$rel" "$@" ;;
         # --- compiled helpers
         pump|bridge|drain|cmd|route|emit-url|open-on-windows|launch-on-windows)
-            h=$(helper "$BIN/wsm-guest-agent" wsm-guest-agent) || exit 127; exec "$h" "$c" "$@" ;;
-        notify-tap) h=$(helper "$BIN/wsm_notify" wsm_notify) || exit 127; exec "$h" "$@" ;;
-        winshot) h=$(helper "$BIN/wsm_winshot" wsm_winshot) || exit 127; exec "$h" "$@" ;;
+            agent_run guest "$BIN/wsm-guest-agent" wsm-guest-agent "$c" "$@" ;;
+        agent) [ $# -gt 0 ] || { a=$(agent_bin) || die "wsm-agent is not installed (wsmg install, or wsmg doctor)" 127; exec "$a" help; }
+               m=$1; shift; a=$(agent_bin) || die "wsm-agent is not installed (wsmg install, or wsmg doctor)" 127
+               exec "$a" "$m" "$@" ;;
+        notify-tap) agent_run notify "$BIN/wsm_notify" wsm_notify "$@" ;;
+        winshot) agent_run winshot "$BIN/wsm_winshot" wsm_winshot "$@" ;;
+        netwatch)   # the Mac pushes its TCP listeners to the host; needs root, so sudo is here and not in the host's command
+            if a=$(agent_bin); then set -- "$a" netwatch "$@"
+            else h=$(helper "$BIN/wsm_netwatch" wsm_netwatch) || exit 127; set -- "$h" "$@"; fi
+            if [ "$(id -u)" = 0 ]; then exec "$@"; fi
+            exec sudo -n "$@" ;;
         apps)
             a=list
             case "${1:-}" in --watch) a=watch; shift ;; --json) shift ;; esac
-            h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" "$a" "$@" ;;
-        menubar) h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" menubar "$@" ;;
-        ui) h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" ui "$@" ;;
-        apps-raw) h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" "$@" ;;
+            agent_run apps "$BIN/wsm_apps" wsm_apps "$a" "$@" ;;
+        menubar) agent_run apps "$BIN/wsm_apps" wsm_apps menubar "$@" ;;
+        ui) agent_run apps "$BIN/wsm_apps" wsm_apps ui "$@" ;;
+        apps-raw) agent_run apps "$BIN/wsm_apps" wsm_apps "$@" ;;
+        sim)   # a mode of wsm-agent (same executable and grants as the apps watcher whose ui spool it drives)
+            a=$(agent_bin) || die "wsm-agent is not installed (wsmg install, or wsmg doctor)" 127
+            "$a" modes 2>/dev/null | grep -qx sim ||
+                die "this wsm-agent has no sim mode: rebuild and republish it (docs/ios-simulator.md, Install)" 127
+            exec "$a" sim "$@" ;;
         session) h=$(helper "$BIN/wsm_session" wsm_session) || exit 127; exec "$h" "$@" ;;
         dropper) h=$(helper "$CACHES/wsm_dropper" wsm_dropper) || exit 127; exec "$h" "$@" ;;
         companion)
             app="$APPS_DIR/WSM Companion.app"
             case "${1:-open}" in
                 open) [ -d "$app" ] || die "WSM Companion is not installed" 127; exec open "$app" ;;
-                quit) h=$(helper "$BIN/wsm_apps" wsm_apps) || exit 127; exec "$h" quit com.wsm.companion ;;
+                quit) agent_run apps "$BIN/wsm_apps" wsm_apps quit com.wsm.companion ;;
                 status) if [ -d "$app" ]; then say "installed: $app"; else say "not installed"; fi
                         if pgrep -f "WSM Companion.app/Contents/MacOS" >/dev/null 2>&1; then say running; else say "not running"; fi ;;
                 *) die "usage: wsmg companion [open|quit|status]" 2 ;;
             esac ;;
+        dev) cmd_dev "$@" ;;
         *) usage >&2; die "unknown command: $c" 2 ;;
     esac
 }

@@ -1,15 +1,17 @@
 /*
- * wsm-watchdog: notices what goes wrong in the Mac and tells Windows (docs/guest-watchdog.md). LaunchAgent
- * com.wsm.watchdog (wsmg agents; on by default). Idle cost: one timer every 30 s (the load average), `ps` every
+ * The watchdog: notices what goes wrong in the Mac and tells Windows (docs/guest-watchdog.md). A mode of wsm-agent,
+ * the one WSM executable in the guest (wsm_agent_main.m; `wsmg watchdog ...` = `wsm-agent watchdog ...`), run by the
+ * LaunchAgent com.wsm.watchdog (on by default). Idle cost: one timer every 30 s (the load average), `ps` every
  * 2 minutes and `launchctl print` once a minute; DiagnosticReports are watched with kqueue, not polled.
  *
- *   wsm-watchdog run                      the daemon (LaunchAgent)
- *   wsm-watchdog status [--json]          the latest state: level, one-line summary, load, busiest processes
- *   wsm-watchdog history [-n N] [--json]  the last N events (default 20) from history.jsonl
- *   wsm-watchdog scan FILE...             what the watchdog makes of crash / panic reports (nothing is recorded)
- *   wsm-watchdog top [SECONDS]            the busiest processes right now (two `ps` samples SECONDS apart, default 2)
- *   wsm-watchdog config | set KEY VALUE   the settings (watchdog.conf); the daemon picks a change up within 30 s
- *   wsm-watchdog test-notify              a test notification on Windows
+ *   wsm-agent watchdog run                      the daemon (LaunchAgent)
+ *   wsm-agent watchdog status [--json]          the latest state: level, one-line summary, load, busiest processes
+ *   wsm-agent watchdog history [-n N] [--json]  the last N events (default 20) from history.jsonl
+ *   wsm-agent watchdog scan FILE...             what the watchdog makes of crash / panic reports (nothing is recorded)
+ *   wsm-agent watchdog top [SECONDS]            the busiest processes right now (two `ps` samples, default 2 s apart)
+ *   wsm-agent watchdog config | set KEY VALUE   the settings (watchdog.conf); the daemon picks a change up within 30 s
+ *   wsm-agent watchdog test-notify              a test notification on Windows
+ * Built alone (tests, Linux) with -DWSM_WATCHDOG_STANDALONE it has its own main().
  * Common option: --support DIR (default ~/Library/Application Support/WSM, or $WSM_SUPPORT_DIR).
  * $WSM_WATCHDOG_REPORTS (folders separated by ':') replaces the DiagnosticReports folders (tests).
  */
@@ -51,7 +53,7 @@ static void log_line(void *ctx, const char *line) {
     struct tm tm;
     localtime_r(&t, &tm);
     strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S", &tm);
-    fprintf(stderr, "%s wsm-watchdog: %s\n", ts, line);
+    fprintf(stderr, "%s watchdog: %s\n", ts, line);
 }
 
 static int op_loadavg(void *ctx, double out[3]) { (void)ctx; return getloadavg(out, 3) == 3 ? 0 : -1; }
@@ -142,7 +144,7 @@ static int setup(opts *o, int *argc, char **argv) {
     *argc = k;
     argv[k] = NULL;
     if (!o->support[0] && wsm_support_dir(o->support, sizeof o->support)) {
-        fprintf(stderr, "wsm-watchdog: no support folder (HOME unset)\n");
+        fprintf(stderr, "watchdog: no support folder (HOME unset)\n");
         return -1;
     }
     const char *env = getenv("WSM_WATCHDOG_REPORTS");
@@ -168,7 +170,7 @@ static int engine_for(wd_engine *e, const opts *o) {
     const char *dirs[WD_MAX_DIRS];
     for (int i = 0; i < o->ndirs; i++) dirs[i] = o->dirs[i];
     if (wd_engine_init(e, &ops, o->support, dirs, (size_t)o->ndirs, (int)getuid(), ncpu(), boot_time_s(), now_s())) {
-        fprintf(stderr, "wsm-watchdog: cannot create %s/watchdog\n", o->support);
+        fprintf(stderr, "watchdog: cannot create %s/watchdog\n", o->support);
         return -1;
     }
     return 0;
@@ -292,7 +294,7 @@ static int cmd_status(const opts *o, int json) {
     if (!v || v->t != WJ_OBJ) {
         wj_free(v);
         free(t);
-        fprintf(stderr, "wsm-watchdog: %s is not valid JSON (%s)\n", p, err);
+        fprintf(stderr, "watchdog: %s is not valid JSON (%s)\n", p, err);
         return 1;
     }
     const wj *x;
@@ -440,10 +442,10 @@ static int cmd_top(int secs) {
     static const char *const argv[] = {"/bin/ps", "-Ao", "pid=,time=,comm=", NULL};
     size_t l1, l2;
     char *a = op_run(NULL, argv, &l1);
-    if (!a) { fprintf(stderr, "wsm-watchdog: ps did not run\n"); return 1; }
+    if (!a) { fprintf(stderr, "watchdog: ps did not run\n"); return 1; }
     sleep((unsigned)secs);
     char *b = op_run(NULL, argv, &l2);
-    if (!b) { free(a); fprintf(stderr, "wsm-watchdog: ps did not run\n"); return 1; }
+    if (!b) { free(a); fprintf(stderr, "watchdog: ps did not run\n"); return 1; }
     size_t cap = 8192;
     wd_proc *p = malloc(cap * sizeof *p), *c = malloc(cap * sizeof *c);
     if (!p || !c) { free(p); free(c); free(a); free(b); return 1; }
@@ -475,12 +477,12 @@ static int cmd_set(const opts *o, const char *key, const char *value) {
     wd_config c;
     char path[1200], dir[1100];
     load_conf(o, &c, path, sizeof path);
-    if (wd_config_set(&c, key, value)) { fprintf(stderr, "wsm-watchdog: bad setting %s = %s (wsm-watchdog config lists them)\n", key, value); return 2; }
+    if (wd_config_set(&c, key, value)) { fprintf(stderr, "watchdog: bad setting %s = %s (wsmg watchdog config lists them)\n", key, value); return 2; }
     snprintf(dir, sizeof dir, "%s/watchdog", o->support);
     char *text = wd_config_format(&c);
     if (!text || wd_mkdirs(dir) || wd_write_atomic(path, text, strlen(text))) {
         free(text);
-        fprintf(stderr, "wsm-watchdog: cannot write %s\n", path);
+        fprintf(stderr, "watchdog: cannot write %s\n", path);
         return 1;
     }
     free(text);
@@ -489,12 +491,12 @@ static int cmd_set(const opts *o, const char *key, const char *value) {
 }
 
 static int usage(void) {
-    fprintf(stderr, "usage: wsm-watchdog run | status [--json] | history [-n N] [--json] | scan FILE... | top [SECONDS]\n"
-                    "                    | config | set KEY VALUE | test-notify     [--support DIR]\n");
+    fprintf(stderr, "usage: wsm-agent watchdog run | status [--json] | history [-n N] [--json] | scan FILE... | top [SECONDS]\n"
+                    "                          | config | set KEY VALUE | test-notify     [--support DIR]\n");
     return 2;
 }
 
-int main(int argc, char **argv) {
+int watchdog_main(int argc, char **argv) {
     opts o;
     if (setup(&o, &argc, argv)) return 1;
     if (argc < 2) return usage();
@@ -526,6 +528,10 @@ int main(int argc, char **argv) {
         printf(rc ? "not queued\n" : "queued: it shows on Windows within a few seconds while WSM is connected\n");
         return rc ? 1 : 0;
     }
-    if (!strcmp(c, "version")) { printf("wsm-watchdog 1\n"); return 0; }
+    if (!strcmp(c, "version")) { printf("wsm-agent watchdog 1\n"); return 0; }
     return usage();
 }
+
+#ifdef WSM_WATCHDOG_STANDALONE
+int main(int argc, char **argv) { return watchdog_main(argc, argv); }
+#endif

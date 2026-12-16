@@ -6,7 +6,8 @@
     <string>com.wsm.guestagent</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/local/bin/wsm-guest-agent</string>
+        <string>/Users/wsm/bin/wsm-agent</string>
+        <string>guest</string>
         <string>4445</string>
     </array>
     <key>RunAtLoad</key>

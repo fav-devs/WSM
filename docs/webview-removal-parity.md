@@ -12,6 +12,10 @@ by the WinUI app too (checked by grep, list at the end). The WinUI code type-che
 assemblies off Windows; nothing on this page has been run on Windows yet. To look at each page:
 `pwsh scripts\smoke-winui.ps1` (live wsmd) or `-Mock ready` (no Mac) saves a PNG per page.
 
+Since Dec 2026 the Manager has six pages made of sections (`src/wsm-manager-winui/NavMap.cs`); the classes named
+below are those sections (`Sections/`): `LibrarySection` was `LibraryPage`, `GeneralSection` the General page
+(`SettingsPage`), the disk-space card moved from General to `StorageSection` (Resources page), and so on.
+
 Status: **OK** equivalent present; **PARTIAL** present with a difference; **MISSING** not present; **N/A** not needed.
 
 ## Still open (not fixed on this branch)
@@ -21,15 +25,15 @@ Nothing is MISSING. These differ from the old Manager and were left as they are:
 | # | Difference | Why left / size | Where |
 |---|---|---|---|
 | M2 | A second start of `WsmManager.exe` brings the open Manager to the front but does not pass its switches on (`--settings`, `--page`, `--snapshots` from the tray while the Manager is open). | Medium: needs the app to receive activation (Windows App SDK `AppInstance` redirection or a window message). The old Manager had no single-instance at all, so this is new behaviour, not a regression. | launcher + `App.xaml.cs` |
-| M11 | After an install, the tile says "Just installed" instead of an 8 s "Opening" spinner while the app opens. | Small, cosmetic. | `Actions.cs` (`AppActions.Watch`), `LibraryPage` |
-| P3 | USB devices are listed when you press "Find devices", not when the page opens. | Deliberate: the USB scan is slow and wsmd answers one request at a time. | `DevicesPage` |
+| M11 | After an install, the tile says "Just installed" instead of an 8 s "Opening" spinner while the app opens. | Small, cosmetic. | `Actions.cs` (`AppActions.Watch`), `LibrarySection` |
+| P3 | USB devices are listed when you press "Find devices", not when the page opens. | Deliberate: the USB scan is slow and wsmd answers one request at a time. | `DevicesSection` |
 | P4 | Runtime panel: uptime, the active resource profile and the sub-label are in the panel's tooltip, not on screen. | Deliberate: the 260 px pane has two lines of room at 900 x 600. | `MainWindow.xaml` `RuntimePanel` |
-| P5 | System-app folder icons aren't fetched again with `&ready=1` once macOS registered them. | Small; they refresh on the next visit. | `LibraryPage` |
-| P7, P8, P10 | Some explanatory notes are tooltips (update status, network mode, host usage). | Copy rule: one short line per card. | `SettingsPage`, `NetworkPage`, `PerformancePage` |
-| P9 | Notification test result is a toast, not an inline note. | Trivial. | `NotificationsPage` |
-| P13 | The full-session state note is shorter. | Trivial. | `DesktopPage` |
+| P5 | System-app folder icons aren't fetched again with `&ready=1` once macOS registered them. | Small; they refresh on the next visit. | `LibrarySection` |
+| P7, P8, P10 | Some explanatory notes are tooltips (update status, network mode, host usage). | Copy rule: one short line per card. | `GeneralSection`, `NetworkSection`, `PerformanceSection` |
+| P9 | Notification test result is a toast, not an inline note. | Trivial. | `NotificationsSection` |
+| P13 | The full-session state note is shorter. | Trivial. | `DesktopSection` |
 | P14 | Setup doesn't poll again the moment the window is re-activated (it polls on its timer). | Small. | `SetupPage` |
-| P15 | The runtime password hides itself after 60 s (the old one stayed until hidden). | New, intended. | `SettingsPage` |
+| P15 | The runtime password hides itself after 60 s (the old one stayed until hidden). | New, intended. | `GeneralSection` |
 
 Fixed on this branch (were missing in the WinUI app): `--page`/`--snapshots` deep links (the tray's Snapshots
 item opened Apps), palette "Start or show macOS full session", "Test network connection", "Add a port forward",
@@ -43,12 +47,12 @@ restore points exist. Not carried over on purpose: the setup `#done` URL (nothin
 | Old (WebView2 host, `wsm_manager_launcher.cpp`) | WinUI equivalent | Status |
 |---|---|---|
 | `runtime-password:capabilities` message (page asks if the host can handle passwords) | `Bridge.Available` (`Bridge.cs`: `wsm_manager_bridge.dll` loads and `wsm_bridge_version` answers); password rows hidden without it | OK |
-| `runtime-password:get` (with a pending change: wake macOS via `POST /api/vm/start`, reconcile over SSH, then read) | `Bridge.GetRuntimePassword` (`wsm_bridge_runtime_password_pending` / `_reconcile` / `_read`, off the UI thread) (`Bridge.Wake`: `POST /api/vm/start` first); `SettingsPage` runtime password card | OK |
-| `runtime-password:set:<pw>` (printable ASCII only, one change at a time, wakes macOS first) | `Bridge.ChangeRuntimePassword` (`wsm_bridge_runtime_password_change`); `SettingsPage` | OK |
-| `full-session-password:get` (DPAPI file, handed over only on Reveal) | `Bridge.GetFullSessionPassword` (`wsm_bridge_session_password_read`); `DesktopPage` `SessionPwShow`, hidden again after 30 s | OK |
+| `runtime-password:get` (with a pending change: wake macOS via `POST /api/vm/start`, reconcile over SSH, then read) | `Bridge.GetRuntimePassword` (`wsm_bridge_runtime_password_pending` / `_reconcile` / `_read`, off the UI thread) (`Bridge.Wake`: `POST /api/vm/start` first); `GeneralSection` runtime password card | OK |
+| `runtime-password:set:<pw>` (printable ASCII only, one change at a time, wakes macOS first) | `Bridge.ChangeRuntimePassword` (`wsm_bridge_runtime_password_change`); `GeneralSection` | OK |
+| `full-session-password:get` (DPAPI file, handed over only on Reveal) | `Bridge.GetFullSessionPassword` (`wsm_bridge_session_password_read`); `DesktopSection` `SessionPwShow`, hidden again after 30 s | OK |
 | Message origin check (only `http://127.0.0.1:17421/`) | N/A: in-process P/Invoke, no page can send messages | OK |
-| Drag and drop: `chrome.webview.postMessageWithAdditionalObjects("install", files)`, host replies `{installPath}`, page calls `POST /api/apps/install` | Native drop: `LibraryPage` `Page_Drop` and `MainWindow` `PageFrame_Drop` read `IStorageItem.Path` -> `AppActions.InstallFile` -> `POST /api/apps/install` | OK |
-| Hotkey capture (page `keydown`, sent to `POST /api/settings/desktop-hotkey` and `/api/settings/hotkeys`) | `DesktopPage` `HotkeyChange_PreviewKeyDown` (letters, digits, F1-F24 + modifiers: what wsmd's `parse_hotkey` accepts); `Integration.cs` shortcut capture dialog for General > Keyboard shortcuts (wsmd chord names) | OK |
+| Drag and drop: `chrome.webview.postMessageWithAdditionalObjects("install", files)`, host replies `{installPath}`, page calls `POST /api/apps/install` | Native drop: `LibrarySection` `Page_Drop` and `MainWindow` `PageFrame_Drop` read `IStorageItem.Path` -> `AppActions.InstallFile` -> `POST /api/apps/install` | OK |
+| Hotkey capture (page `keydown`, sent to `POST /api/settings/desktop-hotkey` and `/api/settings/hotkeys`) | `DesktopSection` `HotkeyChange_PreviewKeyDown` (letters, digits, F1-F24 + modifiers: what wsmd's `parse_hotkey` accepts); `Integration.cs` shortcut capture dialog for General > Keyboard shortcuts (wsmd chord names) | OK |
 | App picker: `POST /api/dialog/pick-app` (wsmd shows the Open dialog owned by the Manager window) | `AppActions.PickAndInstall` (`Actions.cs`) calls the same endpoint; wsmd finds the WinUI window as owner (`wsm/manager_window.hpp`) | OK |
 | Storage folder picker: `POST /api/setup/storage` (wsmd folder dialog) | `SetupPage` "Choose storage location"; same owner lookup | OK |
 | Start wsmd if it isn't running | `WsmManager.exe` (`ensure_wsmd_running`) | OK |
@@ -79,7 +83,7 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 | Nav "Snapshots" (index.html:28) | - | Nav item Snapshots | OK | |
 | Nav "Network" (index.html:29) | - | Nav item Network | OK | |
 | Nav "Performance" (index.html:30) | - | Nav item Performance | OK | |
-| Nav "Settings" #open-settings (index.html:33) | - | NavigationView settings item -> SettingsPage ("General") | OK | Settings split into General, Notifications, Links, Devices, Configuration |
+| Nav "Settings" #open-settings (index.html:33) | - | Settings page (`SettingsPage`), General section (`GeneralSection`) | OK | Settings split into General, Notifications, Links, Devices, Configuration (since Dec 2026: Settings = General + Mac settings + Configuration; Notifications and Links on other pages) |
 | Runtime title #rt-title (index.html:37) | GET /api/vm/status | MainWindow.xaml RuntimePanel | OK | |
 | Runtime dot + label #rt-dot/#rt-label (index.html:38) | GET /api/vm/status, /api/provision/status | RtDot, RtLabel | OK | |
 | Runtime sub-label #rt-sub (index.html:38) | - | RuntimePanel tooltip | PARTIAL | tooltip only |
@@ -102,14 +106,14 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 | Ctrl+K toggles palette (app.js 1734) | - | MainWindow KeyboardAccelerator Ctrl+K | OK | |
 | Palette: Go to <8 pages> (app.js 1687) | - | Palette "Go to" all 12 pages | OK | |
 | Palette: Open/Close Mac desktop | POST /api/desktop | Palette desktop toggle | OK | |
-| Palette: Start macOS full session | POST /api/session/start | Actions.cs Palette "Start or show macOS full session" -> DesktopPage.StartOrShowSessionAsync | OK | fixed on this branch |
+| Palette: Start macOS full session | POST /api/session/start | Actions.cs Palette "Start or show macOS full session" -> DesktopSection.StartOrShowSessionAsync | OK | fixed on this branch |
 | Palette: Show macOS full session | POST /api/session/show | same palette item (shows when running) | OK | fixed on this branch |
 | Palette: Install an app | POST /api/dialog/pick-app | Palette Install app -> AppActions.PickAndInstall | OK | |
 | Palette: Sleep / Wake | POST /api/vm/sleep, /api/vm/start | Palette Sleep/Wake | OK | |
 | Palette: Shut down | POST /api/vm/stop | Palette Shut down | OK | |
 | Palette: Check for updates | POST /api/update/check | Palette Check for updates -> Updates.Run | OK | |
-| Palette: Test network connection | POST /api/net/test | Actions.cs Palette -> NetworkPage.RunTest (TestButton) | OK | fixed on this branch |
-| Palette: Add a port forward | - | Actions.cs Palette -> NetworkPage.FocusNewForward (FwdHost) | OK | fixed on this branch |
+| Palette: Test network connection | POST /api/net/test | Actions.cs Palette -> NetworkSection.RunTest (TestButton) | OK | fixed on this branch |
+| Palette: Add a port forward | - | Actions.cs Palette -> NetworkSection.FocusNewForward (FwdHost) | OK | fixed on this branch |
 | Palette: Copy SSH command | - | Palette Copy SSH | OK | |
 | Palette: Copy bug report | - | Palette Copy bug report -> Diagnostics.CopyBugReport | OK | adds "Manager: WinUI" |
 | Palette: Save logs | POST /api/diagnostics/export | Palette Save logs | OK | |
@@ -129,7 +133,7 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 | `--snapshots` switch (tray Snapshots, wsmd.cpp) | - | launcher -> `--page Snapshots`; app also accepts `--snapshots` | OK | fixed on this branch |
 | `--screenshot <file>` (new, for smoke/parity checks) | - | App.xaml.cs + Shot.cs | OK | new |
 | Auto choose /setup vs / via runtime-ready.json (launcher, old) | GET /api/setup/progress | MainWindow.StartAsync checks /api/setup/progress | OK | |
-| Drag-drop anywhere: dragenter/over/leave/drop overlay (index.html:527-529, app.js 441-453) | postMessageWithAdditionalObjects("install") -> {installPath} -> POST /api/apps/install | LibraryPage.xaml AllowDrop, Page_DragOver/DragLeave/Page_Drop -> AppActions.InstallFile, DropOverlay | OK | anywhere since this branch: LibraryPage handles its own drops, MainWindow PageFrame_Drop the other pages (switches to Apps to show progress) |
+| Drag-drop anywhere: dragenter/over/leave/drop overlay (index.html:527-529, app.js 441-453) | postMessageWithAdditionalObjects("install") -> {installPath} -> POST /api/apps/install | LibrarySection.xaml AllowDrop, Page_DragOver/DragLeave/Page_Drop -> AppActions.InstallFile, DropOverlay | OK | anywhere since this branch: LibrarySection handles its own drops, MainWindow PageFrame_Drop the other pages (switches to Apps to show progress) |
 | Drop fallback toast when host not available (app.js ~450) | - | N/A (native drop) | OK | |
 | Bridge `runtime-password:capabilities` (app.js 440, launcher) | host message | Bridge.Available (wsm_manager_bridge.dll) | OK | |
 | Bridge `runtime-password:get` (pending -> wake -> reconcile) | host message, POST /api/vm/start | Bridge.GetRuntimePassword + Wake | OK | |
@@ -147,13 +151,13 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 
 | Old feature (control/label, file:line) | API / message | WinUI equivalent (file, control) | Status | Note |
 |---|---|---|---|---|
-| Title "Apps" (index.html:55) | - | LibraryPage header | OK | |
-| Status line #status-text (index.html:56, app.js 65-77) | /api/vm/status | LibraryPage StatusBadge | OK | |
+| Title "Apps" (index.html:55) | - | LibrarySection header | OK | |
+| Status line #status-text (index.html:56, app.js 65-77) | /api/vm/status | LibrarySection StatusBadge | OK | |
 | Status action "Restart" (crashed) | POST /api/vm/start | StatusAction Restart | OK | |
 | Status action "Set up now" | -> /setup | StatusAction Set up now -> ShowSetup | OK | |
 | "Open Mac desktop" #open-desktop (index.html:59) | POST /api/desktop | DesktopButton | OK | |
 | "Add app" #add-app (index.html:60) | POST /api/dialog/pick-app | Install button -> AppActions.PickAndInstall (Actions.cs:101) | OK | |
-| Desktop hint #desktop-hint (index.html:63) | - | LibraryPage hint text | OK | |
+| Desktop hint #desktop-hint (index.html:63) | - | LibrarySection hint text | OK | |
 | Service unreachable banner + "Try again" (app.js 129-137) | - | Unreachable InfoBar + Try again | OK | |
 | Desktop/profile banner #desktop-bar (index.html:66) | /api/desktop, /api/vm/profile | MainWindow Banner ("Back to app windows", restarting) | OK | |
 | Empty state + "Choose a file" #empty-add (index.html:67-71) | POST /api/dialog/pick-app | Empty panel + Choose a file | OK | |
@@ -175,13 +179,13 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 | Context menu keyboard nav (app.js 456-470) | - | MenuFlyout built-in | OK | |
 | Uninstall confirm (app.js 475-487) | POST /api/apps/remove | AppActions.Remove (destructive confirm) | OK | |
 | Tile template #tile-tpl (index.html:556) | - | DataTemplate | OK | |
-| (new) App library updates / App settings | /api/library/*, /api/settings/integration | LibraryPage.Updates.cs, UpdatesButton | OK | WinUI extra |
+| (new) App library updates / App settings | /api/library/*, /api/settings/integration | LibrarySection.Updates.cs, UpdatesButton | OK | WinUI extra |
 
 ### Desktop (view-desktop)
 
 | Old feature (control/label, file:line) | API / message | WinUI equivalent (file, control) | Status | Note |
 |---|---|---|---|---|
-| Title + "Open/Close Mac desktop" #desk-toggle (index.html:79-80) | POST /api/desktop | DesktopPage ToggleButton | OK | |
+| Title + "Open/Close Mac desktop" #desk-toggle (index.html:79-80) | POST /api/desktop | DesktopSection ToggleButton | OK | |
 | "Open full session" #open-session (index.html:80) | POST /api/session/start | SessionHeaderButton | OK | |
 | Unavailable notice #desktop-unavailable (index.html:83) | /api/desktop | Unavailable InfoBar | OK | |
 | Status hero #desk-state/#desk-detail (index.html:85) | GET /api/desktop | StateBadge, WhereBadge, Preview | OK | |
@@ -198,10 +202,10 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 | Config persisted (localStorage wsm-desktop-config) | - | Store "desktop" (Desk.cs) | OK | |
 | Cmd key mapping #desk-cmd (index.html:145) | POST /api/desktop | CmdSwitch | OK | |
 | Capture system keys #desk-capture (index.html:146) | POST /api/desktop | CaptureSwitch | OK | |
-| Toggle hotkey text + "Change" capture #hk-toggle (index.html:147, app.js 1327-1356) | POST /api/settings/desktop-hotkey | DesktopPage HotkeyText, HotkeyChange (PreviewKeyDown capture) | OK | letters, digits, F1-F24: exactly what wsmd's parse_hotkey accepts (desktop_input.hpp); the old capture sent other keys that wsmd rejected |
+| Toggle hotkey text + "Change" capture #hk-toggle (index.html:147, app.js 1327-1356) | POST /api/settings/desktop-hotkey | DesktopSection HotkeyText, HotkeyChange (PreviewKeyDown capture) | OK | letters, digits, F1-F24: exactly what wsmd's parse_hotkey accepts (desktop_input.hpp); the old capture sent other keys that wsmd rejected |
 | Turn off hotkey #hk-off | POST /api/settings/desktop-hotkey "" | HotkeyOff | OK | |
 | Hotkey status/msg #hk-status/#hk-msg (index.html:147-149) | - | HotkeyMsg | OK | |
-| Fixed Ctrl+Alt+Win release text | - | DesktopPage fixed text | OK | |
+| Fixed Ctrl+Alt+Win release text | - | DesktopSection fixed text | OK | |
 
 ### Full macOS session (session-group, index.html:89-129)
 
@@ -226,7 +230,7 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 
 | Old feature (control/label, file:line) | API / message | WinUI equivalent (file, control) | Status | Note |
 |---|---|---|---|---|
-| Mac Files path #files-path (index.html:160) | GET /api/files/status | FilesPage PathText | OK | |
+| Mac Files path #files-path (index.html:160) | GET /api/files/status | FilesSection PathText | OK | |
 | Copy path #files-copy (index.html:161) | - | copy path button | OK | |
 | Open #files-open (index.html:161) | POST /api/files/open | OpenButton | OK | |
 | File provider "Soon" tag #files-soon (index.html:162) | - | SoonTag | OK | |
@@ -235,7 +239,7 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 | Share Windows folders #share-toggle (index.html:167) | GET/POST /api/share | ShareSwitch + ShareBadge | OK | |
 | "Show in Finder" #open-shared (index.html:168) | POST /api/fs/open | Show in Finder | OK | |
 | Clipboard state #clip-state/#clip-note (index.html:444) | GET /api/clipboard | ClipCard ToMacBadge/FromMacBadge/ClipBadge | OK | moved from Settings |
-| Drag-and-drop status #dnd-state (index.html:443) | - | FilesPage card "Drop a Mac app on WSM to install it" + "Available" tag | OK | |
+| Drag-and-drop status #dnd-state (index.html:443) | - | FilesSection card "Drop a Mac app on WSM to install it" + "Available" tag | OK | |
 
 ### Developer (view-developer)
 
@@ -283,7 +287,7 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 |---|---|---|---|---|
 | macOS memory card + sparkline (index.html:287) | /api/vm/status | MemText/MemSub/Spark | OK | |
 | Windows memory card + meter (index.html:288) | GET /api/system | HostText/HostSub/HostBar | OK | |
-| Host CPU name in subtitle (app.js ~1555) | /api/system cpu_name | PerformancePage HostSub | OK | fixed on this branch |
+| Host CPU name in subtitle (app.js ~1555) | /api/system cpu_name | PerformanceSection HostSub | OK | fixed on this branch |
 | Uptime + state (index.html:289) | /api/vm/status | UptimeText, StateBadge | OK | |
 | CPUs + GPU (index.html:290) | /api/vm/status, /api/settings/gpu | CpusText/CpusSub/CoreGrid, GpuText | OK | |
 | Open windows + mode (index.html:291) | /api/windows | OpenText, AppsBadge "Mac desktop" | OK | |
@@ -291,7 +295,7 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 | Memory select #res-memory (index.html:299) | GET/POST /api/settings/resources "cpus mib" | ResourcesCard MemBox | OK | |
 | CPUs select #res-cpus (index.html:299) | same | CpuBox | OK | |
 | Apply + restart prompt #res-apply (index.html:300) | POST /api/settings/resources, /api/vm/stop+start | ApplyButton | OK | |
-| "This PC has X GB and N cores." #resources-note (index.html:298) | /api/settings/resources | PerformancePage ResourcesCard description | OK | fixed on this branch |
+| "This PC has X GB and N cores." #resources-note (index.html:298) | /api/settings/resources | PerformanceSection ResourcesCard description | OK | fixed on this branch |
 | Host usage Balanced/Low/Unlimited #hostuse (index.html:303) | GET/POST /api/settings/host-usage | HostUseBox + HostUseBadge | OK | |
 | Host usage notes #hostuse-note (index.html:302) | - | item tooltips / note | PARTIAL | P10 |
 | Idle shutdown #idle-shutdown-toggle (index.html:305) | GET/POST /api/settings/idle-shutdown | IdleSwitch | OK | |
@@ -301,7 +305,7 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 | Lean CPUs/memory steppers (index.html:318-326) | POST /api/settings/resource-profiles {lean,desktop} | LeanCpus/LeanMem NumberBox | OK | |
 | Desktop CPUs/memory steppers (index.html:327-335) | same | DeskCpus/DeskMem NumberBox | OK | |
 | Desktop >= lean rule, 700 ms debounce (app.js 700-738) | - | NumberBox handlers | OK | |
-| Profile limits text #profile-limits (index.html:336) | /api/vm/profile host | PerformancePage LimitsText (with this PC's memory and cores) | OK | fixed on this branch |
+| Profile limits text #profile-limits (index.html:336) | /api/vm/profile host | PerformanceSection LimitsText (with this PC's memory and cores) | OK | fixed on this branch |
 | Active profile / restart tracking (app.js trackProfileRestart) | GET /api/vm/profile | Desk.cs Profiles.TrackRestart + Banner | OK | |
 
 ### Network (view-network)
@@ -328,13 +332,13 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 
 | Old feature (control/label, file:line) | API / message | WinUI equivalent (file, control) | Status | Note |
 |---|---|---|---|---|
-| Runtime version/state/memory (index.html:416) | /api/vm/status | SettingsPage RuntimeCard RuntimeBadge/RuntimeMem | OK | |
+| Runtime version/state/memory (index.html:416) | /api/vm/status | GeneralSection RuntimeCard RuntimeBadge/RuntimeMem | OK | |
 | Start at sign-in #auto-start-toggle (index.html:417) | GET/POST /api/settings/auto-start | AutoStartSwitch | OK | |
 | Text size Auto/100..250 #ui-scale-select (index.html:418) | GET/POST /api/settings/ui-scale | ScaleBox | OK | |
 | UI scale note (index.html:418) | - | ScaleBox description | OK | |
 | Storage note + drive kind (index.html:419) | GET /api/system/storage | StorageCard DriveBadge | OK | |
 | Free up space #free-space (index.html:419) | POST /api/vm/compact | Free up space button | OK | |
-| Free-space tooltip when restore points exist | /api/snapshots | SettingsPage FreeSpaceButton tooltip | OK | fixed on this branch |
+| Free-space tooltip when restore points exist | /api/snapshots | StorageSection FreeSpaceButton tooltip | OK | fixed on this branch |
 | Slow-disk toast once per session (app.js 1908-1920) | /api/system/storage | MainWindow.CheckStorageAsync (once per run) | OK | fixed on this branch |
 
 ### Settings: Windows integration (shell-section)
@@ -342,7 +346,7 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 | Old feature (control/label, file:line) | API / message | WinUI equivalent (file, control) | Status | Note |
 |---|---|---|---|---|
 | Taskbar previews #iconic-toggle (index.html:425) | GET/POST /api/settings/iconic-thumbnails | TaskbarSection IconicSwitch | OK | no success toast (P12) |
-| Microphone #mic-toggle (index.html:426) | GET/POST /api/settings/audio-input | DevicesPage MicCard MicSwitch + MicBadge | OK | |
+| Microphone #mic-toggle (index.html:426) | GET/POST /api/settings/audio-input | DevicesSection MicCard MicSwitch + MicBadge | OK | |
 | Mic windows_consent denied note | /api/settings/audio-input | MicBadge/description | OK | |
 | Native resampling #native-toggle (index.html:427) | GET/POST /api/settings/native-resample | NativeCard/NativeSwitch | OK | no success toast (P12) |
 
@@ -363,18 +367,18 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 | GPU select #gpu-select (index.html:438) | GET/POST /api/settings/gpu | GpuCard/GpuBox | OK | |
 | Experimental GPU confirm + restart prompt (app.js 564-593) | POST /api/vm/stop + /api/vm/start | GpuBox handler | OK | |
 | GPU note #gpu-note | - | GpuCard description | OK | |
-| Clipboard #clip-state (index.html:444) | GET /api/clipboard | FilesPage ClipCard | OK | moved |
-| Notifications on #notify-toggle (index.html:449) | GET/POST /api/settings/notifications | NotificationsPage NotifySwitch | OK | |
+| Clipboard #clip-state (index.html:444) | GET /api/clipboard | FilesSection ClipCard | OK | moved |
+| Notifications on #notify-toggle (index.html:449) | GET/POST /api/settings/notifications | NotificationsSection NotifySwitch | OK | |
 | Respect Focus assist #notify-dnd-toggle (index.html:450) | same, respect_focus_assist | NotifyDndSwitch | OK | |
 | Show message body #notify-body-toggle (index.html:451) | same, show_body | NotifyBodySwitch | OK | |
 | Per-app mode list #notify-apps-list (index.html:452-455) | same, apps[{bundle,mode}] | NotifyAppsCard ComboBoxes | OK | |
 | Send test #notify-test + note (index.html:456) | POST /api/notify/test | NotifyTest (toast) | PARTIAL | P9 |
-| Mac links open in Windows #links-m2w-toggle (index.html:461) | GET/POST /api/settings/links | LinksPage LinksSwitch | OK | |
+| Mac links open in Windows #links-m2w-toggle (index.html:461) | GET/POST /api/settings/links | LinksSection LinksSwitch | OK | |
 | Default target #links-default (index.html:462) | same | LinksDefault | OK | |
 | Rules list #links-rules-list (index.html:465) | same, rules[{match,target}] | LinkRulesCard | OK | |
 | Rule host/target/Add + msg (index.html:466-471) | same, host validation | LinkHost/LinkTarget/Add rule/LinkMsg | OK | |
 | Remove rule | same | Remove | OK | |
-| Second display #second-toggle (index.html:477) | GET/POST /api/settings/second-display | DevicesPage SecondSwitch + SecondBadge | OK | |
+| Second display #second-toggle (index.html:477) | removed (superseded by the canvas display) | - | removed | |
 | Camera / microphone "Soon" (index.html:482) | - | Webcam "Coming soon" | OK | |
 
 ### Settings: Updates, macOS account, Devices, Diagnostics, About
@@ -390,14 +394,14 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 | Copy runtime password | - | PasswordCopy | OK | WinUI extra |
 | Change password form new/confirm/save (index.html:497-501) | runtime-password:set | NewPassword/ConfirmPassword/SavePassword | OK | |
 | 8-128 printable validation + message #password-message (app.js 1176-1198) | - | PasswordMessage | OK | |
-| USB refresh #usb-refresh (index.html:510) | GET /api/usb/devices | DevicesPage UsbRefresh "Find devices" | OK | |
+| USB refresh #usb-refresh (index.html:510) | GET /api/usb/devices | DevicesSection UsbRefresh "Find devices" | OK | |
 | USB list auto-loaded on open #usb-devices (index.html:511) | GET /api/usb/devices | on demand only | PARTIAL | P3 |
 | USB attach / detach (app.js 1138-1167) | POST /api/usb/attach, /api/usb/detach "bus address product vendor" | UsbCard per-device buttons | OK | |
 | Save logs #export-report (index.html:516) | POST /api/diagnostics/export | Save logs | OK | |
 | Copy details #copy-report (index.html:517) | - | Copy details | OK | |
 | Repair link -> /setup (index.html:518) | - | Repair -> ShowSetup (with confirm) | OK | |
-| About text #about (index.html:521) | /api/update/status | SettingsPage about | OK | |
-| (new) Configuration page | /api/config/* | ConfigurationPage | OK | WinUI extra |
+| About text #about (index.html:521) | /api/update/status | GeneralSection about | OK | |
+| (new) Configuration page | /api/config/* | ConfigurationSection | OK | WinUI extra |
 
 ### Setup wizard (setup.html / setup.js)
 
@@ -458,24 +462,24 @@ Status: OK = equivalent present; PARTIAL = present with a difference; MISSING = 
 | POST /api/vm/start / sleep / stop | runtime panel | Wsm.cs | OK |
 | GET /api/vm/profile | profiles | Desk.cs | OK |
 | POST /api/vm/compact | free-space | Actions.cs Diagnostics.FreeUpSpace | OK |
-| POST /api/vm/clone, /api/vm/activate | snapshots | SnapshotsPage | OK |
-| GET /api/vms | snapshots | SnapshotsPage | OK |
+| POST /api/vm/clone, /api/vm/activate | snapshots | SnapshotsSection | OK |
+| GET /api/vms | snapshots | SnapshotsSection | OK |
 | GET /api/provision/status | refreshRuntime | Wsm.cs | OK |
 | GET /api/windows | refreshRuntime | Wsm.cs | OK |
-| GET /api/system, /api/system/storage | perf, storage | Wsm.cs, SettingsPage | OK |
-| GET/POST /api/snapshots, GET /api/snapshots/space | snapshots | SnapshotsPage | OK |
-| GET /api/update/status; POST /api/update/check, /install, /auto | updates | SettingsPage, Actions.cs Updates | OK |
-| GET/POST /api/settings/gpu, resources, resource-profiles, ui-scale, host-usage, idle-shutdown, iconic-thumbnails, audio-input, native-resample, notifications, links, second-display, auto-start, desktop-hotkey, hotkeys | settings | respective pages | OK |
-| POST /api/notify/test | notify-test | NotificationsPage | OK |
-| GET /api/usb/devices; POST /api/usb/attach, /detach | USB | DevicesPage | OK |
-| POST /api/fs/open | open-shared | FilesPage | OK |
+| GET /api/system, /api/system/storage | perf, storage | Wsm.cs, StorageSection | OK |
+| GET/POST /api/snapshots, GET /api/snapshots/space | snapshots | SnapshotsSection | OK |
+| GET /api/update/status; POST /api/update/check, /install, /auto | updates | GeneralSection, Actions.cs Updates | OK |
+| GET/POST /api/settings/gpu, resources, resource-profiles, ui-scale, host-usage, idle-shutdown, iconic-thumbnails, audio-input, native-resample, notifications, links, auto-start, desktop-hotkey, hotkeys | settings | respective pages | OK |
+| POST /api/notify/test | notify-test | NotificationsSection | OK |
+| GET /api/usb/devices; POST /api/usb/attach, /detach | USB | DevicesSection | OK |
+| POST /api/fs/open | open-shared | FilesSection | OK |
 | POST /api/diagnostics/export | export-report, setup failure | Actions.cs, SetupPage | OK |
 | GET/POST /api/desktop | desktop | Desk.cs | OK |
-| GET /api/net/status; POST /api/net/mode, /forward, /forward/remove, /test | network | NetworkPage | OK |
-| GET/POST /api/share | share | FilesPage | OK |
-| GET /api/files/status; POST /api/files/open, /start, /stop | files | FilesPage, Integration.cs | OK |
-| GET /api/dev/status; POST /api/dev/refresh | developer | DeveloperPage, Integration.cs | OK |
+| GET /api/net/status; POST /api/net/mode, /forward, /forward/remove, /test | network | NetworkSection | OK |
+| GET/POST /api/share | share | FilesSection | OK |
+| GET /api/files/status; POST /api/files/open, /start, /stop | files | FilesSection, Integration.cs | OK |
+| GET /api/dev/status; POST /api/dev/refresh | developer | DeveloperSection, Integration.cs | OK |
 | POST /api/terminal/open | ssh-open | Integration.cs OpenTerminal | OK |
-| GET /api/clipboard | clipboard | FilesPage | OK |
-| GET /api/session; POST /api/session/start, stop, show, settings, shortcut | full session | DesktopPage | OK |
+| GET /api/clipboard | clipboard | FilesSection | OK |
+| GET /api/session; POST /api/session/start, stop, show, settings, shortcut | full session | DesktopSection | OK |
 | GET /api/setup/plan, /api/setup/progress; POST /api/setup/storage, /api/setup/begin | setup.js | SetupPage, MainWindow.StartAsync | OK |

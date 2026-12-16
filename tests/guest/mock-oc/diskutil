@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stand-in for diskutil: one OpenCore EFI partition, "mounted" at $MOCK_EFI_MOUNT.
+case "$1" in
+list) echo "   1:                        EFI OPENCORE                 104.9 MB   disk9s1" ;;
+info) printf '   Device Node:               /dev/disk9s1\n   Mounted:                   Yes\n   Mount Point:               %s\n' "$MOCK_EFI_MOUNT" ;;
+mount | unmount) : ;;
+*) echo "diskutil mock: $*" >&2; exit 1 ;;
+esac

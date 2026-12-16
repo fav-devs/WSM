@@ -5,7 +5,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 namespace WsmManager;
 
-// Pictures drawn from FontIcons and XAML shapes: status badges, the monitor on the Desktop page, small diagram pieces.
+// Pictures drawn from FontIcons and XAML shapes: status badges, the monitor in the Mac page's Desktop section, small diagram pieces.
 // Colors come from styles in App.xaml or theme brushes, so light, dark and high contrast all work.
 
 // A status pill: colored glyph and a word or two. Tone: good, busy, bad, neutral or accent.
@@ -101,7 +101,7 @@ public static class Vis
     }
 }
 
-// The Desktop page's picture: a monitor showing where the Mac desktop lands for the chosen scaling and window style.
+// The Desktop section's picture: a monitor showing where the Mac desktop lands for the chosen scaling and window style.
 public sealed class MonitorPreview : UserControl
 {
     const double ScreenW = 188, ScreenH = 106, MacAspect = 1.6;          // a 16:9 monitor, a 16:10 Mac desktop

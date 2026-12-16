@@ -82,11 +82,11 @@ static volatile sig_atomic_t g_stop;
 static void on_term(int sig) { (void)sig; g_stop = 1; }
 
 static int usage(void) {
-    fprintf(stderr, "usage: wsm_notify [run|check|once [--print] [--from-now]|dump [rec_id]] [--db <path>] [--interval <ms>]\n");
+    fprintf(stderr, "usage: wsm-agent notify [run|check|once [--print] [--from-now]|dump [rec_id]] [--db <path>] [--interval <ms>]\n");
     return 2;
 }
 
-int main(int argc, const char *argv[]) {
+int notify_main(int argc, const char *argv[]) {
     @autoreleasepool {
         const char *cmd = "run", *db = NULL;
         int print = 0, from_now = 0, interval = 1000;

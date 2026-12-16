@@ -1,8 +1,8 @@
 #!/bin/sh
 # Platform-independent tests for the guest side (Linux CI or the macOS guest itself):
 #   sh tests/guest/run-all.sh            build + run everything, exit non-zero on any failure
-# Needs: a C compiler (cc/gcc/clang), SQLite headers + library, python3 (fixtures, plist checks).
-# ShellCheck runs when installed; the Objective-C syntax check when clang and GNUstep's headers are. No macOS, no network, nothing outside a temp directory.
+# Needs: a C compiler (cc/gcc/clang), SQLite headers + library, python3 (fixtures, plist checks); node 18+ for the EAS tests.
+# Node.js 22+ runs the `wsm dev` helper tests. ShellCheck runs when installed; the Objective-C syntax check when clang and GNUstep's headers are. No macOS, no network, nothing outside a temp directory.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -22,7 +22,7 @@ CFLAGS="-std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function -fsanitize=ad
 if ! echo 'int main(void){return 0;}' | $CC $CFLAGS -x c - -o "$TMP/probe" 2>/dev/null; then
     CFLAGS="-std=c99 -O1 -g -Wall -Wextra -Werror -Wno-unused-function"
 fi
-COMMON="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c $SRC/common/wsm_hostcmd.c $SRC/common/wsm_apps.c $SRC/common/wsm_clip.c $SRC/common/wsm_ui.c"
+COMMON="$SRC/common/wsm_b64.c $SRC/common/wsm_json.c $SRC/common/wsm_outbox.c $SRC/common/wsm_hostcmd.c $SRC/common/wsm_apps.c $SRC/common/wsm_clip.c $SRC/common/wsm_ui.c $SRC/common/wsm_motion.c -lm"
 NOTIFY="$SRC/notify/wsm_bplist.c $SRC/notify/wsm_notify_core.c $SRC/notify/wsm_notify_tap.c"
 
 step "fixtures are up to date"
@@ -58,13 +58,33 @@ run $CC $CFLAGS -o "$TMP/test_watchdog" "$HERE/test_watchdog.c" "$SRC/watchdog/w
 run "$TMP/test_watchdog" "$ROOT/tests/fixtures/watchdog" "$TMP"
 
 # shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/test_motion" "$HERE/test_motion.c" "$SRC/common/wsm_motion.c" -lm
+run "$TMP/test_motion"
+
+# shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/test_sim" "$HERE/test_sim.c" "$SRC/common/wsm_sim.c" "$SRC/common/wsm_motion.c" "$SRC/common/wsm_json.c" -lm
+run "$TMP/test_sim"
+
+# shellcheck disable=SC2086
 run $CC $CFLAGS -o "$TMP/test_place" "$HERE/test_place.c"
 run "$TMP/test_place"
+
+# shellcheck disable=SC2086
+run $CC $CFLAGS -o "$TMP/test_canvas" "$HERE/test_canvas.c"
+run "$TMP/test_canvas"
 
 LINK="$SRC/link_router/wsm_link.c $SRC/link_router/wsm_link_open.c"
 # shellcheck disable=SC2086
 run $CC $CFLAGS -o "$TMP/test_link" "$HERE/test_link.c" $COMMON "$SRC/link_router/wsm_link.c"
 run "$TMP/test_link" "$ROOT/tests/fixtures/link_router" "$SRC/link_router/link-rules.example.json" "$TMP"
+
+step "wsm dev Mac helper (node:test)"
+# Needs Node.js 22+ (the helper's own floor); skipped otherwise, like the optional checks below.
+if command -v node >/dev/null 2>&1 && node -e 'process.exit(+process.versions.node.split(".")[0] >= 22 ? 0 : 1)'; then
+    run node --test "$ROOT"/tests/dev/*.test.mjs
+else
+    echo "skipped: no Node.js 22+"
+fi
 
 step "bridge (line channel) and link routing"
 # shellcheck disable=SC2086
@@ -85,6 +105,13 @@ step "host tools (FAT image, OpenCore csr-active-config, provisioning payload)"
 run python3 -I "$HERE/test_fat_csr.py" "$ROOT" "$TMP"
 run python3 -I "$HERE/test_provision_image.py" "$ROOT" "$TMP"
 run python3 -I "$HERE/test_guest_bundle.py" "$ROOT" "$TMP"
+
+if command -v node >/dev/null 2>&1; then
+    step "EAS pre-stage caches and .easignore generator (node; EAS_CLI_DIR=<eas-cli> adds the eas-cli equivalence tier)"
+    run node "$HERE/eas/test_eas_prestage.cjs" "$ROOT" "$TMP"
+else
+    echo "== node not installed: EAS pre-stage tests skipped"
+fi
 
 step "property lists and JSON parse"
 run python3 -I "$HERE/check_plists.py" "$ROOT"

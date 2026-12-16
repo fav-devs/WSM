@@ -133,7 +133,7 @@ a few ms, so crop during resize only if the host can tie a rect to a frame (see 
 
 ### 3a'. Hidden canvas displays (the "virtual display per window" idea, done with real Reims displays)
 
-* Reims supports 1-4 displays (`docs/second-display.md`; RV `design.md:4389-4560`, "Multiple displays";
+* Reims supports 1-4 displays (the removed `docs/second-display.md`; RV `design.md:4389-4560`, "Multiple displays";
   `crates/reims-ctl/src/qemu.rs:623`: `displays={DISPLAYS_MAX}`). **The running QEMU command line has
   `reims-graphics-pci ... displays=4,connected=1`** (read from the process). Display 0 is always plugged; displays 1-3
   plug in and out while the VM runs (`reims-ctl displays NAME --connect N`, QMP `connected` property;
@@ -216,8 +216,8 @@ Step A: hybrid crop (host only, mostly existing code)
 
 Step B: canvas display(s) (driver-supported, needs a test boot)
 * Components: `RuntimeHost::apply_profile` (QEMU args: per-display `resolution=` list, `connected=` mask; see
-  `second-display.md` for the existing plumbing and its test plan); a second reader on `head=1` (the "second VNC reader" item
-  in `second-display.md`); `WindowStreamer` layout engine (assign windows to canvas rectangles, PLACE via AX);
+  the removed `second-display.md` for the existing plumbing and its test plan); a second reader on `head=1` (the "second VNC reader" item
+  in the removed `second-display.md`); `WindowStreamer` layout engine (assign windows to canvas rectangles, PLACE via AX);
   `wsm-guest-agent` (window placement and display arrangement, `wsm_winshot.m` `PLACE`).
 * Gain: occlusion eliminated by construction for most windows; guest capture helper idle; WindowServer composites one extra
   display and presents it.

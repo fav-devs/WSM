@@ -3,6 +3,9 @@
 #include "wsm/guest_drop.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/winshot_client.hpp"
+#include "wsm/canvas_display.hpp"
+#include "wsm/multi_display.hpp"
+#include "wsm/guest_display_api.hpp"
 #include "wsm/window_owner.hpp"
 #include "wsm/text_input.hpp"
 #include "wsm/desktop_input.hpp"
@@ -75,6 +78,7 @@ std::string b64_encode(const std::string& in) {
 }
 
 const char* const kDisconnected = "\x01";  // apply_window_list: watcher lost the runtime
+constexpr int64_t kLostGraceMs = 30000;   // how long Mac windows stay up while the reporter reconnects
 
 int64_t now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -176,13 +180,19 @@ function guestPump() {
     s.split("\n").forEach(function (x) { if (/^[NUAMLBDPG] [A-Za-z0-9+\/=]{4,}$/.test(x)) out(x); });
   } catch (e) {}
 }
+// gTick/scrTick/pbTick count 50 ms units, not loop passes: a slower pass (below) advances them by its length, so the
+// clipboard (300 ms), size (1 s) and guest-pump (1 s) checks keep their pace.
+var still = 0, step = 1, gPumpAt = 0, scrAt = 0, pbAt = 0;
 while (true) {
-  if (++gTick % 20 == 0 && guestPumpDue()) guestPump();
-  if (++scrTick % 20 == 0) {
+  gTick += step; scrTick += step; pbTick += step;
+  if (gTick - gPumpAt >= 20) { gPumpAt = gTick; if (guestPumpDue()) guestPump(); }
+  if (scrTick - scrAt >= 20) {
+    scrAt = scrTick;
     var z = screenSize();
     if (z && (z[0] != scrW || z[1] != scrH)) { scrW = z[0]; scrH = z[1]; out("S " + scrW + " " + scrH); }
   }
-  if (++pbTick % 6 == 0) {
+  if (pbTick - pbAt >= 6) {
+    pbAt = pbTick;
     var t = pbText(), key = t ? t.length + ":" + t.hash : "";
     if (key != pbKey) {                           // the app copied something: send it to Windows
       pbKey = key;
@@ -213,8 +223,15 @@ while (true) {
   }
   if (setup !== lastSetup) { out("A " + (setup ? "1" : "0")); lastSetup = setup; }
   var s = r.join(";");
-  if (s != last || ++n % 80 == 0) { out("W " + s); last = s; } else out("K");
-  delay(0.05);
+  var changed = s != last;
+  if (changed || ++n % 80 == 0) { out("W " + s); last = s; } else out("K");
+  // A static desktop is polled slower (50 ms while things move, 100 ms after 2 s still, 250 ms after 10 s still): the loop
+  // was ~9 % of a guest core and ~20 WindowServer queries a second all day. A change is seen at most 250 ms late after a
+  // long still period, then the loop is back at 50 ms. (JXA cannot hold an NSAutoreleasePool; the slower pass is also what keeps
+  // the reporter's memory growth in check, 1.3 GB after 10 h at 20 passes a second.)
+  still = changed ? 0 : still + 1;
+  step = still < 40 ? 1 : still < 140 ? 2 : 5;
+  delay(0.05 * step);
 }
 )JXA";
 
@@ -646,11 +663,12 @@ std::vector<std::string> WindowStreamer::stage_dropped_files(const std::vector<s
             const std::wstring name = std::filesystem::path(w).filename().wstring();
             const std::string safe = guestdrop::safe_name(utf8_of(name));
             if (safe.empty() || std::filesystem::is_directory(w)) continue;
-            quick("mkdir -p ~/Downloads/WSM", nullptr, 10000);
+            const std::string dir = "Downloads/WSM/" + std::to_string(now_ms()) + "-" + std::to_string(out.size());
+            quick("mkdir -p ~/" + dir, nullptr, 10000);
             std::string local;
             try { local = std::filesystem::path(w).string(); } catch (...) { continue; }   // not representable in the ANSI code page
-            if (!copy_to_guest(local, "Downloads/WSM/" + safe)) continue;
-            guest = "$HOME/Downloads/WSM/" + safe;
+            if (!copy_to_guest(local, dir + "/" + safe)) continue;
+            guest = "$HOME/" + dir + "/" + safe;
         }
         out.push_back(guest);
     }
@@ -837,10 +855,28 @@ void WindowStreamer::start() {
             winshot_->start();
         }
     }
+    {
+        const std::string vmd = root_ + "\\runtime\\reims-ctl\\vms\\wsm-default";
+        cap_qmp_ = std::make_shared<wsm::core::QmpSession>(vmd + "\\wsm-cap.sock", wsm::runtime::locate_qmp_socket(vmd));
+    }
+    if (winshot_) {
+        // Canvas display: the controller reads its setting itself and stays idle while it is off (the default).
+        CanvasController::Deps d;
+        d.settings_file = root_ + "\\runtime\\config\\canvas-display.json";
+        d.qmp = [q = cap_qmp_](const std::string& cmd, std::string& resp) { return q->execute(cmd, resp, 3000); };
+        d.cap_qmp = cap_qmp_;
+        d.ppm_path = ppm_path_.substr(0, ppm_path_.size() - 4) + "_canvas.ppm";
+        d.winshot = winshot_.get();
+        d.log = [this](const std::string& m) { std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n"; };
+        d.kick = [this] { cap_kick_.store(true); cap_cv_.notify_one(); };
+        canvas_ = std::make_unique<CanvasController>(std::move(d));
+        canvas_->start();
+    }
     watch_thread_ = std::thread(&WindowStreamer::watch_loop, this);
     capture_thread_ = std::thread(&WindowStreamer::capture_loop, this);
     menubar_thread_ = std::thread(&WindowStreamer::menubar_loop, this);
     dump_thread_ = std::thread(&WindowStreamer::dump_loop, this);
+    chrome_thread_ = std::thread(&WindowStreamer::chrome_loop, this);
     vnc_thread_ = std::thread(&WindowStreamer::vnc_loop, this);
     input_thread_ = std::thread(&WindowStreamer::input_loop, this);
     setup_thread_ = std::thread(&WindowStreamer::setup_assistant_loop, this);
@@ -848,7 +884,9 @@ void WindowStreamer::start() {
 
 void WindowStreamer::stop() {
     desktop_close();
+    if (running_.load()) release_resize_drag("stop", true);
     if (!running_.exchange(false)) return;
+    if (canvas_) canvas_->stop();    // first: it puts the windows back on display 0 through the helper (a few s at most)
     if (winshot_) winshot_->stop();
     if (watch_proc_) TerminateProcess(static_cast<HANDLE>(watch_proc_), 0);
     in_cv_.notify_all();
@@ -859,6 +897,8 @@ void WindowStreamer::stop() {
     if (capture_thread_.joinable()) capture_thread_.join();
     if (menubar_thread_.joinable()) menubar_thread_.join();
     dump_cv_.notify_all();
+    chrome_cv_.notify_all();
+    if (chrome_thread_.joinable()) chrome_thread_.join();
     if (dump_thread_.joinable()) dump_thread_.join();
     if (input_thread_.joinable()) input_thread_.join();
     if (setup_thread_.joinable()) setup_thread_.join();
@@ -937,6 +977,8 @@ size_t WindowStreamer::window_count() const {
 void WindowStreamer::watch_loop() {
     uint32_t recovered_updater = 0;
     while (running_.load()) {
+        if (frozen_.load() && lost_since_.load()) lost_since_.store(now_ms());   // the grace starts again after the wake
+        if (const int64_t lost = lost_since_.load(); lost && now_ms() - lost >= kLostGraceMs) { lost_since_.store(0); apply_window_list(kDisconnected); }   // gone for good: drop windows, quit nothing
         // Never connect over SSH, run wsm-trim/prewarm_apps, or mark the guest "watching" while
         // provisioning owns the runtime; doing so competes with UserAccountUpdater on first sign-in
         // and used to trigger wsmd's idle auto-pause right in the middle of 96% setup.
@@ -1048,6 +1090,7 @@ void WindowStreamer::watch_loop() {
                             desktop_sync_guest();   // Dock visible only while Desktop mode is on (before trim, which honours the marker)
                             std::string out;
                             const int trc = run_guest_tool(guesttool::kTrim, "", &out, 120000);
+                            if (on_guest_ready_) std::thread(on_guest_ready_).detach();   // own thread: prewarm and the windows do not wait for it
                             if (trc != kToolCopyFailed) {
                                 trim_report_ = out;
                                 prewarm_apps();
@@ -1089,9 +1132,11 @@ void WindowStreamer::watch_loop() {
                     setup_detection_known_.store(true);
                     if (setup_active_.exchange(false) && !last_list.empty()) apply_window_list(last_list);
                 } else if (line.rfind("W", 0) == 0) {
+                    lost_since_.store(0);
                     last_list = line.size() > 2 ? line.substr(2) : std::string();
                     if (!setup_active_ || setup_unhandled_) apply_window_list(last_list);
                 } else if (line == "K") {
+                    lost_since_.store(0);
                     // Unchanged: apply it again so windows missing from it finish closing.
                     if (!setup_active_ || setup_unhandled_) apply_window_list(last_list);
                 }
@@ -1105,7 +1150,10 @@ void WindowStreamer::watch_loop() {
         TerminateProcess(p.process, 0);
         close_proc(p);
         // Runtime gone (paused/stopped/booting): drop its windows, retry shortly.
-        apply_window_list(kDisconnected);  // disconnected: drop windows, quit nothing
+        // Reporter lost (the Mac was too busy to answer, ssh dropped, a helper restarted): keep the windows up and reconnect. They are
+        // dropped only if the Mac stays unreachable for kLostGraceMs (stopped, paused or rebooting). Dropping at once made every
+        // window close and reopen on each hiccup.
+        if (lost_since_.load() == 0) lost_since_.store(now_ms());
         for (int i = 0; i < 30 && running_.load() && !kick_watch_.exchange(false); ++i) Sleep(100);
     }
 }
@@ -1241,7 +1289,12 @@ void WindowStreamer::apply_window_list(const std::string& list) {
 
     if (winshot_ && !desktop_active_.load()) {
         std::vector<uint32_t> wids;
-        for (auto& [wid, g] : seen) if (app_layer(g.layer) && wid != kMenuBarWid) wids.push_back(wid);
+        for (auto& [wid, g] : seen) {
+            if (!app_layer(g.layer) || wid == kMenuBarWid) continue;
+            // Cropped from the canvas display: no per-window capture for it (that is the point of the canvas).
+            if (canvas_ && canvas_->routed(wid, {g.x, g.y, g.w, g.h})) continue;
+            wids.push_back(wid);
+        }
         winshot_->set_windows(wids);
     }
 
@@ -1342,6 +1395,11 @@ void WindowStreamer::apply_window_list(const std::string& list) {
         } else {
             GuestWin& g = it->second;
             bool moved = g.x != s.x || g.y != s.y || g.w != s.w || g.h != s.h;
+            // WSM moved it on the Mac itself (canvas display: onto it, within it, back home) or moved the window it
+            // belongs to: its Windows window stays where it is (host = runtime + offset).
+            if (canvas_ && (g.x != s.x || g.y != s.y) && own_offset(g) &&
+                (canvas_->moving(wid) || (g.owner_wid && canvas_->moving(g.owner_wid))))
+                offsets_.shift(wid, s.x - g.x, s.y - g.y);
             g.x = s.x; g.y = s.y; g.w = s.w; g.h = s.h; g.layer = g.toolbar_popup ? kPopupLayer : s.layer; g.z = s.z;
             bool resync = false;
             if (moved) { g.last_hash = 0; g.changed_ms = now_ms(); resync = true; }
@@ -1359,6 +1417,36 @@ void WindowStreamer::apply_window_list(const std::string& list) {
         }
     }
     if (!disconnected && !desktop_active_.load()) leave_native_fullscreen();   // desktop mode: macOS full screen is the user's
+    // (A lost window list keeps the canvas on its previous list: an ssh hiccup must not unplug display 1.)
+    if (canvas_ && !disconnected) canvas_update_locked();
+}
+
+// Caller holds mu_.
+void WindowStreamer::canvas_update_locked() {
+    std::vector<canvas::WinFacts> facts;
+    facts.reserve(wins_.size());
+    for (const auto& [wid, g] : wins_) {
+        if (wid == kMenuBarWid) continue;
+        canvas::WinFacts f;
+        f.wid = wid; f.pid = g.pid; f.layer = g.layer;
+        f.r = {g.x, g.y, g.w, g.h};
+        f.owner = g.owner; f.bundle = g.bundle;
+        f.owner_wid = g.owner_wid;
+        f.popup = g.toolbar_popup || g.menubar_child;
+        f.host_fullscreen = host_fullscreen_.count(wid) != 0;
+        facts.push_back(std::move(f));
+    }
+    bool buttons = false;
+    {
+        std::lock_guard<std::mutex> hk(held_mu_);
+        buttons = held_buttons_ != 0;
+    }
+    const uint32_t busy = resize_window_ ? static_cast<uint32_t>(resize_window_ & 0xFFFFFFFFu) : 0;
+    canvas_->update(std::move(facts), !desktop_active_.load() && !full_session_.load(), busy, buttons);
+}
+
+std::string WindowStreamer::canvas_state_json() const {
+    return canvas_ ? canvas_->state_json() : std::string("null");
 }
 
 // Caller holds mu_.
@@ -1526,7 +1614,16 @@ bool WindowStreamer::focus_guest_window(const GuestWin& g, bool pointer_click, i
     if (!pointer_click && std::none_of(windows.begin(), windows.end(), [&](const auto& w){return w.z > g.z;})) return true;
     const auto now = now_ms();
     if (last_raise_pid_.load() == g.pid && now - last_raise_ms_.load() < 300) return true;
-    if (auto point = visible_title_point({g.x,g.y,g.w,g.h,g.z}, windows, sw, sh)) {
+    // On the canvas display: look for the title point there (in that display's coordinates).
+    int ox = 0, oy = 0;
+    if (canvas_) {
+        if (const auto cb = canvas_->canvas_bounds(); cb && canvas::contains(*cb, {g.x, g.y, g.w, g.h})) {
+            ox = cb->x; oy = cb->y; sw = cb->w; sh = cb->h;
+            for (auto& w : windows) { w.x -= ox; w.y -= oy; }
+        }
+    }
+    if (auto point = visible_title_point({g.x - ox, g.y - oy, g.w, g.h, g.z}, windows, sw, sh)) {
+        point->first += ox; point->second += oy;
         // This activates the real guest window in HID order before the actual
         // click, rather than waiting behind a potentially slow SSH/open call.
         last_raise_pid_ = g.pid; last_raise_ms_ = now;
@@ -1717,10 +1814,12 @@ void WindowStreamer::capture_loop() {
         std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n";
     };
     int64_t last_full = 0;
+    int64_t canvas_full = 0;                          // last time every canvas window was cropped whole
     while (running_.load()) {
         std::vector<GuestWin> list;
         uint64_t resizing = 0;
         std::set<uint32_t> full;   // in Windows fullscreen: square corners
+        release_resize_drag("watchdog", false);
         {
             std::lock_guard<std::mutex> lk(mu_);
             for (auto& [wid, g] : wins_) list.push_back(g);
@@ -1760,6 +1859,29 @@ void WindowStreamer::capture_loop() {
         }();
         const bool vnc = vnc_live_.load() && !(typing && dumps_after_input);
         int bpp = 4;                                  // VNC: B,G,R,X   screendump: R,G,B
+
+        // Canvas display (docs/canvas-display.md): windows wholly on it come from head 1's frame, all cropped in one
+        // lock of its frame source, before head 0's frame is locked. Off (the default) or not ready: routed() is false
+        // for every window and this does nothing.
+        std::set<uint32_t> from_canvas;
+        std::vector<CanvasController::CropReq> canvas_reqs;
+        std::map<uint32_t, int> canvas_layer;
+        if (canvas_ && !desktop_active_.load()) {
+            const bool force = now_ms() - canvas_full > 2000;
+            for (const GuestWin& g : list) {
+                if (g.wid == kMenuBarWid || !canvas_->routed(g.wid, {g.x, g.y, g.w, g.h})) continue;
+                from_canvas.insert(g.wid);
+                if (now_ms() - g.changed_ms < 60) continue;           // its bounds trail its pixels while it moves
+                CanvasController::CropReq q;
+                q.wid = g.wid;
+                q.r = {g.x, g.y, g.w, g.h};
+                q.force = force || !prev.count(g.wid);
+                canvas_layer[g.wid] = g.layer;
+                canvas_reqs.push_back(std::move(q));
+            }
+            if (force && !canvas_reqs.empty()) canvas_full = now_ms();
+            if (!canvas_reqs.empty() && !canvas_->crop(canvas_reqs)) canvas_reqs.clear();
+        }
 
         // The frame to crop from: QEMU's VNC framebuffer (only what changed), or a screendump.
         std::unique_lock<std::mutex> fb_lock(fb_mu_, std::defer_lock);
@@ -1847,7 +1969,15 @@ void WindowStreamer::capture_loop() {
 
         struct Out { uint32_t wid; int pw, ph, y0, y1; bool full; std::vector<uint8_t> px; double radius = 24; };
         std::vector<Out> outs;
+        for (CanvasController::CropReq& q : canvas_reqs) {
+            if (!q.got) continue;                                    // nothing changed in it
+            Out o{q.wid, q.pw, q.ph, 0, q.ph - 1, true, std::move(q.px)};
+            o.radius = full.count(q.wid) ? 0.0 : (app_layer(canvas_layer[q.wid]) ? 24.0 : 8.0) * q.density;
+            if (winshot_) ws_note[q.wid] = "canvas display";
+            outs.push_back(std::move(o));
+        }
         for (const GuestWin& g : list) {
+            if (from_canvas.count(g.wid)) continue;                  // cropped from the canvas display above
             // Per-window capture (WSM_WINSHOT=1): the guest helper delivers this window's own pixels,
             // so nothing from windows on top of it can appear and no masking is needed. Windows it
             // does not serve (helper down, permission denied, no frame yet) use the crop path below.
@@ -2015,23 +2145,8 @@ void WindowStreamer::capture_loop() {
             }
             frames_.fetch_add(1);
             if (diag_wait_.exchange(false)) diag_lat_ms_.store(now_ms() - last_input_ms_.load());
-            // Find the yellow/green title-bar buttons (BGRA) in the top-left corner.
-            if (o.full || o.y0 < 56) {
-                long yx = 0, yy = 0, yn = 0, gx = 0, gy = 0, gn = 0;
-                for (int ry = 0; ry < std::min(o.ph, 56); ++ry)
-                    for (int rx = 0; rx < std::min(o.pw, 110); ++rx) {
-                        const uint8_t* q = &o.px[(static_cast<size_t>(ry) * o.pw + rx) * 4];
-                        if (q[3] < 200) continue;
-                        if (q[2] > 220 && q[1] > 150 && q[1] < 215 && q[0] < 110) { yx += rx; yy += ry; ++yn; }
-                        else if (q[1] > 160 && q[2] < 130 && q[0] < 130) { gx += rx; gy += ry; ++gn; }
-                    }
-                std::lock_guard<std::mutex> lk2(mu_);
-                auto w = wins_.find(o.wid);
-                if (w != wins_.end()) {
-                    if (yn > 30) { w->second.min_x = static_cast<int>(yx / yn); w->second.min_y = static_cast<int>(yy / yn); }
-                    if (gn > 30) { w->second.zoom_x = static_cast<int>(gx / gn); w->second.zoom_y = static_cast<int>(gy / gn); }
-                }
-            }
+            // A new frame size (first frame, resize): the traffic lights' AX rects move with it.
+            if (o.full) chrome_mark(o.wid, 150);
             if (resizing != (kIdBase | o.wid)) {
                 // (Not while the user drags this window's edge: one full copy less per frame; the first
                 // frame after the drag, or the catch-up below, brings it up to date.)
@@ -2076,6 +2191,7 @@ void WindowStreamer::capture_loop() {
 }
 
 bool WindowStreamer::on_text(uint64_t window_id, const std::string& utf8) {
+    last_user_ms_.store(now_ms());   // real keyboard/mouse input from the PC (host governor and idle pause)
     if ((window_id & kIdBase) == 0) return false;
     forward_text(utf8);
     return true;
@@ -2139,8 +2255,12 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
     mod_mode_ = mm;
     desktop_opts_ = o;
     DesktopWindow::Callbacks cb;
-    cb.on_pointer_move = [this](int ax, int ay) { queue_events(desktop::abs_event(ax, ay), false); };
-    cb.on_button = [this](int b, bool down, int ax, int ay) { desk_button(b, down, ax, ay); };
+    // Extra Mac displays (docs/multi-display.md): while they are routed, every window's pointer goes to its own Mac display.
+    cb.on_pointer_move = [this](int ax, int ay) { if (!multi_route(0, ax, ay, false)) queue_events(desktop::abs_event(ax, ay), false); };
+    cb.on_button = [this](int b, bool down, int ax, int ay) {
+        if (multi_route(0, ax, ay, true)) desk_button_only(b, down);
+        else desk_button(b, down, ax, ay);
+    };
     cb.on_wheel = [this](float dy, float dx) {
         for (const std::string& e : desk_wheel_.add(dy, dx)) queue_events(e);
     };
@@ -2183,6 +2303,22 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
     wo.exclusive = o.exclusive && o.borderless && !want_span;   // independent flip needs a single borderless-fullscreen output
     if (want_span) wo.fullscreen = true;
     wo.title = L"macOS";
+    // Real extra Mac displays: head 0 goes to the plan's main monitor, one window per extra monitor follows once they are plugged.
+    sd::Plan multi_plan;
+    sd::Settings multi_set;
+    bool use_multi = false;
+    if (!want_span && o.extra_displays && !o.full_session) {
+        multi_set = sd::load_settings(root_);
+        if (multi_set.enabled()) {
+            const auto mons = gd::windows_monitors();
+            const int asked = o.monitor;   // only an explicit request names the monitor of head 0 (else the setting, else the primary monitor)
+            int sw, sh;
+            { std::lock_guard<std::mutex> lk(mu_); sw = screen_w_; sh = screen_h_; }
+            multi_plan = sd::plan_for(multi_set, mons, asked, {sw > 0 ? sw : 1920, sh > 0 ? sh : 1080});
+            use_multi = !multi_plan.a.monitors.empty();
+            if (use_multi && multi_plan.a.main >= 0) wo.monitor = multi_plan.a.main;
+        }
+    }
     if (!win->open(wo, err)) return false;
 
     desk_src_w_ = desk_src_h_ = 0;
@@ -2198,6 +2334,24 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
     }
     cap_kick_.store(true);
     cap_cv_.notify_one();
+    if (use_multi) {
+        MultiDisplay::Deps md;
+        md.root = root_;
+        md.qmp = [q = cap_qmp_](const std::string& cmd, std::string& resp) { return q->execute(cmd, resp, 2500); };
+        md.cap_qmp = cap_qmp_;
+        md.ppm_path = ppm_path_;
+        md.winshot = winshot_.get();
+        md.canvas_plugged = [this] { return canvas_ && canvas_->plugged(); };
+        md.queue_events = [this](const std::string& e, bool urgent) { queue_events(e, urgent); };
+        md.button = [this](int b, bool down) { desk_button_only(b, down); };
+        md.log = [this](const std::string& m) { std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n"; };
+        md.kick = [this] { cap_kick_.store(true); cap_cv_.notify_one(); };
+        md.shared = cb;
+        auto m = std::make_shared<MultiDisplay>(std::move(md));
+        m->start(multi_set, multi_plan, wo);
+        std::lock_guard<std::mutex> mk(multi_mu_);
+        multi_ = std::move(m);
+    }
     std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
         << "desktop mode: opened (monitor " << o.monitor << ", " << o.scale << (o.borderless ? ", fullscreen" : ", windowed") << ")\n";
     if (!o.full_session) std::thread([this, mr = o.match_resolution] { desktop_prepare_guest(true, mr); }).detach();
@@ -2205,6 +2359,13 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
 }
 
 void WindowStreamer::desktop_close() {
+    {
+        // The extra displays first: their windows close and their heads are unplugged while Desktop mode still counts as active, so the
+        // canvas (head 1) does not plug again in the middle of it (both write the device's `connected` mask).
+        std::shared_ptr<MultiDisplay> m;
+        { std::lock_guard<std::mutex> mk(multi_mu_); m = std::move(multi_); }
+        if (m) m->stop();
+    }
     std::unique_ptr<DesktopWindow> win;
     {
         std::lock_guard<std::mutex> lk(desktop_mu_);
@@ -2256,8 +2417,23 @@ std::string WindowStreamer::desktop_state_json() const {
       << ",\"frame_stats\":" << (i.frame_stats_ok ? "true" : "false")
       << ",\"present_mode\":\"" << i.present_mode << "\""
       << ",\"vnc\":" << (vnc_live_.load() ? "true" : "false")
-      << ",\"guest_resolution_changed\":" << (desk_res_changed_ ? "true" : "false") << "}";
+      << ",\"guest_resolution_changed\":" << (desk_res_changed_ ? "true" : "false") << ",\"multi\":" << multi_state_json() << "}";
     return o.str();
+}
+
+std::shared_ptr<MultiDisplay> WindowStreamer::multi_ptr() const {
+    std::lock_guard<std::mutex> lk(multi_mu_);
+    return multi_;
+}
+
+std::string WindowStreamer::multi_state_json() const {
+    const auto m = multi_ptr();
+    return m ? m->state_json() : std::string("null");
+}
+
+bool WindowStreamer::multi_route(int head, int ax, int ay, bool urgent) {
+    const auto m = multi_ptr();
+    return m && m->route(head, ax, ay, urgent);
 }
 
 // Called from the capture loop with the frame source (VNC framebuffer BGRX, or a screendump RGB).
@@ -2316,6 +2492,11 @@ void WindowStreamer::desktop_sync_guest() {
 void WindowStreamer::desk_button(int button, bool down, int ax, int ay) {
     if (!desktop::button_name(button)) return;
     queue_events(desktop::abs_event(ax, ay));
+    desk_button_only(button, down);
+}
+
+void WindowStreamer::desk_button_only(int button, bool down) {
+    if (!desktop::button_name(button)) return;
     if (button < 3) {
         const uint32_t bit = 1u << button;
         std::lock_guard<std::mutex> lk(held_mu_);
@@ -2356,6 +2537,19 @@ void WindowStreamer::queue_events(const std::string& events_json, bool urgent) {
 }
 
 void WindowStreamer::queue_abs(int gx, int gy, bool urgent) {
+    if (canvas_) {
+        // Display 1 is plugged: the tablet maps over the display the guest cursor is on, so the value is per display, and
+        // a point on another display needs the cursor warped there first ('P', run by the input thread in order).
+        const CanvasController::PointerStep p = canvas_->pointer(gx, gy);
+        if (p.use) {
+            if (p.warp)
+                queue_events("P" + std::to_string(p.wx) + " " + std::to_string(p.wy) + " " + std::to_string(p.nudge_x) + " " +
+                             std::to_string(p.ay), urgent);
+            queue_events("M{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":" + std::to_string(p.ax) +
+                         "}},{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":" + std::to_string(p.ay) + "}}", urgent);
+            return;
+        }
+    }
     int sw, sh;
     { std::lock_guard<std::mutex> lk(mu_); sw = screen_w_; sh = screen_h_; }
     if (gx < 0) gx = 0;
@@ -2386,6 +2580,19 @@ void WindowStreamer::input_loop() {
         }
         if (batch.empty()) continue;
         for (const auto& events : synchronized_input_batches(batch)) {
+            int wx = 0, wy = 0, nudge_x = 0, nudge_y = 0;
+            if (parse_warp_item(events, wx, wy, nudge_x, nudge_y)) {
+                // Canvas display: the cursor goes to the other display first (WARP), then a value different from the
+                // last one QEMU sent (it drops a repeated one), so the movement that follows is delivered.
+                const auto multi = multi_ptr();
+                if (multi && multi->routed() ? multi->warp(wx, wy) : (canvas_ && canvas_->warp(wx, wy))) {
+                    std::string resp;
+                    qmp.execute("{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":" +
+                                    std::to_string(nudge_x) + "}},{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":" + std::to_string(nudge_y) + "}}]}}",
+                                resp, 3000);
+                }
+                continue;
+            }
             const auto delay = cadence.wait_ms(events, now_ms());
             if (delay > 0) {
                 LARGE_INTEGER due{}; due.QuadPart = -delay * 10000;
@@ -2422,6 +2629,7 @@ void WindowStreamer::input_loop() {
 }
 
 bool WindowStreamer::on_mouse_move(const proto::InputMouseMoveEvent& ev) {
+    last_user_ms_.store(now_ms());   // real keyboard/mouse input from the PC (host governor and idle pause)
     GuestWin g;
     if (!lookup(ev.window_id, g)) return false;
     // Hover alone stays on VNC (no screendump churn), but right after a click, key or scroll
@@ -2431,6 +2639,7 @@ bool WindowStreamer::on_mouse_move(const proto::InputMouseMoveEvent& ev) {
 }
 
 bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
+    last_user_ms_.store(now_ms());   // real keyboard/mouse input from the PC (host governor and idle pause)
     GuestWin g;
     if (!lookup(ev.window_id, g)) return false;
     if (ev.button > 2) return true;
@@ -2458,6 +2667,7 @@ bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
 }
 
 bool WindowStreamer::on_scroll(const proto::InputScrollEvent& ev) {
+    last_user_ms_.store(now_ms());   // real keyboard/mouse input from the PC (host governor and idle pause)
     GuestWin g;
     if (!lookup(ev.window_id, g)) return false;
     release_held_input(false);
@@ -2514,12 +2724,14 @@ void WindowStreamer::release_held_input(bool all, const std::string& except_key,
 
 void WindowStreamer::on_focus_lost() {
     release_held_input(true);
+    release_resize_drag("focus lost", true);
     // A click on the menu bar strip never takes focus; anything else outside the app windows
     // ends the bar for now.
     if (now_ms() - menubar_click_ms_.load() > 1500) focused_host_id_.store(0);
 }
 
 bool WindowStreamer::on_key(const proto::InputKeyEvent& ev) {
+    last_user_ms_.store(now_ms());   // real keyboard/mouse input from the PC (host governor and idle pause)
     if ((ev.window_id & kIdBase) == 0) return false;
     std::string q = vk_to_qcode(ev.vk_code);
     if (q.empty()) return true;
@@ -2569,12 +2781,9 @@ int WindowStreamer::hit_caption(uint64_t window_id, int x, int y) {
         }
     }
     if (!app_layer(g.layer)) return 0;
-    // macOS's yellow button minimizes the Windows window (in the runtime it would hide the
-    // window in the Dock, which nobody can see); green toggles host fullscreen without
-    // creating a hidden macOS Space. Red goes to the app and closes its window properly.
-    auto close_to = [&](int cx, int cy) { return (x - cx) * (x - cx) + (y - cy) * (y - cy) <= 81; };
-    if (close_to(g.min_x, g.min_y)) return 8;    // HTMINBUTTON
-    if (close_to(g.zoom_x, g.zoom_y)) return 9;  // HTMAXBUTTON: host fullscreen
+    // The traffic lights are the compositor's (AX rects from the helper, set_window_lights), hit-tested before this runs. A
+    // window without AX buttons (Electron, Catalyst, an old helper) gets none, and its own pixels are clicked as pointer input.
+
     if (y < 0 || y >= 52 || x < 80) return 0;   // title band; traffic lights excluded
     std::lock_guard<std::mutex> lk(frame_mu_);
     auto it = frames_by_win_.find(g.wid);
@@ -2623,9 +2832,9 @@ int WindowStreamer::hit_caption(uint64_t window_id, int x, int y) {
 
 void WindowStreamer::dump_loop() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-    // Its own QMP connection, kept open (a new one per screendump cost a handshake per frame).
-    const std::string vmd = root_ + "\\runtime\\reims-ctl\\vms\\wsm-default";
-    wsm::core::QmpSession qmp(vmd + "\\wsm-cap.sock", wsm::runtime::locate_qmp_socket(vmd));
+    // A QMP connection kept open (a new one per screendump cost a handshake per frame), on wsm-cap.sock: shared with
+    // the canvas display (cap_qmp_), which QmpSession serializes.
+    wsm::core::QmpSession& qmp = *cap_qmp_;
     std::vector<uint8_t> px;
     while (running_.load()) {
         {
@@ -2665,6 +2874,7 @@ void WindowStreamer::fit_offscreen_windows() {
     std::vector<Fit> todo;
     std::vector<FocusBounds> all;
     int sw = 0, sh = 0, top_limit = 0;
+    const bool canvas_plugged = canvas_ && canvas_->plugged();
     {
         std::lock_guard<std::mutex> lk(mu_);
         // Not while the user is busy in the runtime: the drag uses the same pointer.
@@ -2683,6 +2893,7 @@ void WindowStreamer::fit_offscreen_windows() {
             all.push_back({w.x, w.y, w.w, w.h, w.z});
             // One app window only: its Windows position is kept through the app's offset.
             if (w.layer != 0 || fitted_.count(wid) || per_pid[w.pid] != 1 || now_ms() - w.changed_ms < 800) continue;
+            if (canvas_plugged && w.x + w.w > sw) continue;      // on (or reaching into) the canvas display: its business
             if (w.h > sh - top_limit || w.w > sw || w.y + w.h <= sh) continue;
             todo.push_back({wid, w.pid, w.x, w.y, w.w, w.h, w.z});
         }
@@ -2786,6 +2997,35 @@ void WindowStreamer::menubar_loop() {
     }
 }
 
+// The pointer drag holds the Mac's left button. Called from the capture loop's tick, on focus loss and at stop: if
+// the drag should be over (window gone, Windows' size loop ended without phase 2, absurdly long) the button is let go.
+void WindowStreamer::release_resize_drag(const char* why, bool force) {
+    uint64_t wid = 0;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!drag_guard_.active) return;
+        if (!force) {
+            const bool alive = wins_.count(static_cast<uint32_t>(drag_guard_.window & 0xFFFFFFFFu)) != 0;
+            const bool down = (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
+            why = [&]() -> const char* {
+                switch (drag_guard_.check(now_ms(), alive, down)) {
+                    case resize::DragRelease::WindowGone: return "window gone";
+                    case resize::DragRelease::ButtonUp: return "windows button already up";
+                    case resize::DragRelease::TooLong: return "timeout";
+                    default: return nullptr;
+                }
+            }();
+            if (!why) return;
+        }
+        wid = drag_guard_.window;
+        drag_guard_.end();
+        if (resize_window_ == wid) resize_window_ = 0;
+        resize_end_ms_ = now_ms();
+    }
+    queue_events("E{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}");
+    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "resize drag " << wid << ": released the Mac button (" << why << ")\n";
+}
+
 void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int x, int y, int w, int h) {
     // macOS resizes its own window: the pointer presses on the window's edge, follows the
     // Windows edge, and releases with it. Live, native resizing with the app's own minimum and
@@ -2846,10 +3086,15 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
         }
         queue_abs(px, py);
         queue_events("E{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}");
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            drag_guard_.begin(window_id, now_ms());   // the button is down: release_resize_drag() lets it go
+        }
         // The first Windows step usually already moved the edge.
     } else {
         std::lock_guard<std::mutex> lk(mu_);
         if (resize_window_ != window_id) return;
+        drag_guard_.touch(now_ms());
     }
     // Target rectangle in runtime coordinates (the Windows window sits at runtime + offset).
     stats_asked(g.wid, w, h);
@@ -2859,6 +3104,7 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
         queue_events("E{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}");
         {
             std::lock_guard<std::mutex> lk(mu_);
+            drag_guard_.end();
             resize_window_ = 0;
             resize_end_ms_ = now_ms();
             last_press_ms_ = now_ms();   // fast frames while the app redraws at its new size
@@ -2876,12 +3122,92 @@ void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int
     }
 }
 
+void WindowStreamer::chrome_mark(uint32_t wid, int delay_ms) {
+    if (!winshot_) return;
+    { std::lock_guard<std::mutex> lk(chrome_mu_); chrome_due_[wid] = now_ms() + delay_ms; }
+    chrome_cv_.notify_one();
+}
+
+void WindowStreamer::on_traffic_light(uint64_t window_id, int action) {
+    const uint32_t wid = static_cast<uint32_t>(window_id & 0xffffffffu);
+    const char* what = action == 0 ? "close" : action == 1 ? "min" : action == 3 ? "restore" : nullptr;
+    if (!what || !winshot_) return;
+    if (action == 0) {
+        GuestWin g;
+        if (lookup(window_id, g)) { std::lock_guard<std::mutex> lk(mu_); user_close_ms_[g.pid] = now_ms(); }   // a close the user asked for
+    }
+    { std::lock_guard<std::mutex> lk(chrome_mu_); press_q_.emplace_back(wid, what); }
+    chrome_cv_.notify_one();
+}
+
+void WindowStreamer::chrome_loop() {
+    auto log = [this](const std::string& m) { std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n"; };
+    while (running_.load()) {
+        uint32_t ask_wid = 0;
+        std::pair<uint32_t, std::string> press;
+        bool have_press = false;
+        {
+            std::unique_lock<std::mutex> lk(chrome_mu_);
+            for (;;) {
+                if (!running_.load()) return;
+                if (!press_q_.empty()) { press = press_q_.front(); press_q_.pop_front(); have_press = true; break; }
+                const int64_t now = now_ms();
+                int64_t next = 0;
+                for (const auto& [w, due] : chrome_due_) {
+                    if (due <= now) { ask_wid = w; break; }
+                    if (!next || due < next) next = due;
+                }
+                if (ask_wid) { chrome_due_.erase(ask_wid); break; }
+                if (next) chrome_cv_.wait_for(lk, std::chrono::milliseconds(std::max<int64_t>(1, next - now)));
+                else chrome_cv_.wait(lk);
+            }
+        }
+        if (!winshot_ || !winshot_->winbtn()) { if (ask_wid) chrome_tries_.erase(ask_wid); continue; }
+        if (have_press) {
+            std::string why;
+            const bool ok = winshot_->press(press.first, press.second, &why);
+            log("lights: " + press.second + " " + std::to_string(press.first) + (ok ? " ok" : " FAILED: " + why));
+            if (press.second == "restore" && ok) chrome_mark(press.first, 500);   // the window is back: its lights again
+            continue;
+        }
+        winshot::ChromeReply r;
+        std::string why;
+        const uint64_t id = kIdBase | ask_wid;
+        GuestWin g;
+        if (!lookup(id, g) || !app_layer(g.layer)) continue;
+        if (winshot_->chrome(ask_wid, r, &why)) {
+            chrome_tries_.erase(ask_wid);
+            wsm::lights::Lights l;
+            l.active = r.active;
+            bool all = true;
+            for (int i = 0; i < 3; ++i) {
+                l.r[i] = {r.rect[i][0], r.rect[i][1], r.rect[i][2], r.rect[i][3]};
+                all = all && r.present[i];
+            }
+            l.valid = all && wsm::lights::complete([&] { auto t = l; t.valid = true; return t; }());
+            if (!l.valid && chrome_nobtn_.insert(ask_wid).second)
+                log("lights: window " + std::to_string(ask_wid) + " (" + g.owner + ") has no AX traffic-light buttons: the Mac title bar is clicked as pointer input");
+            if (l.valid) chrome_nobtn_.erase(ask_wid);
+            compositor_.set_window_lights(id, l);
+        } else if (++chrome_tries_[ask_wid] < 4) {
+            chrome_mark(ask_wid, 400);   // e.g. just restored from minimised, or the app is still laying itself out
+        } else {
+            chrome_tries_.erase(ask_wid);
+            log("lights: window " + std::to_string(ask_wid) + ": " + why);
+        }
+    }
+}
+
 bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
     GuestWin g;
     if (!lookup(ev.window_id, g)) return (ev.window_id & kIdBase) != 0;
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus)) {
         release_held_input(false);
-        if (app_layer(g.layer)) focused_host_id_.store(ev.window_id);
+        if (app_layer(g.layer)) {
+            const uint64_t before = focused_host_id_.exchange(ev.window_id);
+            chrome_mark(g.wid, 200);                                                 // its lights turn coloured
+            if (before && before != ev.window_id) chrome_mark(static_cast<uint32_t>(before & 0xffffffffu), 200);   // and the old one's grey
+        }
         if (app_layer(g.layer)) { std::lock_guard<std::mutex> lk(mu_); offsets_.focus(g.wid); }   // its menus open at it
     }
     if (ev.action == static_cast<uint32_t>(proto::WindowActionKind::Focus) && app_layer(g.layer) && !g.bundle.empty()) {
@@ -2935,6 +3261,15 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
         if (std::abs(ev.arg1 - g.w) <= 4 && std::abs(ev.arg2 - g.h) <= 4) return true;
         Place p;
         p.wid = g.wid;
+        if (canvas_) {
+            // A window WSM arranged on the canvas display keeps to it (clamped there, not to display 0's screen); the
+            // canvas lays the others out around its new size.
+            if (const auto r = canvas_->resize_target(g.wid, g.x, g.y, ev.arg1, ev.arg2)) {
+                p.x = r->x; p.y = r->y; p.w = r->w; p.h = r->h;
+                request_place(p);
+                return true;
+            }
+        }
         p.w = std::min(ev.arg1, sw);
         p.h = std::min(ev.arg2, sh - top);
         p.x = std::clamp(g.x, 0, std::max(0, sw - p.w));
@@ -3112,7 +3447,9 @@ void WindowStreamer::drag_place(const Place& p) {
         std::lock_guard<std::mutex> lk(mu_);
         offsets_.set(g.wid, g.pid, {hx - p.x, hy - p.y}, own_offset(g));
     }
-    const int tr = std::min(p.x + p.w, sw), tb = std::min(p.y + p.h, sh);
+    // A frame on the canvas display is not limited by display 0's size (the canvas clamped it to its own area).
+    const bool on_canvas = canvas_ && canvas_->on_canvas_display({p.x, p.y, p.w, p.h});
+    const int tr = on_canvas ? p.x + p.w : std::min(p.x + p.w, sw), tb = on_canvas ? p.y + p.h : std::min(p.y + p.h, sh);
     // A point of the edge no other window covers (a press there would go to that window),
     // from the middle outwards, away from the rounded corners. x or y fixed (the other -1).
     auto free_on_edge = [&](int fx, int fy, int from, int to) -> std::optional<int> {

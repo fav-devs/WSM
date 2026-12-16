@@ -153,6 +153,19 @@ inline uint32_t choose_qemu_pid(uint32_t own, const std::vector<uint32_t>& other
     return others_running.size() == 1 ? others_running[0] : 0;
 }
 
+// wsmd remembers the balloon= it started QEMU with in a small file (qemu_args() writes it). After a wsmd restart while the
+// VM keeps running that file is the only record of it; it counts when it is a known mode and was written before this
+// QEMU process was created (so it is the file of this QEMU's start, not of a later one or of an older QEMU).
+inline std::string recover_started_release(const std::string& file_text, uint64_t file_mtime_ms, uint64_t qemu_start_ms) {
+    std::string r;
+    for (char c : file_text) {
+        if (c == '\r' || c == '\n' || c == ' ') { if (!r.empty()) break; continue; }
+        r += c;
+    }
+    if (release_mode(r) < 0 || file_mtime_ms > qemu_start_ms) return "";
+    return r;
+}
+
 // The PC is short of memory: less than 1.5 GB, or less than a tenth of its RAM, available.
 inline bool host_low(uint64_t total_mib, uint64_t avail_mib) {
     uint64_t need = total_mib / 10;

@@ -11,7 +11,8 @@
 //                                  that `pump` spooled in <support>/apps-cmd/
 //   wsm_apps activate|hide|unhide|quit <bundle>   one command, now
 //   wsm_apps check                 Accessibility status (menu bar items need it; app names do not)
-//   wsm_apps ui tree|click|type|key|screenshot ...   the screen, for agents (docs/agents.md): the request
+//   wsm_apps ui tree|click|type|key|screenshot|windows|drag|move|fps ...   the screen, for agents (docs/agents.md) and
+//                                  wsm_sim (docs/ios-simulator.md): the request
 //                                  goes to `watch` through <support>/ui/, which has the TCC grants
 //
 // `watch` also carries clipboard images and rich text (docs/clipboard.md): when the pasteboard holds
@@ -33,15 +34,24 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <CoreMedia/CoreMedia.h>
 #include "common/wsm_apps.h"
 #include "common/wsm_clip.h"
+#include "common/wsm_motion.h"
 #include "common/wsm_outbox.h"
 #include "common/wsm_ui.h"
 #include "common/wsm_b64.h"
 #include "common/wsm_json.h"
+#include <bsm/audit.h>
+#include <dlfcn.h>
+#include <mach/mach_time.h>
+#include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static NSString *gIconDir;
@@ -698,14 +708,1077 @@ static void postText(NSString *s) {
     }
 }
 
+// Whether a is the active app, asked of Accessibility now. Not a.active: NSRunningApplication's properties change
+// only when this thread's run loop turns, and a ui request is handled in one timer callout (spinning the run loop
+// here would run the next request in the middle of this one).
+static BOOL isActiveNow(NSRunningApplication *a) {
+    if (!a) return NO;
+    AXUIElementRef sys = AXUIElementCreateSystemWide();
+    if (!sys) return a.active;
+    AXUIElementSetMessagingTimeout(sys, 0.5f);
+    CFTypeRef app = NULL;
+    BOOL yes = a.active;   // the stale answer, when Accessibility can't say
+    if (AXUIElementCopyAttributeValue(sys, kAXFocusedApplicationAttribute, &app) == kAXErrorSuccess && app) {
+        pid_t pid = 0;
+        if (CFGetTypeID(app) == AXUIElementGetTypeID() && AXUIElementGetPid((AXUIElementRef)app, &pid) == kAXErrorSuccess)
+            yes = pid == a.processIdentifier;
+        CFRelease(app);
+    }
+    CFRelease(sys);
+    return yes;
+}
+
 static void bringForward(NSRunningApplication *a) {
-    if (!a || a.active) return;
+    if (!a || isActiveNow(a)) return;
     if (a.hidden) [a unhide];
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     [a activateWithOptions:NSApplicationActivateIgnoringOtherApps];
 #pragma clang diagnostic pop
-    for (int i = 0; i < 20 && !a.active; i++) usleep(25000);   // up to 0.5 s
+    for (int i = 0; i < 20 && !isActiveNow(a); i++) usleep(25000);   // up to 0.5 s
+}
+
+// A key with its modifiers pressed as keys of their own: apps that read raw key codes (the iOS Simulator
+// turns them into the device's hardware keyboard) ignore flags on a lone key event.
+static void postKeyChord(CGKeyCode code, CGEventFlags flags) {
+    const BOOL shift = (flags & kCGEventFlagMaskShift) != 0;
+    if (shift) {
+        CGEventRef d = CGEventCreateKeyboardEvent(NULL, 56, true);
+        if (d) { CGEventSetFlags(d, kCGEventFlagMaskShift); CGEventPost(kCGHIDEventTap, d); CFRelease(d); }
+        usleep(5000);
+    }
+    postKey(code, flags);
+    if (shift) {
+        CGEventRef u = CGEventCreateKeyboardEvent(NULL, 56, false);
+        if (u) { CGEventSetFlags(u, 0); CGEventPost(kCGHIDEventTap, u); CFRelease(u); }
+        usleep(5000);
+    }
+}
+
+// ASCII as key codes (US ANSI) and everything else as Unicode text, one character at a time.
+static void postTextAsKeys(NSString *s) {
+    NSUInteger i = 0, len = s.length;
+    while (i < len) {
+        unichar c = [s characterAtIndex:i];
+        uint16_t code;
+        uint32_t flags;
+        if (c < 0x80 && wsm_char_key(c, &code, &flags) == 0) {
+            postKeyChord(code, flags);
+            i++;
+            continue;
+        }
+        NSRange r = [s rangeOfComposedCharacterSequenceAtIndex:i];
+        postText([s substringWithRange:r]);
+        i = NSMaxRange(r);
+    }
+}
+
+// The bounds of window `wid` when it belongs to pid (screen points, top-left origin).
+static BOOL cgWindowBounds(long wid, pid_t pid, CGRect *out) {
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)wid);
+    BOOL ok = NO;
+    for (NSDictionary *w in (__bridge NSArray *)list) {
+        if ([w[(__bridge NSString *)kCGWindowNumber] longValue] != wid || [w[(__bridge NSString *)kCGWindowOwnerPID] intValue] != pid) continue;
+        ok = CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], out);
+    }
+    if (list) CFRelease(list);
+    return ok;
+}
+
+static BOOL sameFrame(CGRect a, CGRect b) {
+    return fabs(a.origin.x - b.origin.x) <= 2 && fabs(a.origin.y - b.origin.y) <= 2 && fabs(a.size.width - b.size.width) <= 2 &&
+           fabs(a.size.height - b.size.height) <= 2;
+}
+
+// The accessibility window of app a with the same frame as window `wid` (retained), or NULL. The window server and
+// Accessibility number windows differently; the frame is what they share.
+static AXUIElementRef axWindowFor(NSRunningApplication *a, long wid) {
+    CGRect want;
+    if (!a || !cgWindowBounds(wid, a.processIdentifier, &want)) return NULL;
+    AXUIElementRef app = AXUIElementCreateApplication(a.processIdentifier);
+    if (!app) return NULL;
+    AXUIElementSetMessagingTimeout(app, 1.0f);
+    CFTypeRef v = NULL;
+    AXUIElementRef found = NULL;
+    if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &v) == kAXErrorSuccess && v && CFGetTypeID(v) == CFArrayGetTypeID()) {
+        for (id w in (__bridge NSArray *)v) {
+            CGRect f;
+            if (axFrame((__bridge AXUIElementRef)w, &f) && sameFrame(f, want)) {
+                found = (AXUIElementRef)CFRetain((__bridge CFTypeRef)w);
+                break;
+            }
+        }
+    }
+    if (v) CFRelease(v);
+    CFRelease(app);
+    return found;
+}
+
+// Brings window `wid` of app a to the front: the app is activated, and its accessibility window with the
+// same frame is raised and made main. 0, or a WSM_UI_EXIT_* code with why set.
+static int raiseWindow(NSRunningApplication *a, long wid, NSString **why) {
+    CGRect want;
+    if (!a || !cgWindowBounds(wid, a.processIdentifier, &want)) {
+        *why = @"that window is gone (list the windows again)";
+        return WSM_UI_EXIT_NOTFOUND;
+    }
+    bringForward(a);
+    AXUIElementRef e = axWindowFor(a, wid);
+    if (!e) return 0;
+    AXUIElementSetAttributeValue(e, kAXMainAttribute, kCFBooleanTrue);
+    AXUIElementPerformAction(e, kAXRaiseAction);
+    CFRelease(e);
+    usleep(80000);   // the window server reorders asynchronously
+    return 0;
+}
+
+// Whether window `wid` is the app's key (focused) window, according to Accessibility.
+static BOOL isFocusedWindow(NSRunningApplication *a, CGRect want) {
+    AXUIElementRef app = AXUIElementCreateApplication(a.processIdentifier);
+    if (!app) return NO;
+    AXUIElementSetMessagingTimeout(app, 0.5f);
+    CFTypeRef w = NULL;
+    BOOL ok = NO;
+    if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &w) == kAXErrorSuccess && w) {
+        CGRect f;
+        ok = axFrame((AXUIElementRef)w, &f) && sameFrame(f, want);
+    }
+    if (w) CFRelease(w);
+    CFRelease(app);
+    return ok;
+}
+
+// Puts window `wid` at `to` (its top-left, screen points) through Accessibility. 0 and *now = where it is then,
+// or a WSM_UI_EXIT_* code with why set.
+static int moveWindow(NSRunningApplication *a, long wid, CGPoint to, CGRect *now, NSString **why) {
+    AXUIElementRef w = axWindowFor(a, wid);
+    if (!w) {
+        *why = @"that window was not found through Accessibility (it is gone, or list the windows again)";
+        return WSM_UI_EXIT_NOTFOUND;
+    }
+    AXValueRef v = AXValueCreate(kAXValueCGPointType, &to);
+    AXError e = v ? AXUIElementSetAttributeValue(w, kAXPositionAttribute, v) : -1;
+    if (v) CFRelease(v);
+    CFRelease(w);
+    if (e != kAXErrorSuccess) {
+        *why = [NSString stringWithFormat:@"the window did not move (accessibility error %d)", (int)e];
+        return WSM_UI_EXIT_FAIL;
+    }
+    for (int i = 0; i < 10; i++) {   // the window server takes a moment
+        usleep(50000);
+        if (cgWindowBounds(wid, a.processIdentifier, now) && fabs(now->origin.x - to.x) < 2 && fabs(now->origin.y - to.y) < 2) return 0;
+    }
+    if (!cgWindowBounds(wid, a.processIdentifier, now)) { *why = @"the window is gone"; return WSM_UI_EXIT_NOTFOUND; }
+    return 0;   // the app put it somewhere close (macOS keeps a window's title bar below the menu bar): *now says where
+}
+
+// The frontmost visible window under p: its number and owner (only to tell the client its gesture may land
+// on something else; a see-through overlay must not block input, so this never refuses).
+static long windowAt(CGPoint p, NSString **owner) {
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+    long found = -1;
+    for (NSDictionary *w in (__bridge NSArray *)list) {   // front to back
+        CGRect b;
+        if ([w[(__bridge NSString *)kCGWindowAlpha] doubleValue] < 0.05) continue;
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &b) || !CGRectContainsPoint(b, p)) continue;
+        found = [w[(__bridge NSString *)kCGWindowNumber] longValue];
+        *owner = w[(__bridge NSString *)kCGWindowOwnerName] ?: @"";
+        break;
+    }
+    if (list) CFRelease(list);
+    return found;
+}
+
+static void postMouse(CGEventType type, CGPoint p, int clickState) {
+    CGEventRef e = CGEventCreateMouseEvent(NULL, type, p, kCGMouseButtonLeft);
+    if (!e) return;
+    if (clickState) CGEventSetIntegerValueField(e, kCGMouseEventClickState, clickState);
+    CGEventPost(kCGHIDEventTap, e);
+    CFRelease(e);
+}
+
+// ---------------------------------------------------------------- gestures on a clock
+
+static void uiOk(const char *id, wsm_buf *extra);
+
+static uint64_t monoNs(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+// Sleeps until t (monoNs) on an absolute deadline (mach_wait_until): a late wake-up does not push the next one back.
+static void sleepUntilNs(uint64_t t) {
+    static mach_timebase_info_data_t tb;   // read on the gesture thread and the fps queue at once: set up once
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ mach_timebase_info(&tb); });
+    const uint64_t now = monoNs();
+    if (t <= now) return;
+    mach_wait_until(mach_absolute_time() + (t - now) * tb.denom / tb.numer);
+}
+
+// The refresh rate of the display under p (0 when macOS does not say, as on many VM displays).
+static double displayHzAt(CGPoint p) {
+    CGDirectDisplayID ids[16];
+    uint32_t n = 0;
+    if (CGGetDisplaysWithPoint(p, 16, ids, &n) != kCGErrorSuccess || n == 0) ids[0] = CGMainDisplayID();
+    CGDisplayModeRef m = CGDisplayCopyDisplayMode(ids[0]);
+    const double hz = m ? CGDisplayModeGetRefreshRate(m) : 0;
+    if (m) CGDisplayModeRelease(m);
+    return hz;
+}
+
+static void *urgentMain(void *p) {
+    void (^b)(void) = (__bridge_transfer id)p;
+    @autoreleasepool { b(); }
+    return NULL;
+}
+
+// Runs b on a user-interactive thread and waits for it, with macOS told that latency matters. `apps watch` is a
+// background LaunchAgent: there, App Nap and timer coalescing stretch an 8 ms sleep to 30-60 ms, which is a
+// 120 Hz drag arriving at 15-25 events a second.
+static void runUrgent(void (^b)(void)) {
+    id act = [[NSProcessInfo processInfo] beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical)
+                                                            reason:@"wsm ui gesture"];
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_set_qos_class_np(&at, QOS_CLASS_USER_INTERACTIVE, 0);
+    pthread_t th;
+    void *arg = (__bridge_retained void *)[b copy];
+    if (pthread_create(&th, &at, urgentMain, arg) == 0) {
+        pthread_join(th, NULL);
+    } else {
+        (void)(__bridge_transfer id)arg;
+        b();
+    }
+    pthread_attr_destroy(&at);
+    [[NSProcessInfo processInfo] endActivity:act];
+}
+
+#define WSM_DWELL_NS (30ull * 1000000ull)   // the pointer rests on the first point before the press
+
+typedef struct {
+    int hz, events;
+    double late_ms;   // the latest an event went out after its tick
+    double took_ms;   // press to release (with for_ms: the first press to the last release)
+    int strokes;      // with for_ms: strokes made
+} GestureInfo;
+
+// A touch for the Simulator (or a drag anywhere): move the pointer to the first point and rest there, press, follow
+// the waypoints over ms (one point: hold for ms), release at the last. The moves go out on a fixed clock of hz ticks a
+// second (common/wsm_motion.h), each at the position for the time it is when it goes out, along the ease curve.
+// for_ms: the stroke again (bounce: every other one backwards), pause_ms apart, until for_ms has passed: one
+// request for many flings, so the content is never left standing while a request goes back and forth.
+static void postGesture(const wsm_ui_req *r, int hz, GestureInfo *gi) {
+    memset(gi, 0, sizeof *gi);
+    gi->hz = hz;
+    __block wsm_ui_req q = *r;   // the block gets its own copy (no text: a drag has none)
+    q.text = NULL;
+    runUrgent(^{
+        const int n = q.npath;
+        double back[WSM_UI_MAX_PATH][2];
+        for (int i = 0; i < n; i++) { back[i][0] = q.path[n - 1 - i][0]; back[i][1] = q.path[n - 1 - i][1]; }
+        CGPoint first = CGPointMake(q.path[0][0], q.path[0][1]);
+        postMouse(kCGEventMouseMoved, first, 0);
+        sleepUntilNs(monoNs() + WSM_DWELL_NS);
+        const uint64_t dur = (uint64_t)(n == 1 && q.ms == 0 ? 50 : q.ms) * 1000000ull;
+        const uint64_t t0 = monoNs(), until = q.for_ms > 0 ? t0 + (uint64_t)q.for_ms * 1000000ull : 0;
+        const uint64_t period = wsm_motion_period_ns(hz);
+        const int ease = q.ease >= 0 ? q.ease : WSM_EASE_LINEAR;
+        double x = first.x, y = first.y;
+        for (int s = 0;; s++) {
+            const double (*pts)[2] = q.bounce && s % 2 ? (const double (*)[2])back : (const double (*)[2])q.path;
+            if (s) {
+                if (q.pause_ms) sleepUntilNs(monoNs() + (uint64_t)q.pause_ms * 1000000ull);
+                if (monoNs() >= until) break;
+                const CGPoint p0 = CGPointMake(pts[0][0], pts[0][1]);
+                if (p0.x != x || p0.y != y) {   // not where the last stroke ended: go there first, as a lifted finger
+                    postMouse(kCGEventMouseMoved, p0, 0);
+                    sleepUntilNs(monoNs() + 8000000ull);
+                }
+                x = p0.x;
+                y = p0.y;
+            }
+            postMouse(kCGEventLeftMouseDown, CGPointMake(x, y), 1);
+            const uint64_t start = monoNs();
+            if (n == 1) {
+                sleepUntilNs(start + dur);
+            } else {
+                uint64_t now = start;
+                for (;;) {
+                    const uint64_t due = wsm_motion_deadline(start, period, dur, now);
+                    sleepUntilNs(due);
+                    now = monoNs();
+                    if (now > due && (double)(now - due) / 1e6 > gi->late_ms) gi->late_ms = (double)(now - due) / 1e6;
+                    const int done = wsm_motion_point(pts, n, ease, now - start, dur, &x, &y);
+                    postMouse(kCGEventLeftMouseDragged, CGPointMake(x, y), 1);   // stamped by CG as it is made: now
+                    gi->events++;
+                    if (done) break;
+                }
+            }
+            postMouse(kCGEventLeftMouseUp, CGPointMake(x, y), 1);
+            gi->strokes++;
+            if (!until) break;
+        }
+        gi->took_ms = (double)(monoNs() - t0) / 1e6;
+    });
+    usleep(20000);
+}
+
+// Makes sure the gesture's first event lands in window `wid`: the app is active, the window is its key window, and
+// it is the frontmost window under p0. A click on a window that is not key only makes it key (the app never sees it),
+// which is why a first tap used to do nothing. Raises it again up to 5 times. YES when all three hold.
+static BOOL ensureFront(NSRunningApplication *a, long wid, CGPoint p0) {
+    for (int i = 0; i < 6; i++) {
+        CGRect want;
+        if (!cgWindowBounds(wid, a.processIdentifier, &want)) return NO;
+        NSString *owner = nil;
+        if (isActiveNow(a) && windowAt(p0, &owner) == wid && isFocusedWindow(a, want)) return YES;
+        if (i) {
+            NSString *why = nil;
+            raiseWindow(a, wid, &why);
+        }
+        usleep(50000);
+    }
+    return NO;
+}
+
+// ---------------------------------------------------------------- frames of one window (ScreenCaptureKit)
+
+// "<description> (<domain> <code>)": the code is what Apple's documentation and the logs go by.
+static NSString *errText(NSError *e) {
+    if (!e) return @"no error given";
+    return [NSString stringWithFormat:@"%@ (%@ %ld)", e.localizedDescription ?: @"?", e.domain ?: @"?", (long)e.code];
+}
+
+// CGDisplayStream and CGWindowListCreateImage are deprecated (macOS 14) or marked obsolete (macOS 15 SDK) in favour
+// of ScreenCaptureKit, but still work and are what is left when ScreenCaptureKit won't start. They are looked up at
+// run time, as wsm_winshot.m does, so the build does not depend on the SDK still declaring them.
+typedef void (^WsmDSHandler)(int32_t status, uint64_t displayTime, void *surface, const void *update);
+typedef void *(*WsmDSCreateFn)(uint32_t display, size_t w, size_t h, int32_t pixelFormat, CFDictionaryRef props, dispatch_queue_t q,
+                               WsmDSHandler handler);
+typedef int32_t (*WsmDSStartStopFn)(void *stream);
+typedef const CGRect *(*WsmDSRectsFn)(const void *update, int32_t rectType, size_t *count);
+typedef CGImageRef (*WsmWinImageFn)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption);
+// SkyLight (private, what the window server itself offers): a window's picture without replayd in between.
+typedef int (*WsmCGSMainFn)(void);
+typedef CFArrayRef (*WsmCGSCaptureFn)(int cid, uint32_t *windows, int count, uint32_t options);
+enum { kWsmCGSNominalResolution = 1 << 9, kWsmCGSIgnoreGlobalClip = 1 << 11 };
+static WsmCGSMainFn gCGSMain;
+static WsmCGSCaptureFn gCGSCapture;
+static BOOL loadCGS(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h = RTLD_DEFAULT;
+        if (!dlsym(h, "CGSHWCaptureWindowList")) h = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+        if (!h) return;
+        gCGSMain = (WsmCGSMainFn)dlsym(h, "CGSMainConnectionID");
+        gCGSCapture = (WsmCGSCaptureFn)dlsym(h, "CGSHWCaptureWindowList");
+    });
+    return gCGSMain && gCGSCapture;
+}
+// The window's picture from the window server (retained), or NULL.
+static CGImageRef serverPicture(CGWindowID wid) {
+    uint32_t w = wid;
+    CFArrayRef a = gCGSCapture(gCGSMain(), &w, 1, kWsmCGSNominalResolution | kWsmCGSIgnoreGlobalClip);
+    if (!a) return NULL;
+    CGImageRef img = CFArrayGetCount(a) > 0 ? (CGImageRef)CFRetain(CFArrayGetValueAtIndex(a, 0)) : NULL;
+    CFRelease(a);
+    return img;
+}
+enum { kWsmDSFrameComplete = 0, kWsmDSStopped = 3, kWsmDSDirtyRects = 2 };
+
+// The display that shows most of rect (screen points, top-left origin), or 0.
+static CGDirectDisplayID displayOf(CGRect rect, CGRect *bounds) {
+    CGDirectDisplayID ids[16];
+    uint32_t n = 0, best = 0;
+    double most = 0;
+    if (CGGetActiveDisplayList(16, ids, &n) != 0) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const CGRect b = CGDisplayBounds(ids[i]), x = CGRectIntersection(b, rect);
+        const double area = CGRectIsNull(x) ? 0 : x.size.width * x.size.height;
+        if (area > most) { most = area; best = ids[i]; *bounds = b; }
+    }
+    return best;
+}
+
+// Counts the frames a window shows, three ways (wsm_capture):
+//  - screencapturekit: an SCStream of the window delivers a "complete" frame only when the window's content
+//    changed, so their times are the window's own frame times (at most at the display's rate). macOS 12.3.
+//  - display-stream: a CGDisplayStream of the window's display; a frame counts when its dirty rectangles touch the
+//    window. Other windows' updates there do not count; a window covering it would.
+//  - window-server: the window's picture from the window server (CGSHWCaptureWindowList, SkyLight) as fast as it
+//    goes (up to 240 a second); a frame counts when the picture differs from the previous one. It does not go
+//    through replayd, which ScreenCaptureKit (and on recent macOS the two below) wait on. A lower bound: it can't
+//    count more frames than it took pictures.
+//  - window-poll: the same with CGWindowListCreateImage.
+// All need Screen Recording. Small frames: only their timing matters.
+@interface WsmFrames : NSObject
+@property(copy) NSString *error;
+@property(copy) NSString *method;      // the wsm_capture name in use
+@property(atomic) BOOL abandoned;      // a start timed out: stop the stream if it starts after all
+@property(atomic) int polls;           // window-poll: pictures taken
+@property(atomic) int callbacks;       // display-stream: calls of its handler (a sign of life)
+@property(atomic) BOOL stopping;       // stop was called: a stream that stops is not news
+@property double startMs;              // how long ScreenCaptureKit took to start
+- (BOOL)startWindow:(CGWindowID)wid timeoutMs:(int)ms API_AVAILABLE(macos(12.3));   // ScreenCaptureKit; blocks until it runs
+- (BOOL)waitFirstFrameMs:(int)ms;      // ScreenCaptureKit sends the whole window first: NO when even that never came
+- (BOOL)startDisplayStreamForWindow:(CGRect)bounds;
+- (BOOL)startPollWindow:(CGWindowID)wid server:(BOOL)server;   // window-server (SkyLight) or window-poll
+- (void)stop;                          // blocks until it stopped (up to 2 s)
+- (void)addFrameAt:(uint64_t)t;
+- (int)copyTimes:(uint64_t *)out max:(int)max;
+- (int)countFrom:(uint64_t)t;          // frames at or after t
+@end
+
+API_AVAILABLE(macos(12.3))
+@interface WsmSCKOutput : NSObject <SCStreamOutput, SCStreamDelegate>
+@property(weak) WsmFrames *frames;
+@end
+@implementation WsmSCKOutput
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sb ofType:(SCStreamOutputType)type {
+    (void)stream;
+    if (type != SCStreamOutputTypeScreen) return;
+    const uint64_t now = monoNs();
+    CFArrayRef atts = CMSampleBufferGetSampleAttachmentsArray(sb, false);
+    if (!atts || CFArrayGetCount(atts) < 1) return;
+    NSDictionary *d = (__bridge NSDictionary *)CFArrayGetValueAtIndex(atts, 0);
+    NSNumber *st = d[SCStreamFrameInfoStatus];
+    if (!st || st.integerValue != SCFrameStatusComplete) return;   // idle: nothing changed
+    [self.frames addFrameAt:now];
+}
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    (void)stream;
+    self.frames.error = [@"ScreenCaptureKit stopped: " stringByAppendingString:errText(error)];
+}
+@end
+
+@implementation WsmFrames {
+    id _stream;              // SCStream
+    id _output;              // WsmSCKOutput (the stream holds its output weakly)
+    void *_ds;               // CGDisplayStreamRef
+    WsmDSStartStopFn _dsStop;
+    dispatch_semaphore_t _dsStopped;
+    pthread_t _poller;
+    BOOL _polling;
+    volatile int _stopPoll;
+    CGWindowID _pollWid;
+    BOOL _pollServer;
+    dispatch_queue_t _q;
+    NSLock *_lock;
+    uint64_t *_t;
+    int _n, _cap;
+}
+- (instancetype)init {
+    if ((self = [super init])) {
+        _lock = [[NSLock alloc] init];
+        _q = dispatch_queue_create("com.wsm.apps.frames", DISPATCH_QUEUE_SERIAL);
+    }
+    return self;
+}
+- (void)dealloc { free(_t); }
+- (void)addFrameAt:(uint64_t)now {
+    [_lock lock];
+    if (_n == _cap) {
+        int cap = _cap ? _cap * 2 : 1024;
+        uint64_t *t = realloc(_t, sizeof(uint64_t) * (size_t)cap);
+        if (t) { _t = t; _cap = cap; }
+    }
+    if (_n < _cap) _t[_n++] = now;
+    [_lock unlock];
+}
+
+// ---- ScreenCaptureKit
+- (BOOL)startWindow:(CGWindowID)wid timeoutMs:(int)ms {
+    self.method = @"screencapturekit";
+    __block SCWindow *found = nil;
+    __block NSString *e = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    const uint64_t t0 = monoNs(), deadline = t0 + (uint64_t)ms * 1000000ull;   // one limit for listing and starting
+    dispatch_time_t (^left)(void) = ^dispatch_time_t {
+        const uint64_t now = monoNs();
+        return dispatch_time(DISPATCH_TIME_NOW, now < deadline ? (int64_t)(deadline - now) : 0);
+    };
+    [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO
+                                                 completionHandler:^(SCShareableContent *c, NSError *err) {
+        if (err) e = errText(err);
+        for (SCWindow *w in c.windows) if (w.windowID == wid) { found = w; break; }
+        dispatch_semaphore_signal(sem);
+    }];
+    if (dispatch_semaphore_wait(sem, left())) {
+        self.error = [NSString stringWithFormat:@"ScreenCaptureKit did not list the windows within %d s", ms / 1000];
+        return NO;
+    }
+    if (!found) { self.error = e ? [@"ScreenCaptureKit: " stringByAppendingString:e] : @"ScreenCaptureKit does not see that window"; return NO; }
+    SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:found];
+    SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+    cfg.width = (size_t)MAX(64.0, found.frame.size.width / 2);
+    cfg.height = (size_t)MAX(64.0, found.frame.size.height / 2);
+    cfg.minimumFrameInterval = kCMTimeZero;   // as fast as the window changes (the default 1/60 would cap the count at 60)
+    cfg.queueDepth = 6;
+    cfg.showsCursor = NO;
+    cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+    WsmSCKOutput *out = [[WsmSCKOutput alloc] init];
+    out.frames = self;
+    _output = out;
+    SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:out];
+    _stream = stream;
+    NSError *err = nil;
+    if (![stream addStreamOutput:out type:SCStreamOutputTypeScreen sampleHandlerQueue:_q error:&err]) {
+        self.error = [@"ScreenCaptureKit: " stringByAppendingString:errText(err)];
+        _stream = nil;
+        return NO;
+    }
+    __block NSError *se = nil;
+    __weak WsmFrames *weakSelf = self;
+    [stream startCaptureWithCompletionHandler:^(NSError *e2) {
+        se = e2;
+        if (!e2 && (weakSelf == nil || weakSelf.abandoned)) [stream stopCaptureWithCompletionHandler:^(NSError *e3) { (void)e3; }];
+        dispatch_semaphore_signal(sem);
+    }];
+    if (dispatch_semaphore_wait(sem, left())) {
+        // It may still start: the handler above stops it then; stopping now covers a start that just finished.
+        self.abandoned = YES;
+        [stream stopCaptureWithCompletionHandler:^(NSError *e3) { (void)e3; }];
+        _stream = nil;
+        self.error = [NSString stringWithFormat:@"ScreenCaptureKit did not start within %d s (no answer from replayd; is a "
+                                                @"permission prompt open on one of the displays?)", ms / 1000];
+        return NO;
+    }
+    if (se) { self.error = [@"ScreenCaptureKit did not start: " stringByAppendingString:errText(se)]; _stream = nil; return NO; }
+    self.startMs = (double)(monoNs() - t0) / 1e6;
+    return YES;
+}
+- (BOOL)waitFirstFrameMs:(int)ms {
+    const uint64_t end = monoNs() + (uint64_t)ms * 1000000ull;
+    while (monoNs() < end) {
+        [_lock lock];
+        const int n = _n;
+        [_lock unlock];
+        if (n) return YES;
+        usleep(20000);
+    }
+    return NO;
+}
+
+// ---- CGDisplayStream
+- (BOOL)startDisplayStreamForWindow:(CGRect)win {
+    self.method = @"display-stream";
+    static WsmDSCreateFn create;
+    static WsmDSStartStopFn start, stop;
+    static WsmDSRectsFn rects;
+    static CFStringRef *showCursor, *minFrame;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        create = (WsmDSCreateFn)dlsym(RTLD_DEFAULT, "CGDisplayStreamCreateWithDispatchQueue");
+        start = (WsmDSStartStopFn)dlsym(RTLD_DEFAULT, "CGDisplayStreamStart");
+        stop = (WsmDSStartStopFn)dlsym(RTLD_DEFAULT, "CGDisplayStreamStop");
+        rects = (WsmDSRectsFn)dlsym(RTLD_DEFAULT, "CGDisplayStreamUpdateGetRects");
+        showCursor = (CFStringRef *)dlsym(RTLD_DEFAULT, "kCGDisplayStreamShowCursor");
+        minFrame = (CFStringRef *)dlsym(RTLD_DEFAULT, "kCGDisplayStreamMinimumFrameTime");
+    });
+    if (!create || !start || !stop || !rects) { self.error = @"CGDisplayStream is not in this macOS"; return NO; }
+    CGRect db = CGRectZero;
+    const CGDirectDisplayID did = displayOf(win, &db);
+    if (!did) { self.error = @"the window is on no display"; return NO; }
+    // The stream is made at the display's pixel size, and the window is put in the same pixels, so the dirty
+    // rectangles and the window are compared in one coordinate space whatever the display's scale.
+    size_t ow = (size_t)db.size.width, oh = (size_t)db.size.height;
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
+    if (mode) {
+        if (CGDisplayModeGetPixelWidth(mode) > 0 && CGDisplayModeGetPixelHeight(mode) > 0) {
+            ow = CGDisplayModeGetPixelWidth(mode);
+            oh = CGDisplayModeGetPixelHeight(mode);
+        }
+        CGDisplayModeRelease(mode);
+    }
+    const double sx = db.size.width > 0 ? ow / db.size.width : 1, sy = db.size.height > 0 ? oh / db.size.height : 1;
+    const CGRect local = CGRectMake((win.origin.x - db.origin.x) * sx, (win.origin.y - db.origin.y) * sy, win.size.width * sx,
+                                    win.size.height * sy);
+    NSMutableDictionary *props = [NSMutableDictionary dictionary];
+    if (showCursor) props[(__bridge NSString *)*showCursor] = @NO;
+    if (minFrame) props[(__bridge NSString *)*minFrame] = @0.0;
+    __weak WsmFrames *weakSelf = self;
+    dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
+    WsmDSRectsFn getRects = rects;
+    WsmDSHandler handler = ^(int32_t status, uint64_t displayTime, void *surface, const void *update) {
+        (void)displayTime;
+        (void)surface;
+        WsmFrames *me = weakSelf;
+        if (status == kWsmDSStopped) {
+            if (me && !me.stopping) me.error = @"CGDisplayStream stopped by itself during the count";
+            dispatch_semaphore_signal(stopped);
+            return;
+        }
+        me.callbacks = me.callbacks + 1;   // any sign of life, idle frames too
+        if (status != kWsmDSFrameComplete || !update) return;
+        const uint64_t now = monoNs();
+        size_t n = 0;
+        const CGRect *r = getRects(update, kWsmDSDirtyRects, &n);
+        for (size_t i = 0; i < n; i++)
+            if (CGRectIntersectsRect(r[i], local)) { [me addFrameAt:now]; break; }
+    };
+    // Creating and starting a display stream are synchronous calls with no time limit of their own: they run on
+    // another queue, given 5 s. A stream that turns up later is stopped and let go there.
+    __block void *made = NULL;
+    __block int32_t startErr = -1;
+    __block BOOL ready = NO, gaveUp = NO;
+    NSObject *gate = [[NSObject alloc] init];
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_queue_t q = _q;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        void *s2 = create(did, ow, oh, (int32_t)'BGRA', (__bridge CFDictionaryRef)props, q, handler);
+        const int32_t e = s2 ? start(s2) : -1;
+        BOOL drop;
+        @synchronized(gate) {
+            drop = gaveUp;
+            if (!drop) { made = s2; startErr = e; ready = YES; }
+        }
+        if (drop && s2) {
+            if (!e) stop(s2);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                CFRelease((CFTypeRef)s2);
+            });
+        }
+        dispatch_semaphore_signal(done);
+    });
+    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    @synchronized(gate) {
+        if (!ready) gaveUp = YES;
+    }
+    if (!ready) { self.error = @"CGDisplayStream did not start within 5 s"; return NO; }
+    if (!made) { self.error = @"CGDisplayStream could not be created"; return NO; }
+    if (startErr != 0) {
+        CFRelease((CFTypeRef)made);
+        self.error = [NSString stringWithFormat:@"CGDisplayStream did not start (CGError %d)", startErr];
+        return NO;
+    }
+    _ds = made;
+    _dsStop = stop;
+    _dsStopped = stopped;
+    // A display stream sends the whole display first: nothing within 2 s means it is not running.
+    for (int i = 0; i < 100 && self.callbacks == 0; i++) usleep(20000);
+    if (self.callbacks == 0) {
+        [self stop];
+        self.error = @"CGDisplayStream started but sent nothing in 2 s";
+        return NO;
+    }
+    return YES;
+}
+
+// ---- polled CGWindowListCreateImage
+static uint64_t imageHash(CGImageRef img) {
+    CFDataRef d = img ? CGDataProviderCopyData(CGImageGetDataProvider(img)) : NULL;
+    if (!d) return 0;
+    const uint8_t *p = CFDataGetBytePtr(d);
+    const size_t n = (size_t)CFDataGetLength(d);
+    uint64_t h = 1469598103934665603ull;   // FNV-1a over whole 32-bit pixels
+    uint32_t w;
+    for (size_t i = 0; i + 4 <= n; i += 4) {
+        memcpy(&w, p + i, 4);
+        h = (h ^ w) * 1099511628211ull;
+    }
+    CFRelease(d);
+    return h;
+}
+static void *pollMain(void *arg) {
+    @autoreleasepool {
+        WsmFrames *f = (__bridge WsmFrames *)arg;
+        [f pollLoop];
+    }
+    CFBridgingRelease(arg);   // the reference startPollWindow gave this thread
+    return NULL;
+}
+- (void)pollLoop {
+    static WsmWinImageFn shot;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ shot = (WsmWinImageFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage"); });
+    const uint64_t period = 1000000000ull / 240;
+    uint64_t next = monoNs(), last = 0;
+    BOOL have = NO;
+    while (!_stopPoll) {
+        @autoreleasepool {
+            CGImageRef img = _pollServer ? serverPicture(_pollWid)
+                                         : shot(CGRectNull, kCGWindowListOptionIncludingWindow, _pollWid,
+                                                kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution);
+            const uint64_t now = monoNs(), h = imageHash(img);
+            if (img) CGImageRelease(img);
+            if (h) self.polls = self.polls + 1;   // pictures actually taken
+            if (h && have && h != last) [self addFrameAt:now];
+            if (h) { last = h; have = YES; }
+        }
+        next += period;
+        const uint64_t now = monoNs();
+        if (next < now) next = now;   // slower than 240 a second: as fast as it goes
+        else sleepUntilNs(next);
+    }
+    return;
+}
+- (BOOL)startPollWindow:(CGWindowID)wid server:(BOOL)server {
+    self.method = server ? @"window-server" : @"window-poll";
+    if (server && !loadCGS()) { self.error = @"CGSHWCaptureWindowList is not in this macOS"; return NO; }
+    if (!server && !dlsym(RTLD_DEFAULT, "CGWindowListCreateImage")) { self.error = @"CGWindowListCreateImage is not in this macOS"; return NO; }
+    _pollServer = server;
+    _pollWid = wid;
+    _stopPoll = 0;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_set_qos_class_np(&at, QOS_CLASS_USER_INTERACTIVE, 0);
+    const int rc = pthread_create(&_poller, &at, pollMain, (__bridge_retained void *)self);
+    pthread_attr_destroy(&at);
+    if (rc) {
+        CFBridgingRelease((__bridge void *)self);   // take back the reference the thread did not get
+        self.error = @"could not start the polling thread";
+        return NO;
+    }
+    // The first picture, within 3 s (the call has no time limit of its own): else the thread is let go, to end
+    // when its call returns.
+    for (int i = 0; i < 150 && self.polls == 0; i++) usleep(20000);
+    if (self.polls == 0) {
+        _stopPoll = 1;
+        pthread_detach(_poller);
+        self.error = server ? @"CGSHWCaptureWindowList gave no picture of the window in 3 s"
+                            : @"CGWindowListCreateImage gave no picture of the window in 3 s";
+        return NO;
+    }
+    _polling = YES;
+    return YES;
+}
+
+- (void)stop {
+    self.stopping = YES;
+    if (_stream) {
+        if (@available(macOS 12.3, *)) {
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            [(SCStream *)_stream stopCaptureWithCompletionHandler:^(NSError *e) { (void)e; dispatch_semaphore_signal(sem); }];
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+        }
+        _stream = nil;
+    }
+    if (_ds) {
+        _dsStop(_ds);
+        dispatch_semaphore_wait(_dsStopped, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+        CFRelease((CFTypeRef)_ds);
+        _ds = NULL;
+    }
+    if (_polling) {
+        _stopPoll = 1;
+        pthread_join(_poller, NULL);   // it lets go of its own reference
+        _polling = NO;
+    }
+}
+- (int)copyTimes:(uint64_t *)out max:(int)max {
+    [_lock lock];
+    int n = _n < max ? _n : max;
+    if (n > 0) memcpy(out, _t, sizeof(uint64_t) * (size_t)n);
+    [_lock unlock];
+    return n;
+}
+- (int)countFrom:(uint64_t)t {
+    [_lock lock];
+    int c = 0;
+    for (int i = 0; i < _n; i++) if (_t[i] >= t) c++;
+    [_lock unlock];
+    return c;
+}
+@end
+
+// ---------------------------------------------------------------- the process that captures
+
+// launchctl's word on this process: is it the job `label` in the GUI domain gui/<uid>? Asked once (the answer
+// does not change while the process lives). 1 yes, 0 no, -1 could not tell.
+static int inGuiDomain(const char *label, int uid, int pid) {
+    static int answer = -2;
+    @synchronized([NSProcessInfo processInfo]) {
+        if (answer != -2) return answer;
+        answer = -1;
+        NSTask *t = [[NSTask alloc] init];
+        t.executableURL = [NSURL fileURLWithPath:@"/bin/launchctl"];
+        t.arguments = @[ @"print", [NSString stringWithFormat:@"gui/%d/%s", uid, label] ];
+        NSPipe *p = [NSPipe pipe];
+        t.standardOutput = p;
+        t.standardError = [NSFileHandle fileHandleWithNullDevice];
+        if (![t launchAndReturnError:nil]) return answer;
+        NSData *d = [p.fileHandleForReading readDataToEndOfFile];
+        [t waitUntilExit];
+        NSString *out = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+        // Not loaded there (launchctl exits non-zero), or loaded with another pid: this process is not that job.
+        answer = t.terminationStatus != 0 ? 0 : wsm_ui_launchctl_pid(out.UTF8String) == pid ? 1 : 0;
+        return answer;
+    }
+}
+
+// Where this process runs, for fps answers and errors: launchd job and domain, audit session, GUI session.
+static void captureProcess(wsm_ui_proc *p) {
+    memset(p, 0, sizeof *p);
+    p->pid = (int)getpid();
+    p->ppid = (int)getppid();
+    p->uid = (int)getuid();
+    const char *label = getenv("XPC_SERVICE_NAME");   // launchd sets it to the job's label ("0" outside a job)
+    if (label && *label && strcmp(label, "0") && strlen(label) < sizeof p->label) snprintf(p->label, sizeof p->label, "%s", label);
+    p->gui_domain = p->label[0] ? inGuiDomain(p->label, p->uid, p->pid) : -1;
+    auditinfo_addr_t ai;
+    memset(&ai, 0, sizeof ai);
+    if (getaudit_addr(&ai, sizeof ai) == 0) {
+        p->audit_ok = 1;
+        p->asid = (unsigned)ai.ai_asid;
+        p->aflags = (unsigned long long)ai.ai_flags;
+    }
+    CFDictionaryRef cs = CGSessionCopyCurrentDictionary();   // NULL: no window server session at all
+    p->on_console = p->login_done = -1;
+    if (cs) {
+        p->cg_session = 1;
+        CFBooleanRef c = (CFBooleanRef)CFDictionaryGetValue(cs, kCGSessionOnConsoleKey);
+        CFBooleanRef l = (CFBooleanRef)CFDictionaryGetValue(cs, kCGSessionLoginDoneKey);
+        if (c) p->on_console = CFBooleanGetValue(c) ? 1 : 0;
+        if (l) p->login_done = CFBooleanGetValue(l) ? 1 : 0;
+        CFRelease(cs);
+    }
+    p->screen_capture = CGPreflightScreenCaptureAccess() ? 1 : 0;
+}
+static NSString *captureProcessText(const wsm_ui_proc *p) {
+    char t[700];
+    wsm_ui_proc_text(p, t, sizeof t);
+    return @(t);
+}
+
+static NSString *framesUnavailable(void) {
+    if (!CGPreflightScreenCaptureAccess())
+        return @"WSM's Mac helper (wsm-agent) has no Screen Recording permission (wsmg grants, or System Settings > Privacy & Security)";
+    return nil;
+}
+
+// Starts counting window wid with `capture` (auto: each in turn until one works). The counter, or nil with *why
+// listing what failed ("screencapturekit: ...; display-stream: ...").
+// auto skips ScreenCaptureKit and the display stream for 10 minutes after one of them failed in this process
+// (each costs seconds to give up on: 30 and 5), and says so; asked for by name, each is always tried.
+#define WSM_CAPTURE_SKIP_MS (10LL * 60 * 1000)
+static int64_t gCaptureFailedAt[WSM_CAPTURE_N];
+static NSString *gCaptureFailedWhy[WSM_CAPTURE_N];
+static WsmFrames *startFrames(long wid, CGRect bounds, int capture, int sckTimeoutMs, NSString **why) {
+    NSMutableArray<NSString *> *failed = [NSMutableArray array];
+    for (int m = WSM_CAPTURE_SCK; m < WSM_CAPTURE_N; m++) {
+        if (capture != WSM_CAPTURE_AUTO && capture != m) continue;
+        if (capture == WSM_CAPTURE_AUTO && (m == WSM_CAPTURE_SCK || m == WSM_CAPTURE_DISPLAY)) {
+            int64_t at;
+            NSString *was;
+            @synchronized([WsmFrames class]) { at = gCaptureFailedAt[m]; was = gCaptureFailedWhy[m]; }
+            const int64_t ago = wsm_now_ms() - at;
+            if (at && ago < WSM_CAPTURE_SKIP_MS) {
+                [failed addObject:[NSString stringWithFormat:@"%s: skipped, it failed %lld s ago (%@)", wsm_capture_name(m),
+                                                             (long long)(ago / 1000), was ?: @"?"]];
+                continue;
+            }
+        }
+        WsmFrames *f = [[WsmFrames alloc] init];
+        BOOL ok = NO;
+        if (m == WSM_CAPTURE_SCK) {
+            if (@available(macOS 12.3, *)) {
+                ok = [f startWindow:(CGWindowID)wid timeoutMs:sckTimeoutMs];
+                // A stream that runs sends the whole window at once; one that sends nothing at all counts nothing.
+                if (ok && ![f waitFirstFrameMs:2000]) {
+                    [f stop];
+                    f.error = @"ScreenCaptureKit started but sent no frame in 2 s";
+                    ok = NO;
+                }
+            } else {
+                f.error = @"ScreenCaptureKit needs macOS 12.3";
+            }
+        } else if (m == WSM_CAPTURE_DISPLAY) {
+            ok = [f startDisplayStreamForWindow:bounds];
+        } else {
+            ok = [f startPollWindow:(CGWindowID)wid server:m == WSM_CAPTURE_SERVER];
+        }
+        @synchronized([WsmFrames class]) {
+            gCaptureFailedAt[m] = ok ? 0 : wsm_now_ms();
+            gCaptureFailedWhy[m] = ok ? nil : f.error;
+        }
+        if (ok) {
+            if (failed.count) f.error = [failed componentsJoinedByString:@"; "];   // what it fell back from
+            return f;
+        }
+        [failed addObject:[NSString stringWithFormat:@"%s: %@", wsm_capture_name(m), f.error ?: @"failed"]];
+    }
+    *why = [failed componentsJoinedByString:@"; "];
+    return nil;
+}
+
+// fps: counts window r->window's frames for r->ms on a queue of its own and answers then; the agent goes on with
+// other requests meanwhile (a client scrolls while it counts, from when <id>.started appears).
+// {"ok":true,"method":"screencapturekit"|"display-stream"|"window-server"|"window-poll","window":N,"seconds","frames",
+// "fps","p50_ms","p95_ms","max_ms","display_hz","moving_s","moving_fps"[,"fallback_from"][,"polls","poll_hz"]
+// [,"warning"],"capture_process":{...},"capture_process_text"}. Errors name the capturing process too.
+static void uiFps(const wsm_ui_req *r, NSRunningApplication *a) {
+    // Which process counts, and is it in the GUI session? Outside it (an ssh session, a job that is not the one in
+    // gui/<uid>) the window server and replayd give it nothing, whatever the permissions say.
+    wsm_ui_proc proc;
+    captureProcess(&proc);
+    NSString *where = captureProcessText(&proc);
+    if (!wsm_ui_proc_gui(&proc)) {
+        NSString *e = [NSString stringWithFormat:@"this wsm-agent can't see the screen: it is not in the logged-in user's GUI session "
+                                                 @"(capturing process: %@). The capture belongs in `wsm-agent apps watch`, the "
+                                                 @"LaunchAgent com.wsm.apps in gui/%d: log in at the Mac's screen, then "
+                                                 @"`wsmg agents disable apps; wsmg agents enable apps`", where, proc.uid];
+        wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_FAIL, e.UTF8String);
+        return;
+    }
+    NSString *why = framesUnavailable();
+    if (why) {
+        why = [why stringByAppendingFormat:@" (capturing process: %@)", where];
+        wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOGRANT, why.UTF8String);
+        return;
+    }
+    CGRect wr;
+    if (!cgWindowBounds(r->window, a.processIdentifier, &wr)) {
+        wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOTFOUND, "that window is gone (list the windows again)");
+        return;
+    }
+    const double dhz = displayHzAt(CGPointMake(CGRectGetMidX(wr), CGRectGetMidY(wr)));
+    NSString *ident = @(r->id);
+    const long wid = r->window;
+    const int ms = r->ms, capture = r->capture;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *failed = nil;
+        WsmFrames *f = startFrames(wid, wr, capture, WSM_UI_FPS_START_MS, &failed);
+        if (!f) {
+            wsm_ui_respond_error(gSupport, ident.UTF8String, WSM_UI_EXIT_FAIL,
+                                 [NSString stringWithFormat:@"could not count the window's frames: %@ (capturing process: %@)",
+                                                            failed ?: @"?", where].UTF8String);
+            return;
+        }
+        NSString *fellBack = f.error;
+        f.error = nil;
+        // Tell a scrolling client to begin now: its first fling is under way when the count starts. ScreenCaptureKit's
+        // first frame is the whole window, not one the app drew; the others need a moment too.
+        wsm_ui_mark_started(gSupport, ident.UTF8String);
+        usleep(250000);
+        const uint64_t from = monoNs();
+        const int polls0 = f.polls;
+        sleepUntilNs(from + (uint64_t)ms * 1000000ull);
+        const uint64_t to = monoNs();
+        const int polls = f.polls - polls0;
+        [f stop];
+        const int cap = 200000;
+        uint64_t *t = malloc(sizeof(uint64_t) * cap);
+        const int n = t ? [f copyTimes:t max:cap] : 0;
+        wsm_frame_stats st;
+        wsm_frame_stats_of(t, n, from, to, &st);
+        free(t);
+        char tx[600];
+        snprintf(tx, sizeof tx,
+                 ",\"window\":%ld,\"seconds\":%.3f,\"frames\":%d,\"fps\":%.2f,\"p50_ms\":%.2f,\"p95_ms\":%.2f,\"max_ms\":%.1f,\"display_hz\":%.0f,"
+                 "\"moving_s\":%.2f,\"moving_fps\":%.2f",
+                 wid, st.seconds, st.frames, st.fps, st.p50_ms, st.p95_ms, st.max_ms, dhz, st.moving_s, st.moving_fps);
+        wsm_buf b;
+        wsm_buf_init(&b);
+        wsm_buf_json_kv(&b, 1, "method", f.method.UTF8String);
+        wsm_buf_puts(&b, tx);
+        if ([f.method isEqualToString:@"window-poll"] || [f.method isEqualToString:@"window-server"]) {
+            snprintf(tx, sizeof tx, ",\"polls\":%d,\"poll_hz\":%.1f", polls, st.seconds > 0 ? polls / st.seconds : 0.0);
+            wsm_buf_puts(&b, tx);
+        }
+        if (f.startMs > 0) {
+            snprintf(tx, sizeof tx, ",\"start_ms\":%.0f", f.startMs);
+            wsm_buf_puts(&b, tx);
+        }
+        if (fellBack.length) wsm_buf_json_kv(&b, 1, "fallback_from", fellBack.UTF8String);
+        if (f.error.length) wsm_buf_json_kv(&b, 1, "warning", f.error.UTF8String);
+        wsm_ui_proc_json(&proc, &b);
+        wsm_buf_json_kv(&b, 1, "capture_process_text", where.UTF8String);
+        uiOk(ident.UTF8String, &b);
+        wsm_buf_free(&b);
+    });
+}
+
+// A tap, and (retry) once more when the window drew nothing within 0.7 s of it. Writes "reacted" and "retried".
+static void tapWithRetry(const wsm_ui_req *r, NSRunningApplication *a, int hz, GestureInfo *gi, wsm_buf *b) {
+    NSString *why = framesUnavailable();
+    CGRect wr;
+    if (!why && !cgWindowBounds(r->window, a.processIdentifier, &wr)) why = @"the window is gone";
+    if (!why) {
+        // Any way of watching the window will do; ScreenCaptureKit gets 5 s here, not 30: this blocks the agent.
+        WsmFrames *f = startFrames(r->window, wr, WSM_CAPTURE_AUTO, 5000, &why);
+        if (f) {
+            usleep(300000);   // let the first frames pass
+            uint64_t t0 = monoNs();
+            postGesture(r, hz, gi);
+            sleepUntilNs(t0 + 700000000ull + (uint64_t)gi->took_ms * 1000000ull);
+            BOOL reacted = [f countFrom:t0] > 0, retried = NO;
+            if (!reacted) {
+                retried = YES;
+                t0 = monoNs();
+                postGesture(r, hz, gi);
+                sleepUntilNs(t0 + 700000000ull + (uint64_t)gi->took_ms * 1000000ull);
+                reacted = [f countFrom:t0] > 0;
+            }
+            [f stop];
+            wsm_buf_puts(b, reacted ? ",\"reacted\":true" : ",\"reacted\":false");
+            wsm_buf_puts(b, retried ? ",\"retried\":true" : ",\"retried\":false");
+            wsm_buf_json_kv(b, 1, "watched_with", f.method.UTF8String);
+            return;
+        }
+    }
+    postGesture(r, hz, gi);
+    wsm_buf_json_kv(b, 1, "retry_unavailable", why.UTF8String ?: "?");
+}
+
+static void putRect(wsm_buf *b, CGRect r) {
+    char t[200];
+    snprintf(t, sizeof t, ",\"x\":%.0f,\"y\":%.0f,\"width\":%.0f,\"height\":%.0f", r.origin.x, r.origin.y, r.size.width, r.size.height);
+    wsm_buf_puts(b, t);
+}
+
+// ,"displays":[{"x","y","width","height","main":bool,"visible":[x,y,w,h],"hz":N}]: every active display in screen
+// points (top-left origin); "visible" leaves out the menu bar and the Dock.
+static void putDisplays(wsm_buf *b) {
+    CGDirectDisplayID ids[16];
+    uint32_t n = 0;
+    if (CGGetActiveDisplayList(16, ids, &n) != kCGErrorSuccess) n = 0;
+    const double mainH = CGDisplayBounds(CGMainDisplayID()).size.height;
+    wsm_buf_puts(b, ",\"displays\":[");
+    for (uint32_t i = 0; i < n; i++) {
+        const CGRect r = CGDisplayBounds(ids[i]);
+        CGRect vis = r;
+        for (NSScreen *s in [NSScreen screens]) {
+            NSNumber *num = s.deviceDescription[@"NSScreenNumber"];
+            if (num.unsignedIntValue != ids[i]) continue;
+            const NSRect v = s.visibleFrame;   // bottom-left origin
+            vis = CGRectMake(v.origin.x, mainH - (v.origin.y + v.size.height), v.size.width, v.size.height);
+        }
+        CGDisplayModeRef m = CGDisplayCopyDisplayMode(ids[i]);
+        const double hz = m ? CGDisplayModeGetRefreshRate(m) : 0;
+        if (m) CGDisplayModeRelease(m);
+        char t[300];
+        snprintf(t, sizeof t, "%s{\"x\":%.0f,\"y\":%.0f,\"width\":%.0f,\"height\":%.0f,\"main\":%s,\"visible\":[%.0f,%.0f,%.0f,%.0f],\"hz\":%.0f}",
+                 i ? "," : "", r.origin.x, r.origin.y, r.size.width, r.size.height, CGDisplayIsMain(ids[i]) ? "true" : "false",
+                 vis.origin.x, vis.origin.y, vis.size.width, vis.size.height, hz);
+        wsm_buf_puts(b, t);
+    }
+    wsm_buf_puts(b, "]");
+}
+
+// windows: {"pid":N,"active":bool,"titles":bool,"windows":[{"id","title","x","y","width","height"}],"displays":[...]},
+// windows front to back.
+// "titles" false: no Screen Recording grant, so macOS hides every title.
+static void uiWindows(const wsm_ui_req *r, NSRunningApplication *a, wsm_buf *b) {
+    char t[200];
+    BOOL titles = CGPreflightScreenCaptureAccess();
+    snprintf(t, sizeof t, ",\"pid\":%d,\"active\":%s,\"titles\":%s,\"windows\":[", a.processIdentifier, a.active ? "true" : "false",
+             titles ? "true" : "false");
+    wsm_buf_puts(b, t);
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+    int n = 0;
+    for (NSDictionary *w in (__bridge NSArray *)list) {
+        if ([w[(__bridge NSString *)kCGWindowOwnerPID] intValue] != a.processIdentifier || [w[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+        CGRect bounds;
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(__bridge NSString *)kCGWindowBounds], &bounds) || bounds.size.width < 2) continue;
+        NSString *title = w[(__bridge NSString *)kCGWindowName] ?: @"";
+        snprintf(t, sizeof t, "%s{\"id\":%ld", n++ ? "," : "", [w[(__bridge NSString *)kCGWindowNumber] longValue]);
+        wsm_buf_puts(b, t);
+        wsm_buf_json_kv(b, 1, "title", title.UTF8String);
+        putRect(b, bounds);
+        wsm_buf_puts(b, "}");
+    }
+    if (list) CFRelease(list);
+    wsm_buf_puts(b, "]");
+    putDisplays(b);
+    (void)r;
 }
 
 static void uiOk(const char *id, wsm_buf *extra) {   // {"ok":true<extra>}
@@ -719,16 +1792,10 @@ static void uiOk(const char *id, wsm_buf *extra) {   // {"ok":true<extra>}
     wsm_buf_free(&b);
 }
 
-static void putRect(wsm_buf *b, CGRect r) {
-    char t[200];
-    snprintf(t, sizeof t, ",\"x\":%.0f,\"y\":%.0f,\"width\":%.0f,\"height\":%.0f", r.origin.x, r.origin.y, r.size.width, r.size.height);
-    wsm_buf_puts(b, t);
-}
-
 static void uiScreenshot(const wsm_ui_req *r, NSRunningApplication *a) {
     if (!CGPreflightScreenCaptureAccess()) {
         wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOGRANT,
-                             "WSM's Mac helper (wsm_apps) has no Screen Recording permission (wsmg grants, or System Settings > Privacy & Security)");
+                             "WSM's Mac helper (wsm-agent) has no Screen Recording permission (wsmg grants, or System Settings > Privacy & Security)");
         return;
     }
     char png[1300];
@@ -786,18 +1853,59 @@ static void uiScreenshot(const wsm_ui_req *r, NSRunningApplication *a) {
 }
 
 static void uiHandle(const wsm_ui_req *r) {
-    if (r->op != WSM_UI_SHOT && !AXIsProcessTrusted()) {
+    if (r->op != WSM_UI_SHOT && r->op != WSM_UI_FPS && !AXIsProcessTrusted()) {   // fps needs Screen Recording only
         wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOGRANT,
-                             "WSM's Mac helper (wsm_apps) has no Accessibility permission (wsmg grants, or System Settings > Privacy & Security)");
+                             "WSM's Mac helper (wsm-agent) has no Accessibility permission (wsmg grants, or System Settings > Privacy & Security)");
         return;
     }
     NSRunningApplication *a = uiApp(r->app);
     if (r->op == WSM_UI_SHOT) { uiScreenshot(r, a); return; }
     if (r->app[0] && !a) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOTFOUND, "that app is not running"); return; }
-    if (r->op == WSM_UI_TYPE || r->op == WSM_UI_KEY || (r->op == WSM_UI_CLICK && r->has_xy && r->app[0])) bringForward(a);
+    if (r->op == WSM_UI_FPS) { uiFps(r, a); return; }   // answers later, from its own queue
+    if (r->op == WSM_UI_MOVE) {
+        CGRect now;
+        NSString *why = nil;
+        int rc = moveWindow(a, r->window, CGPointMake(r->x, r->y), &now, &why);
+        if (rc) { wsm_ui_respond_error(gSupport, r->id, rc, why.UTF8String); return; }
+        wsm_buf mb;
+        wsm_buf_init(&mb);
+        putRect(&mb, now);
+        uiOk(r->id, &mb);
+        wsm_buf_free(&mb);
+        return;
+    }
+    if (r->window) {
+        NSString *why = nil;
+        int rc = raiseWindow(a, r->window, &why);
+        if (rc) { wsm_ui_respond_error(gSupport, r->id, rc, why.UTF8String); return; }
+    } else if (r->op == WSM_UI_TYPE || r->op == WSM_UI_KEY || ((r->op == WSM_UI_CLICK || r->op == WSM_UI_DRAG) && r->app[0])) {
+        bringForward(a);
+    }
     wsm_buf b;
     wsm_buf_init(&b);
-    if (r->op == WSM_UI_TREE) {
+    if (r->op == WSM_UI_WINDOWS) {
+        uiWindows(r, a, &b);
+    } else if (r->op == WSM_UI_DRAG) {
+        CGPoint p0 = CGPointMake(r->path[0][0], r->path[0][1]);
+        NSString *owner = nil;
+        long top = windowAt(p0, &owner);
+        if (r->window) {
+            const BOOL front = ensureFront(a, r->window, p0);
+            wsm_buf_puts(&b, front ? ",\"frontmost\":true" : ",\"frontmost\":false");
+            top = windowAt(p0, &owner);
+        }
+        if (r->window && top >= 0 && top != r->window) {
+            wsm_buf_json_kv(&b, 1, "covered_by", owner.UTF8String);
+        }
+        const int hz = wsm_motion_hz_resolve(r->hz, r->hz == WSM_MOTION_HZ_DISPLAY ? displayHzAt(p0) : 0);
+        GestureInfo gi;
+        if (r->retry) tapWithRetry(r, a, hz, &gi, &b);
+        else postGesture(r, hz, &gi);
+        char t[300];
+        snprintf(t, sizeof t, ",\"points\":%d,\"ms\":%d,\"hz\":%d,\"events\":%d,\"late_ms\":%.2f,\"took_ms\":%.1f,\"ease\":\"%s\",\"strokes\":%d",
+                 r->npath, r->ms, hz, gi.events, gi.late_ms, gi.took_ms, wsm_ease_name(r->ease >= 0 ? r->ease : WSM_EASE_LINEAR), gi.strokes);
+        wsm_buf_puts(&b, t);
+    } else if (r->op == WSM_UI_TREE) {
         if (!a) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOTFOUND, "no app is in front"); wsm_buf_free(&b); return; }
         AXUIElementRef app = AXUIElementCreateApplication(a.processIdentifier);
         if (!app) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_FAIL, "accessibility failed"); wsm_buf_free(&b); return; }
@@ -848,12 +1956,14 @@ static void uiHandle(const wsm_ui_req *r) {
     } else if (r->op == WSM_UI_TYPE) {
         NSString *s = r->text ? @(r->text) : nil;
         if (!s) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_USAGE, "text is not UTF-8"); wsm_buf_free(&b); return; }
-        postText(s);
+        if (r->keycodes) postTextAsKeys(s);
+        else postText(s);
     } else if (r->op == WSM_UI_KEY) {
         uint16_t code;
         uint32_t flags;
         if (wsm_key_parse(r->keys, &code, &flags)) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_USAGE, "bad keys"); wsm_buf_free(&b); return; }
-        postKey(code, flags);
+        if (r->window) postKeyChord(code, flags);
+        else postKey(code, flags);
     }
     uiOk(r->id, &b);
     wsm_buf_free(&b);
@@ -892,31 +2002,13 @@ static int uiClient(int argc, const char **argv) {
         }
         r.text = t;
     }
-    int64_t now = wsm_now_ms(), age = wsm_apps_agent_age_ms(gSupport, now);
-    if (age < 0 || age > 15000) {
-        wsm_ui_req_free(&r);
-        fprintf(stderr, "wsm_apps ui: WSM's helper is not running in the Mac session (is someone logged in? `wsmg agents enable apps`)\n");
-        return WSM_UI_EXIT_NOAGENT;
-    }
-    snprintf(r.id, sizeof r.id, "%lld-%ld-%u", (long long)now, (long)getpid(), arc4random() % 100000u);
-    if (wsm_ui_put(gSupport, &r)) {
-        wsm_ui_req_free(&r);
-        fprintf(stderr, "wsm_apps ui: could not write the request\n");
-        return WSM_UI_EXIT_FAIL;
-    }
     char *resp = NULL;
     size_t len = 0;
-    int got = 0;
-    for (int i = 0; i < 500 && !got; i++) {   // 25 s (the agent drops requests after 30)
-        got = wsm_ui_poll(gSupport, r.id, &resp, &len);
-        if (got < 0) break;
-        if (!got) usleep(50000);
-    }
-    if (got != 1) {
-        wsm_ui_cancel(gSupport, r.id);
+    int got = wsm_ui_call(gSupport, &r, 25000, &resp, &len, err, sizeof err);   // the agent drops requests after 30 s
+    if (got) {
         wsm_ui_req_free(&r);
-        fprintf(stderr, "wsm_apps ui: WSM's helper did not answer\n");
-        return WSM_UI_EXIT_NOAGENT;
+        fprintf(stderr, "wsm_apps ui: %s\n", err);
+        return got;
     }
     char jerr[80];
     wj *v = wj_parse(resp, len, jerr, sizeof jerr);
@@ -1036,7 +2128,7 @@ static int watch(void) {
     return 0;
 }
 
-int main(int argc, const char **argv) {
+int apps_main(int argc, const char **argv) {
     @autoreleasepool {
         if (wsm_support_dir(gSupport, sizeof gSupport) != 0) { fprintf(stderr, "wsm_apps: HOME is not set\n"); return 2; }
         gIconDir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/WSM/app-icons"];
@@ -1056,6 +2148,12 @@ int main(int argc, const char **argv) {
         }
         if (!strcmp(sub, "watch")) {
             [NSApplication sharedApplication];   // a connection to the window server for activate/hide
+            {   // in the agent's log: where it runs (fps answers say the same)
+                wsm_ui_proc p;
+                captureProcess(&p);
+                fprintf(stderr, "wsm_apps watch: %s%s\n", captureProcessText(&p).UTF8String,
+                        wsm_ui_proc_gui(&p) ? "" : " -- NOT in the GUI session: screen capture (fps) will not work");
+            }
             wsm_outbox_prepare(gSupport);
             gPbSeen = [NSPasteboard generalPasteboard].changeCount;   // what was copied before WSM started stays put
             gDragSeen = [NSPasteboard pasteboardWithName:NSPasteboardNameDrag].changeCount;
@@ -1077,8 +2175,8 @@ int main(int argc, const char **argv) {
                     return rc;
                 }
         }
-        fprintf(stderr, "usage: wsm_apps list | menubar [--pid N] | watch | check | activate|hide|unhide|quit <bundle>\n"
-                        "       wsm_apps ui tree|click|type|key|screenshot ...   (docs/agents.md)\n");
+        fprintf(stderr, "usage: wsm-agent apps list | menubar [--pid N] | watch | check | activate|hide|unhide|quit <bundle>\n"
+                        "       wsm-agent apps ui tree|click|type|key|screenshot|windows|drag|move|fps ...   (docs/agents.md)\n");
         return 2;
     }
 }

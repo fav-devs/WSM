@@ -1,6 +1,6 @@
 # Host resource usage (live CPU cap and priority for macOS)
 
-Setting: Manager > Performance > Host resource usage. `runtime\config\host-usage` holds `balanced` (default), `low` or `unlimited`.
+Setting: Manager > Resources > Performance > Host resource usage. `runtime\config\host-usage` holds `balanced` (default), `low` or `unlimited`.
 API: `GET/POST /api/settings/host-usage` (body: the mode name). It is applied to `qemu-system-x86_64.exe` **live**: nothing restarts,
 nothing in `vm.toml` or the QEMU command line changes.
 

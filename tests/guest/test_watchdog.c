@@ -1,4 +1,4 @@
-// Unit tests for wsm-watchdog (docs/guest-watchdog.md): report parsing against the fixtures in
+// Unit tests for the watchdog (wsm-agent watchdog, docs/guest-watchdog.md): report parsing against the fixtures in
 // tests/fixtures/watchdog (panic text in its three forms, .ips crashes whole and cut off, JetsamEvent,
 // an ignored report type, the old .crash text), launchd output, crash-loop counters, ps sampling,
 // runaway and load detection, rate limiting, the seen watermark, event JSON and summaries, and the

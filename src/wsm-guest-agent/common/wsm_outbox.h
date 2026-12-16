@@ -31,7 +31,7 @@ extern "C" {
 #define WSM_TTL_MENU_MS       (60LL * 1000)          // M lines (menu bar snapshot): 1 minute
 #define WSM_TTL_CLIP_MS       (30LL * 1000)          // B and D lines (clipboard / drag offer): 30 s, an old one must not land later
 #define WSM_TTL_PROGRESS_MS   (10LL * 1000)          // P lines (download progress): 10 s, the next one is due by then
-#define WSM_TTL_WATCHDOG_MS   (30LL * 60 * 1000)     // G lines (wsm-watchdog state): 30 minutes, a newer one replaces it
+#define WSM_TTL_WATCHDOG_MS   (30LL * 60 * 1000)     // G lines (the watchdog's state): 30 minutes, a newer one replaces it
 #define WSM_RESEND_MS         (30LL * 1000)          // unacknowledged N lines: sent again after 30 s
 
 // Fills out with the support directory (no trailing slash). Returns 0, or -1 if HOME is unset and
@@ -43,7 +43,7 @@ int wsm_outbox_prepare(const char *support);
 int wsm_id_valid(const char *id);
 // Kinds the spool carries: N (notification), U (URL for Windows), A (running Mac apps), M (menu bar
 // of the frontmost app), L (launch something on Windows, from WSM Companion), B (clipboard image or
-// rich text offer), D (files dragged on the Mac), P (download progress), G (wsm-watchdog state). See
+// rich text offer), D (files dragged on the Mac), P (download progress), G (the watchdog's state). See
 // docs/guest-host-protocol.md, docs/mac-apps-mirroring.md, docs/companion.md, docs/clipboard.md,
 // docs/drag-out.md, docs/taskbar-progress.md and docs/guest-watchdog.md.
 int wsm_outbox_kind_valid(char kind);

@@ -98,6 +98,14 @@ static void test_choose_qemu_pid() {
     CHECK_EQ(mem::choose_qemu_pid(0, {7, 8}), 0u);   // two clones running: which one reports is not known
 }
 
+static void test_recover_started_release() {
+    CHECK_EQ(mem::recover_started_release("trim-reset\n", 1000, 2000), std::string("trim-reset"));
+    CHECK_EQ(mem::recover_started_release("off", 1000, 1000), std::string("off"));
+    CHECK_EQ(mem::recover_started_release("trim-reset", 3000, 2000), std::string(""));   // written after QEMU began: not its start
+    CHECK_EQ(mem::recover_started_release("bogus", 1000, 2000), std::string(""));
+    CHECK_EQ(mem::recover_started_release("", 1000, 2000), std::string(""));
+}
+
 static void test_host_low() {
     CHECK(mem::host_low(16384, 1500));     // < 1.5 GB
     CHECK(!mem::host_low(16384, 2000));
@@ -396,6 +404,7 @@ int main() {
     test_blocks();
     test_host_low();
     test_choose_qemu_pid();
+    test_recover_started_release();
     test_no_torn_reads();
     test_freshness_and_json();
     test_release_setting();

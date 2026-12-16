@@ -24,7 +24,7 @@ logged() { grep -qF -- "$1" "$MOCK_LOG"; }
 # shellcheck disable=SC2329
 refuse_grep() { ! grep -q -- "$1" "$2"; }
 # shellcheck disable=SC2329
-mode() { [ "$(stat -c %a "$1")" = "$2" ]; }
+mode() { [ "$(stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1")" = "$2" ]; }   # GNU or BSD stat
 
 # A fresh fake system for each scenario: <dir> with private/var, Users, zoneinfo, mocks pointed at it.
 new_system() {
@@ -91,7 +91,7 @@ expect "agent LaunchAgent" [ -f "$S/Users/wsm/Library/LaunchAgents/com.wsm.notif
 expect "mislabelled LaunchAgent skipped" [ ! -e "$S/Users/wsm/Library/LaunchAgents/com.wsm.bad.plist" ]
 expect "agent sources" [ -f "$S/Users/wsm/Library/Caches/WSM/src/x/file.c" ]
 if [ "$(id -u)" = 0 ]; then
-    expect "home owned by the user" [ "$(stat -c %u "$S/Users/wsm/Library/Preferences/com.apple.SetupAssistant.plist")" = 501 ]
+    expect "home owned by the user" [ "$(stat -c %u "$S/Users/wsm/Library/Preferences/com.apple.SetupAssistant.plist" 2>/dev/null || stat -f %u "$S/Users/wsm/Library/Preferences/com.apple.SetupAssistant.plist")" = 501 ]
 else
     echo "ok - home ownership not checked (tests not run as root)"
 fi

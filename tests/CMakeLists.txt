@@ -147,16 +147,29 @@ add_executable(wsm_drop_target_tests wsm_drop_target_tests.cpp)
 target_link_libraries(wsm_drop_target_tests PRIVATE wsm-compositor ole32 shell32 user32)
 add_test(NAME wsm_drop_target_tests COMMAND wsm_drop_target_tests)
 
-foreach(t mac_apps companion guest_integration clip drag progress mac_shell agent_policy mcp_server full_session_model window_owner window_offsets api_auth qmp_locate)
+foreach(t mac_apps companion guest_integration clip drag progress mac_shell agent_policy mcp_server full_session_model window_owner window_offsets api_auth qmp_locate dev_loop)
     add_executable(wsm_${t}_tests wsm_${t}_tests.cpp)
     target_include_directories(wsm_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
     add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)
 endforeach()
 
+# wsm build (docs/wsm-build.md): the pure half on fixture logs; the guest driver end to end needs python3 (POSIX only).
+add_executable(wsm_mac_build_tests wsm_mac_build_tests.cpp)
+target_include_directories(wsm_mac_build_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_mac_build_tests COMMAND wsm_mac_build_tests "${PROJECT_SOURCE_DIR}")
+add_executable(wsm_busy_leases_tests wsm_busy_leases_tests.cpp)
+target_include_directories(wsm_busy_leases_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_busy_leases_tests COMMAND wsm_busy_leases_tests)
+
 # Guest payload updater (pure parts; the end-to-end leg needs /bin/sh, python3 and unzip, so not on Windows).
 add_executable(wsm_guest_bundle_tests wsm_guest_bundle_tests.cpp ../src/wsm-runtime/src/guest_bundle.cpp)
 target_include_directories(wsm_guest_bundle_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_guest_bundle_tests COMMAND wsm_guest_bundle_tests "${PROJECT_SOURCE_DIR}")
+
+# `wsm sim` (iOS Simulator for agents): arguments, the Mac command, fps from the desktop counters.
+add_executable(wsm_sim_cli_tests wsm_sim_cli_tests.cpp)
+target_include_directories(wsm_sim_cli_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_sim_cli_tests COMMAND wsm_sim_cli_tests)
 
 # Host calls to guest scripts: wsmg first, the copied script as fallback (the shell leg is POSIX only).
 add_executable(wsm_guest_tool_tests wsm_guest_tool_tests.cpp)
@@ -170,6 +183,9 @@ add_test(NAME wsm_notify_tests COMMAND wsm_notify_tests)
 add_executable(wsm_second_display_tests wsm_second_display_tests.cpp)
 target_include_directories(wsm_second_display_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_second_display_tests COMMAND wsm_second_display_tests)
+add_executable(wsm_canvas_tests wsm_canvas_tests.cpp)
+target_include_directories(wsm_canvas_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_canvas_tests COMMAND wsm_canvas_tests)
 
 add_executable(wsm_backup_export_tests wsm_backup_export_tests.cpp)
 target_include_directories(wsm_backup_export_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
@@ -191,8 +207,12 @@ target_link_libraries(wsm_virtiofs_bench PRIVATE wsm-virtiofs)
 
 # WSM bus and virtual devices (docs/wsm-bus.md, docs/virtual-devices.md): pure host parts. tests/bus/run.sh also runs these
 # on Linux, together with the guest C core.
-foreach(t bus audio_dsp camera input usb_dedicated status device_settings meminfo memory_cli bus_connect)
+foreach(t bus audio_dsp camera input usb_dedicated status device_settings meminfo memory_cli bus_connect bt sip_settings glass_settings)
     add_executable(wsm_${t}_tests bus/wsm_${t}_tests.cpp)
     target_include_directories(wsm_${t}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
     add_test(NAME wsm_${t}_tests COMMAND wsm_${t}_tests)
 endforeach()
+
+add_executable(wsm_traffic_lights_tests wsm_traffic_lights_tests.cpp)
+target_include_directories(wsm_traffic_lights_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-compositor/include" "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
+add_test(NAME wsm_traffic_lights_tests COMMAND wsm_traffic_lights_tests)

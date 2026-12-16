@@ -41,7 +41,7 @@ returned `HTLEFT`, `HTRIGHT` and the other edge codes, and `SC_SIZE` started the
   All of these grow with the monitor's DPI (`GetDpiForWindow`). On a tiny window the grips take at most a third
   of a side, so the middle of the window stays usable.
 - The window now has `WS_MAXIMIZEBOX`. With it, Win+Up and the window menu's Maximize work, and so does the Snap
-  Layouts flyout over the green button, which already reports `HTMAXBUTTON`. Maximized and snapped windows keep
+  Layouts flyout over the green button, which reports `HTMAXBUTTON` (the lights are drawn by the host over the AX rects, `traffic_lights.hpp`; hit-testing is local, red and yellow act through `WINBTN`, yellow also minimises the Windows window and the taskbar restore sends `WINBTN restore`; a window without AX buttons gets no host lights and its title bar is clicked as pointer input). Maximized and snapped windows keep
   their size (see `windows_placed_it`).
 - An edge drag stops at the Mac's screen size (`set_guest_screen`, fed from the `S` line). Before, a drag past
   that size was clamped by the Mac and the window jumped back.
@@ -193,6 +193,50 @@ and the tests drive it with a fake guest:
 
 Under the old timed expiry these tests fail with 8 checks, including `asks_late == 0`.
 
+### 4a. Snap with an app that keeps its shape (iOS Simulator): letterbox, not stuck at the left
+
+Windows Snap (Win+arrows, dragging to a screen edge, Snap Layouts, FancyZones) works on Mac app windows since
+they have `WS_THICKFRAME` (a zero-width frame through `WM_NCCALCSIZE`; a maximized window is clamped to the work
+area). An app with a fixed aspect ratio cannot take the tile's size. Snapped to the left half (1280x1392), iOS
+Simulator answers `place 65: want 2560,31 1280x1392, got 2560,31 616x1391 via accessibility` and stays there.
+
+**Cause.** The runtime reports a Mac window only when its frame changes, and the compositor ran
+`reconcile_mac_report` only on those reports. The answer (616x1391) arrived well inside `windows_wins_ms`
+(2.5 s), so the letterbox was not due yet, and no later report came to make it due. The picture stayed at the
+left of the tile with the rest of the window transparent.
+
+**Change.**
+
+- A recheck timer on the compositor's control window (`kSizeRecheckTimer`, every 250 ms) calls
+  `reconcile_mac_report` again with the Mac's last frame. It runs only while `sync::needs_recheck` says a window
+  is still waiting: its size differs from the Mac's and it is not letterboxed yet, or it is letterboxed but no
+  longer snapped/maximized. It is armed by every size Windows gives a window (`windows_sized`) and by every
+  report that leaves a window waiting, and it stops itself when none is. It never runs for more than
+  `kRecheckForMs` (10 s) after Windows last sized the window, nor for a window being dragged, fullscreen,
+  minimized or a menu.
+- Aspect lock, no 2.5 s wait. When the window is snapped or maximized and the Mac answered this Windows size
+  with a frame that is short in one dimension only and matches the other within 3 pt (`one_side_short`), and
+  has kept that frame for 300 ms (`mac_settle_ms`; the compositor tracks when the Mac window took its current
+  size, `mac_size_ms`), it is letterboxed at once and that size is not asked for again. No size limit is
+  learned from it: a "maximum width 616" would stop the user from widening the window after unsnapping.
+  For the same reason the 2.5 s path learns no limits from a snapped window that is short in one dimension only.
+- Letterbox drawing is unchanged: `frame_view` centres the picture 1:1 (`centered_placement`, shrunk only if it
+  is bigger than the window), `layout` puts the black `background_visual` below it over the whole client area,
+  and `map_point` maps the pointer through the same view, so a click on the black bars goes nowhere and a click
+  on the picture lands at the right Mac point.
+- Unsnap: Windows puts the old size back, which is asked of the Mac like any other size; the letterbox goes
+  as soon as the sizes match (or, if they never do, when the Windows window follows the Mac after 2.5 s).
+
+**Tests** (`wsm_window_sync_tests`): a `Compositor` model that only sees reports when the frame changes plus the
+250 ms timer, against `AspectMac` (616/1391 shape, 1391 pt Mac screen):
+
+- Win+Left to 1280x1392: one report (616x1391), letterboxed within 1 s, one ask, no Windows resize, no limits
+  learned, timer stopped; unsnapping to 400x903 matches again and clears the letterbox;
+- a Mac window that already had its final shape (no report at all): letterboxed by the timer after 2.5 s;
+- the old compositor (reports only): never letterboxed, which is the bug;
+- an ordinary app (TextEdit) snapped: takes the size, no letterbox;
+- `one_side_short`, and pointer mapping through a letterboxed view at 100 % and 150 %.
+
 ## Files
 
 Host:
@@ -211,7 +255,7 @@ Host:
 - `src/wsm-runtime/src/runtime_host.cpp`;
 - `src/wsm-runtime/src/wsmd.cpp`;
 - `src/wsm-runtime/src/wsm_cli.cpp`;
-- `src/wsm-manager-winui/Pages/DevicesPage.xaml` and `DevicesPage.xaml.cs`.
+- `src/wsm-manager-winui/Sections/DevicesSection.xaml` and `DevicesSection.xaml.cs`.
 
 Guest:
 
@@ -255,11 +299,17 @@ Tests:
    than the monitor. It must letterbox and stay still. `logs\window-stream.log` must show at most two
    `place ...` lines for it, none later. Zoom with Windows Magnifier, change the display scale, and move the
    window to a monitor with another DPI: no `place` lines may appear.
-6. Unit tests. Run `ctest -R "wsm_window_(resize|sync)|wsm_guest_display|wsm_winshot_protocol"`.
+6. Snap (section 4a). With TextEdit and with iOS Simulator, try Win+Left, Win+Right, Win+Up (maximize),
+   Win+Down (restore), dragging the title bar to the left/right edge and to the top, the Snap Layouts flyout over
+   the green button, and a FancyZones zone if PowerToys is installed. TextEdit must fill the tile. Simulator
+   must be centred in the tile on black within about a second, take clicks at the right place, and show at
+   most one `place` line per snap in `logs\window-stream.log`. Unsnapping (Win+Down, or dragging the window
+   off the edge) must bring back the size it had before, without black bars.
+7. Unit tests. Run `ctest -R "wsm_window_(resize|sync)|wsm_guest_display|wsm_winshot_protocol"`.
 
 ## 5. Measured on the live Mac: why it was 3-5 fps, and the capture backend (macOS 26.7, vGPU)
 
-Measured with `wsm_winshot bench`, a standalone probe and `wsm window-stats` on the running VM (2190x1049 Safari window,
+Measured with `wsm_winshot bench` (since removed), a standalone probe and `wsm window-stats` on the running VM (2190x1049 Safari window,
 a test app animating and resizing its own window at 60 Hz):
 
 | What | Cost |
@@ -275,7 +325,7 @@ a test app animating and resizing its own window at 60 Hz):
 doing: 8-10 windows x 50-60 ms = 0.4-0.6 s per pass, so every window, the animated one included, got 2-4 fps. Resize
 round trips looked slow for the same reason (capture time, not the ssh/bus transport).
 
-**Change** (`wsm_winshot.m`, default `WSM_CAPTURE=auto`; `legacy`, `sck`, `sckstream` select the old paths, `--cg` forces legacy):
+**Change** (`wsm_winshot.m`; the `WSM_CAPTURE` modes and `--cg`/`--sck` switches that selected the old polled paths were removed afterwards):
 
 - One persistent `SCStream` per window. Frames arrive when the window changed; the newest is kept as the retained
   IOSurface pixel buffer (latest wins, no copy), diffed in place against the last sent frame and sent as before
@@ -304,3 +354,55 @@ round trips looked slow for the same reason (capture time, not the ssh/bus trans
 Not possible here: PLACE (Accessibility is not granted to `wsm_winshot` in this VM: `ax=denied` in the HELLO line), so the
 resize runs through the host's edge-drag fallback until it is granted; and the resize frame rate above 10-12 fps is limited by
 the Mac itself (software compositing, WindowServer saturated), not by capture.
+
+## 6. Live edge drag: what exists, the safety guard, and measurements (Dec 2026)
+
+**What was asked.** Map a Windows edge drag to a real drag of the Mac window's edge (press at `WM_ENTERSIZEMOVE`,
+move with the Windows edge, release at `WM_EXITSIZEMOVE`), so macOS resizes live and the app re-lays out every
+frame, instead of Accessibility `PLACE` plus a stretched preview.
+
+**Finding.** That mapping already exists and is the default: `WM_SIZING` -> `WindowStreamer::on_resize_drag`
+presses the Mac's left button 1 pt inside the matching edge or corner (phase 0), moves the pointer with the
+Windows edge (phase 1) and releases it (phase 2), then sets the exact final frame once with Accessibility when
+`ax=granted`. `WSM_LIVE_RESIZE=ax` is the opt-in alternative (PLACE per step). Nothing in the default path was
+rewritten, so there is no new on/off setting: the default stays the pointer drag, `WSM_LIVE_RESIZE=ax` selects the
+Accessibility path and `WSM_RESIZE_PREVIEW=stretch|fill|none` still picks the picture shown while the Mac catches up.
+
+**What was missing: the button was never guaranteed to be released.** If the Windows window vanished mid-drag (the
+Mac app quit or closed it) or the size loop ended without phase 2, the Mac's left button stayed down. Added
+`resize::DragGuard` (`window_resize.hpp`, unit tested) and `WindowStreamer::release_resize_drag`. It releases the
+button, clears the drag state and logs `resize drag <id>: released the Mac button (<why>)` to
+`logs\window-stream.log` when:
+
+- the window is gone from the runtime's list (`window gone`);
+- Windows' physical left button has been up for 400 ms with no drag step (`windows button already up`);
+- the drag has lasted more than 120 s (`timeout`; holding still is never a timeout);
+- keyboard focus leaves WSM (`focus lost`), or the streamer stops (`stop`).
+
+The capture loop ticks the watchdog; the normal phase 2 release is unchanged.
+
+**Measured** (live Mac, macOS 26.7, TextEdit, drags with `mouse_event` at 20-40 ms per step; `wsm window-stats`):
+
+| Case | Pointer drag (default) | `WSM_LIVE_RESIZE=ax` |
+| --- | --- | --- |
+| 880x448 window, +300 px, 2 s drag | 10-18 fps while dragging, resize round trip 115-155 ms | not measured |
+| 1475x738 window, +/-250 px, 1.5 s drag (old and new build) | 2-5 fps, round trip 210-440 ms | 2-4.6 fps, round trip 300-540 ms |
+| Final size, 14 edge/corner/small/large/fast/slow drags | Windows size == Mac size in all 14 (the Mac's screen width caps a grow) | one case ended 20 px off the Windows size |
+
+The frame rate and round trip are set by the Mac (software compositing, WindowServer busy), as in section 5: a
+bigger window drags slower. Both paths are bounded by the same capture rate, so the pointer drag is not slower than
+Accessibility and needs no permission; it sends one ask per pointer step (about 50 per drag against 11-16 for AX).
+The stretched picture only shows for about one round trip (115-450 ms behind the pointer).
+
+**Checks.** All 4 edges and 4 corners, shrink and grow, fast (12 steps, 180 ms) and slow (40 steps, 1.6 s): the Mac
+button state (`CGEventSourceButtonState`) was up after every drag. Killing the Mac app during a drag released the
+button through the guard (`window gone`).
+
+**Known problems.** The stretch is not removed: it only lasts until the Mac's next frame, and that is
+115-450 ms. `fill` would show no stretched content but was not compared visually. Dragging a top or left edge moves
+the Mac window's origin while the Windows window stays under the pointer; the final Accessibility placement and the
+window offsets re-anchor them, so Mac coordinates are not the Windows coordinates. Moving the pointer over the Mac's
+own desktop is visible to the guest during a drag (the Mac cursor follows the edge).
+
+**Canvas re-measurement (Dec 2026).** Same kind of drags, window on the canvas display (see window-mode-path.md, Outcome): Windows size == Mac size in 6/6,
+resize round trip median 328 ms (frames 5-11 fps while dragging, all of it the Mac), no capture or transfer stage at all.

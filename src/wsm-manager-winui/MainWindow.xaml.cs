@@ -9,56 +9,70 @@ namespace WsmManager;
 
 public sealed partial class MainWindow : Window
 {
+    // The six pages of the navigation pane (NavMap.Pages: same order, tags and titles) and the page class of each.
+    // Each holds sections that used to be pages; NavMap.Resolve takes the old tags and titles to the right section.
     public static readonly (string Tag, string Title, Type Page)[] PageList =
+        NavMap.Pages.Select(p => (p.Tag, p.Title, HostPage(p.Tag))).ToArray();
+    static Type HostPage(string tag) => tag switch
     {
-        ("Library", "Apps", typeof(LibraryPage)), ("Settings", "General", typeof(SettingsPage)),
-        ("Running", "Running on the Mac", typeof(RunningPage)), ("Desktop", "Desktop", typeof(DesktopPage)), ("Files", "Files", typeof(FilesPage)), ("Network", "Network", typeof(NetworkPage)),
-        ("Snapshots", "Snapshots", typeof(SnapshotsPage)), ("Performance", "Performance", typeof(PerformancePage)), ("Memory", "Memory", typeof(MemoryPage)), ("Memory", "Memory", typeof(MemoryPage)),
-        ("MacSettings", "Mac settings", typeof(MacSettingsPage)),
-        ("Notifications", "Notifications", typeof(NotificationsPage)), ("Links", "Links", typeof(LinksPage)), ("Devices", "Devices", typeof(DevicesPage)),
-        ("Developer", "Developer", typeof(DeveloperPage)), ("Configuration", "Configuration", typeof(ConfigurationPage)),
+        "Apps" => typeof(AppsPage), "Mac" => typeof(MacPage), "Resources" => typeof(ResourcesPage),
+        "FilesNetwork" => typeof(FilesNetworkPage), "DevicesNotifications" => typeof(DevicesNotificationsPage),
+        "Settings" => typeof(SettingsPage),
+        _ => throw new ArgumentException($"no page for {tag}"),
     };
-    // Title-bar search: settings by name, each with the page that holds it.
-    static readonly (string Label, string Tag)[] SearchIndex =
+    // Title-bar search: settings by name, each with the page and section that holds it ("Page/section", NavMap.Resolve).
+    static readonly (string Label, string To)[] SearchIndex =
     {
-        ("wsm.toml", "Configuration"), ("Export settings", "Configuration"), ("Import settings", "Configuration"), ("Apply a configuration file", "Configuration"),
-        ("Install app", "Library"), ("System Apps", "Library"), ("Open Mac desktop", "Desktop"), ("Monitor", "Desktop"), ("Scaling", "Desktop"),
-        ("Window style", "Desktop"), ("Picture sharpness", "Desktop"), ("Hide the Windows cursor", "Desktop"), ("Match the window's resolution", "Desktop"),
-        ("Use Ctrl as Command", "Desktop"), ("Send system keys to the Mac", "Desktop"), ("Open or close the desktop shortcut", "Desktop"),
-        ("Release keyboard and mouse", "Desktop"), ("WSM Mac folder", "Files"), ("File provider", "Files"), ("Windows drives in macOS", "Files"),
-        ("Show in Finder", "Files"), ("SSH into macOS", "Developer"), ("Open Windows Terminal", "Developer"), ("Xcode", "Developer"), ("Command Line Tools", "Developer"),
-        ("iOS Simulators", "Developer"), ("Code signing identities", "Developer"), ("Share of this PC", "Performance"), ("CPU limit", "Performance"),
-        ("Keyboard shortcuts", "Settings"), ("Quick launcher", "Settings"), ("Show or hide all Mac windows", "Settings"), ("Pause or resume macOS", "Settings"),
-        ("Taskbar previews", "Settings"), ("Sharper Mac windows", "Settings"), ("Microphone", "Devices"),
-        ("Restore points", "Snapshots"), ("Clones", "Snapshots"), ("Create a restore point", "Snapshots"), ("Backup folder", "Snapshots"),
-        ("Import a backup", "Snapshots"), ("Active Mac", "Snapshots"), ("NAT", "Network"), ("LAN address", "Network"), ("Bridged network", "Network"),
-        ("Port forwards", "Network"), ("Test connection", "Network"), ("Mac IP address", "Network"), ("Memory and CPU cores", "Performance"), ("Sleep when idle", "Performance"),
-        ("Resource profiles", "Performance"), ("Start with Windows", "Settings"), ("Mac app size", "Settings"), ("Free up space", "Settings"),
-        ("Graphics card for macOS", "Settings"), ("Mac notifications", "Notifications"), ("Do not disturb", "Notifications"),
-        ("Notification preview", "Notifications"), ("Test notification", "Notifications"), ("Per-app notification rules", "Notifications"),
-        ("Open links in Windows", "Links"), ("Default browser", "Links"), ("Link rules", "Links"),
-        ("Second Mac display", "Devices"), ("USB devices", "Devices"), ("Camera", "Devices"), ("Clipboard", "Files"), ("Drag and drop", "Files"), ("Full session", "Desktop"), ("Check for updates", "Settings"), ("Install updates automatically", "Settings"),
-        ("Mac apps", "Running"), ("Mac settings", "MacSettings"), ("WSM Companion", "MacSettings"),
-        ("Send Mac notifications to Windows", "MacSettings"), ("Notification content", "MacSettings"), ("Mac apps on the taskbar", "MacSettings"),
-        ("Check WSM on the Mac", "MacSettings"), ("Restart WSM helpers", "MacSettings"), ("Log out and go back to Windows apps", "MacSettings"), ("Quit a Mac app", "Running"), ("Hide a Mac app", "Running"), ("Menu-bar apps", "Running"),
-        ("WSM Companion", "Running"), ("Recent requests from the Mac", "Running"), ("WSM tools in macOS", "Settings"),
-        ("Adaptive memory", "Memory"), ("Give memory back to Windows", "Memory"), ("Most memory macOS may use", "Memory"),
-        ("Memory ceiling", "Memory"), ("Check memory release", "Memory"), ("Room to spare", "Memory"), ("Giving back speed", "Memory"),
-        ("Adaptive memory", "Memory"), ("Give memory back to Windows", "Memory"), ("Most memory macOS may use", "Memory"),
-        ("Memory ceiling", "Memory"), ("Check memory release", "Memory"), ("Room to spare", "Memory"), ("Giving back speed", "Memory"),
-        ("Runtime password", "Settings"), ("Save logs", "Settings"), ("Bug report details", "Settings"), ("Repair the runtime", "Settings"),
+        ("wsm.toml", "Settings/configuration"), ("Export settings", "Settings/configuration"), ("Import settings", "Settings/configuration"), ("Apply a configuration file", "Settings/configuration"),
+        ("Install app", "Apps/apps"), ("System Apps", "Apps/apps"), ("Open Mac desktop", "Mac/desktop"), ("Monitor", "Mac/desktop"), ("Scaling", "Mac/desktop"),
+        ("Window style", "Mac/desktop"), ("Picture sharpness", "Mac/desktop"), ("Hide the Windows cursor", "Mac/desktop"), ("Match the window's resolution", "Mac/desktop"),
+        ("Use Ctrl as Command", "Mac/desktop"), ("Send system keys to the Mac", "Mac/desktop"), ("Open or close the desktop shortcut", "Mac/desktop"),
+        ("Release keyboard and mouse", "Mac/desktop"), ("WSM Mac folder", "FilesNetwork/files"), ("File provider", "FilesNetwork/files"), ("Windows drives in macOS", "FilesNetwork/files"),
+        ("Show in Finder", "FilesNetwork/files"), ("SSH into macOS", "Apps/developer"), ("Open Windows Terminal", "Apps/developer"), ("Xcode", "Apps/developer"), ("Command Line Tools", "Apps/developer"),
+        ("iOS Simulators", "Apps/developer"), ("Code signing identities", "Apps/developer"), ("Share of this PC", "Resources/performance"), ("CPU limit", "Resources/performance"),
+        ("Keyboard shortcuts", "Settings/general"), ("Quick launcher", "Settings/general"), ("Show or hide all Mac windows", "Settings/general"), ("Pause or resume macOS", "Settings/general"),
+        ("Taskbar previews", "Settings/general"), ("Sharper Mac windows", "Settings/general"), ("Microphone", "DevicesNotifications/devices"),
+        ("Restore points", "Mac/snapshots"), ("Clones", "Mac/snapshots"), ("Create a restore point", "Mac/snapshots"), ("Backup folder", "Mac/snapshots"),
+        ("Import a backup", "Mac/snapshots"), ("Active Mac", "Mac/snapshots"), ("NAT", "FilesNetwork/network"), ("LAN address", "FilesNetwork/network"), ("Bridged network", "FilesNetwork/network"),
+        ("Port forwards", "FilesNetwork/network"), ("Test connection", "FilesNetwork/network"), ("Mac IP address", "FilesNetwork/network"), ("Memory and CPU cores", "Resources/performance"), ("Sleep when idle", "Resources/performance"),
+        ("Resource profiles", "Resources/performance"), ("Start with Windows", "Settings/general"), ("Mac app size", "Settings/general"), ("Free up space", "Resources/storage"), ("Disk space", "Resources/storage"),
+        ("Graphics card for macOS", "Settings/general"), ("Mac notifications", "DevicesNotifications/notifications"), ("Do not disturb", "DevicesNotifications/notifications"),
+        ("Notification preview", "DevicesNotifications/notifications"), ("Test notification", "DevicesNotifications/notifications"), ("Per-app notification rules", "DevicesNotifications/notifications"),
+        ("Open links in Windows", "FilesNetwork/links"), ("Default browser", "FilesNetwork/links"), ("Link rules", "FilesNetwork/links"),
+        ("Extra Mac displays", "DevicesNotifications/devices"), ("USB devices", "DevicesNotifications/devices"), ("Camera", "DevicesNotifications/devices"), ("Clipboard", "FilesNetwork/files"), ("Drag and drop", "FilesNetwork/files"), ("Full session", "Mac/desktop"), ("Check for updates", "Settings/general"), ("Install updates automatically", "Settings/general"),
+        ("Mac apps", "Mac/running"), ("WSM Companion", "Settings/mac"),
+        ("Send Mac notifications to Windows", "Settings/mac"), ("Notification content", "Settings/mac"), ("Mac apps on the taskbar", "Settings/mac"),
+        ("Check WSM on the Mac", "Settings/mac"), ("System Integrity Protection", "Settings/mac"), ("SIP", "Settings/mac"), ("Visual effects", "Settings/mac"), ("Liquid Glass", "Settings/mac"), ("Transparency", "Settings/mac"), ("Restart WSM helpers", "Settings/mac"), ("Log out and go back to Windows apps", "Settings/mac"), ("Quit a Mac app", "Mac/running"), ("Hide a Mac app", "Mac/running"), ("Menu-bar apps", "Mac/running"),
+        ("WSM Companion", "Mac/running"), ("Recent requests from the Mac", "Mac/running"), ("WSM tools in macOS", "Settings/general"),
+        ("Adaptive memory", "Resources/memory"), ("Give memory back to Windows", "Resources/memory"), ("Most memory macOS may use", "Resources/memory"),
+        ("Memory ceiling", "Resources/memory"), ("Check memory release", "Resources/memory"), ("Room to spare", "Resources/memory"), ("Giving back speed", "Resources/memory"),
+        ("Runtime password", "Settings/general"), ("Save logs", "Settings/general"), ("Bug report details", "Settings/general"), ("Repair the runtime", "Settings/general"),
     };
+    // Where a search hit lands, in words: "Mac › Running on the Mac", "Settings › Mac settings", "Apps".
+    static string Where(string to)
+    {
+        if (NavMap.Resolve(to) is not { } t) return to;
+        var page = NavMap.Title(t.Tag);
+        if (t.Section == null) return page;
+        var label = NavMap.Moved.Where(m => m.Tag == t.Tag && m.Section == t.Section).Select(m => m.OldTitle)
+            .Concat(NavMap.Added.Where(a => a.Tag == t.Tag && a.Section == t.Section).Select(a => a.Label)).FirstOrDefault() ?? t.Section;
+        return label == page ? page : $"{page} › {label}";
+    }
 
     readonly DispatcherTimer runtimeTimer = new() { Interval = TimeSpan.FromSeconds(2.5) };
     readonly DispatcherTimer hostTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     readonly DispatcherTimer appsTimer = new() { Interval = TimeSpan.FromSeconds(10) };
     readonly DispatcherTimer toastTimer = new();
     bool polling;
+    // The tag of the page shown (NavMap.Pages: "Apps", "Mac", ...), not the section.
     public string CurrentTag { get; private set; } = "";
     public Page? CurrentPage => PageFrame.Content as Page;
+    // A section of the page shown (e.g. Section<Sections.NetworkSection>() after Navigate("FilesNetwork/network")).
+    public T? Section<T>() where T : class => (PageFrame.Content as SectionPage)?.Find<T>();
     bool storageChecked;
 
-    // startPage: a page tag or title (StartOptions.PageTag); null or unknown opens Apps.
+    // startPage: anything NavMap.Resolve takes (StartOptions.PageTag): a page or a former page, "Page/section"; null or
+    // unknown opens Apps.
     public MainWindow(string? startPage, bool openSetup)
     {
         InitializeComponent();
@@ -91,8 +105,14 @@ public sealed partial class MainWindow : Window
         Profiles.Changed += RenderRuntime;
         Desk.Changed += RenderRuntime;
         Closed += (_, _) => { runtimeTimer.Stop(); hostTimer.Stop(); appsTimer.Stop(); Lifecycle.Events.Stop(); };
+        // A page that fails to load (its XAML, its constructor) is reported, not left as a blank frame.
+        PageFrame.NavigationFailed += (_, e) => { e.Handled = true; Diag.Error($"Couldn't show {e.SourcePageType?.Name}", e.Exception); };
 
-        var tag = StartOptions.PageTag(startPage) ?? "Library";
+        BuildNavChildren();
+        var tag = StartOptions.PageTag(startPage) ?? NavMap.Default;
+        // --isolate with --page Tag/section: that page makes only that section (SectionPage.Only).
+        if (App.Options.Isolate && NavMap.Resolve(startPage) is { Section: { } only } to && PageList.FirstOrDefault(p => p.Tag == to.Tag).Page is { } isolated)
+            SectionPage.Only = (isolated, only);
         if (openSetup || !WsmRoot.RuntimeReady) _ = StartAsync(tag, checkSetup: !openSetup);
         else ShowShell(tag);
     }
@@ -141,7 +161,7 @@ public sealed partial class MainWindow : Window
         UpdateDragRegions();
         SetupFrame.Navigate(typeof(SetupPage));
     }
-    public void ShowShell(string tag = "Library")
+    public void ShowShell(string tag = NavMap.Default)
     {
         SetupFrame.Visibility = Visibility.Collapsed; SetupFrame.Content = null;
         Nav.Visibility = Visibility.Visible; Search.Visibility = PaletteButton.Visibility = StatusChip.Visibility = Visibility.Visible;
@@ -193,14 +213,19 @@ public sealed partial class MainWindow : Window
     void OnRecovered()
     {
         _ = Wsm.RefreshAppsAsync(); _ = Wsm.RefreshHostAsync(); _ = RefreshRunningCount();
-        if (SetupFrame.Visibility == Visibility.Visible || CurrentTag == "Library") return;   // Apps follows Wsm's events
-        if (PageFrame.CurrentSourcePageType is Type t) { PageFrame.Navigate(t); PageFrame.BackStack.Clear(); }
+        if (SetupFrame.Visibility == Visibility.Visible) return;
+        var page = PageFrame.Content as SectionPage;
+        if (CurrentTag == "Apps" && page?.CurrentSection != "developer") return;   // the apps grid follows Wsm's events
+        // Rebuild the page (its sections load again), keeping the section it was on.
+        var section = page?.CurrentSection;
+        if (PageFrame.CurrentSourcePageType is Type t && Show(t, CurrentTag ?? t.Name)) PageFrame.BackStack.Clear();
+        (PageFrame.Content as SectionPage)?.ShowSection(section);
     }
 
-    // ---------- Running on the Mac: the count beside the item (the page sets it itself while shown) ----------
+    // ---------- Running on the Mac: the count beside the Mac item (its Running section sets it while shown) ----------
     async Task RefreshRunningCount()
     {
-        if (CurrentTag == "Running") return;
+        if (CurrentTag == "Mac") return;
         var r = await Api.Get("/api/mac/apps");
         if (!r.Offline) SetRunningCount(MacApps.Count(r.Json));
     }
@@ -211,42 +236,80 @@ public sealed partial class MainWindow : Window
     }
 
     // ---------- navigation ----------
-    // Selects the page's item, opening its group first so the selection shows.
-    public void Navigate(string tag)
+    // name: anything NavMap.Resolve takes: a page ("Mac"), a former page's tag or title ("Snapshots", "Running on the
+    // Mac"), or "Page/section" ("FilesNetwork/network"). Selects the page's item, shows the page (unless it is shown
+    // already) and brings the section into view. Unknown names do nothing.
+    public void Navigate(string name)
     {
-        foreach (var o in Nav.MenuItems.Concat(Nav.FooterMenuItems))
+        if (NavMap.Resolve(name) is not { } to) return;
+        // The sidebar item of the section (each page lists its sections under it); a page alone means its first one.
+        var parent = Nav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(n => (string?)n.Tag == to.Tag);
+        var item = parent?.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(n => (string?)n.Tag == $"{to.Tag}/{to.Section}")
+                   ?? parent?.MenuItems.OfType<NavigationViewItem>().FirstOrDefault() ?? parent;
+        if (item != null && !ReferenceEquals(Nav.SelectedItem, item)) Nav.SelectedItem = item;   // Nav_SelectionChanged shows it
+        Go(to.Tag, to.Section);
+    }
+    // Each page lists its sections in the sidebar, under it (the sections of the pages that were merged).
+    static readonly Dictionary<string, string> SectionLabel = new() { ["apps"] = "Installed", ["running"] = "Running", ["mac"] = "Mac", ["storage"] = "Disk space" };
+    void BuildNavChildren()
+    {
+        foreach (var page in Nav.MenuItems.OfType<NavigationViewItem>())
         {
-            if (o is not NavigationViewItem n) continue;
-            if ((string?)n.Tag == tag) { Nav.SelectedItem = n; break; }
-            var child = n.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(c => (string?)c.Tag == tag);
-            if (child != null) { n.IsExpanded = true; Nav.SelectedItem = child; break; }
+            if (page.Tag is not string tag || page.MenuItems.Count > 0) continue;
+            var secs = NavMap.Moved.Where(m => m.Tag == tag).Select(m => (m.Section, m.OldTitle))
+                .Concat(NavMap.Added.Where(a => a.Tag == tag).Select(a => (a.Section, a.Label)));
+            foreach (var (sec, title) in secs)
+                page.MenuItems.Add(new NavigationViewItem { Content = SectionLabel.GetValueOrDefault(sec, title), Tag = $"{tag}/{sec}" });
+            page.IsExpanded = true;
+            page.SelectsOnInvoked = false;     // the page item expands and collapses; its sections are what open
         }
-        Go(tag);
     }
     void Nav_SelectionChanged(NavigationView s, NavigationViewSelectionChangedEventArgs e)
     {
-        if (e.SelectedItem is NavigationViewItem i && i.Tag is string t) Go(t);
+        if (e.SelectedItem is not NavigationViewItem { Tag: string t }) return;
+        var slash = t.IndexOf('/');
+        if (slash > 0) Go(t[..slash], t[(slash + 1)..]); else Go(t, null);
     }
-    void Go(string tag)
+    void Go(string tag, string? section)
     {
         var p = PageList.FirstOrDefault(x => x.Tag == tag);
         if (p.Page == null) return;
         CurrentTag = tag;
-        if (PageFrame.CurrentSourcePageType != p.Page) PageFrame.Navigate(p.Page);
+        if (PageFrame.CurrentSourcePageType != p.Page && !Show(p.Page, tag)) return;
+        (PageFrame.Content as SectionPage)?.ShowSection(section);
         RenderRuntime();
     }
-    // Drag and drop install on every page but Apps (LibraryPage handles its own drops; the events bubble up to here).
+    // Frame.Navigate with a breadcrumb before it (a native crash in it leaves that as the last line, Diag) and its
+    // failures caught and named: an exception, or false (NavigationFailed has logged why).
+    bool Show(Type page, string tag)
+    {
+        Diag.Step($"navigate {tag} ({page.FullName})");
+        try
+        {
+            var before = Diag.Errors.Count;
+            if (!PageFrame.Navigate(page))
+            {
+                if (Diag.Errors.Count == before) Diag.Error($"Couldn't show {tag}: Frame.Navigate({page.Name}) returned false", null);
+                return false;
+            }
+        }
+        catch (Exception e) { Diag.Error($"Couldn't show {tag} ({page.FullName})", e); return false; }
+        Diag.Step($"navigated {tag}");
+        return true;
+    }
+    // Drag and drop install on every page and section. The Apps section draws its own drop target and marks its drops
+    // handled, so they don't reach here; the Developer tab and every other page install through these.
     void PageFrame_DragOver(object s, DragEventArgs e)
     {
-        if (CurrentTag == "Library" || !e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
+        if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
         e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
         e.DragUIOverride.Caption = "Install in WSM";
     }
     async void PageFrame_Drop(object s, DragEventArgs e)
     {
-        if (CurrentTag == "Library" || !e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
+        if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
         var items = await e.DataView.GetStorageItemsAsync();
-        Navigate("Library");                                          // the install shows its progress there
+        Navigate("Apps/apps");                                        // the install shows its progress there
         foreach (var item in items)
             if (!string.IsNullOrEmpty(item.Path)) await AppActions.InstallFile(item.Path);
     }
@@ -297,7 +360,7 @@ public sealed partial class MainWindow : Window
         AppCount.Visibility = libraryApps > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         // Banner: WSM starting or not starting, macOS needs attention, a restart for the desktop profile, or the open Mac
-        // desktop (not on the Desktop page, which says so itself). One at a time.
+        // desktop (not on the Mac page: its Desktop section, always laid out there, says so itself). One at a time.
         BannerProgress.Visibility = BannerLogs.Visibility = Visibility.Collapsed;
         if (Lifecycle.Banner is { } life)
         {
@@ -318,7 +381,7 @@ public sealed partial class MainWindow : Window
             Banner.Severity = InfoBarSeverity.Informational; Banner.Title = "Restarting macOS with more resources";
             Banner.Message = Profiles.JobText; Banner.ActionButton = null; Banner.IsOpen = true;
         }
-        else if (Desk.Active && CurrentTag != "Desktop")
+        else if (Desk.Active && CurrentTag != "Mac")
         {
             var hk = Desk.State.S("hotkey");
             Banner.Severity = InfoBarSeverity.Success;
@@ -334,7 +397,8 @@ public sealed partial class MainWindow : Window
             Banner.IsOpen = true;
         }
         else { Banner.IsOpen = false; Banner.ActionButton = null; bannerKey = null; }
-        BannerHost.Visibility = Banner.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+        // The top chip and the runtime panel already say what state macOS is in: the sidebar banner shows only a failure.
+        BannerHost.Visibility = Banner.IsOpen && Banner.Severity == InfoBarSeverity.Error ? Visibility.Visible : Visibility.Collapsed;
     }
 
     async void RtToggle_Click(object s, RoutedEventArgs e) { RtToggle.IsEnabled = false; await Wsm.ToggleSleepAsync(); }
@@ -406,28 +470,35 @@ public sealed partial class MainWindow : Window
     }
 
     // ---------- search and command palette ----------
+    // Suggestions read "Label · Page › Section"; each remembers where it goes (two entries may share a label).
+    List<(string Text, string To)> suggestions = new();
     void Search_TextChanged(AutoSuggestBox s, AutoSuggestBoxTextChangedEventArgs e)
     {
         if (e.Reason != AutoSuggestionBoxTextChangeReason.UserInput) return;
         var q = s.Text.Trim();
-        s.ItemsSource = q.Length == 0 ? null : Match(q).Select(x => $"{x.Label} · {PageList.First(p => p.Tag == x.Tag).Title}").Take(12).ToList();
+        suggestions = q.Length == 0 ? new() : Match(q).Select(x => ($"{x.Label} · {Where(x.To)}", x.To)).Distinct().Take(12).ToList();
+        s.ItemsSource = suggestions.Count == 0 ? null : suggestions.Select(x => x.Text).ToList();
     }
-    static IEnumerable<(string Label, string Tag)> Match(string q)
+    // The pages, the former pages by their old titles (each now a section), then the settings.
+    static IEnumerable<(string Label, string To)> Match(string q)
     {
         var terms = q.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        return PageList.Select(p => (p.Title, p.Tag)).Concat(SearchIndex).Where(x => terms.All(t => x.Item1.ToLowerInvariant().Contains(t)));
+        var pages = PageList.Select(p => (p.Title, p.Tag));
+        var former = NavMap.Moved.Where(m => !PageList.Any(p => p.Title == m.OldTitle)).Select(m => (m.OldTitle, $"{m.Tag}/{m.Section}"));
+        return pages.Concat(former).Concat(SearchIndex).Where(x => terms.All(t => x.Item1.ToLowerInvariant().Contains(t)));
     }
     void Search_SuggestionChosen(AutoSuggestBox s, AutoSuggestBoxSuggestionChosenEventArgs e)
     {
-        var label = ((string)e.SelectedItem).Split(" · ")[0];
-        var hit = Match(label).FirstOrDefault();
-        if (hit.Tag != null) Navigate(hit.Tag);
+        var text = (string)e.SelectedItem;
+        var hit = suggestions.FirstOrDefault(x => x.Text == text);
+        if (hit.To == null) hit.To = Match(text.Split(" · ")[0]).FirstOrDefault().To;
+        if (hit.To != null) Navigate(hit.To);
     }
     void Search_QuerySubmitted(AutoSuggestBox s, AutoSuggestBoxQuerySubmittedEventArgs e)
     {
         if (e.ChosenSuggestion != null) return;
         var hit = Match(e.QueryText.Trim()).FirstOrDefault();
-        if (hit.Tag != null) { Navigate(hit.Tag); s.Text = ""; }
+        if (hit.To != null) { Navigate(hit.To); s.Text = ""; }
     }
     void Search_Invoked(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e)
     {

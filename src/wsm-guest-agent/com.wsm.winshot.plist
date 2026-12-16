@@ -10,7 +10,8 @@
     <string>com.wsm.winshot</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/wsm/bin/wsm_winshot</string>
+        <string>/Users/wsm/bin/wsm-agent</string>
+        <string>winshot</string>
         <string>serve</string>
         <string>--port</string>
         <string>4445</string>

@@ -183,6 +183,58 @@ static partial class Tests
         Eq(MacSettings.ChoiceTitle("other", "fast-mode"), "Fast mode");
         Eq(MacSettings.Done(ms.Settings[1], "full"), "What notifications show: Title and text.");
         Eq(MacSettings.Done(ms.Settings[0], "off"), "Mac notifications on Windows: off.");
+
+        // ---- Mac > Settings > System Integrity Protection (Sip in MacSettings.cs, GET/POST /api/settings/macos)
+        var sp = Sip.Parse(J("""{"sip":"off","sip_acknowledged":false,"guest":{"opencore":true,"configured":"on","running":"on","restart_needed":false},"restart_needed":false,"pending":false,"note":""}"""))!;
+        Check(!sp.On && !sp.Acknowledged && sp.Value == "off" && sp.OpenCore == true, "sip: new install, off but not chosen");
+        Eq(Sip.Line(sp), "Not chosen yet: WSM changes nothing in macOS until you choose. Now: on.");
+        sp = Sip.Parse(J("""{"sip":"off","sip_acknowledged":true,"guest":{"running":"on","restart_needed":true},"restart_needed":true}"""))!;
+        Eq(Sip.Line(sp), "Now: on. After the next full restart of macOS: off.");
+        sp = Sip.Parse(J("""{"sip":"on","sip_acknowledged":true,"guest":null,"pending":true}"""))!;
+        Eq(Sip.Line(sp), "Applied when macOS next starts.");
+        sp = Sip.Parse(J("""{"sip":"off","sip_acknowledged":true,"guest":{"opencore":false}}"""))!;
+        Eq(Sip.Line(sp), "This VM has no OpenCore boot disk, so WSM can't change SIP in it.");
+        sp = Sip.Parse(J("""{"sip":"off","sip_acknowledged":true,"guest":{"running":"custom"}}"""))!;
+        Eq(Sip.Line(sp), "Now: custom (partly off).");
+        Check(Sip.Parse(J("""{"sip":"maybe"}""")) == null && Sip.Parse(J("""{"error":"x"}""")) == null && Sip.Parse(null) == null, "sip: no setting");
+        Eq(Sip.Change("on").ToJsonString(), "{\"sip\":\"on\"}");
+        Check(Sip.Explainer.Length == 4 && Sip.Explainer[1][0] == "With SIP off:" && Sip.Explainer[2][0] == "What you give up:", "sip: dialog text");
+
+        // ---- Mac > Settings > Visual effects (Glass in MacSettings.cs, "transparency" in GET/POST /api/settings/macos)
+        var both = J("""{"sip":"on","sip_acknowledged":true,"guest":null,"note":"SIP is on in macOS.","transparency":{"setting":"full","guest":{"setting":"full","macos":"full","simulators":3,"simulators_reduced":0},"pending":false,"problem":"none","note":""}}""");
+        var gl = Glass.Parse(both)!;
+        Check(gl.On && gl.Value == "full" && !gl.Pending && gl.Problem == "none" && gl.Guest is { Macos: "full", Simulators: 3, SimulatorsReduced: 0 }, "glass: full, read from macOS");
+        Eq(Glass.Line(gl), "Now in macOS: on. Simulator devices with reduced transparency: 0 of 3.");
+        Eq(Sip.Parse(both)!.Note, "SIP is on in macOS.");   // the SIP note stays the top-level one
+        gl = Glass.Parse(J("""{"sip":"off","transparency":{"setting":"reduced","guest":{"setting":"reduced","macos":"reduced","simulators":0,"simulators_reduced":0},"pending":false,"problem":"none"}}"""))!;
+        Check(!gl.On && gl.Value == "reduced", "glass: reduced");
+        Eq(Glass.Line(gl), "Now in macOS: transparency reduced.");
+        gl = Glass.Parse(J("""{"transparency":{"setting":"full","guest":null,"pending":true,"problem":"not_running","note":""}}"""))!;
+        Check(gl.Guest == null && gl.Pending, "glass: macOS off, a change waits");
+        Eq(Glass.Line(gl), "Applied when macOS next starts.");
+        gl = Glass.Parse(J("""{"transparency":{"setting":"full","guest":{"setting":"reduced","macos":"unknown","simulators":2,"simulators_reduced":2},"pending":true}}"""))!;
+        Eq(Glass.Line(gl), "Not applied in macOS yet.");
+        gl = Glass.Parse(J("""{"transparency":{"setting":"full","guest":{"setting":"full","macos":"unknown","simulators":2,"simulators_reduced":1}}}"""))!;
+        Eq(Glass.Line(gl), "Simulator devices with reduced transparency: 1 of 2.");
+        gl = Glass.Parse(J("""{"transparency":{"setting":"full","guest":null,"problem":"checking"}}"""))!;
+        Eq(Glass.Line(gl), "Checking macOS…");
+        gl = Glass.Parse(J("""{"transparency":{"setting":"reduced","guest":null,"pending":true,"problem":"no_wsmg","note":" WSM's tools aren't on the Mac yet. "}}"""))!;
+        Eq(Glass.Line(gl), "WSM's tools aren't on the Mac yet.");   // wsmd's note comes first
+        Eq(Glass.Line(Glass.Parse(J("""{"transparency":{"setting":"full","guest":null}}"""))!), "");
+        Check(Glass.Parse(J("""{"sip":"on"}""")) == null && Glass.Parse(J("""{"transparency":"full"}""")) == null
+              && Glass.Parse(J("""{"transparency":{"setting":"on"}}""")) == null && Glass.Parse(null) == null, "glass: no setting");
+        Eq(Glass.Change("reduced").ToJsonString(), "{\"transparency\":\"reduced\"}");
+        Eq(Glass.Unavailable(new ApiResult { Status = 200, Json = J("""{"sip":"on"}""") }, "wait"), "This version of WSM can't change this. Update WSM.");
+        Eq(Glass.Unavailable(new ApiResult { Offline = true }, "wait"), "wait");
+        Eq(Glass.Unavailable(new ApiResult { Status = 500, Json = J("""{"ok":false,"error":"boom"}""") }, "wait"), "boom");
+        Eq(Glass.Ok(true), "Turn on visual effects");
+        Eq(Glass.Ok(false), "Reduce transparency");
+        Check(Glass.Done("full").StartsWith("Visual effects on.") && Glass.Done("reduced").StartsWith("Transparency reduced."), "glass: toast");
+        Check(Glass.Explainer.Length == 4 && Glass.Explainer[1][0] == "With visual effects on:" && Glass.Explainer[2][0] == "What it costs:", "glass: dialog text");
+        Check(Glass.Key != Sip.Path && Glass.Path == Sip.Path, "glass: own key on the shared endpoint");
+        Task<ApiResult> GetGlass(string path) => Task.FromResult(new ApiResult { Status = 200, Json = both });
+        Eq(Glass.ReadBack(GetGlass, "full")().Result, null);
+        Eq(Glass.ReadBack(GetGlass, "reduced")().Result, "WSM took the change, but the visual effects setting reads back as full instead of reduced.");
         Check(MacSettings.Confirm("companion", "off") != null && MacSettings.Confirm("companion", "on") == null && MacSettings.Confirm("links", "off") == null, "confirm only turning off Companion/apps");
         Eq(MacSettings.Report("  \r\n"), "Done.");
         Eq(MacSettings.Report("ok a\r\nwarn b\n"), "ok a\nwarn b");
@@ -257,6 +309,8 @@ static partial class Tests
         Check(Math.Abs(line[^1].Y - (100 - 1 - 98 * 0.75)) < 1e-9, "y scaled to top");
         Eq(hist.Line(s => s.Used, 0, 100, 700, 4096).Count, 0);
         Eq(new Memory.History().Max, 0);
+
+        NavTests();
 
         Console.WriteLine($"winui unit tests: {checks} checks, {failures} failures");
         return failures == 0 ? 0 : 1;
@@ -527,5 +581,123 @@ static partial class Tests
         Task<ApiResult> GetStall(string path) => Task.FromResult(Stall());
         r = w.Apply("/api/settings/notifications", patch, SettingWriter.ReadBack(GetStall, "/api/settings/notifications", patch)).Result;
         Check(r.Ok, "a read-back without an answer doesn't claim a failure");
+
+        // Two settings on one endpoint (SIP and visual effects): their own keys, so a queued one isn't replaced by the
+        // other, and Resume sends both to the endpoint.
+        api = new FakeApi(); for (int i = 0; i < 6; ++i) api.Answers.Enqueue(Stall());
+        w = new SettingWriter((p, b, t) => Task.FromResult(api.Send(p, b, t)), _ => Task.FromResult(true), NoDelay);
+        r = w.Apply(Sip.Path, Sip.Change("off")).Result;
+        var r2 = w.Apply(Glass.Path, Glass.Change("reduced"), null, Glass.Key).Result;
+        Check(r.Queued && r2.Queued, "both queued"); Eq(w.Queued, 2);
+        Check(w.IsQueued(Sip.Path) && w.IsQueued(Glass.Key), "queued by key");
+        api.Sent.Clear();
+        w.Resume().Wait();
+        Eq(w.Queued, 0);
+        Eq(string.Join(" ", api.Sent.Select(x => x.Path + " " + x.Body).OrderBy(x => x)),
+           "/api/settings/macos {\"sip\":\"off\"} /api/settings/macos {\"transparency\":\"reduced\"}");
+        // While one is in flight, a change to the other doesn't supersede it.
+        var gate = new TaskCompletionSource<ApiResult>();
+        var sent = new List<string>();
+        w = new SettingWriter((p, b, t) => { sent.Add(b); return sent.Count == 1 ? gate.Task : Task.FromResult(Ok()); }, _ => Task.FromResult(true), NoDelay);
+        var first = w.Apply(Sip.Path, Sip.Change("on"));
+        r2 = w.Apply(Glass.Path, Glass.Change("full"), null, Glass.Key).Result;
+        gate.SetResult(Ok());
+        r = first.Result;
+        Check(r.Ok && !r.Superseded && r2.Ok && !r2.Superseded, "neither superseded"); Eq(sent.Count, 2);
+    }
+}
+
+static partial class Tests
+{
+    // ---- NavMap (src/wsm-manager-winui/NavMap.cs): the six pages, and every former page's tag and title (--page, the
+    // tray's --snapshots, search, palette, Navigate("Network")) landing on its new page and section.
+    static void NavTests()
+    {
+        string? Show(string? name) => NavMap.Resolve(name) is { } t ? (t.Section is { } s ? $"{t.Tag}/{s}" : t.Tag) : null;
+        // the new pages by tag and title: the page itself
+        Eq(NavMap.Pages.Length, 6);
+        foreach (var p in NavMap.Pages)
+        {
+            Eq(Show(p.Tag), p.Tag);
+            Eq(Show(p.Title), p.Tag);
+        }
+        Eq(NavMap.Default, "Apps");
+        Eq(NavMap.Title("FilesNetwork"), "Files & Network");
+        // every former page by its old tag and title: its page and section; a name that is also a new page's ("Apps",
+        // "Settings") is the new page, scrolled nowhere
+        foreach (var m in NavMap.Moved)
+            foreach (var name in new[] { m.OldTag, m.OldTitle })
+            {
+                var isPage = NavMap.Pages.Any(p => p.Tag == name || p.Title == name);
+                Eq(Show(name), isPage ? m.Tag : $"{m.Tag}/{m.Section}");
+            }
+        Eq(Show("Library"), "Apps/apps");
+        Eq(Show("Apps"), "Apps");
+        Eq(Show("Settings"), "Settings");
+        Eq(Show("General"), "Settings/general");
+        Eq(Show("Snapshots"), "Mac/snapshots");                  // the tray's --snapshots
+        Eq(Show("Running on the Mac"), "Mac/running");
+        Eq(Show("Desktop"), "Mac/desktop");
+        Eq(Show("Network"), "FilesNetwork/network");
+        Eq(Show("Links"), "FilesNetwork/links");
+        Eq(Show("MacSettings"), "Settings/mac");
+        Eq(Show("Mac settings"), "Settings/mac");
+        Eq(Show("Memory"), "Resources/memory");
+        Eq(Show("Developer"), "Apps/developer");
+        Eq(Show("Configuration"), "Settings/configuration");
+        Eq(Show("Notifications"), "DevicesNotifications/notifications");
+        Eq(Show("Free up space"), "Resources/storage");
+        // any case, spaces around
+        Eq(Show("snapshots"), "Mac/snapshots");
+        Eq(Show("MACSETTINGS"), "Settings/mac");
+        Eq(Show("  files & network "), "FilesNetwork");
+        Eq(Show("devicesnotifications"), "DevicesNotifications");
+        Eq(Show("library"), "Apps/apps");
+        // Page/section, the page by any of its names
+        Eq(Show("Mac/desktop"), "Mac/desktop");
+        Eq(Show("mac/DESKTOP"), "Mac/desktop");
+        Eq(Show("Settings/mac"), "Settings/mac");
+        Eq(Show("FilesNetwork/network"), "FilesNetwork/network");
+        Eq(Show("Resources/storage"), "Resources/storage");
+        Eq(Show("Library/developer"), "Apps/developer");
+        Eq(Show("Mac/nothing"), "Mac");                           // unknown section: the page
+        Eq(Show("Nothing/desktop"), null);
+        // unknown
+        Eq(Show("Nothing"), null);
+        Eq(Show(""), null);
+        Eq(Show(null), null);
+        Eq(Show("Setup"), null);                                  // the wizard is a switch of its own (StartOptions)
+
+        // the host pages (Pages/<Tag>Page.xaml + .xaml.cs) list exactly the sections NavMap names, with the same title.
+        // Each needs its XAML file: Frame.Navigate creates a page through the XAML type information, and a page that
+        // has no XAML is missing there, so navigating to it crashes natively (0xC0000005 in Frame.Navigate).
+        var src = typeof(Tests).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+            .OfType<System.Reflection.AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "WinUiSrc")?.Value;
+        Check(src != null && Directory.Exists(src), $"WinUiSrc {src}");
+        if (src == null || !Directory.Exists(src)) return;
+        var known = NavMap.Moved.Select(m => (m.Tag, m.Section)).Concat(NavMap.Added.Select(a => (a.Tag, a.Section))).ToList();
+        Eq(known.Distinct().Count(), known.Count);
+        foreach (var p in NavMap.Pages)
+        {
+            var xaml = Path.Combine(src, "Pages", p.Tag + "Page.xaml");
+            Check(File.Exists(xaml), xaml);
+            if (File.Exists(xaml))
+            {
+                var x = File.ReadAllText(xaml);
+                Check(x.Contains($"x:Class=\"WsmManager.Pages.{p.Tag}Page\"") && x.Contains("<local:SectionPage") && x.Contains("xmlns:local=\"using:WsmManager\""),
+                    $"{p.Tag}Page.xaml is a local:SectionPage with x:Class WsmManager.Pages.{p.Tag}Page");
+            }
+            var file = xaml + ".cs";
+            Check(File.Exists(file), file);
+            if (!File.Exists(file)) continue;
+            var code = File.ReadAllText(file);
+            Check(code.Contains($"partial class {p.Tag}Page : SectionPage") && code.Contains("InitializeComponent();"),
+                $"{p.Tag}Page is partial and calls InitializeComponent");
+            Check(code.Contains($"Build(\"{p.Title}\""), $"{p.Tag}Page is titled {p.Title}");
+            var keys = System.Text.RegularExpressions.Regex.Matches(code, @"new\(""([a-z]+)"",").Select(x => x.Groups[1].Value).ToList();
+            var want = known.Where(k => k.Tag == p.Tag).Select(k => k.Section).ToList();
+            Check(keys.Count > 0 && keys.OrderBy(k => k).SequenceEqual(want.OrderBy(k => k)),
+                $"{p.Tag}Page sections [{string.Join(",", keys)}], NavMap [{string.Join(",", want)}]");
+        }
     }
 }

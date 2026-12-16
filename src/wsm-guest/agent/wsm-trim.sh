@@ -7,8 +7,9 @@
 # Kept on purpose, because apps rely on them: accountsd, cloudd (CloudKit), contactsd, quicklook,
 # talagent (window restoration), usernoted, coreaudiod, networking, mobileassetd (fonts),
 # keychain/security, WindowServer/Dock/Finder (the session), wallpaper (WSM's flat backdrop).
-VERSION=10
+VERSION=12
 STAMP=/Library/WSM/trim-version
+SIP_STAMP=/Library/WSM/trim-sip   # the SIP state the last full trim ran under (on | off)
 U=$(id -u)
 # Keep the Dock out of captured application pixels, including runtimes already trimmed.
 # (Not while Mac Desktop mode is on: wsm-desktop.sh keeps its marker file then, see there.)
@@ -70,12 +71,64 @@ elif ! nc_disabled; then                    # off (the default): trimmed, as bef
     launchctl disable gui/$U/$NC_JOB 2>/dev/null; sudo -n launchctl disable user/$U/$NC_JOB 2>/dev/null
     sudo -n launchctl bootout gui/$U/$NC_JOB 2>/dev/null
 fi
+# Bluetooth (docs/virtual-devices.md): with no controller in the VM, bluetoothd exits at once and launchd
+# restarts it every ~30 s, and it kernel-panicked the guest twice (pmap_page_protect in bluetoothd's
+# vm_fault), so it is trimmed. With a USB Bluetooth controller (WSM's virtual dongle wsm-bt, or one given
+# to the Mac) it is kept. Handled here, before the up-to-date check, so turning Bluetooth on or off in
+# WSM takes effect at the next connect.
+BT_JOB=com.apple.bluetoothd
+bt_present() { ioreg -p IOUSB -l -w0 2>/dev/null |
+               grep -q -E '"bDeviceClass" = 224|"USB Product Name" = "(BCM20702A0|Bluetooth USB Host Controller|WSM Bluetooth)"'; }
+bt_disabled() { launchctl print-disabled system 2>/dev/null | grep -q "\"$BT_JOB\" => disabled"; }
+if bt_present; then
+    if bt_disabled; then
+        sudo -n launchctl enable system/$BT_JOB 2>/dev/null
+        bt_plist=$(grep -l "<string>$BT_JOB</string>" /System/Library/LaunchDaemons/*.plist 2>/dev/null | head -n 1)
+        [[ -n "$bt_plist" ]] && sudo -n launchctl bootstrap system "$bt_plist" 2>/dev/null
+        echo "trim: a Bluetooth controller is attached, bluetoothd kept"
+    fi
+elif ! bt_disabled; then                    # no controller: trimmed
+    sudo -n launchctl disable system/$BT_JOB 2>/dev/null
+    sudo -n launchctl bootout system/$BT_JOB 2>/dev/null
+fi
+# SIP (docs/sip.md; the Manager's "System Integrity Protection" toggle, `wsmg sip`). With SIP on, launchd ignores
+# `launchctl disable` for Apple's own jobs and refuses bootout (error 150): it starts the Spotlight helpers at every
+# boot and killall only makes it respawn them, so they are frozen instead (SIGSTOP stays until they exit; nothing
+# WSM runs uses Spotlight search). With SIP off (what this boot runs with, as csrutil reports it: the "running"
+# state of `wsmg sip status`) the disable is honoured and bootout works, so they are really stopped. Done at every
+# connect, before the up-to-date check: launchd starts them again after each boot.
+sip_off() { csrutil status 2>/dev/null | grep -q -E 'status: disabled|Filesystem Protections: disabled'; }
+SPOTLIGHT_JOBS=(com.apple.corespotlightd com.apple.spotlightknowledged com.apple.spotlightknowledged.importer
+                com.apple.spotlightknowledged.updater)
+if sip_off; then
+    SIP=off
+    for j in $SPOTLIGHT_JOBS; do
+        launchctl disable gui/$U/$j 2>/dev/null; sudo -n launchctl disable user/$U/$j 2>/dev/null
+        launchctl bootout gui/$U/$j 2>/dev/null || sudo -n launchctl bootout gui/$U/$j 2>/dev/null
+    done
+    # a process frozen by an earlier SIP-on trim of this boot is let go: launchd has it under control now
+    for p in corespotlightd spotlightknowledged; do sudo -n pkill -CONT -f "(^|/)$p" 2>/dev/null; done
+else
+    SIP=on
+    for p in corespotlightd spotlightknowledged; do sudo -n pkill -STOP -f "(^|/)$p" 2>/dev/null; done
+fi
+# Visual effects (Liquid Glass and transparency): macOS follows the user's setting (wsmg glass; the file
+# ~/Library/Application Support/WSM/transparency says "reduced", otherwise full, the default). Here, before the
+# up-to-date check, so a runtime trimmed when WSM still forced Reduce Transparency on gets the setting at its next
+# connect. Best effort: macOS may protect com.apple.universalaccess (then System Settings > Accessibility > Display).
+RT=false RT_NUM=0
+[[ "$(sed -n '1{s/[[:space:]]//g;p;}' "$HOME/Library/Application Support/WSM/transparency" 2>/dev/null)" == reduced ]] &&
+    { RT=true; RT_NUM=1; }
+[[ "$(defaults read com.apple.universalaccess reduceTransparency 2>/dev/null)" == "$RT_NUM" ]] ||
+    defaults write com.apple.universalaccess reduceTransparency -bool $RT 2>/dev/null
 # The stamp alone isn't proof: launchd writes its override database lazily, so a runtime that
 # was powered off right after trimming kept the stamp but lost the disables (seen: 10 of ~140).
 # Re-apply whenever a sentinel job is no longer disabled.
 applied() { launchctl print-disabled gui/$U 2>/dev/null | grep -q '"com.apple.tipsd" => disabled' &&
             launchctl print-disabled gui/$U 2>/dev/null | grep -q '"com.apple.suggestd" => disabled'; }
-[[ "$1" != "--force" && -f $STAMP && "$(cat $STAMP)" == "$VERSION" ]] && applied && { echo "trim: up to date (v$VERSION)"; exit 0; }
+# A change of SIP state reruns the whole trim: with SIP off, the system jobs it refused before can be disabled now.
+[[ "$1" != "--force" && -f $STAMP && "$(cat $STAMP)" == "$VERSION" && "$(cat $SIP_STAMP 2>/dev/null)" == "$SIP" ]] && applied &&
+    { echo "trim: up to date (v$VERSION, SIP $SIP)"; exit 0; }
 
 user_jobs=(
   # Siri, Apple Intelligence, suggestions, knowledge graph
@@ -89,9 +142,9 @@ user_jobs=(
   # Spotlight UI and indexing helpers
   com.apple.Spotlight com.apple.corespotlightd com.apple.managedcorespotlightd com.apple.metadata.mdbulkimport com.apple.helpd
   # Messages, FaceTime, calls, continuity, sharing
-  com.apple.imagent com.apple.imcore.imtransferagent com.apple.imdpersistence.IMDPersistenceAgent
-  com.apple.telephonyutilities.callservicesd com.apple.callhistoryd com.apple.CallHistoryPluginHelper com.apple.CallHistorySyncHelper
-  com.apple.callintelligenced com.apple.sharingd com.apple.rapportd com.apple.RapportUIAgent com.apple.StatusKitAgent
+  # (Messages itself stays on: see messages_user below)
+  com.apple.callhistoryd com.apple.CallHistoryPluginHelper com.apple.CallHistorySyncHelper
+  com.apple.callintelligenced com.apple.sharingd com.apple.rapportd com.apple.RapportUIAgent
   com.apple.sociallayerd com.apple.liveactivitiesd
   # Find My, family, Screen Time, device management
   com.apple.findmy.findmylocateagent com.apple.findmymacmessenger com.apple.icloud.findmydeviced.findmydevice-user-agent
@@ -130,6 +183,10 @@ system_jobs=(
 # runtimes trimmed before v8, which had them off.
 store_user=(com.apple.appstoreagent com.apple.appstorecomponentsd com.apple.commerce com.apple.amsaccountsd
             com.apple.amsengagementd com.apple.identityservicesd com.apple.followupd com.apple.FollowUpUI)
+# Messages (iMessage and text forwarding): kept on, and switched back on for runtimes trimmed before v12, which had them off.
+messages_user=(com.apple.imagent com.apple.imcore.imtransferagent com.apple.imdpersistence.IMDPersistenceAgent
+               com.apple.telephonyutilities.callservicesd com.apple.StatusKitAgent)
+for j in $messages_user; do launchctl enable gui/$U/$j 2>/dev/null; sudo launchctl enable user/$U/$j 2>/dev/null; done
 for j in $store_user; do launchctl enable gui/$U/$j 2>/dev/null; sudo launchctl enable user/$U/$j 2>/dev/null; done
 sudo launchctl enable system/com.apple.appstored 2>/dev/null
 
@@ -167,15 +224,14 @@ sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate ConfigDataInst
 sudo defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false
 sudo defaults write /Library/Preferences/com.apple.TimeMachine DoNotOfferNewDisksForBackup -bool true 2>/dev/null
 # No window open/close zoom (WSM crops each window into its own Windows window, where the zoom
-# looks broken), no transparency, no sleep of the display. In-app motion stays on: the stream
+# looks broken), no sleep of the display. In-app motion stays on: the stream
 # runs at ~60 fps, so sheets, popovers, scrolling and web page animations look fluid, and with
 # Reduce Motion on, sites that honour prefers-reduced-motion turned their animations off.
-# (macOS protects com.apple.universalaccess: over SSH this write fails and only the offline
-# setup can set it, so it is best effort here.)
+# (macOS may protect com.apple.universalaccess: this write is best effort; the offline setup writes it at first boot.)
+# Transparency is no longer reduced here: it follows the user's setting (above, before the up-to-date check).
 defaults write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false
 defaults write NSGlobalDomain NSWindowResizeTime -float 0.001
 defaults write com.apple.universalaccess reduceMotion -bool false 2>/dev/null
-defaults write com.apple.universalaccess reduceTransparency -bool true 2>/dev/null
 if [[ ! -e "$DESKTOP_MARKER" ]]; then
     defaults write com.apple.dock autohide -bool true
     defaults write com.apple.dock autohide-delay -float 86400
@@ -218,12 +274,12 @@ defaults write com.apple.loginwindow LoginwindowLaunchesRelaunchApps -bool false
 find ~/Library/Preferences/ByHost -name "com.apple.loginwindow.*.plist" -delete 2>/dev/null
 pkill -x Tips 2>/dev/null
 notify_on || killall NotificationCenter 2>/dev/null
-killall Dock Finder WindowManager tipsd chronod Spotlight corespotlightd spotlightknowledged duetexpertd siriinferenced SoftwareUpdateNotificationManager photoanalysisd mediaanalysisd knowledge-agent suggestd triald SafariBookmarksSyncAgent 2>/dev/null
+killall Dock Finder WindowManager tipsd chronod Spotlight duetexpertd siriinferenced SoftwareUpdateNotificationManager photoanalysisd mediaanalysisd knowledge-agent suggestd triald SafariBookmarksSyncAgent 2>/dev/null
 
 # Make the override database reach the disk before anything can power the runtime off.
 sync; sleep 1; sync
 on=$(launchctl print-disabled gui/$U 2>/dev/null | grep -c '=> disabled')
-sudo mkdir -p /Library/WSM && echo $VERSION | sudo tee $STAMP >/dev/null && sync
-echo "trim: v$VERSION applied ($ok jobs off, $on disabled in the session)"
-(( ${#refused} )) && echo "trim: SIP kept: ${refused[*]}"
+sudo mkdir -p /Library/WSM && echo $VERSION | sudo tee $STAMP >/dev/null && echo $SIP | sudo tee $SIP_STAMP >/dev/null && sync
+echo "trim: v$VERSION applied ($ok jobs off, $on disabled in the session, SIP $SIP)"
+(( ${#refused} )) && echo "trim: SIP kept: ${refused[*]} (turn SIP off in WSM's settings to stop them: docs/sip.md)"
 exit 0

@@ -51,6 +51,8 @@ SOURCES = [
     ("src/wsm-guest/firstboot", r".*\.(sh|plist|conf)$"),
     ("src/wsm-guest/provision", r"^wsm-network-setup\.sh$"),
     ("src/wsm-guest/wsmg", r"^(VERSION|MIN_HOST_VERSION)$"),
+    ("src/wsm-guest/eas", r".*\.cjs$"),       # local EAS build caches (docs/eas-prestage.md), run with node
+    ("src/wsm-guest/eas/lib", r".*\.cjs$"),
     ("src/wsm-guest-agent", r".*\.(c|h|m|sh|plist)$|^Makefile$"),
     ("src/wsm-guest-agent/common", r".*\.(c|h)$"),
     ("src/wsm-guest-agent/grants", r".*\.(sh|conf)$"),
@@ -62,13 +64,14 @@ SOURCES = [
     ("src/wsm-guest-agent/bus", r"^wsm_bus_(client|ring)\.(c|h)$|^wsm_bus_uc\.h$"),
     # window pictures over the bus (docs/window-bus.md): wsm-winbus, its relay core and the class payloads
     ("src/wsm-guest-agent/window", r".*\.(c|h|plist)$"),
-    # wsm-watchdog (docs/guest-watchdog.md): crash / panic reports, crash loops, load
+    # the watchdog mode of wsm-agent (docs/guest-watchdog.md): crash / panic reports, crash loops, load
     ("src/wsm-guest-agent/watchdog", r".*\.(c|h|plist)$"),
     ("src/wsm-runtime/include/wsm/bus", r"^wsm_bus_(proto|devices)\.h$"),
     ("packaging/qemu/virtio-fs-wsm/real-mac", r".*\.(sh|plist)$"),   # wsmfs mount at boot (wsmg fs)
     ("packaging/qemu/virtio-fs-wsm", r"^inject-kext\.sh$"),   # puts WsmBus.kext into OpenCore (wsmg memory kext install)
+    ("src/wsm-guest/dev", r"^wsm-dev\.mjs$"),   # wsm dev's Mac helper (wsmg dev; docs/wsm-dev.md)
 ]
-TEXT_EXT = (".sh", ".c", ".h", ".m", ".plist", ".json", ".conf", ".txt")
+TEXT_EXT = (".sh", ".c", ".h", ".m", ".mjs", ".plist", ".json", ".conf", ".txt", ".cjs")
 
 # Old file name -> wsmg subcommand. shims/<old name> runs `wsmg <subcommand> "$@"`.
 LEGACY = {
@@ -91,8 +94,12 @@ LEGACY = {
     "install-notify.sh": "notify",
     "install-link-router.sh": "link",
     "build-all.sh": "build",
+    # The compiled helpers are modes of ONE executable, wsm-agent (src/wsm-guest-agent/wsm_agent_main.m): TCC grants
+    # belong to one path. The old program names stay as shims for people and older callers.
+    "wsm-agent": "agent",           # wsm-agent <mode> ARGS
     "wsm-guest-agent": None,        # passes every argument through (pump, bridge, drain, cmd, route ...)
     "wsm_winshot": "winshot",
+    "wsm_netwatch": "netwatch",
     "wsm_notify": "notify-tap",
     "wsm_apps": "apps-raw",
 }

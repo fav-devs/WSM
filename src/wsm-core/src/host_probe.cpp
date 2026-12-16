@@ -343,6 +343,9 @@ void vulkan_probe_in_process(GpuAdapterInfo& info) {
 // Parent side: run this executable as "--wsm-vk-probe <result file>", wait at most 8 s, kill it on
 // timeout. A driver crash or hang costs one failed probe, not the daemon.
 void probe_vulkan_isolated(GpuAdapterInfo& info) {
+    // A program that forgets run_vulkan_probe_child() would run itself again as a normal program in the child, probe again
+    // and so on: hundreds of processes. A process started as a probe never starts another.
+    if (std::wcsstr(GetCommandLineW(), L"--wsm-vk-probe")) return;
     wchar_t self[MAX_PATH]{};
     if (!GetModuleFileNameW(nullptr, self, MAX_PATH)) return;
     wchar_t tmp[MAX_PATH]{};

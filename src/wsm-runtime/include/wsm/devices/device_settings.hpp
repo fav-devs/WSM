@@ -31,6 +31,13 @@ struct DeviceSettings {
     } camera;
     bool wifi_status = false;            // the PC's Wi-Fi name/signal for a Mac status item (cosmetic)
     struct {
+        std::string mode = "off";        // "off" | "virtual" (QEMU wsm-bt USB dongle, controller emulated by wsmd over WinRT)
+        std::string identity = "bcm20702";   // USB identity: "bcm20702" | "apple" | "intel" | "generic" (wsm-bt.c's table)
+        std::string layout;                  // "" (the identity's) | "bluetooth" | "broadcom" | "composite" (wsm-bt.c)
+        std::string product;                 // "" (the identity's, "Bluetooth USB Host Controller") | the USB product string,
+                                             // macOS's name for the device: [A-Za-z0-9._-], at most 31 (wsm-bt.c)
+    } bluetooth;
+    struct {
         bool enabled = false;            // share Windows input devices as native HID devices
         std::vector<input::InputRule> rules;   // empty: the defaults (pads while focused, keyboards/mice off)
     } input;
@@ -51,7 +58,8 @@ inline std::string to_json(const DeviceSettings& s) {
     auto b = [](bool v) { return v ? "true" : "false"; };
     return std::string("{\"bus\":") + b(s.bus) + ",\"audio\":{\"enabled\":" + b(s.audio.enabled) + ",\"output\":" + quote(s.audio.output) +
            ",\"input\":" + quote(s.audio.input) + "},\"camera\":{\"mode\":" + quote(s.camera.mode) + ",\"device\":" + quote(s.camera.device) +
-           ",\"transfer\":" + quote(s.camera.transfer) + "},\"wifi_status\":" + b(s.wifi_status) + ",\"input\":{\"enabled\":" + b(s.input.enabled) +
+           ",\"transfer\":" + quote(s.camera.transfer) + "},\"wifi_status\":" + b(s.wifi_status) + ",\"bluetooth\":{\"mode\":" + quote(s.bluetooth.mode) +
+           ",\"identity\":" + quote(s.bluetooth.identity) + ",\"layout\":" + quote(s.bluetooth.layout) + ",\"product\":" + quote(s.bluetooth.product) + "},\"input\":{\"enabled\":" + b(s.input.enabled) +
            ",\"rules\":" + rules_json(s.input.rules) + "}}";
 }
 
@@ -97,6 +105,32 @@ inline std::string merge_json(DeviceSettings& s, const std::string& json) {
                     n.camera.transfer = cv.s;
                 } else {
                     return "unknown key camera." + ck;
+                }
+            }
+        } else if (k == "bluetooth") {
+            if (!val.is_obj()) return "bluetooth must be an object";
+            for (const auto& [bk, bv] : val.o) {
+                if (!bv.is_str()) return "bluetooth." + bk + " must be a string";
+                if (bk == "mode") {
+                    if (bv.s != "off" && bv.s != "virtual") return "bluetooth.mode must be off or virtual";
+                    n.bluetooth.mode = bv.s;
+                } else if (bk == "identity") {
+                    if (bv.s != "bcm20702" && bv.s != "apple" && bv.s != "intel" && bv.s != "generic")
+                        return "bluetooth.identity must be bcm20702, apple, intel or generic";
+                    n.bluetooth.identity = bv.s;
+                } else if (bk == "layout") {
+                    if (!bv.s.empty() && bv.s != "bluetooth" && bv.s != "broadcom" && bv.s != "composite")
+                        return "bluetooth.layout must be empty, bluetooth, broadcom or composite";
+                    n.bluetooth.layout = bv.s;
+                } else if (bk == "product") {
+                    // one QEMU argument word: no spaces or commas (the identities' default has spaces, so it is not settable)
+                    bool ok = bv.s.size() <= 31;
+                    for (char c : bv.s)
+                        ok = ok && ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-');
+                    if (!ok) return "bluetooth.product must be at most 31 of A-Z a-z 0-9 . _ -";
+                    n.bluetooth.product = bv.s;
+                } else {
+                    return "unknown key bluetooth." + bk;
                 }
             }
         } else if (k == "input") {
@@ -145,13 +179,14 @@ inline bool device_help_has(const std::string& help, const std::string& device) 
     return help.find("name \"" + device + "\"") != std::string::npos;
 }
 
-// The QEMU arguments for the devices. `uvc_ready`: the camera mailbox exists (wsmd made it just before). Devices QEMU
-// does not know are left out, and `skipped` says which (for the log and the Manager).
+// The QEMU arguments for the devices. `uvc_ready`: the camera mailbox exists (wsmd made it just before); `bt_ready`: the
+// Bluetooth link exists (likewise). Devices QEMU does not know are left out, and `skipped` says which (for the log and
+// the Manager).
 // `balloon`: adaptive memory's host half (memory.json "release", docs/adaptive-memory.md). Anything but "off" needs the
 // bus; the mode is always written out, because wsm-bus-pci builds before the trim modes defaulted to discard, which
 // hung the guest on WSM's shared-section RAM. This is the vm.toml flag: reims-ctl starts QEMU with these arguments.
 inline std::string qemu_args(const DeviceSettings& s, const std::string& vm_name, const std::string& device_help, bool uvc_ready,
-                             std::vector<std::string>* skipped = nullptr, const std::string& balloon = "off") {
+                             std::vector<std::string>* skipped = nullptr, const std::string& balloon = "off", bool bt_ready = false) {
     std::string o;
     if (s.bus_needed() || balloon != "off") {
         if (device_help_has(device_help, "wsm-bus-pci")) o += "-device wsm-bus-pci,name=" + vm_name + ",balloon=" + balloon;
@@ -166,6 +201,17 @@ inline std::string qemu_args(const DeviceSettings& s, const std::string& vm_name
             o += std::string(o.empty() ? "" : " ") + "-device wsm-uvc,bus=xhci.0,name=" + vm_name + ",transfer=" + s.camera.transfer;
         }
     }
+    if (s.bluetooth.mode == "virtual") {
+        if (!device_help_has(device_help, "wsm-bt")) {
+            if (skipped) skipped->push_back("wsm-bt (this QEMU was built without it)");
+        } else if (!bt_ready) {
+            if (skipped) skipped->push_back("wsm-bt (no Bluetooth link: wsmd could not create it)");
+        } else {
+            o += std::string(o.empty() ? "" : " ") + "-device wsm-bt,bus=xhci.0,name=" + vm_name + ",identity=" + s.bluetooth.identity +
+                 (s.bluetooth.layout.empty() ? "" : ",layout=" + s.bluetooth.layout) +
+                 (s.bluetooth.product.empty() ? "" : ",product=" + s.bluetooth.product);
+        }
+    }
     return o;
 }
 
@@ -173,7 +219,8 @@ inline std::string qemu_args(const DeviceSettings& s, const std::string& vm_name
 inline bool args_match(const std::string& vm_toml, const std::string& args) {
     const bool has_bus = vm_toml.find("wsm-bus-pci") != std::string::npos, has_uvc = vm_toml.find("wsm-uvc") != std::string::npos;
     const bool want_bus = args.find("wsm-bus-pci") != std::string::npos, want_uvc = args.find("wsm-uvc") != std::string::npos;
-    if (has_bus != want_bus || has_uvc != want_uvc) return false;
+    const bool has_bt = vm_toml.find("wsm-bt,") != std::string::npos, want_bt = args.find("wsm-bt,") != std::string::npos;
+    if (has_bus != want_bus || has_uvc != want_uvc || has_bt != want_bt) return false;
     if (args.empty() || vm_toml.find(args) != std::string::npos) return true;
     // reims-ctl stores each argument as its own quoted string, so the joined text is never in vm.toml: check every argument.
     for (std::size_t i = 0; i < args.size();) {

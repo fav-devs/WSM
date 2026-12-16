@@ -125,6 +125,7 @@ bool FullSessionController::ensure_account(std::string& err) {
             : rc == 22 ? "The macOS account could not be created."
             : rc == 23 ? "The macOS account password could not be set."
             : rc == 24 ? "The macOS home folder could not be created."
+            : rc == 25 ? "A macOS account with that name already exists and WSM didn't create it. Pick another name for the full session."
             : "Preparing the macOS account failed (code " + std::to_string(rc) + ").";
         return false;
     }

@@ -38,8 +38,13 @@ typedef int AXError; enum { kAXErrorSuccess = 0 };
 AXError AXUIElementCopyAttributeValue(AXUIElementRef, CFStringRef, CFTypeRef *);
 AXError AXUIElementSetMessagingTimeout(AXUIElementRef, float);
 AXUIElementRef AXUIElementCreateApplication(int);
+AXUIElementRef AXUIElementCreateSystemWide(void);
+AXError AXUIElementGetPid(AXUIElementRef, int *);
+CFTypeID AXUIElementGetTypeID(void);
 AXError AXUIElementPerformAction(AXUIElementRef, CFStringRef);
 bool AXIsProcessTrusted(void);
+bool AXIsProcessTrustedWithOptions(CFDictionaryRef options);
+extern const CFStringRef kAXTrustedCheckOptionPrompt;
 #define kAXTitleAttribute CFSTR("AXTitle")
 #define kAXRoleAttribute CFSTR("AXRole")
 #define kAXMenuRole CFSTR("AXMenu")
@@ -84,13 +89,75 @@ typedef uint32_t CGDirectDisplayID;
 CGDirectDisplayID CGMainDisplayID(void);
 CGRect CGDisplayBounds(CGDirectDisplayID);
 bool CGPreflightScreenCaptureAccess(void);
+CFDictionaryRef CGSessionCopyCurrentDictionary(void);
+extern const CFStringRef kCGSessionOnConsoleKey, kCGSessionLoginDoneKey;
+const void *CFDictionaryGetValue(CFDictionaryRef, const void *);
+bool CGRequestScreenCaptureAccess(void);
+bool CGPreflightPostEventAccess(void);
+bool CGRequestPostEventAccess(void);
 bool CGRectMakeWithDictionaryRepresentation(CFDictionaryRef, CGRect *);
-enum { kCGWindowListOptionOnScreenOnly = 1 };
-extern const CFStringRef kCGWindowNumber;
+enum { kCGWindowListOptionOnScreenOnly = 1, kCGWindowListOptionIncludingWindow = 8 };
+extern const CFStringRef kCGWindowNumber, kCGWindowAlpha, kCGWindowOwnerName, kCGWindowName;
+bool CGRectContainsPoint(CGRect, CGPoint);
+enum { kCGEventLeftMouseDragged = 6 };
+enum { kCGEventFlagMaskShift = 0x00020000 };
+AXError AXUIElementSetAttributeValue(AXUIElementRef, CFStringRef, CFTypeRef);
+extern const CFBooleanRef kCFBooleanTrue, kCFBooleanFalse;
+#define kAXWindowsAttribute CFSTR("AXWindows")
+#define kAXMainAttribute CFSTR("AXMain")
+#define kAXRaiseAction CFSTR("AXRaise")
 #define CFSTR(s) ((CFStringRef)__builtin___CFStringMakeConstantString(s))
+// Gestures on a clock, displays, window moves (wsm_apps.m).
+#define kAXFocusedWindowAttribute CFSTR("AXFocusedWindow")
+#define kAXFocusedApplicationAttribute CFSTR("AXFocusedApplication")
+AXValueRef AXValueCreate(AXValueType, const void *);
+typedef int32_t CGError; enum { kCGErrorSuccess = 0 };
+typedef struct CGDisplayMode *CGDisplayModeRef;
+CGError CGGetActiveDisplayList(uint32_t, CGDirectDisplayID *, uint32_t *);
+CGError CGGetDisplaysWithPoint(CGPoint, uint32_t, CGDirectDisplayID *, uint32_t *);
+bool CGDisplayIsMain(CGDirectDisplayID);
+CGDisplayModeRef CGDisplayCopyDisplayMode(CGDirectDisplayID);
+double CGDisplayModeGetRefreshRate(CGDisplayModeRef);
+void CGDisplayModeRelease(CGDisplayModeRef);
+double CGRectGetMidX(CGRect); double CGRectGetMidY(CGRect);
+typedef enum { QOS_CLASS_USER_INTERACTIVE = 0x21, QOS_CLASS_USER_INITIATED = 0x19, QOS_CLASS_DEFAULT = 0x15, QOS_CLASS_UTILITY = 0x11 } qos_class_t;
+#include <pthread.h>
+int pthread_attr_set_qos_class_np(pthread_attr_t *, qos_class_t, int);
+typedef enum { CLOCK_UPTIME_RAW_SHIM = 8 } wsm_shim_clock;
+#define CLOCK_UPTIME_RAW CLOCK_UPTIME_RAW_SHIM
+uint64_t clock_gettime_nsec_np(int);
+typedef struct dispatch_semaphore_s *dispatch_semaphore_t;
+typedef uint64_t dispatch_time_t;
+typedef long dispatch_once_t;
+void dispatch_once(dispatch_once_t *, void (^)(void));
+#define DISPATCH_TIME_NOW 0ull
+#define NSEC_PER_SEC 1000000000ull
+#define NSEC_PER_MSEC 1000000ull
+typedef const struct __CFData *CFDataRef;
+const uint8_t *CFDataGetBytePtr(CFDataRef); CFIndex CFDataGetLength(CFDataRef);
+typedef struct CGDataProvider *CGDataProviderRef;
+CGDataProviderRef CGImageGetDataProvider(CGImageRef); CFDataRef CGDataProviderCopyData(CGDataProviderRef);
+void CGImageRelease(CGImageRef);
+id CFBridgingRelease(CFTypeRef);
+typedef uint32_t CGWindowListOption; typedef uint32_t CGWindowImageOption;
+enum { kCGWindowImageBoundsIgnoreFraming = 1, kCGWindowImageNominalResolution = 16 };
+extern const CGRect CGRectNull; extern const CGRect CGRectZero;
+CGRect CGRectIntersection(CGRect, CGRect); bool CGRectIsNull(CGRect); CGRect CGRectOffset(CGRect, double, double);
+double CGRectGetMaxX(CGRect); bool CGRectIntersectsRect(CGRect, CGRect);
+size_t CGDisplayModeGetPixelWidth(CGDisplayModeRef);
+size_t CGDisplayModeGetPixelHeight(CGDisplayModeRef);
+int pthread_detach(pthread_t);
+#define DISPATCH_QUEUE_SERIAL ((void *)0)
+dispatch_semaphore_t dispatch_semaphore_create(long);
+long dispatch_semaphore_wait(dispatch_semaphore_t, dispatch_time_t);
+long dispatch_semaphore_signal(dispatch_semaphore_t);
+dispatch_time_t dispatch_time(dispatch_time_t, int64_t);
 typedef void *dispatch_queue_t;
 dispatch_queue_t dispatch_get_main_queue(void);
 void dispatch_async(dispatch_queue_t, void (^)(void));
+void dispatch_after(dispatch_time_t, dispatch_queue_t, void (^)(void));
+dispatch_queue_t dispatch_queue_create(const char *, void *);
+dispatch_queue_t dispatch_get_global_queue(long, unsigned long);
 // AppKit/Foundation API newer than GNUstep's headers.
 #ifdef __OBJC__
 #import <AppKit/AppKit.h>

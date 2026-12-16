@@ -1,4 +1,7 @@
 #include "wsm/net_config.hpp"
+#include "wsm/loopback_forward.hpp"
+#include "wsm/wake_proxy.hpp"
+#include "wsm/wake_policy.hpp"
 #include "wsm/l2_macnat.hpp"
 #include <iostream>
 
@@ -244,7 +247,65 @@ static void test_json() {
     CHECK(g.qemu_port == 20000 && g.bridge_port == 20001);
 }
 
+static void test_loopback() {
+    const std::string lsof = "p1\nn*:22\nn127.0.0.1:4180\nn[::1]:49706\nn127.0.0.1:5000\nn[::1]:5000\nn10.0.2.15:8080\nnbad:abc\n";
+    const auto l = loopback::parse_lsof(lsof);
+    CHECK(l.size() == 3);
+    CHECK(l[0].port == 4180 && !l[0].v6);
+    CHECK(l[1].port == 5000 && !l[1].v6);          // IPv4 wins when both are bound
+    CHECK(l[2].port == 49706 && l[2].v6);
+    CHECK(loopback::port_allowed(49706, 2222) && !loopback::port_allowed(22, 2222) && !loopback::port_allowed(2222, 2222) && !loopback::port_allowed(17421, 2222));
+    { const auto r = wsm::runtime::parse_wake_routes("# comment\n3776:3775\n 4000 : 4001 \n3776:3999\n80:81\nabc:1234\n5000:5000\n6000:6001 # x\r\n");
+      CHECK(r.size() == 3 && r[0].listen == 3776 && r[0].target == 3775 && r[1].listen == 4000 && r[2].listen == 6000 && r[2].target == 6001);
+      CHECK(wsm::runtime::parse_wake_routes("").empty());
+      { using namespace wsm::runtime; WakePolicy p; bool made = false;
+        CHECK(p.check(3776, "local", "", 0) == WakeDecision::Allow);
+        CHECK(p.check(3776, "a@b.c", "T3", 1000, &made) == WakeDecision::Pending && made);
+        CHECK(p.check(3776, "a@b.c", "T3", 2000, &made) == WakeDecision::Pending && !made && p.requests().size() == 1 && p.requests()[0].count == 2);
+        CHECK(p.pending_count() == 1);
+        CHECK(p.decide(1, "allow-once", 3000) && p.check(3776, "a@b.c", "T3", 4000) == WakeDecision::Allow);
+        CHECK(p.check(3776, "a@b.c", "T3", 3000 + WakePolicy::kOnceMs + 1) == WakeDecision::Pending);        // once expires
+        CHECK(p.check(3776, "x@y.z", "T3", 5000, &made) == WakeDecision::Pending && made);
+        CHECK(p.decide(3, "allow", 6000) && p.check(3776, "x@y.z", "T3", 7000 + WakePolicy::kOnceMs * 9) == WakeDecision::Allow);
+        CHECK(p.decide(2, "deny", 8000) && p.check(3776, "a@b.c", "T3", 9000) == WakeDecision::Deny);
+        CHECK(p.check(4000, "a@b.c", "", 9000) == WakeDecision::Pending);                                   // rules are per port
+        const std::string f = p.serialize(); WakePolicy q; q.load(f);
+        CHECK(q.check(3776, "x@y.z", "", 1) == WakeDecision::Allow && q.check(3776, "a@b.c", "", 1) == WakeDecision::Deny);
+        CHECK(p.add_rule(true, 5000, "*") && p.check(5000, "anyone", "", 1) == WakeDecision::Allow && !p.add_rule(true, 80, "*"));
+        CHECK(p.remove(5000, "*") && !p.remove(5000, "*") && !p.decide(99, "allow", 1) && !p.decide(1, "maybe", 1));
+        CHECK(wake_clean_who("a b<c>\"d") == "abcd" && wake_clean_who("") == "unknown");
+        CHECK(tailscale_login("GET / HTTP/1.1\r\nHost: x\r\nTailscale-User-Login: Me@Mail.com\r\nTailscale-User-Name: Me\r\n\r\n") == "Me@Mail.com");
+        CHECK(tailscale_login("GET / HTTP/1.1\r\nX-Tailscale-User-Login: spoof\r\n\r\n").empty() && tailscale_login("GET / HTTP/1.1\r\n\r\n").empty());
+        using wsm::runtime::wake_caller;
+        CHECK(wake_caller("GET / HTTP/1.1\r\nHost: x\r\n\r\n") == "local" && wake_caller("GET / HTTP/1.1\r\nTailscale-User-Login: a@b\r\n\r\n") == "a@b");
+        CHECK(wake_caller("GET / HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 100.64.0.9\r\n\r\n") == "100.64.0.9");   // tagged node or Funnel: no login
+        CHECK(wake_caller("GET / HTTP/1.1\r\nCookie: cut off") == "unknown" && wake_caller("") == "unknown");
+        // A name in the body is the caller's own text, never an identity; and no header makes a remote caller "local".
+        CHECK(wake_caller("POST / HTTP/1.1\r\nX-Forwarded-For: 1.2.3.4\r\nContent-Length: 40\r\n\r\nx\nTailscale-User-Login: owner@x.com\r\n") == "1.2.3.4");
+        CHECK(wake_caller("POST / HTTP/1.1\r\nX-Forwarded-For: 1.2.3.4\r\n\r\n\nTailscale-User-Login: local\r\n") == "1.2.3.4");
+        CHECK(wake_caller("GET / HTTP/1.1\r\nTailscale-User-Login: lo cal\r\n\r\n") == "unknown");
+        CHECK(wake_caller("GET / HTTP/1.1\r\nX-Forwarded-For: local\r\n\r\n") == "unknown");
+        CHECK(wake_caller("GET /?q=\ntailscale-user-login:x HTTP/1.1\r\nTailscale-User-Login: a@b\r\n\r\n") != "local"); }
+      { const auto q = wsm::runtime::parse_wake_routes("3776:3775 T3 Code (Beta)\n3777:3778 bad'app\n"); CHECK(q.size() == 1 && q[0].target == 3775 && q[0].app == "T3 Code (Beta)"); }
+      CHECK(wsm::runtime::looks_like_http("GET / HTTP/1.1", 14) && wsm::runtime::looks_like_http("POST /x", 7) && !wsm::runtime::looks_like_http("\x16\x03\x01", 3) && !wsm::runtime::looks_like_http("GE", 2));
+      CHECK(wsm::runtime::waking_page().find("503") != std::string::npos && wsm::runtime::waking_page().find("refresh") != std::string::npos); }
+    CHECK(loopback::wildcard_allowed("T3")); CHECK(loopback::wildcard_allowed("node") && loopback::wildcard_allowed("python3"));
+    CHECK(!loopback::wildcard_allowed("ControlCenter") && !loopback::wildcard_allowed("rapportd") && !loopback::wildcard_allowed("wsm-memd") && !loopback::wildcard_allowed("?") && !loopback::wildcard_allowed(""));
+    loopback::CallbackUrl c; std::string e;
+    CHECK(loopback::parse_callback_url("http://10.0.2.15:49626/auth/callback?code=82a9ef85-f848&state=N-KHq_7", c, e));
+    CHECK(c.port == 49626 && c.path_query == "/auth/callback?code=82a9ef85-f848&state=N-KHq_7");
+    CHECK(loopback::parse_callback_url(" http://localhost:8080 ", c, e) && c.path_query == "/");
+    CHECK(loopback::parse_callback_url("http://[::1]:9000/x", c, e) && c.port == 9000);
+    CHECK(!loopback::parse_callback_url("https://localhost:9000/x", c, e));
+    CHECK(!loopback::parse_callback_url("http://example.com:9000/x", c, e));
+    CHECK(!loopback::parse_callback_url("http://localhost/x", c, e));
+    CHECK(!loopback::parse_callback_url("http://localhost:99999/x", c, e));
+    CHECK(!loopback::parse_callback_url("http://localhost:80/x'; rm -rf ~ #", c, e));
+    CHECK(!loopback::parse_callback_url("http://localhost:80/x\"$(id)", c, e));
+}
+
 int main() {
+    test_loopback();
     test_macnat();
     test_transparent();
     test_forwards();

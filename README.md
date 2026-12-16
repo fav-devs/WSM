@@ -33,9 +33,9 @@ nothing about you is sent anywhere.
 | Area | What it does | Docs |
 |---|---|---|
 | **Mac apps as Windows windows** | Each Mac window is its own Windows window: taskbar button, icon, Alt+Tab, Snap and Maximize. Captured per window, so covered windows still draw correctly. | [per-window-capture](docs/per-window-capture.md), [window-resize](docs/window-resize.md) |
-| **The whole Mac when you want it** | *Desktop mode* puts the macOS desktop in one window or full screen (Ctrl+Alt+M). A *full session* signs in to a separate macOS account, full screen, like switching to another PC. | [desktop-mode](docs/desktop-mode.md), [full-session](docs/full-session.md) |
+| **The whole Mac when you want it** | *Desktop mode* puts the macOS desktop in one window or full screen (Ctrl+Alt+M). A *full session* signs in to a separate macOS account, full screen, like switching to another PC. | [desktop-mode](docs/desktop-mode.md), [multi-display](docs/multi-display.md), [full-session](docs/full-session.md) |
 | **App library** | Install from the Manager, from a `.dmg`/`.pkg`/`.app` in Explorer ("Add to WSM"), or with Homebrew. A **Mac Apps** folder in the Start menu stays in sync. Apps can update themselves on a schedule you set, with rollback. | [app-library](docs/app-library.md) |
-| **Native Manager** | A WinUI 3 app (.NET 9, Windows App SDK) for setup, apps, settings, snapshots, networking and devices. It does not need WebView2. | [ui-winui](docs/ui-winui.md) |
+| **Native Manager** | A WinUI 3 app (.NET 9, Windows App SDK) with six areas in the sidebar: Apps, Mac, Resources, Files & Network, Devices & Notifications, and Settings. It does not need WebView2. | [ui-winui](docs/ui-winui.md) |
 | **One config file** | `wsm.toml` describes the whole setup: VM size, apps, links, shortcuts, network, guest provisioning. `wsm config validate / diff / apply / export / rollback`. | [wsmfile](docs/wsmfile.md) |
 | **Files both ways** | Windows drives in the Mac under `~/Windows`. The Mac's home folder in Explorer as **WSM Mac**. An optional native shared folder through WSM's own kernel extension and a shared-memory device, without network sharing. | [mac-files](docs/mac-files.md), [native-storage](docs/native-storage.md) |
 | **Windows integration** | Tray menu, global hotkeys, live CPU caps for the VM, taskbar thumbnails, drag and drop, clipboard text, images and rich text, download progress and Dock badges on the taskbar. | [shell-integration](docs/shell-integration.md), [hotkeys](docs/hotkeys.md), [host-resources](docs/host-resources.md), [clipboard](docs/clipboard.md), [drag-out](docs/drag-out.md) |
@@ -43,7 +43,9 @@ nothing about you is sent anywhere.
 | **Snapshots and backups** | Restore points, clones for experiments, and verified export/import of a restore point to a USB drive or NAS. | [snapshots](docs/snapshots.md) |
 | **Resources** | Size the Mac at setup. Optional profiles start it lean for app windows and larger for the desktop. | [resource-profiles](docs/resource-profiles.md) |
 | **Networking** | NAT by default (nothing can reach the Mac), port forwards, or a real LAN address through a bridged adapter. | [networking](docs/networking.md) |
-| **Command line and agents** | `wsm` gives a macOS shell in any terminal, like `wsl`. `wsm mcp` lets MCP-capable AI agents use the Mac, behind switches, with an activity log. | [mac-shell](docs/mac-shell.md), [agents](docs/agents.md) |
+| **macOS switches** | System Integrity Protection, Liquid Glass and virtual Bluetooth can be turned on or off, from the Manager or `wsm`. | [sip](docs/sip.md), [glass](docs/glass.md), [virtual-devices](docs/virtual-devices.md) |
+| **Command line and agents** | `wsm` gives a macOS shell in any terminal, like `wsl`. `wsm mcp` lets MCP-capable AI agents use the Mac, behind switches, with an activity log. | [mac-shell](docs/mac-shell.md), [agents](docs/agents.md), [ios-simulator](docs/ios-simulator.md) |
+| **React Native / Expo dev loop** | `wsm dev` hot-reloads your app in the iOS Simulator as you edit on Windows: Metro, a synced Mac copy, and a dev-client rebuild only when the native fingerprint changes. | [wsm-dev](docs/wsm-dev.md) |
 | **Inside the Mac** | One versioned guest payload (`wsmg`) that updates itself, a menu-bar Companion that shows Windows from the Mac, and running Mac apps mirrored in the tray. | [guest-bundle](docs/guest-bundle.md), [companion](docs/companion.md), [mac-apps-mirroring](docs/mac-apps-mirroring.md), [wsm-menu](docs/wsm-menu.md) |
 | **Unattended setup** | First-boot provisioning (account, locale, SSH, agent) and the macOS privacy grants WSM's helpers need, without clicking through dialogs. | [unattended-setup](docs/unattended-setup.md), [unattended-grants](docs/unattended-grants.md) |
 | **Virtual devices** | A shared-memory bus between Windows and the Mac for sound, microphone, camera, game controllers and dedicated USB devices. Windows keeps the hardware. | [wsm-bus](docs/wsm-bus.md), [virtual-devices](docs/virtual-devices.md) |
@@ -55,7 +57,7 @@ nothing about you is sent anywhere.
 | ![GarageBand on the Windows desktop](docs/media/s3.png) | ![Mac App Store on the Windows desktop](assets/screenshots/s2.png) |
 | GarageBand next to Windows apps | The Mac App Store |
 | ![Safari on the Windows desktop](assets/screenshots/s1.png) | ![The WSM Manager, Apps page](docs/media/ui-winui/apps.png) |
-| Safari | The Manager (WinUI 3) |
+| Safari | The Manager (WinUI 3): installed Mac apps |
 
 Videos: [iOS Simulator](docs/media/ios.mp4) · [Xcode](docs/media/xcode.mp4) · [GarageBand](docs/media/garage.mp4) ·
 [Safari](assets/videos/safari.mp4) · [App library](assets/videos/library.mp4). A community screenshot of
@@ -69,7 +71,7 @@ Videos: [iOS Simulator](docs/media/ios.mp4) · [Xcode](docs/media/xcode.mp4) · 
 |---|---|
 | Windows | Windows 11, or Windows 10 21H2 or newer, on an Intel or AMD **x64** PC. Windows 11 on ARM64 installs the same build but runs macOS in software emulation (TCG), several times slower. |
 | Virtualization | Virtualization enabled in the firmware (BIOS/UEFI) and the **Windows Hypervisor Platform** (WHPX) feature turned on. |
-| GPU | A Vulkan-capable GPU. NVIDIA is the tested path. AMD Radeon does not work today; see [amd-gpu](docs/amd-gpu.md). |
+| GPU | A Vulkan-capable GPU. NVIDIA is supported, and so is AMD Radeon (tested on an RX 5700, with Metal 3 in macOS); see [amd-gpu](docs/amd-gpu.md). |
 | Memory | 6 GB minimum. 8 GB or more for Xcode. 16 GB for the iOS Simulator, with at least 8 GB given to the Mac. |
 | Disk | An SSD. Setup checks for about 60 GB free: the macOS installer image (13-20 GB) plus the Mac's disk, which is about 20 GB after setup and grows with your apps. |
 | Other | An internet connection for setup, which downloads macOS from Apple. Windows' OpenSSH client (an optional feature, normally installed). |
@@ -196,11 +198,11 @@ says how far it got. **Planned** is not merged, or exists only as a study.
 | Clipboard images and rich text, drag out, taskbar progress | Experimental | Pure parts unit-tested on Linux |
 | Guest payload `wsmg`, Companion, Mac apps in the tray | Experimental | Linux tests; wired into the daemon, not run on a Mac |
 | `wsm` shell and `wsm mcp` for agents | Experimental | Unit-tested on Linux |
+| `wsm dev` (Expo/React Native dev loop) | Experimental | Decision logic and Mac helper unit-tested on Linux; Metro latency measured on Linux; not run on Windows or a Mac |
 | Unattended first boot and privacy grants | Experimental | Linux tests with mocked macOS tools |
 | WSM bus, sound, microphone, camera, input, dedicated USB | Experimental | Linux tests only; QEMU device and kext not yet compiled for the target |
 | GPU selection | Experimental | Unit tests; AMD does not work yet |
 | Adaptive memory | Planned | On the unmerged `feature/adaptive-memory` branch |
-| Second Mac display | Planned | Settings and QEMU arguments in; reader and window not written |
 | AMD Radeon GPUs | Planned | Fault is upstream in metal2vulkan; see [amd-gpu.md](docs/amd-gpu.md) |
 | File clipboard, per-app jump lists, `/Applications` in Explorer | Planned | Not written |
 | Bluetooth LE bridge, Wi-Fi | Planned | Study only |
@@ -213,7 +215,7 @@ says how far it got. **Planned** is not merged, or exists only as a study.
 2. **Publish a release of this repository** with its own installer and update channel.
 3. **Adaptive memory:** merge `feature/adaptive-memory` once it has run against a real guest.
 4. **AMD GPUs:** move to the upstream runtime that fixes the metal2vulkan fault and verify it.
-5. **Next integration work:** a second Mac display, files on the clipboard, per-app jump lists.
+5. **Next integration work:** files on the clipboard, per-app jump lists.
 
 ## FAQ
 

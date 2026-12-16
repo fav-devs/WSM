@@ -52,47 +52,38 @@
       </StackPanel>
     </Grid>
 
-    <!-- Left pane: top-level pages and groups that expand (they only expand, they aren't pages); the runtime panel at the bottom. -->
+    <!-- Left pane: the six pages (NavMap.Pages, same order and tags; each holds the sections of former pages); the runtime panel at the bottom. -->
     <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Auto" IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
                     OpenPaneLength="260" ExpandedModeThresholdWidth="1000" CompactModeThresholdWidth="0" IsTitleBarAutoPaddingEnabled="False"
                     SelectionChanged="Nav_SelectionChanged" PaneOpening="Nav_PaneOpening" PaneClosing="Nav_PaneClosing" DisplayModeChanged="Nav_DisplayModeChanged" Loaded="Nav_Loaded">
       <NavigationView.MenuItems>
-        <NavigationViewItem Content="Apps" Tag="Library">
+        <NavigationViewItem Content="Apps" Tag="Apps">
           <NavigationViewItem.Icon><FontIcon Glyph="&#xE71D;"/></NavigationViewItem.Icon>
           <NavigationViewItem.InfoBadge><InfoBadge x:Name="AppCount" Visibility="Collapsed" Style="{StaticResource AttentionValueInfoBadgeStyle}"/></NavigationViewItem.InfoBadge>
         </NavigationViewItem>
-        <NavigationViewItem Content="General" Tag="Settings"><NavigationViewItem.Icon><FontIcon Glyph="&#xE713;"/></NavigationViewItem.Icon></NavigationViewItem>
-        <NavigationViewItemSeparator/>
-        <NavigationViewItem Content="Mac" SelectsOnInvoked="False" IsExpanded="True">
+        <NavigationViewItem Content="Mac" Tag="Mac">
           <NavigationViewItem.Icon><FontIcon Glyph="&#xE7F8;"/></NavigationViewItem.Icon>
-          <NavigationViewItem.MenuItems>
-            <NavigationViewItem Content="Running" Tag="Running">
-              <NavigationViewItem.Icon><FontIcon Glyph="&#xE7C4;"/></NavigationViewItem.Icon>
-              <NavigationViewItem.InfoBadge><InfoBadge x:Name="RunningCount" Visibility="Collapsed" Style="{StaticResource InformationalValueInfoBadgeStyle}"/></NavigationViewItem.InfoBadge>
-            </NavigationViewItem>
-            <NavigationViewItem Content="Desktop" Tag="Desktop"><NavigationViewItem.Icon><FontIcon Glyph="&#xE7F4;"/></NavigationViewItem.Icon></NavigationViewItem>
-            <NavigationViewItem Content="Files" Tag="Files"><NavigationViewItem.Icon><FontIcon Glyph="&#xE8B7;"/></NavigationViewItem.Icon></NavigationViewItem>
-            <NavigationViewItem Content="Network" Tag="Network"><NavigationViewItem.Icon><FontIcon Glyph="&#xE968;"/></NavigationViewItem.Icon></NavigationViewItem>
-            <NavigationViewItem Content="Snapshots" Tag="Snapshots"><NavigationViewItem.Icon><FontIcon Glyph="&#xE722;"/></NavigationViewItem.Icon></NavigationViewItem>
-            <NavigationViewItem Content="Performance" Tag="Performance"><NavigationViewItem.Icon><FontIcon Glyph="&#xEC4A;"/></NavigationViewItem.Icon></NavigationViewItem>
-            <NavigationViewItem Content="Memory" Tag="Memory"><NavigationViewItem.Icon><FontIcon Glyph="&#xE964;"/></NavigationViewItem.Icon></NavigationViewItem>
-            <NavigationViewItem Content="Settings" Tag="MacSettings"><NavigationViewItem.Icon><FontIcon Glyph="&#xE713;"/></NavigationViewItem.Icon></NavigationViewItem>
-          </NavigationViewItem.MenuItems>
+          <NavigationViewItem.InfoBadge><InfoBadge x:Name="RunningCount" Visibility="Collapsed" Style="{StaticResource InformationalValueInfoBadgeStyle}"/></NavigationViewItem.InfoBadge>
         </NavigationViewItem>
-        <NavigationViewItem Content="Integration" SelectsOnInvoked="False" IsExpanded="True">
-          <NavigationViewItem.Icon><FontIcon Glyph="&#xE8F1;"/></NavigationViewItem.Icon>
-          <NavigationViewItem.MenuItems>
-            <NavigationViewItem Content="Notifications" Tag="Notifications"><NavigationViewItem.Icon><FontIcon Glyph="&#xEA8F;"/></NavigationViewItem.Icon></NavigationViewItem>
-            <NavigationViewItem Content="Links" Tag="Links"><NavigationViewItem.Icon><FontIcon Glyph="&#xE71B;"/></NavigationViewItem.Icon></NavigationViewItem>
-            <NavigationViewItem Content="Devices" Tag="Devices"><NavigationViewItem.Icon><FontIcon Glyph="&#xE88E;"/></NavigationViewItem.Icon></NavigationViewItem>
-          </NavigationViewItem.MenuItems>
-        </NavigationViewItem>
-        <NavigationViewItem Content="Developer" Tag="Developer"><NavigationViewItem.Icon><FontIcon Glyph="&#xE756;"/></NavigationViewItem.Icon></NavigationViewItem>
-        <NavigationViewItem Content="Configuration" Tag="Configuration"><NavigationViewItem.Icon><FontIcon Glyph="&#xE943;"/></NavigationViewItem.Icon></NavigationViewItem>
+        <NavigationViewItem Content="Resources" Tag="Resources"><NavigationViewItem.Icon><FontIcon Glyph="&#xEC4A;"/></NavigationViewItem.Icon></NavigationViewItem>
+        <NavigationViewItem Content="Files &amp; Network" Tag="FilesNetwork"><NavigationViewItem.Icon><FontIcon Glyph="&#xE8B7;"/></NavigationViewItem.Icon></NavigationViewItem>
+        <NavigationViewItem Content="Devices &amp; Notifications" Tag="DevicesNotifications"><NavigationViewItem.Icon><FontIcon Glyph="&#xE88E;"/></NavigationViewItem.Icon></NavigationViewItem>
+        <NavigationViewItem Content="Settings" Tag="Settings"><NavigationViewItem.Icon><FontIcon Glyph="&#xE713;"/></NavigationViewItem.Icon></NavigationViewItem>
       </NavigationView.MenuItems>
 
       <!-- The macOS runtime at a glance, two lines so the pane never clips it at 900 x 600. Hidden while the pane is compact. -->
       <NavigationView.PaneFooter>
+        <StackPanel>
+          <!-- One banner on every page, most important first: WSM starting or not starting, macOS needs attention (LifeView),
+               a restart for the Mac desktop profile, or the Mac desktop is open. -->
+          <Grid x:Name="BannerHost" Visibility="Collapsed" Margin="8,4,8,0"><InfoBar x:Name="Banner" IsOpen="False" IsClosable="False">
+            <InfoBar.Content>
+              <StackPanel Margin="0,0,0,10" Spacing="4">
+                <ProgressBar x:Name="BannerProgress" IsIndeterminate="True" Visibility="Collapsed"/>
+                <HyperlinkButton x:Name="BannerLogs" Content="Open logs" Padding="0" Visibility="Collapsed" Click="MiLogs_Click"/>
+              </StackPanel>
+            </InfoBar.Content>
+          </InfoBar></Grid>
         <Grid x:Name="RuntimePanel" Margin="8,4,8,8" Padding="12,8,8,10" RowSpacing="6" ColumnSpacing="4" CornerRadius="8"
               Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
           <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -115,22 +106,12 @@
             <TextBlock x:Name="RtMem" Grid.Column="1" Text="–" Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
           </Grid>
         </Grid>
+        </StackPanel>
       </NavigationView.PaneFooter>
 
       <Grid>
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-        <!-- One banner on every page, most important first: WSM starting or not starting, macOS needs attention (LifeView),
-             a restart for the Mac desktop profile, or the Mac desktop is open. -->
-        <Grid x:Name="BannerHost" Visibility="Collapsed" MaxWidth="960" Padding="30,8,30,0" HorizontalAlignment="Stretch"><InfoBar x:Name="Banner" IsOpen="False" IsClosable="False">
-          <InfoBar.Content>
-            <StackPanel Margin="0,0,0,10" Spacing="4">
-              <ProgressBar x:Name="BannerProgress" IsIndeterminate="True" Visibility="Collapsed"/>
-              <HyperlinkButton x:Name="BannerLogs" Content="Open logs" Padding="0" Visibility="Collapsed" Click="MiLogs_Click"/>
-            </StackPanel>
-          </InfoBar.Content>
-        </InfoBar></Grid>
-        <!-- A Mac app dropped on any page installs (the Apps page draws its own drop target and handles it there). -->
-        <Frame x:Name="PageFrame" Grid.Row="1" AllowDrop="True" DragOver="PageFrame_DragOver" Drop="PageFrame_Drop"/>
+        <!-- A Mac app dropped on any page installs (the Apps section draws its own drop target and handles it there). -->
+        <Frame x:Name="PageFrame" AllowDrop="True" DragOver="PageFrame_DragOver" Drop="PageFrame_Drop"/>
       </Grid>
     </NavigationView>
 

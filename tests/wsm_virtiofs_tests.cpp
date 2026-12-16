@@ -161,7 +161,9 @@ int main() {
     // shares from a config file, with live reload
     {
         fs::path a = root / "shareA", b = root / "shareB", cfg = root / "wsmfs.conf"; fs::create_directories(a); fs::create_directories(b);
-        auto writecfg = [&](bool withB) { std::ofstream o(cfg, std::ios::binary | std::ios::trunc); o << "protect_system=1" << '\n' << "share=Code|" << a.string() << "|rw" << '\n'; if (withB) o << "share=Docs|" << b.string() << "|ro" << '\n'; };
+        auto writecfg = [&](bool withB) { std::ofstream o(cfg, std::ios::binary | std::ios::trunc); o << "protect_system=1" << '\n' << "share=Code|" << a.string() << "|rw" << '\n' << "protect=" << (a.parent_path() / "guarded").string() << '\n'; if (withB) o << "share=Docs|" << b.string() << "|ro" << '\n'; };
+            const fs::path guarded = a.parent_path() / "guarded"; fs::create_directories(guarded); std::ofstream(guarded / "keep.txt") << "keep";
+            CHECK(std::system(("mklink /J \"" + (a / "jn").string() + "\" \"" + guarded.string() + "\" >NUL").c_str()) == 0);
         writecfg(true);
         ServerOptions oc; oc.root = L"@" + cfg.wstring(); FuseServer cs(oc);
         cs.handle(req(INIT, 0, &ii, sizeof ii).data(), sizeof(InHeader) + sizeof ii);
@@ -170,6 +172,23 @@ int main() {
         MkdirIn mk2{0755, 0};
         CHECK(err_of(send(cs, req(MKDIR, code.second, &mk2, sizeof mk2, "made"))) == 0 && fs::exists(a / "made"));
         CHECK(err_of(send(cs, req(MKDIR, docs.second, &mk2, sizeof mk2, "nope"))) == -E_ROFS && !fs::exists(b / "nope"));
+        {   // WRITE in a read-write share (WRITE has no path of its own: it used to get E_ROFS in shares/drives mode)
+            CreateIn cw{2, 0644, 0, 0}; auto rc = send(cs, req(CREATE, code.second, &cw, sizeof cw, "w.txt")); CHECK(err_of(rc) == 0);
+            auto we = body<EntryOut>(rc); auto wo = body<OpenOut>(rc, sizeof(EntryOut));
+            const std::string pl = "hello"; std::vector<uint8_t> wb2(sizeof(WriteIn) + pl.size()); WriteIn w2{wo.fh, 0, static_cast<uint32_t>(pl.size()), 0, 0, 0, 0};
+            std::memcpy(wb2.data(), &w2, sizeof w2); std::memcpy(wb2.data() + sizeof w2, pl.data(), pl.size());
+            auto rw = send(cs, req(WRITE, we.nodeid, wb2.data(), wb2.size())); CHECK(err_of(rw) == 0 && body<WriteOut>(rw).size == pl.size());
+            ReleaseIn rl2{wo.fh, 0, 0, 0}; send(cs, req(RELEASE, we.nodeid, &rl2, sizeof rl2));
+            CHECK(fs::exists(a / "w.txt") && fs::file_size(a / "w.txt") == pl.size());
+        }
+        {   // a junction into a protected folder is as protected as the folder; names Win32 would rewrite are refused
+            auto jn = look(code.second, "jn"); CHECK(jn.first == 0);
+            CHECK(err_of(send(cs, req(MKDIR, jn.second, &mk2, sizeof mk2, "evil"))) == -E_ROFS && !fs::exists(guarded / "evil"));
+            CHECK(err_of(send(cs, req(UNLINK, jn.second, nullptr, 0, "keep.txt"))) == -E_ROFS && fs::exists(guarded / "keep.txt"));
+            CHECK(err_of(send(cs, req(MKDIR, code.second, &mk2, sizeof mk2, "report "))) == -E_INVAL);
+            CHECK(err_of(send(cs, req(MKDIR, code.second, &mk2, sizeof mk2, "NUL.txt"))) == -E_INVAL);
+            RemoveDirectoryW((a / "jn").c_str());
+        }
         writecfg(false); Sleep(2600);                       // the server notices the new file within about a second
         CHECK(look(1, "Docs").first == -E_NOENT && look(1, "Code").first == 0);
         std::vector<Invalidation> inv; bool ov = false; cs.drain_invalidations(inv, 64, ov);

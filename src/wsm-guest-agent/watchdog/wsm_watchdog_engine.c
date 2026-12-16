@@ -1,4 +1,4 @@
-// wsm-watchdog, the daemon's state machine. See wsm_watchdog_engine.h and docs/guest-watchdog.md.
+// The watchdog (wsm-agent watchdog), the daemon's state machine. See wsm_watchdog_engine.h and docs/guest-watchdog.md.
 #define _POSIX_C_SOURCE 200809L
 #define _DARWIN_C_SOURCE
 #include "wsm_watchdog_engine.h"
@@ -265,7 +265,7 @@ int wd_engine_test_notify(wd_engine *e, int64_t now_s) {
     memset(&ev, 0, sizeof ev);
     ev.kind = WD_K_START;
     ev.t = now_s;
-    snprintf(ev.cause, sizeof ev.cause, "This is a test from wsm-watchdog in the Mac. Alerts about crashes, crash loops "
+    snprintf(ev.cause, sizeof ev.cause, "This is a test from the WSM watchdog in the Mac. Alerts about crashes, crash loops "
                                         "and a slow Mac arrive like this.");
     return notify_now(e, &ev, now_s) ? 0 : -1;
 }

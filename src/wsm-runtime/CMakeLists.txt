@@ -8,6 +8,8 @@ add_library(wsm-appman STATIC
     src/network_service.cpp
     src/window_streamer.cpp
     src/winshot_client.cpp
+    src/canvas_display.cpp
+    src/multi_display.cpp
     src/desktop_window.cpp
     src/setup_assistant.cpp
     src/runtime_storage.cpp
@@ -63,6 +65,7 @@ target_link_libraries(wsm-netbridge PRIVATE ws2_32 iphlpapi)
 
 add_executable(wsm src/wsm_cli.cpp src/agent_cli.cpp)
 target_link_libraries(wsm PRIVATE
+    ws2_32      # wsm dev: wsmd's event stream, Metro's /status and a free port on Windows
     wsm-core
     wsm-compositor
     wsm-services
@@ -140,8 +143,8 @@ endforeach()
 
 # Virtual devices for the Mac (docs/virtual-devices.md): WASAPI, Media Foundation, Raw Input/XInput, Wi-Fi status,
 # and the DeviceHost that runs them on the WSM bus. The pure parts are header-only and tested in tests/bus.
-add_library(wsm-devices STATIC src/devices/wasapi_audio.cpp src/devices/mf_camera.cpp src/devices/raw_input.cpp src/devices/wifi_status.cpp src/devices/device_host.cpp)
+add_library(wsm-devices STATIC src/devices/wasapi_audio.cpp src/devices/mf_camera.cpp src/devices/raw_input.cpp src/devices/wifi_status.cpp src/devices/device_host.cpp src/devices/bt_host.cpp src/devices/bt_winrt.cpp)
 target_include_directories(wsm-devices PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(wsm-devices PUBLIC ole32 mfplat mf mfreadwrite mfuuid wlanapi)
+target_link_libraries(wsm-devices PUBLIC ole32 mfplat mf mfreadwrite mfuuid wlanapi windowsapp)   # windowsapp: WinRT Bluetooth (bt_winrt.cpp)
 target_compile_definitions(wsm-devices PRIVATE UNICODE _UNICODE)
 target_link_libraries(wsmd PRIVATE wsm-devices)   # DeviceHost: /api/settings/devices, QEMU args at each start

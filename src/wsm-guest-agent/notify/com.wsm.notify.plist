@@ -4,14 +4,15 @@
      of the runtime user (install-notify.sh does it), then:
        launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wsm.notify.plist
      It idles (never opens usernoted's database) until ~/Library/Application Support/WSM/notifications
-     starts with "on". Reading the database needs Full Disk Access for /Users/wsm/bin/wsm_notify. -->
+     starts with "on". Reading the database needs Full Disk Access for /Users/wsm/bin/wsm-agent. -->
 <plist version="1.0">
 <dict>
     <key>Label</key>
     <string>com.wsm.notify</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/wsm/bin/wsm_notify</string>
+        <string>/Users/wsm/bin/wsm-agent</string>
+        <string>notify</string>
         <string>run</string>
     </array>
     <key>RunAtLoad</key>

@@ -1,4 +1,4 @@
-// wsm-watchdog, the pure part. See wsm_watchdog_core.h and docs/guest-watchdog.md.
+// The watchdog (wsm-agent watchdog), the pure part. See wsm_watchdog_core.h and docs/guest-watchdog.md.
 #define _POSIX_C_SOURCE 200809L
 #define _DARWIN_C_SOURCE
 #include "wsm_watchdog_core.h"

@@ -1,5 +1,6 @@
 #!/bin/sh
-# wsm-watchdog's command line (docs/guest-watchdog.md): scan, config/set, test-notify, status and history, and
+# The watchdog's command line (`wsm-agent watchdog`, docs/guest-watchdog.md; built alone here with
+# WSM_WATCHDOG_STANDALONE): scan, config/set, test-notify, status and history, and
 # the daemon itself in its non-macOS form (sleep ticks instead of kqueue; same engine) on a folder of reports.
 # The detection logic has its own unit tests (test_watchdog.c).
 #   sh test-watchdog.sh <repo root> <tmp dir>
@@ -10,9 +11,9 @@ T=$2/watchdog-cli
 rm -rf "$T"; mkdir -p "$T/reports" "$T/support"
 S=$R/src/wsm-guest-agent
 F=$R/tests/fixtures/watchdog
-${CC:-cc} -std=c99 -O1 -Wall -Wextra -Werror -o "$T/wsm-watchdog" "$S/watchdog/wsm_watchdog_main.c" "$S/watchdog/wsm_watchdog_engine.c" \
+${CC:-cc} -std=c99 -O1 -Wall -Wextra -Werror -DWSM_WATCHDOG_STANDALONE -o "$T/watchdog" "$S/watchdog/wsm_watchdog_main.c" "$S/watchdog/wsm_watchdog_engine.c" \
     "$S/watchdog/wsm_watchdog_core.c" "$S/common/wsm_json.c" "$S/common/wsm_b64.c" "$S/common/wsm_outbox.c"
-W="$T/wsm-watchdog"
+W="$T/watchdog"
 export WSM_SUPPORT_DIR="$T/support" WSM_WATCHDOG_REPORTS="$T/reports"
 fail=0
 expect() { d=$1; shift; if "$@"; then echo "ok - $d"; else echo "not ok - $d"; fail=1; fi; }

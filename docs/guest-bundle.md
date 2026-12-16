@@ -32,14 +32,48 @@ stable paths, and each copy is replaced atomically, and only when its bytes chan
 
 | Built as | Published at | Identifier |
 |---|---|---|
-| `wsm-guest-agent` | `~/bin/wsm-guest-agent` | com.wsm.guestagent |
-| `wsm_notify` | `~/bin/wsm_notify` | com.wsm.notify |
-| `wsm_winshot` | `~/bin/wsm_winshot` | com.wsm.winshot |
-| `wsm_apps` | `~/bin/wsm_apps` | com.wsm.apps |
+| `wsm-agent` (modes `winshot`, `apps`, `notify`, `netwatch`, `winbus`, `guest`, `sim`) | `~/bin/wsm-agent` | com.wsm.agent |
+| shims `wsm-guest-agent`, `wsm_notify`, `wsm_winshot`, `wsm_netwatch`, `wsm-winbus`, `wsm_apps` | `~/bin/<same name>` | (forwarding shell scripts, see below) |
 | `wsm_dropper` | `~/Library/Caches/WSM/wsm_dropper` | com.wsm.dropper |
 | `wsm-watchdog` | `~/bin/wsm-watchdog` | com.wsm.watchdog |
 | `WSM Companion.app` | `~/Applications/WSM Companion.app` | com.wsm.companion |
 | `WSM Link Router.app` | `~/Applications/WSM Link Router.app` (only if the user installed it) | com.wsm.linkrouter |
+
+### One executable: `wsm-agent`
+
+Every compiled module that needs a macOS permission (Screen Recording, Accessibility, Post Event, Full Disk Access)
+is a **mode of one executable**, `~/bin/wsm-agent` (source: `src/wsm-guest-agent/wsm_agent_main.m` dispatching to
+`<mode>_main` in each module). The first argument selects the mode and the rest is that mode's command line, unchanged:
+
+| Mode | Was | Run by |
+|---|---|---|
+| `wsm-agent winshot ...` | `wsm_winshot` | LaunchAgent `com.wsm.winshot` (`winshot serve --port 4445`), `wsmg winshot` |
+| `wsm-agent apps ...` | `wsm_apps` | LaunchAgent `com.wsm.apps` (`apps watch`), `wsmg apps/menubar/ui` |
+| `wsm-agent notify ...` | `wsm_notify` | LaunchAgent `com.wsm.notify` (`notify run`), `wsmg notify-tap` |
+| `wsm-agent netwatch` | `wsm_netwatch` | `wsmg netwatch` (`sudo -n`, root, over the host's ssh) |
+| `wsm-agent winbus ...` | `wsm-winbus` | LaunchAgent `com.wsm.winbus` (`winbus run --port 4445`) |
+| `wsm-agent guest ...` | `wsm-guest-agent` | the host's reporter (`guest pump`), `wsmg pump/bridge/drain/cmd/route/emit-url` |
+
+`wsm-agent <mode> --help` prints that mode's usage; `wsm-agent self-check [--request]` prints the modes compiled in and
+which permissions this executable has (`screen=... accessibility=... postevent=...`); `--request` triggers the prompts.
+
+Why: TCC attaches a grant to one signed executable (path + designated requirement), so four programs needed
+nine grants, and each new helper another round of clicks. With one executable, each permission is granted once,
+for one path (`grants/grants.conf` lists `wsm-agent` for the four services, one csreq) and survives rebuilds
+(same identifier `com.wsm.agent`, same signing identity).
+
+Rules:
+- The LaunchAgents keep their separate jobs (isolation: a crash in one mode does not take the others down) but each
+  runs `~/bin/wsm-agent <mode> ...` itself. **A script that execs wsm-agent is not enough**: TCC checks the real
+  executable of the process, so plists and `wsmg` exec the real `~/bin/wsm-agent`.
+- The old names (`~/bin/wsm_winshot`, `wsm_notify`, `wsm_apps`, `wsm_netwatch`, `wsm-winbus`, `wsm-guest-agent`) are
+  small forwarding shell scripts (`exec "$(dirname "$0")/wsm-agent" <mode> "$@"`) written by `build-all.sh`, for older
+  callers and people. `wsmg` falls back to a separate old helper only when no `wsm-agent` is installed.
+- A new compiled module is a new **mode** (rename its `main` to `<mode>_main`, add a row to `kModes` in
+  `wsm_agent_main.m`, add its sources to `build-all.sh`), never a new executable.
+- Left separate on purpose: `wsm-memd` (root LaunchDaemon with its own core and tests, holds no TCC grant),
+  `wsm_dropper`, `wsm_session` (no grant), and the two app bundles (`WSM Companion.app`, `WSM Link Router.app`:
+  bundles have their own identity and Launch Services role).
 
 Every helper is signed with the stable "WSM Dev Signing" identity (`wsmg signing`), so a rebuild keeps
 the same designated requirement. Without that identity, helpers are signed ad hoc, and `wsmg doctor`
@@ -64,7 +98,10 @@ warns that grants will not survive updates.
 | `session-menu install\|remove\|status` | WSM Companion for the full-session account (system-wide copy + LaunchAgent); needs passwordless sudo |
 | `fs status [--json]\|mount\|unmount` | The Windows drive over wsmfs (kext, PCI device, mount, LaunchDaemon) |
 | `memory status [--json]\|setup [--json] [--force]\|doctor [--json]\|kext [status\|install]\|enable\|disable\|set KEY VALUE\|config\|sample\|dry-run` | Adaptive memory: the `com.wsm.memd` LaunchDaemon (wsm-memd) that sizes WsmBus.kext's balloon. `setup` checks every piece and enables when all are OK (run by `wsmg install`); `kext install` puts the shipped WsmBus.kext into OpenCore; `enable`/`disable` need passwordless sudo; docs/adaptive-memory.md#setup |
+| `sip status [--json]\|off [--value V]\|on` | System Integrity Protection in the VM: OpenCore's `csr-active-config` (off = 0x67), from the next start; `status --json` gives the configured and the running state. Needs passwordless sudo (it does the `sudo -n`); no OpenCore is exit 8. Also `--relax`/`--restore` for unattended grants. [sip.md](sip.md) |
+| `glass status [--json]\|on\|off` (also `full\|reduced`) | Visual effects (Liquid Glass and transparency), the user's setting (`wsm glass`, the Manager's toggle): `on` = `full` (the default), `off` = `reduced`. Runs as the user, no sudo (`src/wsm-guest/agent/wsm-glass.sh`). Keeps the setting in `~/Library/Application Support/WSM/transparency` (`full` or `reduced`; absent or anything else is full); `on`/`off` also write macOS's `com.apple.universalaccess reduceTransparency` (best effort: macOS may protect that domain) and `ReduceTransparencyEnabled` + `EnhancedBackgroundContrastEnabled` in every simulator device that has booted once (booted ones through `xcrun simctl spawn`, shut-down ones in their plist), each device recording the mode in `data/Library/Preferences/.wsm-transparency`. The last line of stdout is `{"setting":"full","macos":"full\|reduced\|unknown","simulators":N,"simulators_reduced":N}`. `trim` (macOS, each connect) and `sim-tune` (each booted device whose marker differs, printing `GLASS <udid> full\|reduced`) follow the same file. Exit 0 ok, 1 setting not saved, 2 usage. Apps pick it up when reopened (or log out and in); simulator apps when relaunched. [glass.md](glass.md) |
 | `config`, `lib-inspect`, `lib-meta`, `lib-pkg`, `lib-update` | wsm.toml `[guest]` and the app library scripts, called by the host |
+| `dev session\|metro\|hmr-probe\|probe\|version ARGS` | `wsm dev`'s Mac helper (`src/wsm-guest/dev/wsm-dev.mjs`, Node.js; no macOS permission, so not a `wsm-agent` mode), run by `wsm.exe` over ssh. Finds Node 22+ in `~/.local/bin`, Homebrew or `/usr/local/bin` (`WSMG_DEV_PATH` replaces that list); exit 3 without Node, 4 when it is older, 127 when the helper is missing. Its long-running commands push lines and end when stdin closes; [wsm-dev.md](wsm-dev.md) |
 | `version [--json]`, `commands` | |
 
 ### Install steps (atomic, with rollback)
@@ -75,7 +112,7 @@ warns that grants will not survive updates.
 2. **Lock.** `mkdir .lock` holds the install lock; it records the pid.
 3. **Stage.** Copy into `.stage-<ver>-<pid>`, check again, then build: `bin/` if the payload has it and
    `--rebuild` is not given, otherwise `build-all.sh`. The build runs in a space-free temp copy because
-   "Application Support" has a space. If `wsm-guest-agent` does not build, exit 6 and nothing changes.
+   "Application Support" has a space. If `wsm-agent` (`wsm-guest-agent` in older payloads) does not build, exit 6 and nothing changes.
    Any other helper that fails is reported, and the install goes on without it.
 4. **Swap.** Rename the staged directory to `<ver>`. Point `previous` at the old current, then point
    `current` at the new version (`mv -fh`).
@@ -177,8 +214,8 @@ Wrong methods get 405. `Updater::handle_api` is the synchronous form of the same
 
 ### Manager
 
-General has a "WSM tools in macOS" row, under "Install updates automatically" (`GuestCard` in
-`src/wsm-manager-winui/Pages/SettingsPage.xaml`; texts and buttons from `MacApps.Guest`, unit-tested in
+Settings > General has a "WSM tools in macOS" row, under "Install updates automatically" (`GuestCard` in
+`src/wsm-manager-winui/Sections/GeneralSection.xaml`; texts and buttons from `MacApps.Guest`, unit-tested in
 `tests/manager-winui`). It shows the installed version and the plan from `GET /api/guest/status`: up to date, ready to install, macOS not running,
 host too old, or no bundle. "Check now" posts `/api/guest/check`; "Update" (or "Install") posts
 `/api/guest/update`; "Reinstall" (only when up to date) posts `{"force":true}` after a confirm. While `busy` the
@@ -211,7 +248,7 @@ In the payload, each old name is a shim, `shims/<old name>`, that runs `wsmg <su
 | `src/wsm-guest/agent/wsm-sim-tune.sh` | `wsmg sim-tune` | copy + run -> `~/bin/wsmg sim-tune` |
 | `src/wsm-guest/agent/wsm-fullsession-account.sh` | `wsmg fullsession-account` | |
 | `src/wsm-guest-agent/grants/wsm-grants.sh` | `wsmg grants ARGS` | |
-| `src/wsm-guest-agent/grants/wsm-sip.sh` | `wsmg sip ARGS` | |
+| `src/wsm-guest-agent/grants/wsm-sip.sh` | `wsmg sip ARGS` | runs as root (`sudo -n` in wsmg); [sip.md](sip.md) |
 | `src/wsm-guest-agent/grants/wsm-signing.sh` | `wsmg signing ARGS` | |
 | `src/wsm-guest-agent/grants/wsm-sign-file.sh` | `wsmg sign-file FILE ID` | |
 | `src/wsm-guest/firstboot/wsm-firstboot.sh` | `wsmg firstboot` | |
@@ -222,14 +259,19 @@ In the payload, each old name is a shim, `shims/<old name>`, that runs `wsmg <su
 | `src/wsm-guest-agent/build-all.sh` | `wsmg build` | |
 | `src/wsm-guest-agent/install-in-guest.sh`, `build-notify.sh` | `wsmg install` / `wsmg build` | |
 | `~/bin/wsm-guest-agent pump\|bridge\|drain\|cmd\|route\|emit-url` | `wsmg pump` etc. (the shim passes everything through) | the reporter keeps calling `~/bin/wsm-guest-agent pump` (published copy) |
-| `~/bin/wsm_notify` | `wsmg notify-tap ARGS` | |
-| `~/bin/wsm_winshot` | `wsmg winshot ARGS` | |
-| `~/bin/wsm_apps` | `wsmg apps`, `wsmg menubar` (`apps-raw` for the shim) | |
+| `~/bin/wsm_notify` | `wsmg notify-tap ARGS` (= `wsm-agent notify ARGS`) | |
+| `~/bin/wsm_winshot` | `wsmg winshot ARGS` (= `wsm-agent winshot ARGS`) | |
+| `~/bin/wsm_netwatch` | `wsmg netwatch` (sudo -n inside; = `wsm-agent netwatch`) | `sudo -n ~/bin/wsm_netwatch` -> `~/bin/wsmg netwatch` |
+| `~/bin/wsm_apps` | `wsmg apps`, `wsmg menubar` (`apps-raw` for the shim; = `wsm-agent apps`) | |
+| `~/bin/wsm-agent MODE ARGS` | `wsmg agent MODE ARGS` | |
 | `wsm_session`, `~/Library/Caches/WSM/wsm_dropper` | `wsmg session ARGS`, `wsmg dropper X Y FILE..` | |
 | (new) | `wsmg open-on-windows PATH`, `wsmg launch-on-windows KIND TARGET`, `wsmg companion open\|quit\|status` | |
+| (new) | `wsmg sim list\|boot\|tap\|swipe\|scroll\|type\|home\|screenshot\|geometry\|fps` (= `wsm-agent sim`, [ios-simulator.md](ios-simulator.md)) | `wsm sim ...` runs `~/bin/wsmg sim ...` |
+| (new) | `wsmg dev ARGS` (`wsm dev`'s Mac helper) | `wsm.exe` runs `[ -x "$HOME/bin/wsmg" ] \|\| exit 199; exec "$HOME/bin/wsmg" dev ...`; there is no copied fallback (an older payload is reported, and wsmd updates it) |
 | `src/wsm-guest/agent/wsm-guest-config.sh` | `wsmg config check\|apply` (operations on stdin) | copy to `~/Library/Caches/WSM/lib` + `sh .../wsm-guest-config.sh` -> `wsmg config` when it has the command |
 | `src/wsm-guest/agent/wsm-lib-{inspect,meta,pkg,update}.sh` | `wsmg lib-inspect\|lib-meta\|lib-pkg\|lib-update ARGS` | the same: `prefer_wsmg` in `wsm/app_library_api.hpp` |
 | `packaging/qemu/virtio-fs-wsm/real-mac/wsmfs-mount.sh` + its LaunchDaemon | `wsmg fs status\|mount\|unmount` | the daemon itself is still installed by `install-real-mac.ps1` |
+| (new) `src/wsm-guest/agent/wsm-bt-diag.sh`, `wsm-bt-opencore.sh`, `wsm-bt-usbmap.sh` | `wsmg bluetooth status\|diag [MINUTES]\|ports\|nvram\|install [DIR] [--boardid]\|usbmap\|remove` (sudo -n inside for all but `diag` and `ports`) | not called by the host yet (docs/virtual-devices.md) |
 | LaunchAgents `com.wsm.notify`, `com.wsm.winshot` (installed by hand) | `wsmg agents enable notify\|winshot` (plists generated, marked `generated by wsmg`) | |
 
 The host calls in the right-hand column go through `WindowStreamer::run_guest_tool` (pure part:
@@ -256,12 +298,14 @@ Every file WSM runs inside a set-up Mac comes from the payload, so a new Mac get
 |---|---|---|
 | zsh/sh scripts in `src/wsm-guest/agent` (trim, desktop, icons, app check and install, shrink, simulator tuning, full-session account, `wsm.toml` `[guest]`, the app library) | yes | `wsmg <command>` |
 | first boot, network setup | yes | `wsmg firstboot`, `wsmg stage-firstboot`, `wsmg network-setup` |
-| compiled helpers: wsm-guest-agent, wsm_winshot, wsm_apps, wsm_notify, wsm_session, wsm_dropper | yes (sources; built at install, or prebuilt) | published copies, `wsmg pump/winshot/apps/ui/...` |
+| compiled helpers: `wsm-agent` (modes winshot, apps, notify, netwatch, winbus, guest, sim), wsm_session, wsm_dropper | yes (sources; built at install, or prebuilt) | published copies, `wsmg pump/winshot/apps/ui/sim/...`, `wsmg agent MODE` |
 | apps: WSM Companion, WSM Link Router | yes | `wsmg companion`, `wsmg link` |
 | TCC grants, SIP, signing | yes | `wsmg grants/sip/signing/sign-file` |
 | wsmfs boot mount (script + LaunchDaemon) | yes | `wsmg fs` |
 | wsm-memd (adaptive memory) and the bus client it uses | yes (sources; built at install) | `wsmg memory` (root LaunchDaemon `com.wsm.memd`) |
 | WsmBus.kext (prebuilt `bin/WsmBus.kext`) and `inject-kext.sh` | yes (kext only with `--prebuilt`) | `wsmg memory kext` |
+| Bluetooth: `src/wsm-guest/agent/wsm-bt-diag.sh`, `wsm-bt-opencore.sh`, `wsm-bt-usbmap.sh` (Lilu and BlueToolFixup themselves only as prebuilt `bin/`, not yet shipped) | yes (scripts) | `wsmg bluetooth [status\|diag\|ports\|nvram\|install\|usbmap\|remove]` |
+| `wsm dev`'s Mac helper (`src/wsm-guest/dev/wsm-dev.mjs`) | yes | `wsmg dev` (with Node 22+; [wsm-dev.md](wsm-dev.md)) |
 
 Outside it on purpose:
 

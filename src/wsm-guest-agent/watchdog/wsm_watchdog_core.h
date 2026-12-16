@@ -1,4 +1,4 @@
-// wsm-watchdog, the pure part (docs/guest-watchdog.md): no macOS API, no I/O. The daemon
+// The watchdog (wsm-agent watchdog), the pure part (docs/guest-watchdog.md): no macOS API, no I/O. The daemon
 // (wsm_watchdog_main.c) feeds it what it read; unit-tested on Linux (tests/guest/test_watchdog.c).
 //
 //   * reports:     a DiagnosticReports file (.panic, .ips, .crash) -> kind, process, one-line cause

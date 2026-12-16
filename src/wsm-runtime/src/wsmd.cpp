@@ -1,4 +1,5 @@
 #include "wsm/child_processes.hpp"
+#include "wsm/busy_leases.hpp"
 #include "wsm/api_auth.hpp"
 #include "wsm/api_events.hpp"
 #include "wsm/tray_icon.hpp"
@@ -23,6 +24,8 @@
 #include "wsm/runtime_host.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/notify_api.hpp"
+#include "wsm/canvas_api.hpp"
+#include "wsm/canvas_display.hpp"
 #include "wsm/guest_display_api.hpp"
 #include "wsmfile_service.hpp"
 #include "app_library_wiring.hpp"
@@ -56,6 +59,8 @@
 #include "wsm/version.hpp"
 #include "wsm/vm_guest_detect.hpp"
 #include "wsm/guest_integration.hpp"
+#include "wsm/macos_sip.hpp"
+#include "wsm/macos_glass.hpp"
 #include "wsm/agent_policy.hpp"
 #include "wsm/terminal_profile_win.hpp"
 #include "guest_bundle.hpp"
@@ -65,6 +70,7 @@
 #include "drag_out.hpp"
 #include <shobjidl.h>
 
+#include "wsm/wake_proxy.hpp"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -226,6 +232,12 @@ std::string http_response(int code, const std::string& status, const std::string
 
 // True unless the request carries an Origin header from a web page other than WSM's own (127.0.0.1 /
 // localhost). A browser tab on any site can reach 127.0.0.1 too; tools (wsm.exe, curl) send no Origin.
+// Minutes a paused Mac idles before "Free memory when idle" shuts it down: the marker file holds "on <minutes>" (default 7).
+static int idle_shutdown_minutes(const std::string& root) {
+    std::ifstream f(root + "\\runtime\\config\\idle-shutdown"); std::string w; int m = 0;
+    return (f >> w >> m && m >= 1 && m <= 1440) ? m : 7;
+}
+
 static bool local_origin(const std::string& req) {
     const std::string head = req.substr(0, req.find("\r\n\r\n"));
     std::string lower = head;
@@ -245,7 +257,11 @@ static bool local_origin(const std::string& req) {
 std::string url_decode(const std::string& s) {
     std::string out;
     for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '%' && i + 2 < s.size()) { out.push_back(static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16))); i += 2; }
+        // Only a real "%XX" is decoded: std::stoi throws on "%zz", and an uncaught throw on a request thread ends wsmd
+        // (GET /api/apps/icon is answered without the token).
+        if (s[i] == '%' && i + 2 < s.size() && std::isxdigit(static_cast<unsigned char>(s[i + 1])) && std::isxdigit(static_cast<unsigned char>(s[i + 2]))) {
+            out.push_back(static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16))); i += 2;
+        }
         else if (s[i] == '+') out.push_back(' ');
         else out.push_back(s[i]);
     }
@@ -823,6 +839,7 @@ int main(int argc, char** argv) {
     };
 
     input_cbs.hit_caption = [&](uint64_t id, int x, int y) { return streamer.hit_caption(id, x, y); };
+    input_cbs.on_traffic_light = [&](uint64_t id, int action) { streamer.on_traffic_light(id, action); };
     input_cbs.on_files_dropped = [&](uint64_t id, const std::vector<std::wstring>& paths) { streamer.open_dropped_files(id, paths); };
     input_cbs.on_files_dropped_at = [&](uint64_t id, int x, int y, const std::vector<std::wstring>& paths) { streamer.drop_files_at(id, x, y, paths); };
     input_cbs.on_text = [&](uint64_t id, const std::string& text) { streamer.on_text(id, text); };
@@ -916,6 +933,46 @@ int main(int argc, char** argv) {
         }
     }).detach();
 
+    // ---- SIP in macOS (wsm/macos_sip.hpp): runtime\config\macos.json. WSM changes it in the guest (`wsmg sip`) only
+    // after the user chose in the Manager or with `wsm sip` (sip_acknowledged); it applies at the next full stop and start.
+    // The same file holds "transparency" (visual effects, wsm/macos_glass.hpp, `wsmg glass`): each controller saves its
+    // own keys and macos_file_json keeps the other's.
+    const std::string macos_file = wsm_root + "\\runtime\\config\\macos.json";
+    wsm::runtime::sip::Settings macos_settings;
+    wsm::runtime::glass::Settings glass_settings;
+    if (std::filesystem::exists(macos_file)) {
+        const std::string text = read_file_text(macos_file);
+        std::string problem = wsm::runtime::sip::merge_settings(macos_settings, text);
+        if (!problem.empty()) std::cerr << "[wsmd] macos.json ignored for SIP: " << problem << "\n";
+        problem = wsm::runtime::glass::merge_settings(glass_settings, text);
+        if (!problem.empty()) std::cerr << "[wsmd] macos.json ignored for visual effects: " << problem << "\n";
+    }
+    std::mutex macos_file_mu;   // innermost: held only while the file is read and written
+    const auto save_macos = [&](const std::string& json) {
+        std::lock_guard<std::mutex> lk(macos_file_mu);
+        const std::string existing = std::filesystem::exists(macos_file) ? read_file_text(macos_file) : std::string();
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(macos_file).parent_path(), ec);
+        std::ofstream(macos_file, std::ios::trunc) << wsm::runtime::glass::macos_file_json(existing, json) << "\n";
+    };
+    const auto log_runtime = [&](const std::string& line) {
+        std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app) << line << "\n";
+    };
+    wsm::runtime::sip::Controller macos_sip(
+        macos_settings,
+        [&](const std::string& cmd, std::string& out, uint32_t ms) { return streamer.guest_exec(cmd, &out, ms); },
+        [&] { return streamer.watching(); }, save_macos, log_runtime);
+    wsm::runtime::glass::Controller macos_glass(
+        glass_settings,
+        [&](const std::string& cmd, std::string& out, uint32_t ms) { return streamer.guest_exec(cmd, &out, ms); },
+        [&] { return streamer.watching(); }, save_macos, log_runtime);
+    streamer.set_on_guest_ready([&] {
+        // Not urgent: the apps the user is opening get the Mac first. A connection that drops meanwhile skips it.
+        for (int i = 0; i < 15 && streamer.watching(); ++i) Sleep(1000);
+        if (streamer.watching()) macos_glass.on_guest_ready();   // no informed-choice gate: the default (full) is wanted
+        if (streamer.watching()) macos_sip.on_guest_ready();
+    });
+
     // (The old in-guest agent bridge isn't started: windows, input and launching go through the
     // streamer, and nothing listens on the agent port, so it only spun reconnecting.)
     streamer.start();
@@ -990,10 +1047,49 @@ int main(int argc, char** argv) {
 
     std::atomic<bool> app_scan_busy{false};
     std::atomic<uint64_t> foreground_requests{0};
+    // Keep-awake leases (POST /api/vm/busy): `wsm build` and `wsm exec` hold one while they run, so a long build over
+    // ssh is not paused as idle. Times are GetTickCount64 ms.
+    wsm::runtime::BusyLeases busy_leases;
+    auto leased = [&] { return busy_leases.active(static_cast<int64_t>(GetTickCount64())); };
 
     // Keeps the runtime warm, like a phone keeps apps in memory: boot it in the background once
     // (so the first app opens in seconds, not minutes), and pause it (vCPUs stopped, no CPU use)
     // after a few minutes with no app window open. Opening an app resumes it instantly.
+    // Wake on connect (include/wsm/wake_proxy.hpp): "listen:target" lines in runtime\config\wake-ports. A client of the listen
+    // port (tailscale serve points there) resumes a frozen Mac or boots a stopped one and is passed on to the target port.
+    static wsm::runtime::WakeProxy wake_proxy;
+    static wsm::runtime::WakePolicy wake_policy;
+    const std::string wake_policy_file = wsm_root + "\\runtime\\config\\wake-policy";
+    wake_policy.load(read_file_text(wake_policy_file));
+    auto wake_now_ms = [] { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    {
+        const auto routes = wsm::runtime::parse_wake_routes(read_file_text(wsm_root + "\\runtime\\config\\wake-ports"));
+        if (!routes.empty()) {
+            wsm::runtime::WakeProxy::Hooks h;
+            h.state = [&] {
+                const auto rs = runtime.status().state;
+                if (rs == wsm::runtime::RtState::Paused) return wsm::runtime::WakeState::Frozen;
+                return rs == wsm::runtime::RtState::Running ? wsm::runtime::WakeState::Ready : wsm::runtime::WakeState::Off;
+            };
+            h.resume = [&] { std::string e; runtime.resume(e); };
+            h.start = [&] { std::string e; runtime.ensure_running(e); };
+            h.guest_ready = [&] { return streamer.watching(); };
+            h.decide = [&](int port, const std::string& who, const std::string& app) {
+                bool created = false;
+                const auto d = wake_policy.check(port, who, app, wake_now_ms(), &created);
+                if (created) {   // a new caller wants to wake the sleeping Mac: tell the user, who decides in WSM > Network
+                    wsm::runtime::ToastRequest t; t.app = "WSM"; t.title = "Wake the Mac?";
+                    t.line2 = who + " is trying to reach " + (app.empty() ? "port " + std::to_string(port) : app) + " while the Mac sleeps.";
+                    t.line3 = "Open WSM > Network to allow or deny it."; t.tag = "wsm-wake-" + std::to_string(port) + who;
+                    std::string terr; wsm::runtime::show_toast(wsm_bin_dir, t, terr);
+                }
+                return d;
+            };
+            h.launch = [&](const std::string& app) { streamer.quick("open -a '" + app + "'", nullptr, 15000); };
+            wake_proxy.start(routes, std::move(h));
+        }
+    }
+    std::atomic<double> qemu_cores_now{0};   // the host governor's reading of QEMU's CPU use, for the idle rule below
     std::thread([&] {
         Sleep(3000);
         std::string e;
@@ -1003,16 +1099,26 @@ int main(int argc, char** argv) {
             runtime.ensure_running(e);
         int64_t idle_since = 0;
         int64_t idle_paused_at = 0;   // when the idle rule below paused the runtime
+        bool paused_with_windows = false;   // paused while Mac windows were still open (they are frozen until input wakes them)
+        int loop_n = 0;
         for (;;) {
-            Sleep(5000);
+            Sleep(1000);
             auto st = runtime.status().state;
+            if (st != wsm::runtime::RtState::Paused) paused_with_windows = false;
+            else if (paused_with_windows) {   // wake within a second of typing, clicking or a focused Mac window
+                DWORD fgp = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fgp);
+                if (fgp == GetCurrentProcessId() || streamer.input_quiet_ms() < 3000) { runtime.resume(e); paused_with_windows = false; idle_paused_at = 0; continue; }
+            }
+            streamer.set_frozen(paused_with_windows);
+            if (++loop_n % 5) continue;   // the rules below run every 5 s
             // Settings > "Free memory when idle": a pause keeps macOS's memory reserved; on PCs
             // with little RAM the user can have WSM shut macOS down instead, 10 minutes after it
             // went idle (an app then opens with a cold start).
             if (st != wsm::runtime::RtState::Paused) idle_paused_at = 0;
-            else if (idle_paused_at && !streamer.full_session() && std::filesystem::exists(wsm_root + "\\runtime\\config\\idle-shutdown")) {
+            // Never for a pause with Mac windows open: `shutdown -h now` would end those apps without asking to save.
+            else if (idle_paused_at && !paused_with_windows && !streamer.full_session() && std::filesystem::exists(wsm_root + "\\runtime\\config\\idle-shutdown")) {
                 const int64_t tnow = static_cast<int64_t>(GetTickCount64());
-                if (tnow - idle_paused_at > 7 * 60 * 1000 && !installer.busy() && !provisioner.busy() &&
+                if (tnow - idle_paused_at > static_cast<int64_t>(idle_shutdown_minutes(wsm_root)) * 60 * 1000 && !installer.busy() && !provisioner.busy() &&
                     !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running")) {
                     idle_paused_at = 0;
                     runtime.resume(e);
@@ -1037,10 +1143,20 @@ int main(int argc, char** argv) {
             int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
             // Idle = no app window, no install or setup, nothing sent to the runtime for a while
             // (a launch or install step in flight counts as activity). A file switches it off.
+            // Open Mac windows do not block the pause once nobody has typed into them for 10 minutes, none is focused and QEMU is
+            // quiet (< 1 core: a build or download keeps it above that and is never frozen).
+            DWORD fg_pid_idle = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid_idle);
+            // qemu itself costs ~1-1.8 host cores with a nearly idle guest (the display timer, exits), so "quiet" is
+            // well below what every vCPU busy would be: 80 % of the VM's vCPUs (never under 1 core).
+            int vm_cpus = 4; uint64_t vm_mib = 0; runtime.resources(vm_cpus, vm_mib);
+            const double quiet_cores_limit = std::max(1.0, 0.8 * vm_cpus);
+            const bool quiet_windows = streamer.window_count() > 0 && streamer.input_quiet_ms() >= 10 * 60 * 1000 &&
+                                       qemu_cores_now.load() < quiet_cores_limit && fg_pid_idle != GetCurrentProcessId();
             bool idle = wsm::runtime::runtime_idle_ready(st == wsm::runtime::RtState::Running,
-                        streamer.desktop_ready(), streamer.window_count(),
-                        installer.busy() || provisioner.busy() || app_scan_busy.load() || streamer.launching(),
-                        now - streamer.last_activity_ms()) &&
+                        streamer.desktop_ready(), quiet_windows ? 0 : streamer.window_count(),
+                        installer.busy() || provisioner.busy() || app_scan_busy.load() || streamer.launching() || wake_proxy.busy_within(10 * 60 * 1000) ||
+                            leased(),
+                        quiet_windows ? INT64_MAX / 2 : now - streamer.last_activity_ms()) &&
                         std::filesystem::exists(wsm_root + "\\runtime\\config\\runtime-ready.json") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running") &&
                         !std::filesystem::exists(wsm_root + "\\runtime\\config\\no-autopause") &&
@@ -1050,6 +1166,12 @@ int main(int argc, char** argv) {
             if (idle_since == 0) idle_since = now;
             if (now - idle_since > 3 * 60 * 1000) {
                 idle_since = 0;
+                // No window doesn't mean nothing to do: ask once, and keep running if a build is going (or if the Mac
+                // is too busy to answer).
+                std::string working;
+                if (streamer.watching() && (streamer.quick(wsm::runtime::kGuestWorkingCommand, &working, 20000, false) != 0 ||
+                                            working.find_first_of("0123456789") != std::string::npos))
+                    continue;
                 const std::string pending = wsm_root + "\\runtime\\config\\compact-pending";
                 bool requested = wsm::runtime::compact_requested(read_file_text(pending));
                 if (requested && snaps.image_has_points()) {   // compacting would drop the restore points: never do it behind their back
@@ -1072,7 +1194,7 @@ int main(int argc, char** argv) {
                                    qb.find("\"detect_zeroes\":\"on\"") != std::string::npos);
                     if (zeroes) streamer.run_guest_tool(wsm::runtime::guesttool::kShrink, "", nullptr, 40 * 60 * 1000);
                     if (wsm::runtime::maintenance_can_shutdown(activity, foreground_requests.load(),
-                            streamer.desktop_ready(), streamer.window_count(), installer.busy() || provisioner.busy() || streamer.launching())) {
+                            streamer.desktop_ready(), streamer.window_count(), installer.busy() || provisioner.busy() || streamer.launching() || leased())) {
                         if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
                         runtime.shutdown(e);
                         uint64_t b0 = 0, b1 = 0;
@@ -1086,7 +1208,7 @@ int main(int argc, char** argv) {
                     }
                     continue;
                 }
-                if (runtime.pause(e)) idle_paused_at = static_cast<int64_t>(GetTickCount64());
+                if (runtime.pause(e)) { idle_paused_at = static_cast<int64_t>(GetTickCount64()); paused_with_windows = quiet_windows; }
             }
         }
     }).detach();
@@ -1290,7 +1412,7 @@ int main(int argc, char** argv) {
         wsm::runtime::WindowStreamer::DesktopOptions o;
         o.monitor = r.monitor ? *r.monitor : -1; o.scale = r.scale; o.borderless = r.borderless; o.modifiers = r.modifiers;
         o.capture_keys = r.capture_keys; o.guest_cursor = r.guest_cursor; o.match_resolution = r.match_resolution;
-        o.filter = r.filter; o.sharpen = r.sharpen; o.span = r.span; o.toolbar = r.toolbar; o.exclusive = r.exclusive;
+        o.filter = r.filter; o.sharpen = r.sharpen; o.span = r.span; o.toolbar = r.toolbar; o.exclusive = r.exclusive; o.extra_displays = r.extra_displays;
         return streamer.desktop_open(o, err);
     };
     // One entry for the API, the hotkey, the tray and the CLI. With resource profiles on, a desktop that needs
@@ -1682,7 +1804,13 @@ int main(int argc, char** argv) {
         const std::string problem = wsm::bus::mem::merge_settings(memory_settings, read_file_text(memory_file));
         if (!problem.empty()) std::cerr << "[wsmd] memory.json ignored: " << problem << "\n";
     }
-    device_host.set_memory_settings(memory_settings);
+    std::atomic<bool> build_hold{false};
+    const auto apply_memory = [&] {   // the user's settings, minus adaptive memory while a build runs (memory_mu held)
+        wsm::bus::mem::Settings s = memory_settings;
+        if (build_hold.load()) s.adaptive = false;
+        device_host.set_memory_settings(s);
+    };
+    apply_memory();
     device_host.set_qemu_pid_provider([&runtime] { return runtime.memory_qemu_pid(); });   // the release check reads QEMU's memory
     device_host.set_bus_name_provider([&runtime] { return runtime.bus_device_name(); });  // the name= QEMU's bus really has
     runtime.set_devices_args_provider([&] {
@@ -1731,7 +1859,7 @@ int main(int argc, char** argv) {
         memory_settings.release = "off";
         memory_settings.off_reason = why;
         std::ofstream(memory_file, std::ios::trunc) << wsm::bus::mem::settings_json(memory_settings) << "\n";
-        device_host.set_memory_settings(memory_settings);
+        apply_memory();
         std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app)
             << "adaptive memory: release turned off: " << why << " (wsm memory release auto to try again)\n";
     };
@@ -1753,6 +1881,37 @@ int main(int argc, char** argv) {
         }
     }).detach();
 
+    // While a build runs, the balloon is let out; it goes back two minutes after the last compiler. Not when Windows
+    // itself is short of memory.
+    std::thread([&] {
+        int quiet = 0, tick = 0;
+        while (g_running.load()) {
+            Sleep(2000);   // a lease (wsm build / wsm exec) holds the balloon off within 2 s; compilers are looked for every 10 s
+            const bool probe = (++tick % 5) == 0;
+            bool hold = build_hold.load();
+            MEMORYSTATUSEX ms{};
+            ms.dwLength = sizeof(ms);
+            const bool pc_low = GlobalMemoryStatusEx(&ms) && wsm::bus::mem::host_low(ms.ullTotalPhys >> 20, ms.ullAvailPhys >> 20);
+            if (runtime.status().state != wsm::runtime::RtState::Running || pc_low) {
+                hold = false;
+            } else if (leased()) {
+                hold = true; quiet = 0;   // a build or a command is attached: do not wait for the first compiler to show up
+            } else if (probe && streamer.watching()) {
+                std::string found;
+                if (streamer.quick(wsm::runtime::kGuestBuildingCommand, &found, 8000, false) == 0) {
+                    if (found.find_first_of("0123456789") != std::string::npos) { hold = true; quiet = 0; }
+                    else if (hold && ++quiet >= 12) hold = false;
+                }   // no answer (a very busy Mac): leave it as it is
+            }
+            if (hold == build_hold.load()) continue;
+            std::lock_guard<std::mutex> lk(memory_mu);
+            build_hold.store(hold);
+            apply_memory();
+            std::ofstream(wsm_root + "\\logs\\runtime.log", std::ios::app)
+                << (hold ? "adaptive memory: held off while the Mac builds\n" : "adaptive memory: back after the build\n");
+        }
+    }).detach();
+
     // ---- Host resource usage (docs/host-resources.md): live CPU cap / priority / EcoQoS on QEMU, no restart.
     namespace hr = wsm::runtime::hostres;
     const std::string host_usage_file = wsm_root + "\\runtime\\config\\host-usage";
@@ -1771,8 +1930,15 @@ int main(int argc, char** argv) {
             DWORD fg_pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid);
             const bool focused = fg_pid == GetCurrentProcessId();      // the compositor's (and Mac Desktop's) windows live in this process
             const double usage = limiter.cpu_cores();
+            qemu_cores_now.store(usage);
             const double bg_cap_cores = hr::plan_for(mode, true).cap_pct_of_vcpus / 100.0 * cpus;
-            const bool bg = mode == hr::Mode::Unlimited ? false : governor.tick(focused, usage, bg_cap_cores);
+            // Not "focused" while the user's own Mac Desktop / window is the foreground; otherwise 90 s without input = background.
+            // A held keep-awake lease (wsm build / exec / shell) means real work is running: never drop to below-normal
+            // priority + EcoQoS then (measured: a tink build took 35-40 min in that state vs 22-25 min at normal priority,
+            // because Balanced has no cap for the governor's "VM wants more" exit to compare against).
+            const bool bg = mode == hr::Mode::Unlimited ? false
+                          : leased() ? (governor.tick(true, usage, bg_cap_cores, streamer.input_quiet_ms()), false)
+                          : governor.tick(focused, usage, bg_cap_cores, streamer.input_quiet_ms());
             const hr::Plan plan = hr::plan_for(mode, bg);
             if (!have_last || !(plan == last) || mode != last_mode) { limiter.apply(pid, plan, cpus); last = plan; last_mode = mode; have_last = true; }
             std::lock_guard<std::mutex> lk(host_usage.mu);
@@ -1883,6 +2049,7 @@ int main(int argc, char** argv) {
              << ",\"qmp_from\":\"" << json_escape_str(rt.qmp_from) << "\""
              << ",\"guest_connected\":" << (streamer.watching() ? "true" : "false")
              << ",\"open_windows\":" << streamer.window_count()
+             << ",\"sip\":" << macos_sip.event_json()   // restart_needed: the Manager says "fully shut down and start macOS"
              // the Mac's watchdog (G lines, docs/guest-watchdog.md): level, one-line summary, age; null until it reports
              << ",\"watchdog\":" << integ.watchdog_json(steady_now_ms());
         return body.str();
@@ -1931,13 +2098,14 @@ int main(int argc, char** argv) {
     struct Kick { std::mutex mu; std::condition_variable cv; bool due = false; } kick;
     // After a change request (start, stop, a setting): look again now rather than within the second.
     auto kick_worker = [&] { { std::lock_guard<std::mutex> g(kick.mu); kick.due = true; } kick.cv.notify_one(); };
+    netsvc.set_loopback_changed(kick_worker);      // a tunnel opened or closed: push it on /api/events now
     auto publish_state = [&] {
         std::string vm_json;
         {
             std::lock_guard<std::mutex> g(vm_snap.mu);
             vm_json = "{" + vm_snap.live + (vm_snap.fixed.empty() ? "" : "," + vm_snap.fixed) + "}";
         }
-        events.publish(wsm::api_events::state_json(vm_json, provision.to_json(), windows_json()));
+        events.publish(wsm::api_events::state_json(vm_json, provision.to_json(), windows_json(), netsvc.loopback_json()));
     };
     std::thread([&] {
         for (;;) {
@@ -1953,6 +2121,15 @@ int main(int argc, char** argv) {
         if (method == "GET" && path == "/api/vm/status") return http_response(200, "OK", vm_status_json());
         if (method == "GET" && path == "/api/provision/status") return http_response(200, "OK", provision.to_json());
         if (method == "GET" && path == "/api/windows") return http_response(200, "OK", windows_json());
+        if (path == "/api/settings/macos" && (method == "GET" || method == "POST")) {
+            // SIP and visual effects in macOS (wsm/macos_sip.hpp, wsm/macos_glass.hpp). With the other /api/settings/* in
+            // spirit, but here: it waits on the guest (up to a minute while OpenCore is edited), which must not hold the
+            // API lock. Each controller runs one guest operation at a time itself; a POST goes to the one its key names.
+            std::string js;
+            const int code = wsm::runtime::glass::handle_settings(method, method == "POST" ? extract_http_body(req) : std::string(),
+                                                                  macos_sip, macos_glass, js);
+            return http_response(code, code == 200 ? "OK" : "Bad Request", js);
+        }
         if (method == "POST" && path == "/api/dialog/pick-app") {
             // The Open dialog stays up as long as the user wants: never under the API lock.
             std::string picked = pick_macos_file_dialog();
@@ -2105,6 +2282,23 @@ int main(int argc, char** argv) {
                 int c = 0; std::string j;
                 wsm::runtime::gd::handle_api(method, path, extract_http_body(req), wsm_root, toml, wsm::runtime::gd::windows_monitors(), c, j);
                 resp = http_response(c, status_text(c), j);
+            } else if (path == "/api/settings/second-display") {
+                // Real extra Mac displays for Desktop mode (docs/multi-display.md), off by default. The VNC servers of heads 2 and 3 and the
+                // head sizes need the VM started again (restart_needed).
+                int c = 0; std::string j;
+                wsm::runtime::sd::handle_api(method, path, extract_http_body(req), wsm_root,
+                    [](int port) { return wsm::runtime::canvas_vnc_listening(port); },
+                    [] { return wsm::runtime::gd::windows_monitors(); },
+                    [&streamer] { return streamer.multi_state_json(); }, c, j);
+                resp = http_response(c, status_text(c), j);
+            } else if (path == "/api/settings/canvas-display") {
+                // Window mode's canvas display (docs/canvas-display.md), on (auto) by default. The streamer picks the file up
+                // within 2 s; the head-1 VNC server needs the VM started again (restart_needed).
+                int c = 0; std::string j;
+                wsm::runtime::canvas::handle_api(method, path, extract_http_body(req), wsm_root,
+                    [] { return wsm::runtime::canvas_vnc_listening(wsm::runtime::canvas::kVncPortHead1); },
+                    [&streamer] { return streamer.canvas_state_json(); }, c, j);
+                resp = http_response(c, status_text(c), j);
             } else if (method == "GET" && path == "/api/window-stats") {
                 // Window mode pipeline statistics (docs/window-mode-resize.md): collection runs for `?keep=` seconds (default 30).
                 int keep = 30;
@@ -2168,7 +2362,7 @@ int main(int argc, char** argv) {
                     if (problem.empty()) {
                         memory_settings = next;
                         std::ofstream(memory_file, std::ios::trunc) << wsm::bus::mem::settings_json(memory_settings) << "\n";
-                        device_host.set_memory_settings(memory_settings);
+                        apply_memory();
                     }
                 }
                 if (!problem.empty()) {
@@ -2810,6 +3004,13 @@ int main(int argc, char** argv) {
                 }
                 resp = ok ? http_response(200, "OK", netsvc.status_json())
                           : http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(e) + "\"}");
+            } else if (method == "POST" && path == "/api/net/replay") {
+                const std::string body = extract_http_body(req);
+                std::string url, msg;
+                wsm::runtime::net::detail::str_field(body, "url", 0, body.size(), url);
+                const bool ok = netsvc.replay_url(url, msg);
+                resp = http_response(ok ? 200 : 400, ok ? "OK" : "Bad Request",
+                                     std::string("{\"ok\":") + (ok ? "true" : "false") + ",\"" + (ok ? "message" : "error") + "\":\"" + json_escape_str(msg) + "\"}");
             } else if (method == "POST" && path == "/api/net/test") {
                 resp = http_response(200, "OK", netsvc.test_json());
             } else if (method == "GET" && path == "/api/health") {
@@ -2859,6 +3060,25 @@ int main(int argc, char** argv) {
                     resp = http_response(500, "Internal Server Error",
                                          "{\"ok\":false,\"error\":\"" + json_escape_str(start_err) + "\"}");
                 }
+            } else if (path == "/api/vm/busy" && (method == "GET" || method == "POST")) {
+                // Keep-awake leases (docs/wsm-build.md). POST {"id":"build-42","reason":"wsm build notes","ttl_s":120}
+                // takes or renews one; ttl_s 0 releases it. Both answer the lease list.
+                const int64_t tnow = static_cast<int64_t>(GetTickCount64());
+                std::string problem;
+                if (method == "POST") {
+                    const std::string body = extract_http_body(req);
+                    wsm::runtime::mj::Value v;
+                    if (!wsm::runtime::mj::parse(body, v) || !v.is_obj()) problem = "expected a JSON object";
+                    else if (!busy_leases.renew(v.str("id"), v.str("reason"), static_cast<int64_t>(v.num("ttl_s", 120) * 1000), tnow))
+                        problem = "bad id (letters, digits, . _ -; at most 64) or too many leases";
+                }
+                if (!problem.empty()) resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(problem) + "\"}");
+                else {
+                    // memory_hold: adaptive memory is held off while the Mac builds (wsm build reports it).
+                    std::string j = busy_leases.json(tnow);
+                    if (j.size() > 1 && j.back() == '}') j.insert(j.size() - 1, std::string(j.find(':') != std::string::npos ? "," : "") + "\"memory_hold\":" + (build_hold.load() ? "true" : "false"));
+                    resp = http_response(200, "OK", j);
+                }
             } else if (method == "POST" && path == "/api/vm/sleep") {
                 // Pause: no CPU use, apps open again in seconds.
                 std::string e; bool ok = runtime.pause(e);
@@ -2901,19 +3121,62 @@ int main(int argc, char** argv) {
                 } else {
                     resp = http_response(400, "Bad Request", "{\"ok\":false}");
                 }
+            } else if (method == "GET" && path == "/api/wake") {
+                const int64_t wn = wake_now_ms();
+                std::string j = "{\"requests\":[";
+                const auto rq = wake_policy.requests();
+                for (size_t i = 0; i < rq.size(); ++i) {
+                    const auto& q = rq[rq.size() - 1 - i];
+                    j += std::string(i ? "," : "") + "{\"id\":" + std::to_string(q.id) + ",\"port\":" + std::to_string(q.port) + ",\"who\":\"" + json_escape_str(q.who) +
+                         "\",\"app\":\"" + json_escape_str(q.app) + "\",\"state\":\"" + q.state + "\",\"count\":" + std::to_string(q.count) +
+                         ",\"ago_s\":" + std::to_string((wn - q.last_ms) / 1000) + "}";
+                }
+                j += "],\"rules\":[";
+                const auto rl = wake_policy.rules(wn);
+                for (size_t i = 0; i < rl.size(); ++i)
+                    j += std::string(i ? "," : "") + "{\"allow\":" + (rl[i].allow ? "true" : "false") + ",\"port\":" + std::to_string(rl[i].port) + ",\"who\":\"" +
+                         json_escape_str(rl[i].who) + "\",\"once\":" + (rl[i].expires_ms ? "true" : "false") + "}";
+                j += "],\"pending\":" + std::to_string(wake_policy.pending_count()) + ",\"enabled\":" + "true" + "}";
+                resp = http_response(200, "OK", j);
+            } else if (method == "POST" && path == "/api/wake/decide") {
+                // Body: "<id> allow-once|allow|deny"
+                std::istringstream bs(extract_http_body(req)); int id = 0; std::string mode; bs >> id >> mode;
+                const bool ok = wake_policy.decide(id, mode, wake_now_ms());
+                if (ok) { std::ofstream(wake_policy_file, std::ios::trunc) << wake_policy.serialize(); }
+                resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
+            } else if (method == "POST" && path == "/api/wake/rule") {
+                // Body: "allow|deny <port> <who>" adds a rule, "remove <port> <who>" removes it.
+                std::istringstream bs(extract_http_body(req)); std::string verb, who; int port = 0; bs >> verb >> port >> who;
+                bool ok = false;
+                if (verb == "remove") ok = wake_policy.remove(port, who);
+                else if (verb == "allow" || verb == "deny") ok = wake_policy.add_rule(verb == "allow", port, who);
+                if (ok) { std::ofstream(wake_policy_file, std::ios::trunc) << wake_policy.serialize(); }
+                resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
             } else if (method == "GET" && path == "/api/settings/idle-shutdown") {
                 MEMORYSTATUSEX ms{}; ms.dwLength = sizeof(ms);
                 GlobalMemoryStatusEx(&ms);
                 resp = http_response(200, "OK", std::string("{\"enabled\":") +
                                      (std::filesystem::exists(wsm_root + "\\runtime\\config\\idle-shutdown") ? "true" : "false") +
+                                     ",\"minutes\":" + std::to_string(idle_shutdown_minutes(wsm_root)) +
                                      ",\"host_mib\":" + std::to_string(ms.ullTotalPhys >> 20) + "}");
             } else if (method == "POST" && path == "/api/settings/idle-shutdown") {
                 const std::string value = extract_http_body(req);
                 std::error_code iec;
                 const std::string marker = wsm_root + "\\runtime\\config\\idle-shutdown";
-                if (value == "on") { std::filesystem::create_directories(wsm_root + "\\runtime\\config", iec); std::ofstream(marker) << "on\n"; }
-                else if (value == "off") std::filesystem::remove(marker, iec);
-                resp = value == "on" || value == "off" ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
+                // Body: "on", "off", "on <minutes>" or "minutes <n>" (1..1440): how long a paused Mac sits idle before it shuts down.
+                std::string word; int mins = 0;
+                { std::istringstream vs(value); vs >> word >> mins; }
+                const bool has_mins = mins >= 1 && mins <= 1440;
+                const bool ok = (word == "off") || (word == "on" && (value.find(' ') == std::string::npos || has_mins)) || (word == "minutes" && has_mins);
+                // The marker is the on/off switch: "minutes" changes the time of an existing one and never turns shutdown on.
+                // Read the old minutes before the ofstream truncates the file ("on" alone keeps them).
+                const int keep = has_mins ? mins : idle_shutdown_minutes(wsm_root);
+                if (ok && word == "minutes" && !std::filesystem::exists(marker, iec)) {
+                } else if (ok && word != "off") {
+                    std::filesystem::create_directories(wsm_root + "\\runtime\\config", iec);
+                    std::ofstream(marker) << "on " << keep << "\n";
+                } else if (ok) std::filesystem::remove(marker, iec);
+                resp = ok ? http_response(200, "OK", "{\"ok\":true}") : http_response(400, "Bad Request", "{\"ok\":false}");
             } else if (method == "GET" && path == "/api/settings/resources") {
                 int cpus = 4; uint64_t mib = 5120;
                 runtime.resources(cpus, mib);

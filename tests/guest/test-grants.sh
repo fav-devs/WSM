@@ -86,4 +86,20 @@ expect "back to the original rows" [ "$(q "SELECT group_concat(client) FROM acce
 python3 -I "$R/tests/guest/make_tcc_db.py" "$T/future.db" --future
 refuse "unknown schema refused" sh "$G" --grant --tcc-db "$T/future.db" --conf "$T/grants.conf" --state-dir "$T/state3"
 expect "future db untouched" [ "$("$R/tests/guest/mock/sqlite3" "$T/future.db" "SELECT count(*) FROM access;")" = 0 ]
+# The shipped list: ONE client, wsm-agent, with the four services (docs/unattended-grants.md).
+SHIPPED="$R/src/wsm-guest-agent/grants/grants.conf"
+clients=$(grep -v '^[[:space:]]*#' "$SHIPPED" | awk -F'|' 'NF>=4 {gsub(/ /, "", $4); print $4}' | sort -u)
+expect "grants.conf has one client" [ "$clients" = /Users/wsm/bin/wsm-agent ]
+svc=$(grep -v '^[[:space:]]*#' "$SHIPPED" | awk -F'|' 'NF>=4 {gsub(/ /, "", $2); print $2}' | sort | tr '\n' ' ')
+expect "grants.conf services" [ "$svc" = "kTCCServiceAccessibility kTCCServicePostEvent kTCCServiceScreenCapture kTCCServiceSystemPolicyAllFiles " ]
+# ... and it grants all four to the one path, with one csreq (the mocked codesign knows com.wsm.agent).
+printf 'signed:com.wsm.agent\n' > "$T/bin/wsm-agent"
+sed "s#/Users/wsm/bin/wsm-agent#$T/bin/wsm-agent#" "$SHIPPED" > "$T/agent.conf"
+python3 -I "$R/tests/guest/make_tcc_db.py" "$T/agent.db"
+expect "grant the shipped list" env MOCK_SIP=fsoff sh "$G" --grant --tcc-db "$T/agent.db" --conf "$T/agent.conf" --state-dir "$T/state-agent"
+aq() { "$R/tests/guest/mock/sqlite3" "$T/agent.db" "$1"; }
+expect "4 rows, one client" [ "$(aq "SELECT count(*) FROM access WHERE client='$T/bin/wsm-agent' AND auth_value=2;")" = 4 ]
+expect "one csreq for all of them" [ "$(aq "SELECT count(DISTINCT hex(csreq)) FROM access WHERE client='$T/bin/wsm-agent';")" = 1 ]
+acs=$(aq "SELECT hex(csreq) FROM access WHERE service='kTCCServiceScreenCapture';")
+expect "csreq names com.wsm.agent" sh -c "printf '%s' '$acs' | grep -q $(printf 'com.wsm.agent' | od -An -tx1 | tr -d ' \n' | tr a-f A-F)"
 exit $fail

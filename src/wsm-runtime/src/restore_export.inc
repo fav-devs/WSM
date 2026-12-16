@@ -209,6 +209,14 @@ bool SnapshotManager::import_backup(const std::string& folder_in, const std::str
         done_bytes += static_cast<double>(f.bytes);
     }
     std::string out;
+    // The manifest's checksums only say the files arrived as written, not who wrote them. A qcow2 header can name a backing
+    // file (the Mac reads that host file) or an external data file (the Mac's writes land in it): a WSM export never has either.
+    if (run("info --output=json \"" + partial + "\\" + bk::kDiskName + "\"", &out, 0) != 0 ||
+        out.find("\"backing-filename\"") != std::string::npos || out.find("\"full-backing-filename\"") != std::string::npos ||
+        out.find("\"data-file\"") != std::string::npos) {
+        fs::remove_all(partial, ec); err = "The imported disk refers to other files on this PC (a backing or data file). Nothing was imported."; return false;
+    }
+    out.clear();
     if (run("check -q \"" + partial + "\\" + bk::kDiskName + "\"", &out, 0) != 0) { fs::remove_all(partial, ec); err = "The imported disk failed its check."; return false; }
 
     std::set<int> used;

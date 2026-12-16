@@ -9,7 +9,7 @@ four places:
 | Terminal | `wsmg settings` (list), `wsmg settings set ID VALUE`, `wsmg settings run ACTION`, `--json` for programs |
 | Terminal, interactive | `wsmg menu`: a numbered list. A switch flips, a choice moves to its next value, an action runs, `q` ends it |
 | Menu bar | WSM Companion > **Settings**: switches with checkmarks, choices as a submenu, actions as items |
-| Windows | The Manager's **Mac > Settings** page: switches, a list for the choice, **Run** for each action with its report |
+| Windows | The Manager's **Settings > Mac** section: switches, a list for the choice, **Run** for each action with its report |
 
 The full-session account (docs/full-session.md) gets its own small menu. Its main item is
 **Log Out and Go Back to Windows Apps**.
@@ -23,8 +23,8 @@ The full-session account (docs/full-session.md) gets its own small menu. Its mai
 | `links` | on/off | Web and mail links clicked on the Mac open on Windows (rules: `link-rules.json`) | `install-link-router --install` or `--uninstall`. It reads `unavailable` when the Link Router app was not built |
 | `apps` | on/off | Running Mac apps and Dock badges on the Windows taskbar, clipboard pictures, dragging files out, screen control for agents | `wsmg agents enable\|disable apps` |
 | `companion` | on/off | WSM Companion at login | `wsmg agents enable\|disable companion` (the menu asks first, because it closes itself) |
-| `memory-headroom` | small/normal/large | Adaptive memory: room to spare | `wsmg memory set headroom_mib 512\|1024\|2048` (Manager > Memory > Advanced) |
-| `memory-shrink` | slow/normal/fast | Adaptive memory: giving back | `wsmg memory set shrink_step_max_mib 256\|1024\|2048` (Manager > Memory > Advanced) |
+| `memory-headroom` | small/normal/large | Adaptive memory: room to spare | `wsmg memory set headroom_mib 512\|1024\|2048` (Manager > Resources > Memory > Advanced) |
+| `memory-shrink` | slow/normal/fast | Adaptive memory: giving back | `wsmg memory set shrink_step_max_mib 256\|1024\|2048` (Manager > Resources > Memory > Advanced) |
 | `watchdog` | on/off | The guest watchdog: Windows notifications for kernel panics, crashes, crash loops and a slow Mac ([guest-watchdog.md](guest-watchdog.md)) | `wsmg agents enable\|disable watchdog` |
 
 | Action | What it does |
@@ -53,7 +53,7 @@ arguments.
 
 ## From Windows: `/api/guest/settings`
 
-The Manager's Mac > Settings page (`MacSettingsPage`, model `MacSettings.cs`) talks to wsmd. wsmd runs
+The Manager's Settings > Mac section (`MacSettingsSection`, model `MacSettings.cs`) talks to wsmd. wsmd runs
 `~/bin/wsmg settings` in macOS over SSH, as the Mac user, on the request's own thread (the app
 library service, like `/api/guest/config`). Requests from web pages are refused.
 

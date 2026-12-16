@@ -1,4 +1,4 @@
-// wsm-watchdog, the daemon's state machine (docs/guest-watchdog.md). POSIX file I/O only: the macOS
+// The watchdog (wsm-agent watchdog), the daemon's state machine (docs/guest-watchdog.md). POSIX file I/O only: the macOS
 // specifics (kqueue, launchctl, ps, load average) come in through wd_ops, so tests/guest/test_watchdog.c
 // drives the whole flow on Linux with fakes.
 //
@@ -65,7 +65,7 @@ void wd_engine_tick(wd_engine *e, int64_t now_s);
 int wd_engine_record(wd_engine *e, wd_event *ev, int64_t now_s);
 // Writes state.json (and queues the G line) now when force, else when the rules say so.
 void wd_engine_publish(wd_engine *e, int64_t now_s, int force);
-// Queues a test notification (wsm-watchdog test-notify). 0 or -1.
+// Queues a test notification (wsmg watchdog test-notify). 0 or -1.
 int wd_engine_test_notify(wd_engine *e, int64_t now_s);
 
 // Small file helpers shared with the command line.

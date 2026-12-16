@@ -396,6 +396,14 @@ enable_sudo() {
     log "password-less sudo on (opted in)"
 }
 
+# Spotlight indexing off: it makes a VM with no real disk or GPU crawl for minutes after boot (load average over 100) and
+# nothing in WSM needs it. Only on a live system (mdutil has no meaning for an offline target).
+spotlight_off() {
+    if [ -n "$R" ]; then log "spotlight: skipped (offline target)"; return 0; fi
+    run mdutil -a -i off >/dev/null 2>&1 || log "spotlight: mdutil failed (left on)"
+    log "spotlight indexing off"
+}
+
 # Adaptive memory: only the wish. Nothing is built yet (no Command Line Tools on a fresh system) and nothing runs as
 # root from here; wsmg reads this after its install (wsmg memory setup, memory_auto) and marks it done.
 record_memory() {
@@ -453,6 +461,7 @@ main() {
     if [ "$M_sudo_nopasswd" = yes ] && ! done_step sudo; then enable_sudo; mark_step sudo; fi
     if [ "$M_autologin" = yes ] && ! done_step autologin; then enable_autologin; mark_step autologin; fi
     done_step memory || { record_memory; mark_step memory; }
+    done_step spotlight || { spotlight_off; mark_step spotlight; }
     if [ "$DRY" = 0 ]; then
         chown -R "$M_user_uid:20" "$H" 2>/dev/null || [ -n "$R" ] || die "chown $H"
         # defaults run as root creates new files 0600; loginwindow and the user must read these.

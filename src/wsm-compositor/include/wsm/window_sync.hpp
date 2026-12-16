@@ -209,7 +209,23 @@ struct MacReport {
     int64_t now_ms = 0;
     int64_t windows_size_ms = 0;       // when Windows last gave the window a size of its own
     int64_t windows_wins_ms = 2500;    // how long the Mac gets to follow such a size
+    // When the Mac window took the size it has now (its first report of it; kNoReport = unknown), and how
+    // long it must keep it to count as settled. Lets an aspect-locked app (iOS Simulator) be letterboxed
+    // as soon as it has answered instead of after windows_wins_ms.
+    static constexpr int64_t kNoReport = INT64_MIN / 2;
+    int64_t mac_size_ms = kNoReport;
+    int64_t mac_settle_ms = 300;
 };
+// How long after Windows sized a window the compositor keeps looking at it without a report (below).
+constexpr int64_t kRecheckForMs = 10000;
+
+// The Mac window is short of the Windows window in one dimension only and matches the other: what an
+// app with a fixed aspect ratio does when it is snapped (Simulator: 1280x1392 asked, 616x1391 given).
+inline bool one_side_short(const MacReport& r, int tol = 3) {
+    const bool w_short = r.mac_w < r.win_w - tol, h_short = r.mac_h < r.win_h - tol;
+    const bool w_same = std::abs(r.mac_w - r.win_w) <= tol, h_same = std::abs(r.mac_h - r.win_h) <= tol;
+    return (w_short && h_same) || (h_short && w_same);
+}
 struct MacOutcome {
     bool apply_windows = false;        // resize the Windows window to the Mac's size (once; an echo for SizeSync)
     bool place_windows = false;        // move/size the Windows window to the Mac's geometry (also when only the place differs)
@@ -223,8 +239,17 @@ inline MacOutcome reconcile_mac_report(SizeSync& sync, const MacReport& r, bool 
     o.letterbox = letterbox_before;
     const bool differs = !sizes_match(r.mac_w, r.mac_h, r.win_w, r.win_h, 1);
     const bool windows_auth = r.zoomed || r.now_ms - r.windows_size_ms < r.windows_wins_ms;
+    // Snapped or maximized, and the Mac answered this Windows size with a frame that is short in one
+    // dimension and has stayed that way: a fixed aspect ratio. Asking again changes nothing, so it is
+    // letterboxed now rather than after windows_wins_ms.
+    const bool aspect_locked = differs && r.zoomed && one_side_short(r) &&
+                               r.mac_size_ms >= r.windows_size_ms && r.now_ms - r.mac_size_ms >= r.mac_settle_ms;
     bool apply = true;
-    if (differs) {
+    if (aspect_locked) {
+        apply = false;
+        sync.mac_refused(r.win_w, r.win_h, r.now_ms);   // not asked again; no limits learned (they depend on the other side)
+        o.letterbox = true;
+    } else if (differs) {
         const auto d = sync.mac_changed(r.mac_w, r.mac_h, r.now_ms, windows_auth, r.win_w, r.win_h);
         if (windows_auth) {
             apply = false;
@@ -234,8 +259,12 @@ inline MacOutcome reconcile_mac_report(SizeSync& sync, const MacReport& r, bool 
                 // (never asked again for this size), and if Windows maximized or snapped it, show the Mac
                 // window 1:1 in the middle; otherwise the Windows window follows the Mac, once.
                 sync.mac_refused(r.win_w, r.win_h, r.now_ms);
-                if (r.mac_w < r.win_w - 1) o.learned.max_w = r.mac_w; else if (r.mac_w > r.win_w + 1) o.learned.min_w = r.mac_w;
-                if (r.mac_h < r.win_h - 1) o.learned.max_h = r.mac_h; else if (r.mac_h > r.win_h + 1) o.learned.min_h = r.mac_h;
+                // Short in one dimension only while snapped looks like an aspect lock: a "maximum width"
+                // learned from it would stop the user from widening the window later, so none is.
+                if (!(r.zoomed && one_side_short(r))) {
+                    if (r.mac_w < r.win_w - 1) o.learned.max_w = r.mac_w; else if (r.mac_w > r.win_w + 1) o.learned.min_w = r.mac_w;
+                    if (r.mac_h < r.win_h - 1) o.learned.max_h = r.mac_h; else if (r.mac_h > r.win_h + 1) o.learned.min_h = r.mac_h;
+                }
                 if (r.zoomed) o.letterbox = true; else apply = true;
             }
         }
@@ -249,6 +278,18 @@ inline MacOutcome reconcile_mac_report(SizeSync& sync, const MacReport& r, bool 
         o.place_windows = true;
     }
     return o;
+}
+
+// The runtime reports a Mac window only when its frame changes, so an app that refuses a size (or
+// answers once with a smaller one) sends nothing more and reconcile_mac_report is not called again.
+// True while the compositor should call it again on its own (a timer) with the same report: waiting
+// for windows_wins_ms or the settle time to pass, or a letterbox to clear after the window was
+// unsnapped. Bounded: kRecheckForMs after Windows last sized the window.
+inline bool needs_recheck(const MacReport& r, bool letterbox) {
+    const bool differs = !sizes_match(r.mac_w, r.mac_h, r.win_w, r.win_h, 1);
+    if (!differs) return letterbox;
+    if (letterbox) return !r.zoomed;
+    return r.now_ms - r.windows_size_ms < r.windows_wins_ms + kRecheckForMs;
 }
 
 // Where a source picture of `src_w` x `src_h` is drawn inside a `client_w` x `client_h` window when

@@ -1,5 +1,6 @@
 #pragma once
 #include "wsm/protocol.hpp"
+#include "wsm/traffic_lights.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -45,6 +46,9 @@ struct InputCallbacks {
     // HTCAPTION for empty title bar (native drag) or HTMINBUTTON for the guest's minimize
     // button; 0 sends the point to the guest as normal input.
     std::function<int(uint64_t window_id, int x, int y)> hit_caption;
+    // A click on a host-drawn traffic light (set_window_lights): action 0 = red (close), 1 = yellow (the host window is being
+    // minimised too), 3 = the window came back from minimised (restore). Green is Windows' own maximize and has no call.
+    std::function<void(uint64_t window_id, int action)> on_traffic_light;
     // Files dropped from File Explorer onto an app window (full Windows paths, UTF-16).
     std::function<void(uint64_t window_id, const std::vector<std::wstring>& paths)> on_files_dropped;
     // The same drop with where the pointer let go: window-local runtime points (the same space as mouse events).
@@ -122,6 +126,9 @@ public:
     // 1 indeterminate, 2 normal with permille 0..1000. Any thread; kept and put back when Explorer
     // recreates the button.
     void set_window_progress(uint64_t window_id, int state, int permille);
+    // The Mac window's traffic lights (AX rects, window-local runtime points): drawn over the frame, hit-tested (HTCLOSE /
+    // HTMINBUTTON / HTMAXBUTTON), hover handled locally. Any thread. lights.valid = false removes them.
+    void set_window_lights(uint64_t window_id, const lights::Lights& lights);
 
     // Size of macOS windows on Windows: runtime points x scale = Windows pixels (1.0 to 3.0).
     // Without it a 150 % / 200 % Windows display showed Mac apps at their 100 % size, with text

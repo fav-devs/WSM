@@ -84,32 +84,49 @@
                 }
               ]
             },
-            "second": {
+            "extra": {
               "type": "object",
-              "description": "A second Mac display on another monitor (next macOS start). POST /api/settings/second-display.",
+              "description": "Real extra Mac displays for Desktop mode, one per extra Windows monitor (next macOS start). POST /api/settings/second-display. See docs/multi-display.md.",
               "additionalProperties": false,
               "properties": {
-                "enabled": {
-                  "type": "boolean",
-                  "description": "Turn the second display on."
+                "mode": {
+                  "type": "string",
+                  "enum": ["off", "auto", "on"],
+                  "description": "off: one Mac display (Span all still works); auto/on: Desktop mode shows one Mac display per Windows monitor."
                 },
-                "monitor": {
+                "count": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2,
+                  "description": "How many extra Mac displays (heads 2 and 3 of the virtual GPU)."
+                },
+                "main_monitor": {
                   "type": "integer",
                   "minimum": -1,
                   "maximum": 15,
-                  "description": "Windows monitor index, -1 = automatic."
+                  "description": "Windows monitor (EnumDisplayMonitors order) that shows the main Mac display ; -1 (the default) = the primary monitor."
                 },
-                "width": {
+                "monitor_1": {
                   "type": "integer",
-                  "minimum": 640,
-                  "maximum": 8192,
-                  "description": "Width in pixels (with height); leave both out for the main display's size."
+                  "minimum": -1,
+                  "maximum": 15,
+                  "description": "Windows monitor of extra display 1; -1 = the next free one in index order."
                 },
-                "height": {
+                "monitor_2": {
                   "type": "integer",
-                  "minimum": 640,
-                  "maximum": 8192,
-                  "description": "Height in pixels (with width)."
+                  "minimum": -1,
+                  "maximum": 15,
+                  "description": "Windows monitor of extra display 2; -1 = the next free one in index order."
+                },
+                "size_1": {
+                  "type": "string",
+                  "pattern": "^(auto|[0-9]{3,4}x[0-9]{3,4})$",
+                  "description": "\"auto\" (the monitor's own size) or WIDTHxHEIGHT in pixels, 640 to 8192."
+                },
+                "size_2": {
+                  "type": "string",
+                  "pattern": "^(auto|[0-9]{3,4}x[0-9]{3,4})$",
+                  "description": "\"auto\" (the monitor's own size) or WIDTHxHEIGHT in pixels, 640 to 8192."
                 }
               }
             }
@@ -688,6 +705,23 @@
         "full_session_shortcut": {
           "type": "boolean",
           "description": "Start menu entry \"macOS (full session)\". POST /api/session/shortcut."
+        }
+      }
+    },
+    "windows": {
+      "type": "object",
+      "description": "Window mode. POST /api/settings/canvas-display (docs/canvas-display.md).",
+      "additionalProperties": false,
+      "properties": {
+        "canvas": {
+          "type": "string",
+          "enum": ["off", "auto", "on"],
+          "description": "Canvas display (experimental): arrange the streamed Mac windows on a hidden second Mac display and crop them from it. Default off."
+        },
+        "canvas_source": {
+          "type": "string",
+          "enum": ["auto", "vnc", "screendump"],
+          "description": "Where the canvas display's pixels come from. auto: VNC head 1 when the VM was started with it, else QMP screendumps."
         }
       }
     },

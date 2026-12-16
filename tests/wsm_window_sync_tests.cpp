@@ -1,4 +1,5 @@
 #include "wsm/window_sync.hpp"
+#include "wsm/window_viewport.hpp"
 #include <iostream>
 
 #define CHECK(x) do { if (!(x)) { std::cerr << "window_sync test failed at " << __LINE__ << ": " #x "\n"; return 1; } } while (0)
@@ -78,6 +79,74 @@ static int user_sizes(SizeSync& sync, FakeGuest& mac, FakeWindows& win, int64_t 
     if (d.act) mac.ask(d.w, d.h, t);
     return d.act ? 1 : 0;
 }
+
+// ---- the compositor as it really runs: the runtime reports a Mac frame only when it changes, and a
+// timer (kSizeRecheckTimer, 250 ms) calls reconcile_mac_report again while needs_recheck says so.
+// The Mac is an app with a fixed aspect ratio (iOS Simulator): it takes the largest frame of its shape
+// that fits the size asked, and never more than the Mac screen's height.
+struct AspectMac {
+    double aspect = 616.0 / 1391.0;   // width / height
+    int max_h = 1391;                 // the Mac screen below the menu bar
+    int w = 400, h = 903;
+    int latency_ms = 150;
+    int64_t due = -1; int want_w = 0, want_h = 0;
+    bool fixed_aspect = true;         // false: an ordinary app (TextEdit) that takes the size asked
+    void ask(int aw, int ah, int64_t now) { want_w = aw; want_h = ah; due = now + latency_ms; }
+    bool tick(int64_t now) {          // true when the frame changed (the runtime reports it)
+        if (due < 0 || now < due) return false;
+        due = -1;
+        int nw = want_w, nh = std::min(want_h, max_h);
+        if (fixed_aspect) {
+            nh = std::min(nh, static_cast<int>(want_w / aspect));
+            nw = static_cast<int>(nh * aspect);
+        }
+        const bool changed = nw != w || nh != h;
+        w = nw; h = nh;
+        return changed;
+    }
+};
+struct Compositor {
+    SizeSync sync;
+    int w = 400, h = 903;             // Windows client, runtime points
+    bool zoomed = false;
+    int64_t sized_ms = -100000;
+    int64_t mac_size_ms = MacReport::kNoReport;
+    bool letterbox = false, armed = false;
+    int asks = 0, reports = 0, rechecks = 0, resizes = 0;
+    SizeLimits limits;
+    int64_t letterbox_at = -1;
+    MacReport report(const AspectMac& mac, int64_t t) const {
+        MacReport r;
+        r.mac_w = mac.w; r.mac_h = mac.h; r.win_w = w; r.win_h = h; r.zoomed = zoomed;
+        r.now_ms = t; r.windows_size_ms = sized_ms; r.mac_size_ms = mac_size_ms;
+        return r;
+    }
+    void evaluate(AspectMac& mac, int64_t t) {
+        const auto o = reconcile_mac_report(sync, report(mac, t), letterbox);
+        if (o.letterbox && !letterbox) letterbox_at = t;
+        letterbox = o.letterbox;
+        if (o.learned.any()) limits = o.learned;
+        if (o.ask_mac) { mac.ask(o.ask_w, o.ask_h, t); ++asks; }
+        if (o.apply_windows) { w = mac.w; h = mac.h; ++resizes; }
+        armed = armed || needs_recheck(report(mac, t), letterbox);
+    }
+    // Snap / maximize / restore: WM_SIZE (windows_sized arms the timer).
+    void user_sizes(AspectMac& mac, int64_t t, int nw, int nh, bool z) {
+        w = nw; h = nh; zoomed = z; sized_ms = t; armed = true;
+        const auto d = sync.windows_changed(nw, nh, t, mac.w, mac.h);
+        if (d.act) { mac.ask(d.w, d.h, t); ++asks; }
+    }
+    void run(AspectMac& mac, int64_t& t, int64_t ms) {
+        for (const int64_t end = t + ms; t < end; t += 50) {
+            if (mac.tick(t)) { mac_size_ms = t; ++reports; evaluate(mac, t); }   // a window-list update
+            if (armed && t % 250 == 0) {                                          // WM_TIMER
+                bool pending = false;
+                if (needs_recheck(report(mac, t), letterbox)) { ++rechecks; evaluate(mac, t); pending = needs_recheck(report(mac, t), letterbox); }
+                armed = pending;
+            }
+        }
+    }
+};
 
 int main() {
     // --- size reconciliation
@@ -222,6 +291,82 @@ int main() {
         const int w = win.pt(win.px(mac.w)), h = win.pt(win.px(mac.h));
         CHECK(!sync.windows_changed(w, h, t, mac.w, mac.h).act);
         CHECK(negotiate(sync, mac, win, t, 5000) == 0 && win.resizes == 0);
+    }
+    // --- snapping an app with a fixed aspect ratio (iOS Simulator): letterboxed, not stuck at the left
+    {   // Win+Left: 1280x1392. The Mac answers once with 616x1391 and reports nothing more.
+        AspectMac mac; Compositor c; int64_t t = 0;
+        c.run(mac, t, 1000);
+        c.user_sizes(mac, t, 1280, 1392, true);
+        const int64_t snapped = t;
+        c.run(mac, t, 20000);
+        CHECK(mac.w == 616 && mac.h == 1391);
+        CHECK(c.reports == 1);                                   // the runtime said it once
+        CHECK(c.letterbox);                                      // ... and it is letterboxed anyway
+        CHECK(c.letterbox_at >= 0 && c.letterbox_at - snapped < 1000);   // as soon as the answer settled, not after 2.5 s
+        CHECK(c.asks == 1);                                      // asking again would change nothing
+        CHECK(c.w == 1280 && c.h == 1392 && c.resizes == 0);     // Windows keeps the snapped size
+        CHECK(!c.limits.any());                                  // no "maximum width 616" learned from an aspect lock
+        CHECK(!c.armed);                                         // the timer stopped
+        // Unsnap: Windows puts the old size back, the Mac follows, the letterbox goes.
+        c.user_sizes(mac, t, 400, 903, false);
+        c.run(mac, t, 10000);
+        CHECK(sizes_match(mac.w, mac.h, 400, 903, 1));          // its shape rounds 400 to 399
+        CHECK(!c.letterbox && sizes_match(c.w, c.h, mac.w, mac.h, 1));
+        CHECK(!c.armed);
+    }
+    {   // The Mac window already had the shape it ends with (no report at all after the snap): the
+        // deadline path, driven by the timer alone, still letterboxes it.
+        AspectMac mac; mac.w = 616; mac.h = 1391; Compositor c; c.w = 616; c.h = 1391; int64_t t = 0;
+        c.run(mac, t, 1000);
+        c.user_sizes(mac, t, 1280, 1392, true);
+        const int64_t snapped = t;
+        c.run(mac, t, 20000);
+        CHECK(c.reports == 0);
+        CHECK(c.letterbox);
+        CHECK(c.letterbox_at - snapped >= 2500 && c.letterbox_at - snapped < 5000);
+        CHECK(c.asks <= SizeSync::kMaxAsks);
+        CHECK(!c.armed);
+    }
+    {   // Without the timer (the old compositor: only window-list updates) it never letterboxed.
+        AspectMac mac; Compositor c; int64_t t = 0;
+        c.user_sizes(mac, t, 1280, 1392, true);
+        auto updates_only = [&](int64_t ms) {
+            for (const int64_t end = t + ms; t < end; t += 50)
+                if (mac.tick(t)) { c.mac_size_ms = MacReport::kNoReport; ++c.reports; c.evaluate(mac, t); }   // and no settle time known
+        };
+        updates_only(3000);
+        CHECK(needs_recheck(c.report(mac, t), c.letterbox));       // past the deadline, still pending: what the timer is for
+        updates_only(20000);
+        CHECK(c.reports == 1 && !c.letterbox);
+        CHECK(!needs_recheck(c.report(mac, t), c.letterbox));      // and the timer gives up after kRecheckForMs
+    }
+    {   // An ordinary app (TextEdit) snapped: it takes the size, no letterbox, nothing left pending.
+        AspectMac mac; mac.fixed_aspect = false; mac.w = 600; mac.h = 500; Compositor c; c.w = 600; c.h = 500; int64_t t = 0;
+        c.user_sizes(mac, t, 1280, 1392, true);
+        c.run(mac, t, 10000);
+        CHECK(mac.w == 1280 && mac.h == 1391);   // its screen's height
+        CHECK(sizes_match(mac.w, mac.h, c.w, c.h, 1) && !c.letterbox);
+        CHECK(!c.armed);
+    }
+    {   // one_side_short: one dimension short and the other the same (within 3 points)
+        MacReport r; r.win_w = 1280; r.win_h = 1392;
+        r.mac_w = 616; r.mac_h = 1391; CHECK(one_side_short(r));
+        r.mac_w = 1280; r.mac_h = 700; CHECK(one_side_short(r));
+        r.mac_w = 1000; r.mac_h = 1000; CHECK(!one_side_short(r));   // both short: a size limit, not a shape
+        r.mac_w = 1400; r.mac_h = 1392; CHECK(!one_side_short(r));   // bigger
+    }
+    {   // Pointer in a letterboxed window: the picture's own coordinates, offset by the black bars.
+        // 1280x1392 px client at 100 %, Mac window 616x1391 points: centred at x = 332, y = 0.5.
+        const auto p = centered_placement(1280, 1392, 616, 1391);
+        CHECK(p.x == 332 && p.w == 616 && p.h == 1391);
+        const wsm::compositor::WindowViewport v{p.x, p.y, p.w, p.h};
+        int x = 332, y = 10; CHECK(viewport_point(v, 616, 1391, x, y) && x == 0 && y == 9);
+        x = 332 + 615; y = 1390; CHECK(viewport_point(v, 616, 1391, x, y) && x == 615);
+        x = 100; y = 700; CHECK(!viewport_point(v, 616, 1391, x, y));          // on the black bar: not the Mac's
+        // 150 % (runtime points x 1.5): map_point's source size is the view divided by the scale.
+        const auto q = centered_placement(1920, 2088, 924, 2086);              // 616x1391 pt drawn at 1.5
+        const wsm::compositor::WindowViewport w{q.x, q.y, q.w, q.h};
+        x = static_cast<int>(q.x) + 300; y = static_cast<int>(q.y) + 1500; CHECK(viewport_point(w, 616, 1391, x, y) && x == 200 && y == 1000);
     }
     std::cout << "window sync tests passed\n";
     return 0;

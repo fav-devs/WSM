@@ -43,6 +43,17 @@ public:
     void focus(uint32_t wid) {
         if (auto it = wins_.find(wid); it != wins_.end()) apps_[it->second.pid] = it->second.off;
     }
+    // WSM moved the Mac window itself by (dx, dy) (the canvas display, docs/canvas-display.md): its Windows window
+    // stays where it is, so its offset moves the other way. The app's offset follows only when it was this window's.
+    // False: the window has no offset of its own (nothing changed).
+    bool shift(uint32_t wid, int dx, int dy) {
+        auto it = wins_.find(wid);
+        if (it == wins_.end()) return false;
+        const Off old = it->second.off;
+        it->second.off = {old.first - dx, old.second - dy};
+        if (auto a = apps_.find(it->second.pid); a != apps_.end() && a->second == old) a->second = it->second.off;
+        return true;
+    }
     void forget(uint32_t wid) { wins_.erase(wid); }
     void forget_app(uint32_t pid) {
         apps_.erase(pid);

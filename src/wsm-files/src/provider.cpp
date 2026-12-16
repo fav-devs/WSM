@@ -465,6 +465,9 @@ void Provider::on_delete(const void* vi, const void* vp) {
                 }
                 return r;
             }
+            // The placeholder records the size and time of the Mac file it was made from. If the Mac's file changed since (a
+            // re-list hasn't caught up yet), deleting it would remove a newer version nobody on Windows has seen: refuse.
+            if (!(id.flags & (ID_DIR | ID_LINK)) && (a.size != id.size || a.mtime != id.mtime)) return int(FAILURE);
             return c.remove(rp);
         }, false);
         st = rc == FAILURE && is_dir ? ST_DIR_NOT_EMPTY : to_status(rc);

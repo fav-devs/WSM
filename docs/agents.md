@@ -86,7 +86,7 @@ turn off **Agents can use the Mac** and don't give it a Windows shell.
 
 ## Activity log
 
-Every MCP tool call, and every `wsm exec`, `wsm ui`, `wsm screenshot` and power verb, adds a line to
+Every MCP tool call, and every `wsm exec`, `wsm ui`, `wsm sim`, `wsm screenshot` and power verb, adds a line to
 `runtime\logs\agent-activity.jsonl`:
 
 ```json
@@ -94,7 +94,7 @@ Every MCP tool call, and every `wsm exec`, `wsm ui`, `wsm screenshot` and power 
 ```
 
 `via` is `mcp` or `cli`; `client` is the name the MCP client gave in `initialize`. Summaries are cut to 200
-characters. Typed text (`mac_ui_type`, `wsm ui type`) is never written, only its length, as it may be a
+characters. Typed text (`mac_ui_type`, `wsm ui type`, `wsm sim type`) is never written, only its length, as it may be a
 password. File contents and command output are never written. The file is rotated to `.1` at 1 MiB, so the log
 holds at most about 2 MiB.
 
@@ -104,11 +104,11 @@ Read it in the Manager (Developer > What agents did), with `wsm agent log [-n N]
 ## UI automation on the Mac
 
 `mac_screenshot`, `mac_ui_*`, `wsm screenshot` and `wsm ui` go to `wsmg ui` on the Mac, which hands the
-request to `wsm_apps watch`, the helper that runs in the logged-in user's (Aqua) session. Only that process
+request to `wsm-agent apps watch` (LaunchAgent `com.wsm.apps`), the helper that runs in the logged-in user's (Aqua) session. Only that process
 can see windows and post events; an ssh session cannot. Requests and answers pass as files in WSM's support
 folder (`ui/<id>.req`, `ui/<id>.resp`) and expire after 30 seconds.
 
-macOS asks for three privacy grants for `/Users/wsm/bin/wsm_apps`: Accessibility (the tree, pressing buttons),
+macOS asks for three privacy grants for `/Users/wsm/bin/wsm-agent`, WSM's one program with permissions: Accessibility (the tree, pressing buttons),
 Post Event (clicks and keys) and Screen Recording (screenshots). An unattended install sets them through
 `grants.conf` ([unattended-grants.md](unattended-grants.md)); otherwise the user allows them once in System
 Settings > Privacy & Security. Without them the tools answer with the grant that is missing; `wsmg grants` re-applies them.
@@ -124,6 +124,40 @@ wsm ui key cmd+s
 ```
 
 Screen points are the Mac's (top-left origin), the same in the tree, the screenshot's position and clicks.
+
+`wsmg ui` has more operations, used by `wsm sim`:
+
+- `windows --app B` lists an app's on-screen windows (number, title, bounds, front to back) and the displays
+  (bounds, visible area without menu bar and Dock, main, refresh rate).
+- `drag [--app B] [--window N] --at X,Y [--at X,Y ...] [--ms N] [--hz N|display] [--ease E] [--retry]` moves the
+  pointer to the first point and waits 30 ms, presses, follows the points and releases (one point: press and
+  hold). Events go out on a steady clock, 120 a second by default (`--hz`, 10..480, or the display's rate),
+  each at the position the ease curve gives for that moment: `linear` (the default here), `in-out`, `out` or
+  `fling` (a flick that slows down and lifts while still moving). With `--window`, it first checks that the app
+  is active and the window is key and in front at the first point, and reports `"frontmost"`. `--retry` (a tap
+  in a window, needs Screen Recording) taps once more when the window drew nothing within 0.7 s.
+  `--for MS [--bounce] [--pause MS]` (two or more points, `--ms` per stroke) makes the stroke again and again until
+  MS (up to 10000) has passed, `--pause` (0..2000 ms) apart, every other one backwards with `--bounce`, in one
+  request; the answer says how many `"strokes"` it made.
+- `move --app B --window N --to X,Y` moves a window (Accessibility) and answers its new bounds.
+- `fps --app B --window N [--ms N] [--capture auto|sck|display-stream|window-server|window-poll]` counts the window's
+  frames for N ms (500..25000, default 5000; needs Screen Recording) and answers `method`, `fps`, `frames`,
+  frame-interval `p50_ms`, `p95_ms`, `max_ms`, `display_hz`, `moving_s`, `moving_fps`, and `start_ms`,
+  `fallback_from`, `polls`/`poll_hz` when they apply, plus `capture_process` (pid, launchd job, whether it is the
+  one in `gui/<uid>`, audit session flags, GUI session, Screen Recording) and `capture_process_text`. Errors name the
+  capturing process too; one that is not in the GUI session refuses at once. `auto` tries ScreenCaptureKit (30 s to
+  start), then a CGDisplayStream of the window's display, then the window server's picture of the window
+  (CGSHWCaptureWindowList, not through replayd), then CGWindowListCreateImage, and skips the first two for 10 min
+  after they failed ([ios-simulator.md](ios-simulator.md#wsm-sim-fps)). The agent keeps serving other requests
+  while it counts, and creates `<id>.started` in the spool when counting begins.
+
+`--window N` (click, drag, type, key) raises that window of the app first; `type --keycodes` sends ASCII as US key codes.
+
+## The iOS Simulator
+
+`wsm sim` taps, swipes, scrolls and types in the iOS Simulator in device points, takes the device's own
+screenshot and measures frames per second on Windows: [ios-simulator.md](ios-simulator.md). It uses the same
+helper and grants as `wsm ui`.
 
 ## wsmd API
 

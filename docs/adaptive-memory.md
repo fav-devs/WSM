@@ -17,7 +17,7 @@ this has run on a PC yet.
 **Update (on by default, real Mac):** adaptive memory now works on the real Mac with `trim-reset` (numbers in
 [Measured on the real Mac](#measured-on-the-real-mac-trim-reset)), and a new install sets it up by itself
 ([Setup on a new install](#setup)). `release` defaults to `auto`. Both sides protect themselves
-([Self-protection](#self-protection)), and the Manager has a Memory page ([Manager](#manager-memory-page)).
+([Self-protection](#self-protection)), and the Manager has a Memory section on its Resources page ([Manager](#manager-memory-page)).
 
 ## The problem
 
@@ -429,7 +429,7 @@ wsm-memd runs and what Windows started the device with. `wsmg doctor` folds them
 optional, so it is never a failure there.
 
 **Opting out:** `memory_adaptive=no` in `wsm-provision.conf`; `[memory] adaptive = false` in
-[wsm.toml](wsmfile.md#memory); the Manager's Memory page; `wsm memory off` on Windows; or `wsmg memory disable` in the
+[wsm.toml](wsmfile.md#memory); Resources > Memory in the Manager; `wsm memory off` on Windows; or `wsmg memory disable` in the
 Mac (an install does not turn it on again).
 
 <a id="the-kext"></a>
@@ -473,11 +473,11 @@ immediately; the new release mode applies at the next start. `wsm memory status`
 `release` or `adaptive` again (`wsm memory release auto`, the Manager, wsm.toml) clears it.
 
 <a id="manager-memory-page"></a>
-## Manager: Memory page
+## Manager: Memory section
 
-Mac > Memory in the WinUI Manager (`Pages/MemoryPage`, model in `Memory.cs`; `--page Memory`):
+Resources > Memory in the WinUI Manager (`Sections/MemorySection`, model in `Memory.cs`; `--page Memory`):
 
-- **Settings:** adaptive memory on/off; a ceiling slider from 2 GB to macOS's RAM, whose right end means no limit; and
+- **Memory settings:** adaptive memory on/off; a ceiling slider from 2 GB to macOS's RAM, whose right end means no limit; and
   how Windows takes memory back (Auto, Trim, Off). A change of the last one shows the "Restart macOS to apply" notice
   with a Restart button.
 - **Check now:** the release check (`state.verify`) in words.
@@ -535,7 +535,7 @@ The owner's Mac is never used. Dev VM and PC only.
    - stress it: `stress-ng --vm` or a large build;
    - kill wsm-memd with `-9` and check that the kext gives everything back after 30 s;
    - reboot the guest and check that macOS sees all of its RAM.
-4. Then the Manager's Memory page ([Manager](#manager-memory-page)).
+4. Then Resources > Memory in the Manager ([Manager](#manager-memory-page)).
 
 ## Measured on the real Mac (trim-reset)
 
@@ -639,3 +639,24 @@ screenshot polling, plus guest daemons (Spotlight, `mds`, `installd`). The exist
 
 To tell which applies, the number needs its unit: Task Manager's CPU % of the whole PC, or `top`'s % of one core
 inside macOS.
+
+## Planned: freeze and wake
+
+Status: **not built**. Idea taken from the simbox project's `vm standby` / `vm wake` (README claims about 47 ms to
+pause and about 316 ms to wake, at 0% CPU; not verified by us).
+
+When no Mac window is open for a while (and no Mac-to-Windows transfer, build or `ssh` session is running), pause the
+VM through QMP `stop`, and resume it with `cont` when a window is opened, a file is dropped on the Mac or `wsm launch`
+runs. While paused the VM uses no CPU, and the host can trim its working set (the same trim-reset path as the
+balloon), so its RAM returns to Windows.
+
+To settle before building it:
+
+- **WHPX:** confirm `stop`/`cont` keeps the guest's clock and the virtio devices in step, and that the guest does not
+  log a timer jump or drop the network connection.
+- **Guest state:** the vgpu, the wsmd bus and `wsm_winshot` must reconnect cleanly after a resume (the SCK streams may
+  need restarting).
+- **Triggers:** wsmd decides, from open windows, active guest sessions (`ssh`, builds, simulators) and the idle timer.
+  A build or simulator run must never be frozen.
+- **UI:** a Manager setting (off by default), a "paused" state next to "ready", and a wake-up cost shown in the chip.
+- **Test:** wake time, RAM returned while paused, and a long `xcodebuild` or simulator run that must survive.

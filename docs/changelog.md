@@ -19,12 +19,33 @@ Most of this work is **not yet released** and much of it has not run on a real W
   to the WinUI app in [webview-removal-parity.md](webview-removal-parity.md). WebView2 is no longer needed to build or run WSM.
 - `scripts/smoke-winui.ps1` checks that the Manager starts and every page draws, against the real daemon or
   `tools/mock-wsmd`. `tests/manager-winui/check.sh` type-checks it off Windows.
+- **Six pages instead of sixteen** (Dec 2026): the navigation pane has Apps, Mac, Resources, Files & Network,
+  Devices & Notifications and Settings, no groups. Each former page is now a section of one of them (stacked with
+  "jump to" links; Apps has tabs; Settings has a search box over all its settings). Old page names keep working
+  (`--page`, the tray's Snapshots, title-bar search, Ctrl+K "Go to Network"), through `NavMap.cs`:
+  Apps (Library) -> Apps > Apps; Developer -> Apps > Developer; Running -> Mac > Running; Desktop -> Mac > Desktop;
+  Snapshots -> Mac > Snapshots; Performance -> Resources > Performance; Memory -> Resources > Memory; General's disk
+  space card -> Resources > Disk space; Files -> Files & Network > Files; Network -> Files & Network > Network;
+  Links -> Files & Network > Links; Devices -> Devices & Notifications > Devices; Notifications -> Devices &
+  Notifications > Notifications; General (Settings) -> Settings > General; Mac settings (MacSettings) -> Settings >
+  Mac; Configuration -> Settings > Configuration. `--page` also takes `Page/section` (`Mac/desktop`).
+  The six pages are built in code, but each has a `.xaml` file: `Frame.Navigate` creates pages through the XAML type
+  information, and without it every page but Setup crashed (0xC0000005). A page or section that fails to show is now
+  named: in a notice on the page, in `logs\manager-ui.log`, and with `--screenshot` in `<png>.error.txt` and
+  `<png>.progress.txt` (the step a native crash stopped at). `--page Page/section --isolate` makes one section alone,
+  and `smoke-winui.ps1` uses it to name the section of a failing page.
 
 ### Windows and the whole Mac
 
 - **Per-window capture** with the `wsm_winshot` helper (changed-row frames, adaptive polling), on by default.
 - **Window resize sync**: Snap and Maximize resize the Mac window; placement goes through Accessibility in one step,
   snapped tiles are kept, and sheets and dialogs stay with their window ([window-resize.md](window-resize.md)).
+- **Windows Snap for Mac app windows**: Win+arrows, dragging to a screen edge, Snap Layouts over the green button
+  and FancyZones work (a zero-width `WS_THICKFRAME`). An app that keeps its shape (iOS Simulator) is shown 1:1 in the
+  middle of the tile on black as soon as it has answered, instead of stuck at the left with the rest transparent
+  ([window-mode-resize.md](window-mode-resize.md#4a-snap-with-an-app-that-keeps-its-shape-ios-simulator-letterbox-not-stuck-at-the-left)).
+  To test, with TextEdit and with Simulator: Win+Left/Right/Up/Down, drag to the left, right and top edge, Snap
+  Layouts over the green button, a FancyZones zone; then unsnap and check the old size comes back.
 - Unicode and IME text input; multi-resolution icons everywhere; optional sharper scaling for fractional DPI.
 - **Desktop mode**: the whole macOS desktop in one window or full screen, with hotkey, tray entry, CLI and scale
   modes ([desktop-mode.md](desktop-mode.md)).
@@ -73,6 +94,19 @@ Most of this work is **not yet released** and much of it has not run on a real W
   `wsm status` ([guest-watchdog.md](guest-watchdog.md)).
 - **Unattended first boot** (account, locale, SSH, agent) and **unattended privacy grants** for WSM's own helpers
   ([unattended-setup.md](unattended-setup.md), [unattended-grants.md](unattended-grants.md)).
+- **SIP toggle for the macOS VM**: "System Integrity Protection" on the Mac settings page, `wsm sip
+  status|on|off`, `/api/settings/macos` and `wsmg sip status|off|on`. The value is OpenCore's `csr-active-config`:
+  off is 0x67, with the system volume kept sealed. It is off by default for new installs, but nothing changes
+  until the user has seen the pros and cons and chosen. With SIP off, the trim really disables and boots out
+  Apple's Spotlight helpers instead of freezing them after each start ([sip.md](sip.md)).
+- **Visual effects toggle (Liquid Glass)**: "Visual effects (Liquid Glass and transparency)" on the Mac settings
+  page, `wsm glass status|on|off`, the `transparency` key of `/api/settings/macos` and `wsmg glass status|on|off`.
+  The default is now full: WSM no longer forces Reduce Transparency on in macOS and in simulated iOS devices, so
+  macOS 26 and iOS 26 apps show Liquid Glass. The trim, the first-boot setup and the simulator tune follow the
+  setting; simulated devices pick a change up when the app is relaunched ([glass.md](glass.md)).
+- **`wsmg eas`** for local EAS builds in the guest: an incremental, cached project archive and a cached
+  `runtimeversion:resolve`, loaded into an unmodified eas-cli by a preload; a `.easignore` generator driven by the
+  workspace graph, with a dry run and checks ([eas-prestage.md](eas-prestage.md)).
 
 ### Devices
 
@@ -87,6 +121,24 @@ Most of this work is **not yet released** and much of it has not run on a real W
 - `wsm` as a macOS shell in any terminal, `wsm exec`, path translation, power verbs, a Windows Terminal profile
   ([mac-shell.md](mac-shell.md)).
 - `wsm mcp`: an MCP server for AI agents, behind switches, with an activity log ([agents.md](agents.md)).
+- `wsm build`: a MacBuild (`eas build --local`) build in the Mac with a live line per stage and the delta against
+  the previous build, a table, diagnostics (Xcode compile cache, arm64 on an Intel guest, memory hold, load, kernel
+  panics, a stale local build plugin) and a JSON report; `wsm build history` ([wsm-build.md](wsm-build.md)).
+- Keep-awake leases (`/api/vm/busy`): `wsm build` and `wsm exec` keep macOS from being paused as idle while they run.
+- `wsm sim`: the iOS Simulator for agents. Tap, swipe, scroll and type in device points (the window and title
+  bar are found and measured), boot and list devices, take device screenshots, and measure the frame rate of the
+  Simulator window itself (ScreenCaptureKit on the Mac, falling back to CGDisplayStream, the window server's own
+  picture of the window, or CGWindowListCreateImage; it says which process captured and whether that process is in
+  the GUI session; it flings back and forth for the whole count, many flings per request, and reports the time the
+  window was moving; `--method mirror` measures WSM's desktop mirror on Windows instead, from the moment the
+  scrolling begins). Swipes and scrolls are sent at a steady 120 Hz (`--hz`) along an ease curve (scrolls fling with
+  decelerating speed); taps hover for 30 ms and hold 100 ms after checking the Simulator window is key, with an
+  optional `--retry`; a Simulator window left off every display is moved onto the main one
+  ([ios-simulator.md](ios-simulator.md)).
+- `wsm dev`: a JS dev loop for React Native and Expo apps (Metro on Windows or in the Mac, a synced Mac copy, the
+  dev client rebuilt only when its native fingerprint changes, keep-awake, reconnect after sleep), and `wsm dev bench`
+  to measure where Metro is faster ([wsm-dev.md](wsm-dev.md)). The Mac side is `wsmg dev` in the guest payload, and
+  nothing polls: wsmd's state comes from `GET /api/events`, the app's exit from `caffeinate -w` in the Mac.
 
 ### Build and quality
 

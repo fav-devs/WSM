@@ -4,6 +4,7 @@
 #include <string>
 
 #include "wsm/devices/device_settings.hpp"
+#include "wsm/devices/link_lifetime.hpp"
 #include "wsm/extra_args_merge.hpp"
 #include "test_util.hpp"
 
@@ -75,6 +76,65 @@ int main() {
     CHECK(args_match("extra = [\"-vnc\", \"127.0.0.1:15\", \"-device\", \"wsm-bus-pci,name=wsm-default,balloon=trim\"]", "-device wsm-bus-pci,name=wsm-default,balloon=trim"));
     CHECK(!args_match("extra = [\"-vnc\", \"-device\", \"wsm-bus-pci,name=wsm-default,balloon=off\"]", "-device wsm-bus-pci,name=wsm-default,balloon=trim"));
 
+    // Bluetooth (wsm-bt): off by default; added only with its link and in a QEMU that has the device; no bus needed.
+    {
+        DeviceSettings b;
+        CHECK(b.bluetooth.mode == "off" && b.bluetooth.identity == "bcm20702");
+        CHECK(merge_json(b, R"({"bluetooth":{"mode":"virtual"}})").empty());
+        CHECK(!b.bus_needed());
+        const std::string help_bt = kHelp + "name \"wsm-bt\", bus usb-bus, desc \"WSM Bluetooth\"\n";
+        std::vector<std::string> sk;
+        CHECK(qemu_args(b, "wsm-default", kHelp, false, &sk, "off", true).empty());   // QEMU without wsm-bt
+        CHECK(sk.size() == 1 && sk[0].find("wsm-bt") == 0);
+        sk.clear();
+        CHECK(qemu_args(b, "wsm-default", help_bt, false, &sk, "off", false).empty());   // no link
+        CHECK_EQ(sk.size(), size_t{1});
+        const std::string bt = qemu_args(b, "wsm-default", help_bt, false, nullptr, "off", true);
+        CHECK(bt == "-device wsm-bt,bus=xhci.0,name=wsm-default,identity=bcm20702");
+        CHECK(!args_match("extra = [\"-vnc\"]", bt));
+        CHECK(args_match("extra = [\"-device\", \"wsm-bt,bus=xhci.0,name=wsm-default,identity=bcm20702\"]", bt));
+        CHECK(!args_match("extra = [\"-device\", \"wsm-bt,bus=xhci.0,name=wsm-default,identity=bcm20702\"]", ""));   // turned off
+        CHECK(wsm::runtime::xargs::is_owned("-device", "wsm-bt,bus=xhci.0,name=wsm-default,identity=generic"));
+        CHECK(merge_json(b, R"({"bluetooth":{"identity":"generic"}})").empty());
+        CHECK(qemu_args(b, "wsm-default", help_bt, false, nullptr, "off", true).find("identity=generic") != std::string::npos);
+        DeviceSettings back;
+        CHECK(merge_json(back, to_json(b)).empty());
+        CHECK(back.bluetooth.mode == "virtual" && back.bluetooth.identity == "generic");
+        CHECK(!merge_json(b, R"({"bluetooth":{"mode":"passthrough"}})").empty());
+        CHECK(!merge_json(b, R"({"bluetooth":{"identity":"csr"}})").empty());
+        // identities and layouts to try when macOS does not take the dongle (docs/virtual-devices.md)
+        for (const char* id : {"apple", "intel", "bcm20702"}) {
+            CHECK(merge_json(b, std::string(R"({"bluetooth":{"identity":")") + id + "\"}}").empty());
+            CHECK(qemu_args(b, "wsm-default", help_bt, false, nullptr, "off", true) ==
+                  std::string("-device wsm-bt,bus=xhci.0,name=wsm-default,identity=") + id);
+        }
+        CHECK(merge_json(b, R"({"bluetooth":{"layout":"broadcom"}})").empty());
+        const std::string brcm = qemu_args(b, "wsm-default", help_bt, false, nullptr, "off", true);
+        CHECK(brcm == "-device wsm-bt,bus=xhci.0,name=wsm-default,identity=bcm20702,layout=broadcom");
+        CHECK(!args_match("extra = [\"-device\", \"wsm-bt,bus=xhci.0,name=wsm-default,identity=bcm20702\"]", brcm));
+        DeviceSettings back2;
+        CHECK(merge_json(back2, to_json(b)).empty());
+        CHECK(back2.bluetooth.layout == "broadcom");
+        CHECK(merge_json(b, R"({"bluetooth":{"layout":"composite"}})").empty());
+        CHECK(merge_json(b, R"({"bluetooth":{"layout":""}})").empty());
+        CHECK(b.bluetooth.layout.empty());
+        CHECK(!merge_json(b, R"({"bluetooth":{"layout":"e0"}})").empty());
+        // product: the USB product string (macOS's name for the dongle); empty = the identity's "Bluetooth USB Host Controller"
+        CHECK(merge_json(b, R"({"bluetooth":{"layout":"","product":"BCM20702A0"}})").empty());
+        CHECK(qemu_args(b, "wsm-default", help_bt, false, nullptr, "off", true) ==
+              "-device wsm-bt,bus=xhci.0,name=wsm-default,identity=bcm20702,product=BCM20702A0");
+        DeviceSettings back3;
+        CHECK(merge_json(back3, to_json(b)).empty());
+        CHECK(back3.bluetooth.product == "BCM20702A0");
+        CHECK(!merge_json(b, R"({"bluetooth":{"product":"Bluetooth USB Host Controller"}})").empty());   // spaces split the argument
+        CHECK(!merge_json(b, R"({"bluetooth":{"product":"a,b"}})").empty());
+        CHECK(!merge_json(b, R"({"bluetooth":{"product":"0123456789012345678901234567890123"}})").empty());
+        CHECK(merge_json(b, R"({"bluetooth":{"product":""}})").empty());
+        CHECK(b.bluetooth.product.empty());
+        CHECK(!merge_json(b, R"({"bluetooth":{"radio":"x"}})").empty());
+        CHECK(!merge_json(b, R"({"bluetooth":true})").empty());
+    }
+
 
     // vm.toml's extra_args is only partly WSM's: regenerating keeps every other argument (the wsm-fs-pci device above all).
     {
@@ -139,11 +199,13 @@ int main() {
         // nothing to keep / no extra_args at all
         CHECK(xa::merge("-vnc 127.0.0.1:15,display=gfx", {}) == "-vnc 127.0.0.1:15,display=gfx");
         CHECK(xa::parse_toml_extra_args("name = \"x\"\n").empty());
-        // the LAN card, mic card, payload stick and old wsm-in/cap sockets are WSM's; the second display too
+        // the LAN card, mic card, payload stick and old wsm-in/cap sockets are WSM's; the canvas head-1 VNC too
         const std::vector<std::string> mine = {"-netdev", "dgram,id=lan0,local.port=1", "-device", "virtio-net-pci,netdev=lan0,id=lan0,addr=0x9",
             "-audiodev", "dsound,id=snd1", "-device", "virtio-sound-pci,id=audio1,audiodev=snd1,addr=0x8", "-drive", "if=none,id=wsmpayload,driver=vvfat",
             "-device", "usb-storage,bus=xhci.0,drive=wsmpayload", "-qmp", "unix:C:/v/wsm-in.sock,server=on,wait=off", "-device", "wsm-uvc,bus=xhci.0",
-            "-global", "reims-graphics-pci.displays=2", "-vnc", "127.0.0.1:16,display=gfx,head=1"};
+            "-global", "reims-graphics-pci.displays=2", "-vnc", "127.0.0.1:16,display=gfx,head=1",
+            "-vnc", "127.0.0.1:17,display=gfx,head=2", "-vnc", "127.0.0.1:18,display=gfx,head=3",
+            "-global", "reims-graphics-pci.resolution=2560x1440,2560x1440,1920x1080,1920x1080"};
         CHECK(xa::preserved_args(mine).empty());
         std::vector<std::string> unsafe;
         CHECK(xa::preserved_args({"-name", "a\"b"}, &unsafe).empty() && unsafe.size() == 1);
@@ -156,5 +218,34 @@ int main() {
     CHECK(pick_by_name("Gone", {"Speakers"}).empty());
     std::map<std::string, usb::Choice> m = {{"0a5c:21e8@1-3", usb::Choice::Mac}, {"x", usb::Choice::Ask}};
     CHECK(usb_remember_json(m) == R"([{"device":"0a5c:21e8@1-3","choice":"mac"}])");
+
+    // How long the links made for a start live (link_lifetime.hpp). The bug it fixes: the first 2-second "not running"
+    // tick after qemu_args() closed the Bluetooth link before QEMU opened it, and QEMU then refused to start.
+    {
+        LinkLifetime l;
+        CHECK(!l.tick(false, 0));                        // nothing made: nothing to close
+        l.armed(1000);
+        for (uint64_t t = 1000; t < 1000 + LinkLifetime::kStartGraceMs; t += 2000) CHECK(!l.tick(false, t));   // QEMU starting
+        CHECK(l.is_armed());
+        CHECK(l.tick(false, 1000 + LinkLifetime::kStartGraceMs));   // QEMU never came: closed
+        CHECK(!l.is_armed());
+        CHECK(!l.tick(false, 1000 + LinkLifetime::kStartGraceMs + 2000));   // and only once
+    }
+    {
+        LinkLifetime l;
+        l.armed(0);
+        CHECK(!l.tick(false, 2000));                     // the tick that used to close them
+        CHECK(!l.tick(true, 9000));                      // QEMU runs
+        CHECK(l.seen_running());
+        CHECK(!l.tick(false, 400000));                   // stopped: the stop grace starts now, not at armed()
+        CHECK(!l.tick(true, 405000));                    // back (reims-ctl's second attempt): kept
+        CHECK(!l.tick(false, 500000));
+        CHECK(!l.tick(false, 500000 + LinkLifetime::kStopGraceMs - 1));
+        CHECK(l.tick(false, 500000 + LinkLifetime::kStopGraceMs));   // stopped for good: closed
+        l.armed(600000);                                 // the next start
+        CHECK(!l.seen_running());
+        CHECK(!l.tick(false, 602000));
+    }
+
     return finish("wsm_device_settings_tests");
 }

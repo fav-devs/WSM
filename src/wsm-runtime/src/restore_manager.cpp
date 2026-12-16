@@ -398,8 +398,9 @@ bool SnapshotManager::do_restore(uint32_t seq, std::string& err) {
     if (!copy_sidecars_out(kDefaultDir, seq, err)) return false;
     // Leaked clusters (from a crash) are harmless but wasted space; real corruption (exit 2) is reported.
     const int rc = run("check -r leaks -q \"" + disk + "\"", &out, 0);
-    if (rc == 2) { err = "The disk image check found errors after the restore: " + tail(out); return false; }
+    // The point was applied, so there is nothing left to redo: a journal kept here would refuse the Mac at every start.
     clear_journal();
+    if (rc == 2) { err = "The disk image check found errors after the restore. Restore the \"Before restore\" point or another one. " + tail(out); return false; }
     return true;
 }
 
@@ -415,6 +416,7 @@ bool SnapshotManager::restore(uint32_t seq, bool skip_safety, std::string& err) 
     auto sp = fs::space(vm_path(kDefaultDir), ec);
     if (!rp::can_restore(ec ? 0 : sp.available, &err)) return false;
     const Settings st = settings();
+    uint32_t safety_seq = 0;                                  // the "Before restore" point made below, if any
     if (st.safety_before_restore && !skip_safety) {
         // Today's state, kept so the restore can be undone. Without room for it the restore is not started.
         if (!rp::can_create(sp.available, sidecar_bytes(kDefaultDir), static_cast<uint64_t>(st.reserve_gb) * rp::kGiB, &err)) {
@@ -425,13 +427,15 @@ bool SnapshotManager::restore(uint32_t seq, bool skip_safety, std::string& err) 
         read_index(kDefaultDir, idx, next);
         for (const auto& s : img) { uint32_t q; if (rp::parse_qcow2_tag(s.tag, q)) next = std::max(next, q + 1); }
         if (!do_create("Before restore", "Taken automatically before restoring an earlier restore point.", rp::Kind::Auto, "restore", next, false, err)) return false;
+        safety_seq = next;
     }
     if (!do_restore(seq, err)) return false;
-    // Retention may now trim old automatic points, but never the one just restored.
+    // Retention may now trim old automatic points, but never the one just restored nor the safety point just made (with
+    // max_auto 0 it was deleted at once, so the restore could not be undone).
     std::vector<PointView> pts; std::string e;
     if (list(pts, e)) {
         std::vector<rp::Point> v;
-        for (auto& p : pts) if (p.p.seq != seq) v.push_back(p.p);
+        for (auto& p : pts) if (p.p.seq != seq && (safety_seq == 0 || p.p.seq != safety_seq)) v.push_back(p.p);
         for (uint32_t s : rp::select_for_retention(v, st.max_auto)) do_delete(s, e);
     }
     return true;
@@ -662,7 +666,8 @@ void SnapshotManager::recover(std::string& note) {
             std::error_code ec;
             const int step = rp::activate_resume_step(fs::exists(vm_path(j.a), ec), fs::exists(vm_path(j.b), ec), fs::exists(vm_path(j.c), ec));
             if (step < 0) { note = "An interrupted Mac switch looked inconsistent and was left as it is."; clear_journal(); return; }
-            if (step == 0) { clear_journal(); note = "A Mac switch had finished."; return; }
+            // Both renames are done, but the crash may have come before vm.toml was pointed at the new folder.
+            if (step == 0) { if (do_activate(j.a, j.b, j.c, 3, err)) { clear_journal(); note = "A Mac switch had finished."; } return; }
             ok = do_activate(j.a, j.b, j.c, step, err);
             note = "Finished an interrupted Mac switch.";
             if (ok) { clear_journal(); return; }

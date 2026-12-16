@@ -6,7 +6,7 @@ an issue ([SUPPORT.md](../SUPPORT.md)).
 
 ## Collect diagnostics first
 
-- **Manager > General > Diagnostics > Save logs**: writes a report and shows where it was saved. In the setup wizard
+- **Manager > Settings > General > Diagnostics > Save logs**: writes a report and shows where it was saved. In the setup wizard
   the button is **Save diagnostic report**. Messages that say "Save a diagnostic report" mean this button.
 - **Bug report details** (same section) copies versions and state to the clipboard.
 - Logs are in `<WSM folder>\logs\`: `provision.log` (setup), `runtime.log`, `window-stream.log` (app windows,
@@ -36,7 +36,7 @@ an issue ([SUPPORT.md](../SUPPORT.md)).
 
 | Symptom or message | What to do |
 |---|---|
-| The macOS runtime didn't start. / The runtime didn't answer. | Wait a minute and try again; the first start after a Windows restart is slow. Then Manager > General > **Repair the runtime** (shared files are kept). |
+| The macOS runtime didn't start. / The runtime didn't answer. | Wait a minute and try again; the first start after a Windows restart is slow. Then Manager > Settings > General > **Repair the runtime** (shared files are kept). |
 | The macOS runtime is not responding. Start it, then try again. | Start it from the Manager or the tray, then retry the action. |
 | The macOS runtime remains paused. Save a diagnostic report in Settings. | Save logs and report it. Resume from the tray first. |
 | `WSM is not running (wsmd does not answer on 127.0.0.1:17421)` from `wsm.exe` | Open WSM from the Start menu (it starts the daemon). If it still fails, another program may hold port 17421: `netstat -ano | findstr 17421`. |
@@ -44,7 +44,7 @@ an issue ([SUPPORT.md](../SUPPORT.md)).
 | macOS restarted by itself, a long build stopped, or the Mac is slow | `wsm status` shows the guest watchdog's `Mac:` line; in the Mac, `wsmg watchdog status` and `wsmg watchdog history` name the panic, crash, crash loop or busy process, with a fix ([guest-watchdog.md](guest-watchdog.md)). A kernel panic in `pmap_page_protect` with `bluetoothd`: `sudo launchctl disable system/com.apple.bluetoothd`, then restart macOS. |
 | A Mac app opens but its window is black or the wrong size | Resize or maximize it once; see [window-resize.md](window-resize.md). Check `logs\window-stream.log` for `winshot:` lines. |
 | Typing non-ASCII characters does nothing | The capture helper needs the Accessibility grant in the Mac ([unattended-grants.md](unattended-grants.md)). Without it, only ASCII is typed. |
-| A shortcut does nothing; the Manager says `another program already uses <chord>` | Pick another chord in Manager > General > Keyboard shortcuts ([hotkeys.md](hotkeys.md)). |
+| A shortcut does nothing; the Manager says `another program already uses <chord>` | Pick another chord in Manager > Settings > General > Keyboard shortcuts ([hotkeys.md](hotkeys.md)). |
 | Ctrl+Alt+M opens Desktop mode on a layout where Ctrl+Alt is AltGr | Change the Desktop hotkey ([desktop-mode.md](desktop-mode.md)). |
 | Browsing `~/Windows` in the Mac takes very long after restarting WSM | An older QEMU process kept the share's port. Restart macOS once. `netstat -ano | findstr 17422` must show only `wsmd.exe` ([resource-profiles.md](resource-profiles.md)). |
 
@@ -52,7 +52,7 @@ an issue ([SUPPORT.md](../SUPPORT.md)).
 
 | Message | What to do |
 |---|---|
-| installing a package needs passwordless sudo for the Mac user | The runtime account was not provisioned with passwordless sudo. Repair the runtime, or update the WSM tools in macOS from Manager > General > **WSM tools in macOS**. |
+| installing a package needs passwordless sudo for the Mac user | The runtime account was not provisioned with passwordless sudo. Repair the runtime, or update the WSM tools in macOS from Manager > Settings > General > **WSM tools in macOS**. |
 | The downloaded update didn't match its published checksum. / The downloaded update is incomplete. | The download was damaged. Try again later; nothing was installed. |
 | Wait until setup or the app installation has finished. | Another install is running; wait for it. |
 | Not a valid .app bundle (missing Contents/Info.plist) | The file is not a Mac app. Use the `.dmg` or `.pkg` the vendor provides. |
@@ -97,5 +97,5 @@ passwords out of the file. `wsm config rollback` undoes the last apply ([wsmfile
 
 | Symptom | What to do |
 |---|---|
-| Black Mac screen on an AMD Radeon; logs show `ERROR_DEVICE_LOST` / "GPU fault" | A known upstream fault. Set Manager > General > **Graphics card for macOS** back to Auto or the NVIDIA card or remove `MESA_VK_DEVICE_SELECT` from `vm.toml` ([amd-gpu.md](amd-gpu.md)). |
+| Black Mac screen on an AMD Radeon; logs show `ERROR_DEVICE_LOST` / "GPU fault" | A known upstream fault. Set Manager > Settings > General > **Graphics card for macOS** back to Auto or the NVIDIA card or remove `MESA_VK_DEVICE_SELECT` from `vm.toml` ([amd-gpu.md](amd-gpu.md)). |
 | Use Auto or a vendor:device id such as 10de:2503. | The GPU setting takes `Auto` or a PCI id. |

@@ -23,6 +23,9 @@ public sealed class PageShell : UserControl
     readonly Grid fixedColumn = new() { MaxWidth = ColumnWidth, Padding = new Thickness(30, 0, 30, 0), HorizontalAlignment = HorizontalAlignment.Stretch };
     bool scrolls = true;
     readonly Grid fixedWrap;
+    Grid headWrap = null!;
+    // False for a tabbed page: the sidebar names it, so no empty title row above the body.
+    public bool ShowHeader { get => headWrap.Visibility == Visibility.Visible; set => headWrap.Visibility = value ? Visibility.Visible : Visibility.Collapsed; }
 
     // Centers a column of at most ColumnWidth in the available width. The side columns share what is left, so the
     // title row and the cards always line up, however wide the window is.
@@ -50,7 +53,7 @@ public sealed class PageShell : UserControl
         head.Children.Add(title);
         Grid.SetColumn(headerRight, 1);
         head.Children.Add(headerRight);
-        var headWrap = Centered(head); root.Children.Add(headWrap);
+        headWrap = Centered(head); root.Children.Add(headWrap);
 
         column.Children.Add(body);
         scroll.Content = Centered(column);

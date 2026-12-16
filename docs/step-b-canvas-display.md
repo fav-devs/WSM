@@ -4,6 +4,11 @@ Status: measured on the owner's PC and the running Mac (macOS 26.7.3, QEMU 11.1,
 2026-12-10. Follows `docs/window-texture-export-feasibility.md` (section 8 "Measured"). Display 1 was hot-plugged for the probes and
 unplugged at the end; `vm.toml`, RAM, balloon and the install dir were not touched; nothing was deployed.
 
+> Implementation (code only, off by default, not verified live): [canvas-display.md](canvas-display.md). It follows section 7 with these
+> differences: its own settings file `canvas-display.json` and `[windows] canvas` in wsm.toml instead of reusing `second-display.json`; the
+> frame source is an interface with a VNC-head-N and a screendump-head-N implementation chosen by setting or automatically; windows wholly on
+> display 1 that WSM did not place (menus, sheets) are cropped from the canvas too.
+
 ## Verdict
 
 **GO for a prototype of Step B, with one measurement that must come first** (VNC on head 1, see "Blocking unknowns").
@@ -147,7 +152,7 @@ Screendump is therefore a **fallback of about 10 fps**, same cost for head 0 and
 
 **VNC on head 1.** Not testable on the running VM. `query-vnc-servers` shows one server (`127.0.0.1:5915`, display `gfx`, head 0).
 QEMU 11.1 has `display-update` (changes listen addresses of an existing server) but nothing that adds a server or a head. The argument is
-`-vnc 127.0.0.1:16,display=gfx,head=1` (`docs/second-display.md` already writes it into `extra_args` at start when the setting is on). VNC on
+`-vnc 127.0.0.1:16,display=gfx,head=1` (the removed `docs/second-display.md` already writes it into `extra_args` at start when the setting is on). VNC on
 head 0 measured 12-20 updates per second to a slow Python client and (comment in `window_streamer.cpp:1752`) 54 fps with the real reader;
 whether head 1 matches is unmeasured. RV measured the device's read at about 8 ms for 3840x2400, so there is no reason to expect less.
 
@@ -276,15 +281,15 @@ fallbacks. WSM owns all window geometry on the Mac, so the Windows window positi
 | `src/wsm-runtime/src/runtime_host.cpp` | at VM start, add the canvas args when the setting is on (existing hook at line 385-406) |
 | `src/wsm-guest-agent/wsm_winshot.m` | `WARP`, `DISPLAYS`, `WINSTATE`, `FULLSCREEN` commands; `HELLO` gets `v4`/`canvas=1` |
 | `src/wsm-guest-agent/common/` | `wsm_place.h`-style pure parsers for the new commands + `tests/guest/` |
-| `src/wsm-manager-winui/Pages/DevicesPage.xaml(.cs)` | rename the switch to "Canvas display (experimental)"; show state |
-| `docs/second-display.md` | mark the desktop-window plan as superseded by this document; correct the "`-global displays=2`" paragraph |
+| `src/wsm-manager-winui/Sections/DevicesSection.xaml(.cs)` | rename the switch to "Canvas display (experimental)"; show state |
+| the removed `docs/second-display.md` | mark the desktop-window plan as superseded by this document; correct the "`-global displays=2`" paragraph |
 
 ### Work breakdown (each item is implementable without PC access; the live checks are marked)
 
 | # | Task | Output / test | Size |
 | --- | --- | --- | --- |
 | B1 | `canvas_layout.hpp`: packing, stability, overflow, classification | unit tests: no overlap, inside bounds, gap kept, stable on resize, overflow list | 1.5 d |
-| B2 | `second_display.hpp`: abs mapping per display, plug masks, `display_of`, args | unit tests incl. 2560x1440 centre = 16383/16384, last pixel | 0.5 d |
+| B2 | the removed `second_display.hpp`: abs mapping per display, plug masks, `display_of`, args | unit tests incl. 2560x1440 centre = 16383/16384, last pixel | 0.5 d |
 | B3 | Protocol additions and guest commands `WARP/DISPLAYS/WINSTATE/FULLSCREEN` with pure parsers | parser tests (host and `tests/guest`), `wsm_winshot.m` implementation | 1.5 d |
 | B4 | QMP: `capture_screendump_ppm(path, head)`; `qom_get/qom_set`; plug/unplug helper with `display-changes` check and bit handling | unit test of JSON building | 0.5 d |
 | B5 | Second reader class (VNC 5916 or screendump head 1), buffer `fb1_` | live test L1 | 1.5 d |

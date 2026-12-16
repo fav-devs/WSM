@@ -4,7 +4,7 @@ By default the Mac sits behind QEMU's user-mode NAT: it can reach the internet a
 can reach it except what WSM forwards (`ssh` on 127.0.0.1:2222, the agent, file sharing). That is
 the safe default and it needs no administrator rights. This page covers what to do when you want more.
 
-the Network page in the Manager (sidebar, Runtime section; Ctrl+K "network"), or `wsm net ...` on the command line, controls everything below.
+Files & Network > Network in the Manager (Ctrl+K "network"), or `wsm net ...` on the command line, controls everything below.
 
 ![the Network page](media/networking/network-nat-light.png)
 
@@ -74,7 +74,7 @@ yourself, defaults are fine) and, with `-AllowFirewall`, adds one inbound allow 
 `qemu-system-x86_64.exe` on **Private** networks only. It creates no adapter or bridge and changes
 no existing setting. It stops if it is not elevated.
 
-Then in WSM: the Network page > **LAN address**, pick the adapter, **Restart macOS**. Optionally,
+Then in WSM: Files & Network > Network > **LAN address**, pick the adapter, **Restart macOS**. Optionally,
 inside the Mac (it gives the LAN card DHCP, puts it first in the service order, and sets the Bonjour name):
 
 ```sh
@@ -87,7 +87,7 @@ mDNSResponder, and can run SMB, Tailscale, LocalSend and dev servers that other 
 
 ## Port forwards (NAT mode and LAN mode)
 
-the Network page > Port forwards, or:
+Files & Network > Network > Port forwards, or:
 
 ```
 wsm net forward list
@@ -104,6 +104,27 @@ wsm net forward remove 8080
 * WSM's own ports (SSH forward, 17421, 17422, 4445, VNC) and duplicates are refused.
 * **mDNS/Bonjour in NAT mode** is not reflected: other devices cannot discover the Mac by name behind
   NAT. LAN address mode gives real Bonjour; with NAT use the forwards and the PC's IP.
+
+
+## Loopback ports: Mac dev tools that listen on localhost
+
+Many Mac tools listen on `127.0.0.1` or `[::1]` only and print a `localhost:PORT` address you open on the
+PC: `eas login`, Vite and Next.js dev servers, OAuth callbacks, the macbuild dashboard. QEMU's NAT forwards
+reach the Mac's `10.0.2.15` address, so they can never see those listeners. WSM handles it itself:
+
+* While the Mac runs, a small root helper there (`wsm_netwatch`, run by the daemon over one SSH connection) is told by the kernel's network-statistics channel (what `nettop` reads) when a TCP socket starts or stops listening, and pushes `LISTEN`/`UNLISTEN` lines to the PC. Nothing polls: a new listener is reported within ~30 ms of `listen()` and the daemon opens
+  one `ssh -L` tunnel per port, so `http://localhost:PORT` on the PC reaches the Mac's listener (IPv4 or
+  IPv6 loopback). The tunnel closes when the listener goes away. `wsm net loopback` lists them. The helper is part of the guest payload: the daemon runs `~/bin/wsmg netwatch` (which adds `sudo -n`; see docs/guest-bundle.md); an older payload without that subcommand is run directly from `~/bin/wsm_netwatch`. Every tunnel change is also pushed on `GET /api/events` (`state` events carry `loopback:[{port,state,note}]`); without it the daemon takes one `lsof` listing per connection (retried once a minute) and says nothing more is pushed. The helper ends by itself when the SSH connection closes.
+* Only ports 1024 and up, not WSM's own, at most 24 at a time. Wildcard listeners (`*:PORT`) are tunnelled too (the helper reports them as scope `any`), except for macOS's own services (ControlCenter, rapportd, sharingd, Bonjour, Screen Sharing...) and WSM's own processes; a NAT forward still works as well.
+* **Windows reserves port ranges** (`netsh interface ipv4 show excludedportrange protocol=tcp`; Hyper-V,
+  WSL and Docker take 49xxx blocks). No program on the PC can listen on a reserved port, and `eas login` picks
+  random ports in that range. Those show as *blocked*. For a browser redirect that cannot reach the Mac, copy the
+  address the browser could not open and run `wsm net replay "<url>"` (`POST /api/net/replay`): the request is
+  made from inside the Mac against `[::1]` and then `127.0.0.1`. Only localhost, 127.0.0.1, [::1] and 10.0.2.15
+  addresses are accepted.
+* Everything on the Mac's loopback becomes reachable from the PC's `127.0.0.1`; a file named
+  `runtimeconfig
+etwork-loopback-off` turns the tunnels off.
 
 ## Status and testing
 
@@ -141,3 +162,12 @@ through QMP behave as the code expects (recorded replies are in the tests), the 
 Not tested: `wsm-netbridge` against a real adapter (Npcap is not installed on the development PC),
 a real Mac on a LAN address, Wi-Fi MAC translation with a real access point, the live daemon
 endpoints (the installed WSM was not replaced), `wsm-network-setup.sh` inside macOS.
+
+## Wake on connect
+
+A phone or another PC can open a port on the Mac while the Mac is frozen or off. `runtime\config\wake-ports` holds
+lines `listen:target [Mac app]`, for example `3776:3775 T3 Code (Beta)`: `wsmd` listens on 127.0.0.1:`listen` (point
+`tailscale serve` there), resumes a frozen Mac or starts a stopped one, opens the app if nothing answers behind the
+forward `target`, and then passes the connection through. A browser that arrives meanwhile gets a "Waking the Mac" page that
+reloads by itself. Any request or traffic keeps the Mac counted as in use for 10 minutes, so the idle freeze never
+cuts a boot or a connected phone short.

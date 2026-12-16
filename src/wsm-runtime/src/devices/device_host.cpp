@@ -18,9 +18,11 @@
 #include "wsm/bus/host_bus.hpp"
 #include "wsm/bus/win_transport.hpp"
 #include "wsm/devices/audio/wasapi.hpp"
+#include "wsm/devices/bluetooth/bt_host.hpp"
 #include "wsm/devices/camera/mf_camera.hpp"
 #include "wsm/devices/device_host.hpp"
 #include "wsm/devices/input/raw_input.hpp"
+#include "wsm/devices/link_lifetime.hpp"
 #include "wsm/devices/status/host_status.hpp"
 #include "wsm/devices/window/window_link.hpp"
 
@@ -99,7 +101,12 @@ struct DeviceHost::Impl : input::HidSink {
     std::function<std::string()> bus_name;   // the device name= in the running VM's vm.toml ("" = none); under mu
     std::atomic<bool> th_done{false};     // the bus thread has returned (only on quit): vm_running may start a new one
     std::function<uint32_t()> qemu_pid;   // set once by wsmd before the bus thread starts
+    // The links QEMU's virtual devices open (camera mailbox, Bluetooth link): made by qemu_args() before QEMU starts, kept
+    // until `links` says (link_lifetime.hpp). Swapped under `mu` (status() reads them), destroyed outside it.
     std::unique_ptr<camera::UvcFeeder> uvc;
+    std::unique_ptr<bt::BtHost> bt;       // the Mac's emulated Bluetooth controller (wsm-bt)
+    LinkLifetime links;                   // under mu
+    bool bt_adopt_tried = false;          // this run of QEMU: wsmd already tried to make a missing link; under mu
     // Shared: copied under `mu` and called outside it (InputHost calls back into the sink, which takes `mu`).
     std::shared_ptr<input::InputHost> input_host;
     HANDLE wake_h = nullptr;              // a duplicate of the bus doorbell event (under `mu`): wakes the bus thread
@@ -616,6 +623,28 @@ struct DeviceHost::Impl : input::HidSink {
         return ok;
     }
 
+    static std::string started_file(const std::string& root, const std::string& vm) {
+        return root + "\\runtime\\config\\bus-started-" + vm + ".txt";
+    }
+    static void started_file_write(const std::string& root, const std::string& vm, const std::string& release) {
+        std::ofstream f(started_file(root, vm), std::ios::binary | std::ios::trunc);
+        f << release << "\n";
+    }
+    static uint64_t filetime_ms(const FILETIME& ft) {
+        return ((static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime) / 10000;
+    }
+    // balloon= of the running QEMU from the file qemu_args() left (see bus::mem::recover_started_release).
+    std::string recover_started(HANDLE qemu) {
+        FILETIME created{}, ex{}, kern{}, user{};
+        if (!qemu || !GetProcessTimes(qemu, &created, &ex, &kern, &user)) return "";
+        const std::string path = started_file(root, vm);
+        WIN32_FILE_ATTRIBUTE_DATA fa{};
+        if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &fa)) return "";
+        std::ifstream f(path, std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        return bus::mem::recover_started_release(text, filetime_ms(fa.ftLastWriteTime), filetime_ms(created));
+    }
+
     void update_memory() {
         MEMORYSTATUSEX ms{};
         ms.dwLength = sizeof(ms);
@@ -634,6 +663,13 @@ struct DeviceHost::Impl : input::HidSink {
         {
             std::lock_guard<std::mutex> lk(mu);
             started = started_release;
+        }
+        if (started.empty() && have_qemu) {   // wsmd restarted while the VM kept running: the file says what QEMU got
+            started = recover_started(qemu_h);
+            if (!started.empty()) {
+                std::lock_guard<std::mutex> lk(mu);
+                if (started_release.empty()) started_release = started;
+            }
         }
         const auto host = bus::mem::make_host(s, ms.ullTotalPhys >> 20, ms.ullAvailPhys >> 20, ws_mib, qpc_ns(), started);
         bus::mem::write_host(transport.shm(), host);
@@ -670,6 +706,62 @@ struct DeviceHost::Impl : input::HidSink {
         mem_json = std::move(js);
     }
 
+    void log(const std::string& line) const { std::ofstream(root + "\\logs\\runtime.log", std::ios::app) << line << "\n"; }
+
+    // The Bluetooth link: made, started and logged. Null when it could not be made (the reason is in runtime.log).
+    std::unique_ptr<bt::BtHost> make_bt(const std::string& identity, const char* when) {
+        auto b = std::make_unique<bt::BtHost>(vm, identity);
+        if (b->create() != 0) {
+            log(std::string("virtual devices: Bluetooth link Local\\WSM.Bt.") + vm + ".shm not made " + when + ": " + b->error() +
+                " (macOS runs without the Bluetooth dongle)");
+            return nullptr;
+        }
+        b->start();   // it must answer as soon as macOS's Bluetooth stack starts
+        log(std::string("virtual devices: Bluetooth link Local\\WSM.Bt.") + vm + ".shm ready " + when +
+            (b->reopened() ? " (kept the one QEMU still had)" : ""));
+        return b;
+    }
+
+    // Each "is QEMU running" observation (vm_running, every 2 s): close links whose QEMU is gone (LinkLifetime), and
+    // make the Bluetooth link if QEMU runs with wsm-bt but wsmd has none (wsmd restarted, or QEMU started without it:
+    // its wsm-bt then plugs the dongle in as soon as the link appears).
+    void links_tick(bool running) {
+        std::unique_ptr<camera::UvcFeeder> old_uvc;
+        std::unique_ptr<bt::BtHost> old_bt;
+        bool adopt = false;
+        std::string identity;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            if (links.tick(running, GetTickCount64())) {
+                old_uvc = std::move(uvc);
+                old_bt = std::move(bt);
+            }
+            if (!running) bt_adopt_tried = false;
+            if (running && !bt && !bt_adopt_tried && settings.bluetooth.mode == "virtual") {
+                bt_adopt_tried = true;   // once per run of QEMU
+                adopt = true;
+                identity = settings.bluetooth.identity;
+            }
+        }
+        if (old_bt || old_uvc) log("virtual devices: links closed (macOS stopped)");
+        old_uvc.reset();
+        old_bt.reset();
+        if (!adopt) return;
+        std::string toml;
+        {
+            std::ifstream f(root + "\\runtime\\reims-ctl\\vms\\" + vm + "\\vm.toml", std::ios::binary);
+            toml.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        }
+        if (toml.find("wsm-bt,") == std::string::npos) return;   // this QEMU has no dongle
+        auto b = make_bt(identity, "while macOS runs");
+        if (!b) return;
+        std::lock_guard<std::mutex> lk(mu);
+        if (bt) return;   // qemu_args() made one meanwhile
+        bt = std::move(b);
+        links.armed(GetTickCount64());
+        links.tick(true, GetTickCount64());
+    }
+
     void stop_all() {
         quit = true;
         std::shared_ptr<input::InputHost> ih;
@@ -679,7 +771,6 @@ struct DeviceHost::Impl : input::HidSink {
         }
         if (ih) ih->stop();   // before the bus thread ends: no more sink calls
         if (th.joinable()) th.join();
-        if (uvc) uvc->stop();
         std::lock_guard<std::mutex> lk(mu);
         ops.clear();
     }
@@ -716,33 +807,54 @@ std::string DeviceHost::qemu_args(std::vector<std::string>* skipped) {
         m.ram_shared = shared;
         release = bus::mem::resolve_release(m.mem_settings.release, shared);
     }
-    if (!s.bus_needed() && s.camera.mode != "uvc" && release == "off") return {};
+    if (!s.bus_needed() && s.camera.mode != "uvc" && s.bluetooth.mode != "virtual" && release == "off") return {};
     const std::string help = qemu_device_help(m.root);
-    bool uvc_ready = false;
+    // Fresh links for this start (the old QEMU is gone). The old ones go first: a section must be closed before one of the
+    // same name is made afresh.
+    {
+        std::unique_ptr<camera::UvcFeeder> old_uvc;
+        std::unique_ptr<bt::BtHost> old_bt;
+        {
+            std::lock_guard<std::mutex> lk(m.mu);
+            old_uvc = std::move(m.uvc);
+            old_bt = std::move(m.bt);
+        }
+    }
+    std::unique_ptr<camera::UvcFeeder> uvc;
     if (s.camera.mode == "uvc" && device_help_has(help, "wsm-uvc")) {
-        if (m.uvc) m.uvc->stop();
-        m.uvc.reset();   // a fresh mailbox for this start (the old QEMU is gone)
         for (auto& c : camera::list_cameras()) {
             if (!(s.camera.device == "default" || input::lower(c.name) == input::lower(s.camera.device))) continue;
             auto f = std::make_unique<camera::UvcFeeder>(c.symbolic_link, m.vm, s.camera.transfer == "bulk");
             if (f->create() == 0) {
                 f->start();
-                m.uvc = std::move(f);
-                uvc_ready = true;
+                uvc = std::move(f);
             }
             break;
         }
     }
-    std::string args = devices::qemu_args(s, m.vm, help, uvc_ready, skipped, release);
+    std::unique_ptr<bt::BtHost> bt;
+    if (s.bluetooth.mode == "virtual" && device_help_has(help, "wsm-bt")) bt = m.make_bt(s.bluetooth.identity, "for this start");
+    const bool uvc_ready = uvc != nullptr, bt_ready = bt != nullptr;
+    {
+        // They live until QEMU has come and gone (link_lifetime.hpp): QEMU opens them seconds from now.
+        std::lock_guard<std::mutex> lk(m.mu);
+        m.uvc = std::move(uvc);
+        m.bt = std::move(bt);
+        if (m.uvc || m.bt) m.links.armed(GetTickCount64());
+        m.bt_adopt_tried = false;
+    }
+    std::string args = devices::qemu_args(s, m.vm, help, uvc_ready, skipped, release, bt_ready);
     {
         std::lock_guard<std::mutex> lk(m.mu);
         m.started_release = args.find("wsm-bus-pci") != std::string::npos ? release : "";
+        Impl::started_file_write(m.root, m.vm, m.started_release);
     }
     return args;
 }
 
 void DeviceHost::vm_running(bool running) {
     Impl& m = *impl_;
+    m.links_tick(running);   // first: the returns below are about the bus thread only
     if (running) {
         if (m.th.joinable()) {
             if (!m.th_done) return;   // running
@@ -763,8 +875,7 @@ void DeviceHost::vm_running(bool running) {
         m.th_done = false;
         m.th = std::thread([&m] { m.bus_thread(); });
     } else {
-        m.stop_all();
-        if (m.uvc) m.uvc.reset();
+        m.stop_all();   // the bus; the links close when LinkLifetime says (links_tick above)
     }
 }
 
@@ -781,6 +892,7 @@ DeviceHost::Status DeviceHost::status() const {
     std::lock_guard<std::mutex> lk(m.mu);
     st.last_error = m.last_error;
     st.devices = m.chan_lines;
+    if (m.bt) st.devices.push_back(m.bt->status_line());
     if (m.uvc) st.devices.push_back("camera (uvc): " + std::to_string(m.uvc->images()) + " images, QEMU " + (m.uvc->qemu_alive() ? "reading" : "not reading"));
     if (ih)
         for (auto& d : ih->devices())

@@ -1,7 +1,7 @@
 // The Mac's watchdog state on the Windows side (docs/guest-watchdog.md), the pure part (no Win32; unit-tested on
 // Linux in tests/wsm_guest_integration_tests.cpp).
 //
-// wsm-watchdog in the guest sends "G <b64(json)>" when its summary changes (at most every 2 minutes, at once when
+// The guest's watchdog (wsm-agent watchdog) sends "G <b64(json)>" when its summary changes (at most every 2 minutes, at once when
 // the level changes) and every 10 minutes otherwise: {"v":1,"level":"ok|warn|alert","summary":"...","updated":<unix
 // s>,"load1":<n>,"ncpu":<n>}. wsmd keeps the latest and adds it to GET /api/vm/status as "watchdog", which
 // `wsm status` prints (and the Manager can show). Its notifications come separately, as ordinary N lines.
