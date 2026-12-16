@@ -2,13 +2,16 @@
 #
 #   pwsh scripts\smoke-winui.ps1                          # against the running wsmd (127.0.0.1:17421)
 #   pwsh scripts\smoke-winui.ps1 -Mock ready              # against tools\mock-wsmd (needs Node.js; stop the real wsmd first)
-#   pwsh scripts\smoke-winui.ps1 -Pages Desktop,Network   # only some pages
+#   pwsh scripts\smoke-winui.ps1 -Pages Mac,Mac/desktop    # only some pages (a page, a former page, or Page/section)
 #   pwsh scripts\smoke-winui.ps1 -BinDir C:\path\to\bin -OutDir C:\temp\shots
 #   pwsh scripts\smoke-winui.ps1 -Pages @() -States ready      # only one lifecycle state picture
 #
 # 1. Liveness: WsmManagerWinUI.exe starts and is still running after -AliveSeconds, then closes when asked.
 # 2. Pages: for each page, WsmManagerWinUI.exe --page <name> --screenshot <OutDir>\<name>.png must exit 0 within
-#    -PageTimeout seconds and leave a PNG. A crash leaves <name>.png.error.txt with the reason.
+#    -PageTimeout seconds and leave a PNG. A crash leaves <name>.png.error.txt with the reason. The default list is
+#    the six pages (src/wsm-manager-winui/NavMap.cs) and a few former page names that must still land on their
+#    section (Snapshots is the tray's link); "Page/section" names are saved as Page-section.png. "shown:" in the
+#    table is what the app showed (<name>.png.page.txt: "Setup", "Mac", "Mac/snapshots").
 # 3. Lifecycle states: for each -States name, the Apps page with --state <name> (the header chip and banner pinned to
 #    that state, wsmd never started) to <OutDir>\state-<name>.png: service-down, service-starting, service-busy,
 #    mac-off, mac-starting, ready, mac-attention.
@@ -17,8 +20,8 @@
 param(
     [string]$BinDir = "",
     [string]$OutDir = "",
-    [string[]]$Pages = @('Setup', 'Library', 'Settings', 'Desktop', 'Files', 'Network', 'Snapshots', 'Performance', 'Memory', 'MacSettings',
-                         'Notifications', 'Links', 'Devices', 'Developer', 'Configuration'),
+    [string[]]$Pages = @('Setup', 'Apps', 'Mac', 'Resources', 'FilesNetwork', 'DevicesNotifications', 'Settings',
+                         'Library', 'Snapshots', 'Network', 'MacSettings', 'Apps/developer', 'Resources/storage'),
     [string[]]$States = @('service-down', 'service-starting', 'service-busy', 'mac-off', 'mac-starting', 'ready', 'mac-attention'),
     [string]$Mock = "",
     [int]$AliveSeconds = 10,
@@ -74,13 +77,13 @@ try {
     }
 
     # 2. Each page, then 3. each lifecycle state (on the Apps page).
-    $shots = @($Pages | ForEach-Object { [pscustomobject]@{ Name = "page $_"; Page = $_; File = "$_.png"; State = $null } }) +
-             @($States | ForEach-Object { [pscustomobject]@{ Name = "state $_"; Page = 'Library'; File = "state-$_.png"; State = $_ } })
+    $shots = @($Pages | ForEach-Object { [pscustomobject]@{ Name = "page $_"; Page = $_; File = (($_ -replace '[\\/:*?"<>| &]', '-') + '.png'); State = $null } }) +
+             @($States | ForEach-Object { [pscustomobject]@{ Name = "state $_"; Page = 'Apps'; File = "state-$_.png"; State = $_ } })
     foreach ($shot in $shots) {
         $page = $shot.Page
         $png = Join-Path $OutDir $shot.File
         Remove-Item -Force -ErrorAction SilentlyContinue $png, "$png.error.txt", "$png.page.txt"
-        $appArgs = @("--page", $page, "--screenshot", "`"$png`"")
+        $appArgs = @("--page", "`"$page`"", "--screenshot", "`"$png`"")
         if ($shot.State) { $appArgs += @("--state", $shot.State) }
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $pp = Start-Process $exe -ArgumentList $appArgs -WorkingDirectory (Split-Path $exe) -PassThru
