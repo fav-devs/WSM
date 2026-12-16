@@ -1252,6 +1252,19 @@ struct RootlessCompositor::Impl {
                 }
                 break;
             }
+            case WM_NCCALCSIZE:
+                // A borderless popup that has WS_THICKFRAME only for Snap: the client area is the whole window.
+                // Maximized, Windows places the window past the monitor by the (invisible) frame: pull it back
+                // to the work area so the taskbar stays visible and nothing is cut off.
+                if (wParam && (GetWindowLongW(hwnd, GWL_STYLE) & (WS_POPUP | WS_THICKFRAME)) == (WS_POPUP | WS_THICKFRAME)) {
+                    if (IsZoomed(hwnd)) {
+                        auto* np = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
+                        MONITORINFO mi{sizeof(mi)};
+                        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) np->rgrc[0] = mi.rcWork;
+                    }
+                    return 0;
+                }
+                break;
             case WM_NCHITTEST:
                 if (self->callbacks.hit_caption && (GetWindowLongW(hwnd, GWL_STYLE) & WS_POPUP) &&
                     !(GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
@@ -1733,10 +1746,14 @@ struct RootlessCompositor::Impl {
             entry->menu = menu;
             // WS_MAXIMIZEBOX: Win+Up, the window menu's Maximize and the Snap Layouts flyout over the green
             // button (HTMAXBUTTON) work as for any window; menus and popovers are not maximizable.
-            DWORD style = popup ? (WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | (menu ? 0 : WS_MAXIMIZEBOX)) : WS_OVERLAPPEDWINDOW;
-            DWORD ex_style = WS_EX_NOREDIRECTIONBITMAP;
             // A sheet, dialog or panel of another streamed window: owned by it (no taskbar button).
             HWND owner = menu ? nullptr : owner_hwnd_for(desc.parent_window_id, desc.window_id);
+            DWORD style = popup ? (WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | (menu ? 0 : WS_MAXIMIZEBOX)) : WS_OVERLAPPEDWINDOW;
+            // WS_THICKFRAME: Windows only snaps (Win+Left/Right/Up/Down, drag to a screen edge, Snap Layouts,
+            // FancyZones, tiling tools) windows that are sizable. WM_NCCALCSIZE below gives the frame no width,
+            // so nothing is drawn: the window still looks borderless.
+            if (popup && !menu && !owner) style |= WS_THICKFRAME;
+            DWORD ex_style = WS_EX_NOREDIRECTIONBITMAP;
             entry->app_window = popup && !menu;
             entry->modal = (desc.style_flags & (1u << 4)) != 0;
             entry->owner_id = owner ? desc.parent_window_id : 0;
