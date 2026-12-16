@@ -1,11 +1,12 @@
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
-// The Apps page's part of the app library (docs/app-library.md): update badges, the Updates menu, per-app update policy
-// and rollback, and the App settings dialog (Start menu folder, Explorer, update schedule).
-public sealed partial class LibraryPage
+// Now part of the Apps section (LibrarySection) of the Apps page.
+// The Apps section's part of the app library (docs/app-library.md): update badges, the Updates menu, per-app update
+// policy and rollback, and the App settings dialog (Start menu folder, Explorer, update schedule).
+public sealed partial class LibrarySection
 {
     DispatcherTimer? libraryTimer;
 

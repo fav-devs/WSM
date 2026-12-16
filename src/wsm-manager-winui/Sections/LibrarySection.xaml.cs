@@ -5,11 +5,12 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
-using Microsoft.UI.Xaml.Navigation;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
+// Now the Apps section (tab) of the Apps page (Pages/AppsPage.cs): the shelf of Mac apps, installing (button and
+// drag and drop) and the Updates menu (LibrarySection.Updates.cs).
 public enum TileKind { App, Installing, Builtin, SystemFolder, Add }
 
 // One shelf tile. Updated in place so tiles don't flicker when only their state changes.
@@ -57,25 +58,25 @@ public sealed class Tile : INotifyPropertyChanged
     public Visibility ProgressVisible => progress >= 0 ? Visibility.Visible : Visibility.Collapsed;
 }
 
-public sealed partial class LibraryPage : Page
+public sealed partial class LibrarySection : UserControl, ISection
 {
     readonly ObservableCollection<Tile> tiles = new();
     readonly ObservableCollection<Tile> systemTiles = new();
     int IconPx => (int)Math.Min(256, Math.Ceiling(64 * (XamlRoot?.RasterizationScale ?? 1)));
 
-    public LibraryPage()
+    public LibrarySection()
     {
         InitializeComponent();
         Shelf.ItemsSource = tiles;
     }
-    protected override void OnNavigatedTo(NavigationEventArgs e)
+    public void Shown()
     {
         Wsm.Changed += Render; Wsm.AppsChanged += Render; AppActions.Changed += Render; Desk.Changed += Render; Lifecycle.Changed += Render;
         AppActions.Watch();
         StartLibrary();
         RenderLibrary();
     }
-    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    public void Hidden()
     {
         Wsm.Changed -= Render; Wsm.AppsChanged -= Render; AppActions.Changed -= Render; Desk.Changed -= Render; Lifecycle.Changed -= Render;
         StopLibrary();
@@ -241,10 +242,12 @@ public sealed partial class LibraryPage : Page
     async void Desktop_Click(object s, RoutedEventArgs e) { DesktopButton.IsEnabled = false; await Desk.ToggleAsync(); Render(); }
     void StatusAction_Click(object s, RoutedEventArgs e) => App.Main!.ShowSetup();
 
-    // ---------- drop a Mac app anywhere on the page to install it ----------
+    // ---------- drop a Mac app anywhere on the section to install it ----------
+    // Handled: MainWindow's PageFrame drop handler (every other page and section) must not install the file again.
     void Page_DragOver(object s, DragEventArgs e)
     {
         if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        e.Handled = true;
         e.AcceptedOperation = DataPackageOperation.Copy;
         e.DragUIOverride.Caption = "Install";
         DropOverlay.Visibility = Visibility.Visible;
@@ -254,6 +257,7 @@ public sealed partial class LibraryPage : Page
     {
         DropOverlay.Visibility = Visibility.Collapsed;
         if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        e.Handled = true;
         var items = await e.DataView.GetStorageItemsAsync();
         foreach (var item in items)
             if (item is IStorageItem si && !string.IsNullOrEmpty(si.Path)) await AppActions.InstallFile(si.Path);

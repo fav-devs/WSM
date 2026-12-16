@@ -2,22 +2,22 @@ using System.Text.Json.Nodes;
 using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Navigation;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
+// Now a section (tab) of the Apps page (Pages/AppsPage.cs).
 // GET /api/dev/status {mac:"running"|"off", refreshing, checked_ms_ago, report:{xcode,clt,simulators,identities}}.
 // With macOS off the last report stays visible and the badge says how old it is.
-public sealed partial class DeveloperPage : Page
+public sealed partial class DeveloperSection : UserControl, ISection
 {
     readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(2) };
 
-    public DeveloperPage()
+    public DeveloperSection()
     {
         InitializeComponent();
         poll.Tick += async (_, _) => await Refresh();
     }
-    protected override async void OnNavigatedTo(NavigationEventArgs e) { await Refresh(); await RefreshAgents(); }
-    protected override void OnNavigatedFrom(NavigationEventArgs e) => poll.Stop();
+    public async void Shown() { await Refresh(); await RefreshAgents(); }
+    public void Hidden() => poll.Stop();
 
     async Task Refresh()
     {

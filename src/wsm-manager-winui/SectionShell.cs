@@ -34,11 +34,14 @@ public sealed class SectionShell : UserControl
         Content = root;
     }
 
-    public string Title { get => title.Text; set { title.Text = value; head.Visibility = string.IsNullOrEmpty(value) && headerRight.Content == null ? Visibility.Collapsed : Visibility.Visible; } }
-    public object? HeaderContent { get => headerRight.Content; set => headerRight.Content = value; }
+    public string Title { get => title.Text; set { title.Text = value; SyncHead(); } }
+    public object? HeaderContent { get => headerRight.Content; set { headerRight.Content = value; SyncHead(); } }
     public object? Body { get => body.Content; set => body.Content = value; }
     // The tabbed SectionPage hides the title when the tab already names the section.
-    public bool ShowTitle { get => title.Visibility == Visibility.Visible; set => title.Visibility = value ? Visibility.Visible : Visibility.Collapsed; }
+    public bool ShowTitle { get => title.Visibility == Visibility.Visible; set { title.Visibility = value ? Visibility.Visible : Visibility.Collapsed; SyncHead(); } }
+    // No title shown and no buttons: no header row at all (no empty 12 px gap above the body).
+    void SyncHead() => head.Visibility = (title.Visibility == Visibility.Visible && !string.IsNullOrEmpty(title.Text)) || headerRight.Content != null
+        ? Visibility.Visible : Visibility.Collapsed;
     bool fill;
     public bool Fill
     {

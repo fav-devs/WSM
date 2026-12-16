@@ -1,6 +1,6 @@
-<Page x:Class="WsmManager.Pages.LibraryPage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-      xmlns:local="using:WsmManager.Pages" xmlns:shell="using:WsmManager" AllowDrop="True" DragOver="Page_DragOver" DragLeave="Page_DragLeave" Drop="Page_Drop">
-  <Page.Resources>
+<UserControl x:Class="WsmManager.Sections.LibrarySection" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:WsmManager.Sections" xmlns:shell="using:WsmManager" AllowDrop="True" DragOver="Page_DragOver" DragLeave="Page_DragLeave" Drop="Page_Drop">
+  <UserControl.Resources>
     <DataTemplate x:Key="TileTemplate" x:DataType="local:Tile">
       <Grid Width="116" Padding="6,10,6,8" RowSpacing="6" AutomationProperties.Name="{x:Bind Label, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Tip, Mode=OneWay}">
         <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -37,41 +37,42 @@
         </StackPanel>
       </Grid>
     </DataTemplate>
-  </Page.Resources>
+  </UserControl.Resources>
 
-  <Grid>
-    <shell:PageShell Title="Apps" Scrolls="False">
-      <shell:PageShell.HeaderContent>
-        <StackPanel Orientation="Horizontal" Spacing="8">
-          <DropDownButton x:Name="UpdatesButton" Visibility="Collapsed" AutomationProperties.Name="Updates">
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <FontIcon Glyph="&#xE895;" FontSize="16"/><TextBlock Text="Updates"/>
-              <Border x:Name="UpdatesCount" Visibility="Collapsed" Style="{StaticResource Tag}"><TextBlock x:Name="UpdatesCountText"/></Border>
-            </StackPanel>
-            <DropDownButton.Flyout>
-              <MenuFlyout Placement="BottomEdgeAlignedRight">
-                <MenuFlyoutItem x:Name="UpdateAllItem" Text="Update all" Click="UpdateAll_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE896;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
-                <MenuFlyoutItem x:Name="CheckNowItem" Text="Check for updates now" Click="CheckNow_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72C;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
-                <MenuFlyoutSeparator/>
-                <MenuFlyoutItem Text="App settings…" Click="AppSettings_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE713;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
-              </MenuFlyout>
-            </DropDownButton.Flyout>
-          </DropDownButton>
-          <Button x:Name="DesktopButton" Click="Desktop_Click" ToolTipService.ToolTip="Shows the whole macOS desktop in one window instead of separate app windows.">
-            <StackPanel Orientation="Horizontal" Spacing="8">
-              <Grid Width="16" Height="16">
-                <FontIcon x:Name="DesktopButtonIcon" Glyph="&#xE7F4;" FontSize="16"/>
-                <ProgressRing x:Name="DesktopButtonRing" Width="16" Height="16" MinWidth="0" MinHeight="0" IsActive="False" Visibility="Collapsed"/>
-              </Grid>
-              <TextBlock x:Name="DesktopButtonText" Text="Open Mac desktop"/>
-            </StackPanel>
-          </Button>
-          <Button Style="{StaticResource AccentButtonStyle}" Click="Install_Click">
-            <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE710;" FontSize="16"/><TextBlock Text="Install app"/></StackPanel>
-          </Button>
-        </StackPanel>
-      </shell:PageShell.HeaderContent>
-    <Grid RowSpacing="12">
+  <!-- The SectionShell is the content itself (no wrapping Grid), so the tabbed Apps page sees Fill and lets the grid
+       scroll by itself; the drop overlay lies over the body. -->
+  <shell:SectionShell Title="Apps" ShowTitle="False" Fill="True">
+    <shell:SectionShell.HeaderContent>
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <DropDownButton x:Name="UpdatesButton" Visibility="Collapsed" AutomationProperties.Name="Updates">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <FontIcon Glyph="&#xE895;" FontSize="16"/><TextBlock Text="Updates"/>
+            <Border x:Name="UpdatesCount" Visibility="Collapsed" Style="{StaticResource Tag}"><TextBlock x:Name="UpdatesCountText"/></Border>
+          </StackPanel>
+          <DropDownButton.Flyout>
+            <MenuFlyout Placement="BottomEdgeAlignedRight">
+              <MenuFlyoutItem x:Name="UpdateAllItem" Text="Update all" Click="UpdateAll_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE896;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
+              <MenuFlyoutItem x:Name="CheckNowItem" Text="Check for updates now" Click="CheckNow_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72C;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
+              <MenuFlyoutSeparator/>
+              <MenuFlyoutItem Text="App settings…" Click="AppSettings_Click"><MenuFlyoutItem.Icon><FontIcon Glyph="&#xE713;"/></MenuFlyoutItem.Icon></MenuFlyoutItem>
+            </MenuFlyout>
+          </DropDownButton.Flyout>
+        </DropDownButton>
+        <Button x:Name="DesktopButton" Click="Desktop_Click" ToolTipService.ToolTip="Shows the whole macOS desktop in one window instead of separate app windows.">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <Grid Width="16" Height="16">
+              <FontIcon x:Name="DesktopButtonIcon" Glyph="&#xE7F4;" FontSize="16"/>
+              <ProgressRing x:Name="DesktopButtonRing" Width="16" Height="16" MinWidth="0" MinHeight="0" IsActive="False" Visibility="Collapsed"/>
+            </Grid>
+            <TextBlock x:Name="DesktopButtonText" Text="Open Mac desktop"/>
+          </StackPanel>
+        </Button>
+        <Button Style="{StaticResource AccentButtonStyle}" Click="Install_Click">
+          <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE710;" FontSize="16"/><TextBlock Text="Install app"/></StackPanel>
+        </Button>
+      </StackPanel>
+    </shell:SectionShell.HeaderContent>
+    <Grid RowSpacing="12" Background="Transparent">
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
       <StackPanel x:Name="StatusRow" Orientation="Horizontal" Spacing="8" Margin="0,-12,0,0" Visibility="Collapsed">
         <shell:Badge x:Name="StatusBadge" Text="0 open"/>
@@ -102,15 +103,14 @@
       <GridView x:Name="Shelf" Grid.Row="3" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Shelf_ItemClick"
                 ContextRequested="Shelf_ContextRequested" ItemTemplate="{StaticResource TileTemplate}" Padding="0,0,0,24"
                 AutomationProperties.Name="Installed apps"/>
+      <Border x:Name="DropOverlay" Grid.RowSpan="4" Visibility="Collapsed" Margin="0,0,0,24" CornerRadius="12" BorderThickness="2"
+              BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" Background="{ThemeResource SmokeFillColorDefaultBrush}">
+        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Padding="24" CornerRadius="8" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+          <FontIcon Glyph="&#xE896;" FontSize="28"/>
+          <TextBlock Text="Drop to install" Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center"/>
+          <TextBlock Text=".dmg, .pkg, .zip or .app" Style="{StaticResource Note}" HorizontalAlignment="Center"/>
+        </StackPanel>
+      </Border>
     </Grid>
-    </shell:PageShell>
-    <Border x:Name="DropOverlay" Visibility="Collapsed" Margin="24" CornerRadius="12" BorderThickness="2"
-            BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" Background="{ThemeResource SmokeFillColorDefaultBrush}">
-      <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8" Padding="24" CornerRadius="8" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
-        <FontIcon Glyph="&#xE896;" FontSize="28"/>
-        <TextBlock Text="Drop to install" Style="{StaticResource SubtitleTextBlockStyle}" HorizontalAlignment="Center"/>
-        <TextBlock Text=".dmg, .pkg, .zip or .app" Style="{StaticResource Note}" HorizontalAlignment="Center"/>
-      </StackPanel>
-    </Border>
-  </Grid>
-</Page>
+  </shell:SectionShell>
+</UserControl>
