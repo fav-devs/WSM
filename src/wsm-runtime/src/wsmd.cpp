@@ -1916,7 +1916,11 @@ int main(int argc, char** argv) {
             qemu_cores_now.store(usage);
             const double bg_cap_cores = hr::plan_for(mode, true).cap_pct_of_vcpus / 100.0 * cpus;
             // Not "focused" while the user's own Mac Desktop / window is the foreground; otherwise 90 s without input = background.
+            // A held keep-awake lease (wsm build / exec / shell) means real work is running: never drop to below-normal
+            // priority + EcoQoS then (measured: a tink build took 35-40 min in that state vs 22-25 min at normal priority,
+            // because Balanced has no cap for the governor's "VM wants more" exit to compare against).
             const bool bg = mode == hr::Mode::Unlimited ? false
+                          : leased() ? (governor.tick(true, usage, bg_cap_cores, streamer.input_quiet_ms()), false)
                           : governor.tick(focused, usage, bg_cap_cores, streamer.input_quiet_ms());
             const hr::Plan plan = hr::plan_for(mode, bg);
             if (!have_last || !(plan == last) || mode != last_mode) { limiter.apply(pid, plan, cpus); last = plan; last_mode = mode; have_last = true; }
