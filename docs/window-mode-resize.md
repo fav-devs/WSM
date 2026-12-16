@@ -255,7 +255,7 @@ Host:
 - `src/wsm-runtime/src/runtime_host.cpp`;
 - `src/wsm-runtime/src/wsmd.cpp`;
 - `src/wsm-runtime/src/wsm_cli.cpp`;
-- `src/wsm-manager-winui/Pages/DevicesPage.xaml` and `DevicesPage.xaml.cs`.
+- `src/wsm-manager-winui/Sections/DevicesSection.xaml` and `DevicesSection.xaml.cs`.
 
 Guest:
 

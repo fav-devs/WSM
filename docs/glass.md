@@ -4,7 +4,7 @@ macOS 26 draws its interface with Liquid Glass: translucent bars, sidebars, menu
 is behind them. iOS 26 apps in the iOS Simulator use it too. Earlier WSM builds always turned **Reduce
 Transparency** on, in macOS and in every simulated iOS device, so the glass never showed. It is now a choice:
 
-- Manager: **Mac settings > Visual effects (Liquid Glass and transparency)**.
+- Manager: **Settings > Mac > Visual effects (Liquid Glass and transparency)**.
 - Command line: `wsm glass status|on|off` (`on` = full, `off` = reduced).
 - Daemon: `GET/POST /api/settings/macos`, key `transparency`, `full` or `reduced`.
 - In the Mac: `wsmg glass status [--json]|on|off`.

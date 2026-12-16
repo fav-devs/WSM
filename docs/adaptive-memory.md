@@ -17,7 +17,7 @@ this has run on a PC yet.
 **Update (on by default, real Mac):** adaptive memory now works on the real Mac with `trim-reset` (numbers in
 [Measured on the real Mac](#measured-on-the-real-mac-trim-reset)), and a new install sets it up by itself
 ([Setup on a new install](#setup)). `release` defaults to `auto`. Both sides protect themselves
-([Self-protection](#self-protection)), and the Manager has a Memory page ([Manager](#manager-memory-page)).
+([Self-protection](#self-protection)), and the Manager has a Memory section on its Resources page ([Manager](#manager-memory-page)).
 
 ## The problem
 
@@ -429,7 +429,7 @@ wsm-memd runs and what Windows started the device with. `wsmg doctor` folds them
 optional, so it is never a failure there.
 
 **Opting out:** `memory_adaptive=no` in `wsm-provision.conf`; `[memory] adaptive = false` in
-[wsm.toml](wsmfile.md#memory); the Manager's Memory page; `wsm memory off` on Windows; or `wsmg memory disable` in the
+[wsm.toml](wsmfile.md#memory); Resources > Memory in the Manager; `wsm memory off` on Windows; or `wsmg memory disable` in the
 Mac (an install does not turn it on again).
 
 <a id="the-kext"></a>
@@ -473,11 +473,11 @@ immediately; the new release mode applies at the next start. `wsm memory status`
 `release` or `adaptive` again (`wsm memory release auto`, the Manager, wsm.toml) clears it.
 
 <a id="manager-memory-page"></a>
-## Manager: Memory page
+## Manager: Memory section
 
-Mac > Memory in the WinUI Manager (`Pages/MemoryPage`, model in `Memory.cs`; `--page Memory`):
+Resources > Memory in the WinUI Manager (`Sections/MemorySection`, model in `Memory.cs`; `--page Memory`):
 
-- **Settings:** adaptive memory on/off; a ceiling slider from 2 GB to macOS's RAM, whose right end means no limit; and
+- **Memory settings:** adaptive memory on/off; a ceiling slider from 2 GB to macOS's RAM, whose right end means no limit; and
   how Windows takes memory back (Auto, Trim, Off). A change of the last one shows the "Restart macOS to apply" notice
   with a Restart button.
 - **Check now:** the release check (`state.verify`) in words.
@@ -535,7 +535,7 @@ The owner's Mac is never used. Dev VM and PC only.
    - stress it: `stress-ng --vm` or a large build;
    - kill wsm-memd with `-9` and check that the kext gives everything back after 30 s;
    - reboot the guest and check that macOS sees all of its RAM.
-4. Then the Manager's Memory page ([Manager](#manager-memory-page)).
+4. Then Resources > Memory in the Manager ([Manager](#manager-memory-page)).
 
 ## Measured on the real Mac (trim-reset)
 

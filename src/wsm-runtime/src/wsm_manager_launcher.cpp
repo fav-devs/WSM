@@ -5,7 +5,8 @@
 //   - starts wsmd when it isn't running, and restarts it while the Manager is open if it vanishes (watchdog);
 //   - keeps one Manager per WSM root: a second start brings the open Manager to the front;
 //   - passes the WSM root (WSM_ROOT) and the startup switches to the app: --settings, --setup, --snapshots
-//     (= --page Snapshots), --page <name>, --screenshot <file.png>;
+//     (= --page Snapshots: the Mac page, Snapshots section), --page <name> (any page, former page or "Page/section"
+//     the app's NavMap.cs knows), --screenshot <file.png>;
 //   - closes the app when it is asked to close (wsmd's tray "Quit" posts WM_CLOSE to WsmManager.exe's windows).
 // The runtime and full-session passwords are handled by the app through wsm_manager_bridge.dll, never here.
 // The app follows the Windows light/dark theme itself. The old switches --winui / --webview, the WSM_MANAGER_UI

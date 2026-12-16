@@ -211,8 +211,8 @@ Wrong methods get 405. `Updater::handle_api` is the synchronous form of the same
 
 ### Manager
 
-General has a "WSM tools in macOS" row, under "Install updates automatically" (`GuestCard` in
-`src/wsm-manager-winui/Pages/SettingsPage.xaml`; texts and buttons from `MacApps.Guest`, unit-tested in
+Settings > General has a "WSM tools in macOS" row, under "Install updates automatically" (`GuestCard` in
+`src/wsm-manager-winui/Sections/GeneralSection.xaml`; texts and buttons from `MacApps.Guest`, unit-tested in
 `tests/manager-winui`). It shows the installed version and the plan from `GET /api/guest/status`: up to date, ready to install, macOS not running,
 host too old, or no bundle. "Check now" posts `/api/guest/check`; "Update" (or "Install") posts
 `/api/guest/update`; "Reinstall" (only when up to date) posts `{"force":true}` after a confirm. While `busy` the

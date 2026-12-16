@@ -281,7 +281,7 @@ fallbacks. WSM owns all window geometry on the Mac, so the Windows window positi
 | `src/wsm-runtime/src/runtime_host.cpp` | at VM start, add the canvas args when the setting is on (existing hook at line 385-406) |
 | `src/wsm-guest-agent/wsm_winshot.m` | `WARP`, `DISPLAYS`, `WINSTATE`, `FULLSCREEN` commands; `HELLO` gets `v4`/`canvas=1` |
 | `src/wsm-guest-agent/common/` | `wsm_place.h`-style pure parsers for the new commands + `tests/guest/` |
-| `src/wsm-manager-winui/Pages/DevicesPage.xaml(.cs)` | rename the switch to "Canvas display (experimental)"; show state |
+| `src/wsm-manager-winui/Sections/DevicesSection.xaml(.cs)` | rename the switch to "Canvas display (experimental)"; show state |
 | the removed `docs/second-display.md` | mark the desktop-window plan as superseded by this document; correct the "`-global displays=2`" paragraph |
 
 ### Work breakdown (each item is implementable without PC access; the live checks are marked)

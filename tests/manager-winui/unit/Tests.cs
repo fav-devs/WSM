@@ -310,6 +310,8 @@ static partial class Tests
         Eq(hist.Line(s => s.Used, 0, 100, 700, 4096).Count, 0);
         Eq(new Memory.History().Max, 0);
 
+        NavTests();
+
         Console.WriteLine($"winui unit tests: {checks} checks, {failures} failures");
         return failures == 0 ? 0 : 1;
     }
@@ -602,5 +604,88 @@ static partial class Tests
         gate.SetResult(Ok());
         r = first.Result;
         Check(r.Ok && !r.Superseded && r2.Ok && !r2.Superseded, "neither superseded"); Eq(sent.Count, 2);
+    }
+}
+
+static partial class Tests
+{
+    // ---- NavMap (src/wsm-manager-winui/NavMap.cs): the six pages, and every former page's tag and title (--page, the
+    // tray's --snapshots, search, palette, Navigate("Network")) landing on its new page and section.
+    static void NavTests()
+    {
+        string? Show(string? name) => NavMap.Resolve(name) is { } t ? (t.Section is { } s ? $"{t.Tag}/{s}" : t.Tag) : null;
+        // the new pages by tag and title: the page itself
+        Eq(NavMap.Pages.Length, 6);
+        foreach (var p in NavMap.Pages)
+        {
+            Eq(Show(p.Tag), p.Tag);
+            Eq(Show(p.Title), p.Tag);
+        }
+        Eq(NavMap.Default, "Apps");
+        Eq(NavMap.Title("FilesNetwork"), "Files & Network");
+        // every former page by its old tag and title: its page and section; a name that is also a new page's ("Apps",
+        // "Settings") is the new page, scrolled nowhere
+        foreach (var m in NavMap.Moved)
+            foreach (var name in new[] { m.OldTag, m.OldTitle })
+            {
+                var isPage = NavMap.Pages.Any(p => p.Tag == name || p.Title == name);
+                Eq(Show(name), isPage ? m.Tag : $"{m.Tag}/{m.Section}");
+            }
+        Eq(Show("Library"), "Apps/apps");
+        Eq(Show("Apps"), "Apps");
+        Eq(Show("Settings"), "Settings");
+        Eq(Show("General"), "Settings/general");
+        Eq(Show("Snapshots"), "Mac/snapshots");                  // the tray's --snapshots
+        Eq(Show("Running on the Mac"), "Mac/running");
+        Eq(Show("Desktop"), "Mac/desktop");
+        Eq(Show("Network"), "FilesNetwork/network");
+        Eq(Show("Links"), "FilesNetwork/links");
+        Eq(Show("MacSettings"), "Settings/mac");
+        Eq(Show("Mac settings"), "Settings/mac");
+        Eq(Show("Memory"), "Resources/memory");
+        Eq(Show("Developer"), "Apps/developer");
+        Eq(Show("Configuration"), "Settings/configuration");
+        Eq(Show("Notifications"), "DevicesNotifications/notifications");
+        Eq(Show("Free up space"), "Resources/storage");
+        // any case, spaces around
+        Eq(Show("snapshots"), "Mac/snapshots");
+        Eq(Show("MACSETTINGS"), "Settings/mac");
+        Eq(Show("  files & network "), "FilesNetwork");
+        Eq(Show("devicesnotifications"), "DevicesNotifications");
+        Eq(Show("library"), "Apps/apps");
+        // Page/section, the page by any of its names
+        Eq(Show("Mac/desktop"), "Mac/desktop");
+        Eq(Show("mac/DESKTOP"), "Mac/desktop");
+        Eq(Show("Settings/mac"), "Settings/mac");
+        Eq(Show("FilesNetwork/network"), "FilesNetwork/network");
+        Eq(Show("Resources/storage"), "Resources/storage");
+        Eq(Show("Library/developer"), "Apps/developer");
+        Eq(Show("Mac/nothing"), "Mac");                           // unknown section: the page
+        Eq(Show("Nothing/desktop"), null);
+        // unknown
+        Eq(Show("Nothing"), null);
+        Eq(Show(""), null);
+        Eq(Show(null), null);
+        Eq(Show("Setup"), null);                                  // the wizard is a switch of its own (StartOptions)
+
+        // the host pages (Pages/<Tag>Page.cs) list exactly the sections NavMap names, with the same title
+        var src = typeof(Tests).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+            .OfType<System.Reflection.AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "WinUiSrc")?.Value;
+        Check(src != null && Directory.Exists(src), $"WinUiSrc {src}");
+        if (src == null || !Directory.Exists(src)) return;
+        var known = NavMap.Moved.Select(m => (m.Tag, m.Section)).Concat(NavMap.Added.Select(a => (a.Tag, a.Section))).ToList();
+        Eq(known.Distinct().Count(), known.Count);
+        foreach (var p in NavMap.Pages)
+        {
+            var file = Path.Combine(src, "Pages", p.Tag + "Page.cs");
+            Check(File.Exists(file), file);
+            if (!File.Exists(file)) continue;
+            var code = File.ReadAllText(file);
+            Check(code.Contains($"Build(\"{p.Title}\""), $"{p.Tag}Page is titled {p.Title}");
+            var keys = System.Text.RegularExpressions.Regex.Matches(code, @"new\(""([a-z]+)"",").Select(x => x.Groups[1].Value).ToList();
+            var want = known.Where(k => k.Tag == p.Tag).Select(k => k.Section).ToList();
+            Check(keys.Count > 0 && keys.OrderBy(k => k).SequenceEqual(want.OrderBy(k => k)),
+                $"{p.Tag}Page sections [{string.Join(",", keys)}], NavMap [{string.Join(",", want)}]");
+        }
     }
 }

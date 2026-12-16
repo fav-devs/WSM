@@ -20,7 +20,7 @@ Every setting here is also in `wsm.toml`, under `[apps]` and `[integration]` (se
 | Endpoints and jobs (pure C++, tested with a fake host) | `src/wsm-runtime/include/wsm/app_library_api.hpp` |
 | Windows side: Start menu, registry, timer, HTTP threads | `src/wsm-runtime/src/app_library_service.{hpp,cpp}`, wired in `app_library_wiring.hpp` |
 | Confirmation before installing | `src/wsm-runtime/src/launcher_confirm.inc` (in `wsmlaunch.exe`) |
-| Manager | Apps page: update badges, Updates menu, App settings (`Pages/LibraryPage.Updates.cs`, `MacLibrary.cs`) |
+| Manager | Apps page: update badges, Updates menu, App settings (`Sections/LibrarySection.Updates.cs`, `MacLibrary.cs`) |
 | Guest helpers (POSIX sh, copied to `~/Library/Caches/WSM/lib`) | `src/wsm-guest/agent/wsm-lib-{common,inspect,meta,pkg,update}.sh` |
 | State | `runtime\config\app-library.json`: sources, policies, history, inspect cache, settings |
 | Tests | `tests/wsm_app_library_tests.cpp`, `tests/guest/test-app-library.sh` (mocks in `tests/guest/mock-apps/`) |

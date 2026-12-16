@@ -4,7 +4,7 @@ By default the Mac sits behind QEMU's user-mode NAT: it can reach the internet a
 can reach it except what WSM forwards (`ssh` on 127.0.0.1:2222, the agent, file sharing). That is
 the safe default and it needs no administrator rights. This page covers what to do when you want more.
 
-the Network page in the Manager (sidebar, Runtime section; Ctrl+K "network"), or `wsm net ...` on the command line, controls everything below.
+Files & Network > Network in the Manager (Ctrl+K "network"), or `wsm net ...` on the command line, controls everything below.
 
 ![the Network page](media/networking/network-nat-light.png)
 
@@ -74,7 +74,7 @@ yourself, defaults are fine) and, with `-AllowFirewall`, adds one inbound allow 
 `qemu-system-x86_64.exe` on **Private** networks only. It creates no adapter or bridge and changes
 no existing setting. It stops if it is not elevated.
 
-Then in WSM: the Network page > **LAN address**, pick the adapter, **Restart macOS**. Optionally,
+Then in WSM: Files & Network > Network > **LAN address**, pick the adapter, **Restart macOS**. Optionally,
 inside the Mac (it gives the LAN card DHCP, puts it first in the service order, and sets the Bonjour name):
 
 ```sh
@@ -87,7 +87,7 @@ mDNSResponder, and can run SMB, Tailscale, LocalSend and dev servers that other 
 
 ## Port forwards (NAT mode and LAN mode)
 
-the Network page > Port forwards, or:
+Files & Network > Network > Port forwards, or:
 
 ```
 wsm net forward list

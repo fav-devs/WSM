@@ -3,7 +3,7 @@
 WSM can turn System Integrity Protection off **inside the macOS virtual machine**. Windows is never touched: the
 setting lives in the VM's own boot loader (OpenCore, `opencore.qcow2`).
 
-- Manager: **Mac settings > Security > System Integrity Protection**.
+- Manager: **Settings > Mac > Security > System Integrity Protection**.
 - Command line: `wsm sip status|on|off`.
 - Daemon: `GET/POST /api/settings/macos`.
 - In the Mac: `wsmg sip status [--json]|off|on`.
@@ -100,7 +100,7 @@ it shows "Filesystem Protections: disabled". The trim treats either form as SIP 
   bootout of the Spotlight jobs. On: SIGSTOP. Both run at every connect, before the up-to-date check.
   `/Library/WSM/trim-sip` records the SIP state of the last full trim.
 - **wsmd**: stores the setting and applies it in the guest with `wsmg sip off|on` (details below).
-- **Manager**: `Sip` in `src/wsm-manager-winui/MacSettings.cs` and the Security section of `MacSettingsPage`.
+- **Manager**: `Sip` in `src/wsm-manager-winui/MacSettings.cs` and the Security group of `MacSettingsSection` (Settings page).
 
 ## Daemon and command line
 

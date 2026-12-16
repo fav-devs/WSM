@@ -1,4 +1,4 @@
-// AI agents on the Developer page (docs/agents.md): the switches, the MCP command and the activity log, from
+// AI agents in the Developer tab of the Apps page (docs/agents.md): the switches, the MCP command and the activity log, from
 // GET /api/agent/settings and /api/agent/activity. Pure (no WinUI): unit-tested in tests/manager-winui/unit.
 using System.Text.Json.Nodes;
 namespace WsmManager;
