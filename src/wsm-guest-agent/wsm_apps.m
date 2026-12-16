@@ -43,6 +43,7 @@
 #include "common/wsm_ui.h"
 #include "common/wsm_b64.h"
 #include "common/wsm_json.h"
+#include <bsm/audit.h>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
 #include <math.h>
@@ -955,45 +956,67 @@ static void runUrgent(void (^b)(void)) {
 typedef struct {
     int hz, events;
     double late_ms;   // the latest an event went out after its tick
-    double took_ms;   // press to release
+    double took_ms;   // press to release (with for_ms: the first press to the last release)
+    int strokes;      // with for_ms: strokes made
 } GestureInfo;
 
 // A touch for the Simulator (or a drag anywhere): move the pointer to the first point and rest there, press, follow
 // the waypoints over ms (one point: hold for ms), release at the last. The moves go out on a fixed clock of hz ticks a
 // second (common/wsm_motion.h), each at the position for the time it is when it goes out, along the ease curve.
+// for_ms: the stroke again (bounce: every other one backwards), pause_ms apart, until for_ms has passed: one
+// request for many flings, so the content is never left standing while a request goes back and forth.
 static void postGesture(const wsm_ui_req *r, int hz, GestureInfo *gi) {
     memset(gi, 0, sizeof *gi);
     gi->hz = hz;
     __block wsm_ui_req q = *r;   // the block gets its own copy (no text: a drag has none)
     q.text = NULL;
     runUrgent(^{
-        const double (*pts)[2] = (const double (*)[2])q.path;
         const int n = q.npath;
-        CGPoint first = CGPointMake(pts[0][0], pts[0][1]);
+        double back[WSM_UI_MAX_PATH][2];
+        for (int i = 0; i < n; i++) { back[i][0] = q.path[n - 1 - i][0]; back[i][1] = q.path[n - 1 - i][1]; }
+        CGPoint first = CGPointMake(q.path[0][0], q.path[0][1]);
         postMouse(kCGEventMouseMoved, first, 0);
         sleepUntilNs(monoNs() + WSM_DWELL_NS);
-        postMouse(kCGEventLeftMouseDown, first, 1);
-        const uint64_t start = monoNs(), dur = (uint64_t)(n == 1 && q.ms == 0 ? 50 : q.ms) * 1000000ull;
+        const uint64_t dur = (uint64_t)(n == 1 && q.ms == 0 ? 50 : q.ms) * 1000000ull;
+        const uint64_t t0 = monoNs(), until = q.for_ms > 0 ? t0 + (uint64_t)q.for_ms * 1000000ull : 0;
+        const uint64_t period = wsm_motion_period_ns(hz);
+        const int ease = q.ease >= 0 ? q.ease : WSM_EASE_LINEAR;
         double x = first.x, y = first.y;
-        if (n == 1) {
-            sleepUntilNs(start + dur);
-        } else {
-            const uint64_t period = wsm_motion_period_ns(hz);
-            const int ease = q.ease >= 0 ? q.ease : WSM_EASE_LINEAR;
-            uint64_t now = start;
-            for (;;) {
-                const uint64_t due = wsm_motion_deadline(start, period, dur, now);
-                sleepUntilNs(due);
-                now = monoNs();
-                if (now > due && (double)(now - due) / 1e6 > gi->late_ms) gi->late_ms = (double)(now - due) / 1e6;
-                const int done = wsm_motion_point(pts, n, ease, now - start, dur, &x, &y);
-                postMouse(kCGEventLeftMouseDragged, CGPointMake(x, y), 1);   // stamped by CG as it is made: now
-                gi->events++;
-                if (done) break;
+        for (int s = 0;; s++) {
+            const double (*pts)[2] = q.bounce && s % 2 ? (const double (*)[2])back : (const double (*)[2])q.path;
+            if (s) {
+                if (q.pause_ms) sleepUntilNs(monoNs() + (uint64_t)q.pause_ms * 1000000ull);
+                if (monoNs() >= until) break;
+                const CGPoint p0 = CGPointMake(pts[0][0], pts[0][1]);
+                if (p0.x != x || p0.y != y) {   // not where the last stroke ended: go there first, as a lifted finger
+                    postMouse(kCGEventMouseMoved, p0, 0);
+                    sleepUntilNs(monoNs() + 8000000ull);
+                }
+                x = p0.x;
+                y = p0.y;
             }
+            postMouse(kCGEventLeftMouseDown, CGPointMake(x, y), 1);
+            const uint64_t start = monoNs();
+            if (n == 1) {
+                sleepUntilNs(start + dur);
+            } else {
+                uint64_t now = start;
+                for (;;) {
+                    const uint64_t due = wsm_motion_deadline(start, period, dur, now);
+                    sleepUntilNs(due);
+                    now = monoNs();
+                    if (now > due && (double)(now - due) / 1e6 > gi->late_ms) gi->late_ms = (double)(now - due) / 1e6;
+                    const int done = wsm_motion_point(pts, n, ease, now - start, dur, &x, &y);
+                    postMouse(kCGEventLeftMouseDragged, CGPointMake(x, y), 1);   // stamped by CG as it is made: now
+                    gi->events++;
+                    if (done) break;
+                }
+            }
+            postMouse(kCGEventLeftMouseUp, CGPointMake(x, y), 1);
+            gi->strokes++;
+            if (!until) break;
         }
-        postMouse(kCGEventLeftMouseUp, CGPointMake(x, y), 1);
-        gi->took_ms = (double)(monoNs() - start) / 1e6;
+        gi->took_ms = (double)(monoNs() - t0) / 1e6;
     });
     usleep(20000);
 }
@@ -1033,6 +1056,32 @@ typedef void *(*WsmDSCreateFn)(uint32_t display, size_t w, size_t h, int32_t pix
 typedef int32_t (*WsmDSStartStopFn)(void *stream);
 typedef const CGRect *(*WsmDSRectsFn)(const void *update, int32_t rectType, size_t *count);
 typedef CGImageRef (*WsmWinImageFn)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption);
+// SkyLight (private, what the window server itself offers): a window's picture without replayd in between.
+typedef int (*WsmCGSMainFn)(void);
+typedef CFArrayRef (*WsmCGSCaptureFn)(int cid, uint32_t *windows, int count, uint32_t options);
+enum { kWsmCGSNominalResolution = 1 << 9, kWsmCGSIgnoreGlobalClip = 1 << 11 };
+static WsmCGSMainFn gCGSMain;
+static WsmCGSCaptureFn gCGSCapture;
+static BOOL loadCGS(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h = RTLD_DEFAULT;
+        if (!dlsym(h, "CGSHWCaptureWindowList")) h = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+        if (!h) return;
+        gCGSMain = (WsmCGSMainFn)dlsym(h, "CGSMainConnectionID");
+        gCGSCapture = (WsmCGSCaptureFn)dlsym(h, "CGSHWCaptureWindowList");
+    });
+    return gCGSMain && gCGSCapture;
+}
+// The window's picture from the window server (retained), or NULL.
+static CGImageRef serverPicture(CGWindowID wid) {
+    uint32_t w = wid;
+    CFArrayRef a = gCGSCapture(gCGSMain(), &w, 1, kWsmCGSNominalResolution | kWsmCGSIgnoreGlobalClip);
+    if (!a) return NULL;
+    CGImageRef img = CFArrayGetCount(a) > 0 ? (CGImageRef)CFRetain(CFArrayGetValueAtIndex(a, 0)) : NULL;
+    CFRelease(a);
+    return img;
+}
 enum { kWsmDSFrameComplete = 0, kWsmDSStopped = 3, kWsmDSDirtyRects = 2 };
 
 // The display that shows most of rect (screen points, top-left origin), or 0.
@@ -1054,8 +1103,11 @@ static CGDirectDisplayID displayOf(CGRect rect, CGRect *bounds) {
 //    changed, so their times are the window's own frame times (at most at the display's rate). macOS 12.3.
 //  - display-stream: a CGDisplayStream of the window's display; a frame counts when its dirty rectangles touch the
 //    window. Other windows' updates there do not count; a window covering it would.
-//  - window-poll: CGWindowListCreateImage of the window as fast as it goes (up to 240 a second); a frame counts when
-//    the picture differs from the previous one. A lower bound: it can't count more frames than it took pictures.
+//  - window-server: the window's picture from the window server (CGSHWCaptureWindowList, SkyLight) as fast as it
+//    goes (up to 240 a second); a frame counts when the picture differs from the previous one. It does not go
+//    through replayd, which ScreenCaptureKit (and on recent macOS the two below) wait on. A lower bound: it can't
+//    count more frames than it took pictures.
+//  - window-poll: the same with CGWindowListCreateImage.
 // All need Screen Recording. Small frames: only their timing matters.
 @interface WsmFrames : NSObject
 @property(copy) NSString *error;
@@ -1068,7 +1120,7 @@ static CGDirectDisplayID displayOf(CGRect rect, CGRect *bounds) {
 - (BOOL)startWindow:(CGWindowID)wid timeoutMs:(int)ms API_AVAILABLE(macos(12.3));   // ScreenCaptureKit; blocks until it runs
 - (BOOL)waitFirstFrameMs:(int)ms;      // ScreenCaptureKit sends the whole window first: NO when even that never came
 - (BOOL)startDisplayStreamForWindow:(CGRect)bounds;
-- (BOOL)startPollWindow:(CGWindowID)wid;
+- (BOOL)startPollWindow:(CGWindowID)wid server:(BOOL)server;   // window-server (SkyLight) or window-poll
 - (void)stop;                          // blocks until it stopped (up to 2 s)
 - (void)addFrameAt:(uint64_t)t;
 - (int)copyTimes:(uint64_t *)out max:(int)max;
@@ -1107,6 +1159,7 @@ API_AVAILABLE(macos(12.3))
     BOOL _polling;
     volatile int _stopPoll;
     CGWindowID _pollWid;
+    BOOL _pollServer;
     dispatch_queue_t _q;
     NSLock *_lock;
     uint64_t *_t;
@@ -1341,8 +1394,9 @@ static void *pollMain(void *arg) {
     BOOL have = NO;
     while (!_stopPoll) {
         @autoreleasepool {
-            CGImageRef img = shot(CGRectNull, kCGWindowListOptionIncludingWindow, _pollWid,
-                                  kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution);
+            CGImageRef img = _pollServer ? serverPicture(_pollWid)
+                                         : shot(CGRectNull, kCGWindowListOptionIncludingWindow, _pollWid,
+                                                kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution);
             const uint64_t now = monoNs(), h = imageHash(img);
             if (img) CGImageRelease(img);
             if (h) self.polls = self.polls + 1;   // pictures actually taken
@@ -1356,10 +1410,11 @@ static void *pollMain(void *arg) {
     }
     return;
 }
-- (BOOL)startPollWindow:(CGWindowID)wid {
-    self.method = @"window-poll";
-    WsmWinImageFn shot = (WsmWinImageFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
-    if (!shot) { self.error = @"CGWindowListCreateImage is not in this macOS"; return NO; }
+- (BOOL)startPollWindow:(CGWindowID)wid server:(BOOL)server {
+    self.method = server ? @"window-server" : @"window-poll";
+    if (server && !loadCGS()) { self.error = @"CGSHWCaptureWindowList is not in this macOS"; return NO; }
+    if (!server && !dlsym(RTLD_DEFAULT, "CGWindowListCreateImage")) { self.error = @"CGWindowListCreateImage is not in this macOS"; return NO; }
+    _pollServer = server;
     _pollWid = wid;
     _stopPoll = 0;
     pthread_attr_t at;
@@ -1378,7 +1433,8 @@ static void *pollMain(void *arg) {
     if (self.polls == 0) {
         _stopPoll = 1;
         pthread_detach(_poller);
-        self.error = @"CGWindowListCreateImage gave no picture of the window in 3 s";
+        self.error = server ? @"CGSHWCaptureWindowList gave no picture of the window in 3 s"
+                            : @"CGWindowListCreateImage gave no picture of the window in 3 s";
         return NO;
     }
     _polling = YES;
@@ -1423,6 +1479,65 @@ static void *pollMain(void *arg) {
 }
 @end
 
+// ---------------------------------------------------------------- the process that captures
+
+// launchctl's word on this process: is it the job `label` in the GUI domain gui/<uid>? Asked once (the answer
+// does not change while the process lives). 1 yes, 0 no, -1 could not tell.
+static int inGuiDomain(const char *label, int uid, int pid) {
+    static int answer = -2;
+    @synchronized([NSProcessInfo processInfo]) {
+        if (answer != -2) return answer;
+        answer = -1;
+        NSTask *t = [[NSTask alloc] init];
+        t.executableURL = [NSURL fileURLWithPath:@"/bin/launchctl"];
+        t.arguments = @[ @"print", [NSString stringWithFormat:@"gui/%d/%s", uid, label] ];
+        NSPipe *p = [NSPipe pipe];
+        t.standardOutput = p;
+        t.standardError = [NSFileHandle fileHandleWithNullDevice];
+        if (![t launchAndReturnError:nil]) return answer;
+        NSData *d = [p.fileHandleForReading readDataToEndOfFile];
+        [t waitUntilExit];
+        NSString *out = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+        // Not loaded there (launchctl exits non-zero), or loaded with another pid: this process is not that job.
+        answer = t.terminationStatus != 0 ? 0 : wsm_ui_launchctl_pid(out.UTF8String) == pid ? 1 : 0;
+        return answer;
+    }
+}
+
+// Where this process runs, for fps answers and errors: launchd job and domain, audit session, GUI session.
+static void captureProcess(wsm_ui_proc *p) {
+    memset(p, 0, sizeof *p);
+    p->pid = (int)getpid();
+    p->ppid = (int)getppid();
+    p->uid = (int)getuid();
+    const char *label = getenv("XPC_SERVICE_NAME");   // launchd sets it to the job's label ("0" outside a job)
+    if (label && *label && strcmp(label, "0") && strlen(label) < sizeof p->label) snprintf(p->label, sizeof p->label, "%s", label);
+    p->gui_domain = p->label[0] ? inGuiDomain(p->label, p->uid, p->pid) : -1;
+    auditinfo_addr_t ai;
+    memset(&ai, 0, sizeof ai);
+    if (getaudit_addr(&ai, sizeof ai) == 0) {
+        p->audit_ok = 1;
+        p->asid = (unsigned)ai.ai_asid;
+        p->aflags = (unsigned long long)ai.ai_flags;
+    }
+    CFDictionaryRef cs = CGSessionCopyCurrentDictionary();   // NULL: no window server session at all
+    p->on_console = p->login_done = -1;
+    if (cs) {
+        p->cg_session = 1;
+        CFBooleanRef c = (CFBooleanRef)CFDictionaryGetValue(cs, kCGSessionOnConsoleKey);
+        CFBooleanRef l = (CFBooleanRef)CFDictionaryGetValue(cs, kCGSessionLoginDoneKey);
+        if (c) p->on_console = CFBooleanGetValue(c) ? 1 : 0;
+        if (l) p->login_done = CFBooleanGetValue(l) ? 1 : 0;
+        CFRelease(cs);
+    }
+    p->screen_capture = CGPreflightScreenCaptureAccess() ? 1 : 0;
+}
+static NSString *captureProcessText(const wsm_ui_proc *p) {
+    char t[700];
+    wsm_ui_proc_text(p, t, sizeof t);
+    return @(t);
+}
+
 static NSString *framesUnavailable(void) {
     if (!CGPreflightScreenCaptureAccess())
         return @"WSM's Mac helper (wsm-agent) has no Screen Recording permission (wsmg grants, or System Settings > Privacy & Security)";
@@ -1431,10 +1546,26 @@ static NSString *framesUnavailable(void) {
 
 // Starts counting window wid with `capture` (auto: each in turn until one works). The counter, or nil with *why
 // listing what failed ("screencapturekit: ...; display-stream: ...").
+// auto skips ScreenCaptureKit and the display stream for 10 minutes after one of them failed in this process
+// (each costs seconds to give up on: 30 and 5), and says so; asked for by name, each is always tried.
+#define WSM_CAPTURE_SKIP_MS (10LL * 60 * 1000)
+static int64_t gCaptureFailedAt[WSM_CAPTURE_N];
+static NSString *gCaptureFailedWhy[WSM_CAPTURE_N];
 static WsmFrames *startFrames(long wid, CGRect bounds, int capture, int sckTimeoutMs, NSString **why) {
     NSMutableArray<NSString *> *failed = [NSMutableArray array];
     for (int m = WSM_CAPTURE_SCK; m < WSM_CAPTURE_N; m++) {
         if (capture != WSM_CAPTURE_AUTO && capture != m) continue;
+        if (capture == WSM_CAPTURE_AUTO && (m == WSM_CAPTURE_SCK || m == WSM_CAPTURE_DISPLAY)) {
+            int64_t at;
+            NSString *was;
+            @synchronized([WsmFrames class]) { at = gCaptureFailedAt[m]; was = gCaptureFailedWhy[m]; }
+            const int64_t ago = wsm_now_ms() - at;
+            if (at && ago < WSM_CAPTURE_SKIP_MS) {
+                [failed addObject:[NSString stringWithFormat:@"%s: skipped, it failed %lld s ago (%@)", wsm_capture_name(m),
+                                                             (long long)(ago / 1000), was ?: @"?"]];
+                continue;
+            }
+        }
         WsmFrames *f = [[WsmFrames alloc] init];
         BOOL ok = NO;
         if (m == WSM_CAPTURE_SCK) {
@@ -1452,7 +1583,11 @@ static WsmFrames *startFrames(long wid, CGRect bounds, int capture, int sckTimeo
         } else if (m == WSM_CAPTURE_DISPLAY) {
             ok = [f startDisplayStreamForWindow:bounds];
         } else {
-            ok = [f startPollWindow:(CGWindowID)wid];
+            ok = [f startPollWindow:(CGWindowID)wid server:m == WSM_CAPTURE_SERVER];
+        }
+        @synchronized([WsmFrames class]) {
+            gCaptureFailedAt[m] = ok ? 0 : wsm_now_ms();
+            gCaptureFailedWhy[m] = ok ? nil : f.error;
         }
         if (ok) {
             if (failed.count) f.error = [failed componentsJoinedByString:@"; "];   // what it fell back from
@@ -1466,11 +1601,26 @@ static WsmFrames *startFrames(long wid, CGRect bounds, int capture, int sckTimeo
 
 // fps: counts window r->window's frames for r->ms on a queue of its own and answers then; the agent goes on with
 // other requests meanwhile (a client scrolls while it counts, from when <id>.started appears).
-// {"ok":true,"method":"screencapturekit"|"display-stream"|"window-poll","window":N,"seconds","frames","fps",
-// "p50_ms","p95_ms","max_ms","display_hz"[,"fallback_from"][,"polls","poll_hz"][,"warning"]}.
+// {"ok":true,"method":"screencapturekit"|"display-stream"|"window-server"|"window-poll","window":N,"seconds","frames",
+// "fps","p50_ms","p95_ms","max_ms","display_hz","moving_s","moving_fps"[,"fallback_from"][,"polls","poll_hz"]
+// [,"warning"],"capture_process":{...},"capture_process_text"}. Errors name the capturing process too.
 static void uiFps(const wsm_ui_req *r, NSRunningApplication *a) {
+    // Which process counts, and is it in the GUI session? Outside it (an ssh session, a job that is not the one in
+    // gui/<uid>) the window server and replayd give it nothing, whatever the permissions say.
+    wsm_ui_proc proc;
+    captureProcess(&proc);
+    NSString *where = captureProcessText(&proc);
+    if (!wsm_ui_proc_gui(&proc)) {
+        NSString *e = [NSString stringWithFormat:@"this wsm-agent can't see the screen: it is not in the logged-in user's GUI session "
+                                                 @"(capturing process: %@). The capture belongs in `wsm-agent apps watch`, the "
+                                                 @"LaunchAgent com.wsm.apps in gui/%d: log in at the Mac's screen, then "
+                                                 @"`wsmg agents disable apps; wsmg agents enable apps`", where, proc.uid];
+        wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_FAIL, e.UTF8String);
+        return;
+    }
     NSString *why = framesUnavailable();
     if (why) {
+        why = [why stringByAppendingFormat:@" (capturing process: %@)", where];
         wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOGRANT, why.UTF8String);
         return;
     }
@@ -1488,7 +1638,8 @@ static void uiFps(const wsm_ui_req *r, NSRunningApplication *a) {
         WsmFrames *f = startFrames(wid, wr, capture, WSM_UI_FPS_START_MS, &failed);
         if (!f) {
             wsm_ui_respond_error(gSupport, ident.UTF8String, WSM_UI_EXIT_FAIL,
-                                 [@"could not count the window's frames: " stringByAppendingString:failed ?: @"?"].UTF8String);
+                                 [NSString stringWithFormat:@"could not count the window's frames: %@ (capturing process: %@)",
+                                                            failed ?: @"?", where].UTF8String);
             return;
         }
         NSString *fellBack = f.error;
@@ -1511,13 +1662,14 @@ static void uiFps(const wsm_ui_req *r, NSRunningApplication *a) {
         free(t);
         char tx[600];
         snprintf(tx, sizeof tx,
-                 ",\"window\":%ld,\"seconds\":%.3f,\"frames\":%d,\"fps\":%.2f,\"p50_ms\":%.2f,\"p95_ms\":%.2f,\"max_ms\":%.1f,\"display_hz\":%.0f",
-                 wid, st.seconds, st.frames, st.fps, st.p50_ms, st.p95_ms, st.max_ms, dhz);
+                 ",\"window\":%ld,\"seconds\":%.3f,\"frames\":%d,\"fps\":%.2f,\"p50_ms\":%.2f,\"p95_ms\":%.2f,\"max_ms\":%.1f,\"display_hz\":%.0f,"
+                 "\"moving_s\":%.2f,\"moving_fps\":%.2f",
+                 wid, st.seconds, st.frames, st.fps, st.p50_ms, st.p95_ms, st.max_ms, dhz, st.moving_s, st.moving_fps);
         wsm_buf b;
         wsm_buf_init(&b);
         wsm_buf_json_kv(&b, 1, "method", f.method.UTF8String);
         wsm_buf_puts(&b, tx);
-        if ([f.method isEqualToString:@"window-poll"]) {
+        if ([f.method isEqualToString:@"window-poll"] || [f.method isEqualToString:@"window-server"]) {
             snprintf(tx, sizeof tx, ",\"polls\":%d,\"poll_hz\":%.1f", polls, st.seconds > 0 ? polls / st.seconds : 0.0);
             wsm_buf_puts(&b, tx);
         }
@@ -1527,6 +1679,8 @@ static void uiFps(const wsm_ui_req *r, NSRunningApplication *a) {
         }
         if (fellBack.length) wsm_buf_json_kv(&b, 1, "fallback_from", fellBack.UTF8String);
         if (f.error.length) wsm_buf_json_kv(&b, 1, "warning", f.error.UTF8String);
+        wsm_ui_proc_json(&proc, &b);
+        wsm_buf_json_kv(&b, 1, "capture_process_text", where.UTF8String);
         uiOk(ident.UTF8String, &b);
         wsm_buf_free(&b);
     });
@@ -1748,8 +1902,8 @@ static void uiHandle(const wsm_ui_req *r) {
         if (r->retry) tapWithRetry(r, a, hz, &gi, &b);
         else postGesture(r, hz, &gi);
         char t[300];
-        snprintf(t, sizeof t, ",\"points\":%d,\"ms\":%d,\"hz\":%d,\"events\":%d,\"late_ms\":%.2f,\"took_ms\":%.1f,\"ease\":\"%s\"",
-                 r->npath, r->ms, hz, gi.events, gi.late_ms, gi.took_ms, wsm_ease_name(r->ease >= 0 ? r->ease : WSM_EASE_LINEAR));
+        snprintf(t, sizeof t, ",\"points\":%d,\"ms\":%d,\"hz\":%d,\"events\":%d,\"late_ms\":%.2f,\"took_ms\":%.1f,\"ease\":\"%s\",\"strokes\":%d",
+                 r->npath, r->ms, hz, gi.events, gi.late_ms, gi.took_ms, wsm_ease_name(r->ease >= 0 ? r->ease : WSM_EASE_LINEAR), gi.strokes);
         wsm_buf_puts(&b, t);
     } else if (r->op == WSM_UI_TREE) {
         if (!a) { wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOTFOUND, "no app is in front"); wsm_buf_free(&b); return; }
@@ -1994,6 +2148,12 @@ int apps_main(int argc, const char **argv) {
         }
         if (!strcmp(sub, "watch")) {
             [NSApplication sharedApplication];   // a connection to the window server for activate/hide
+            {   // in the agent's log: where it runs (fps answers say the same)
+                wsm_ui_proc p;
+                captureProcess(&p);
+                fprintf(stderr, "wsm_apps watch: %s%s\n", captureProcessText(&p).UTF8String,
+                        wsm_ui_proc_gui(&p) ? "" : " -- NOT in the GUI session: screen capture (fps) will not work");
+            }
             wsm_outbox_prepare(gSupport);
             gPbSeen = [NSPasteboard generalPasteboard].changeCount;   // what was copied before WSM started stays put
             gDragSeen = [NSPasteboard pasteboardWithName:NSPasteboardNameDrag].changeCount;

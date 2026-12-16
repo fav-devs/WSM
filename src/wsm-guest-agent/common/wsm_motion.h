@@ -63,17 +63,22 @@ typedef struct {
     int frames;                       // frames in [from, to)
     double seconds, fps;
     double p50_ms, p95_ms, max_ms;    // gaps between frames (nearest rank); max also counts the edges of the span
+    double moving_s, moving_fps;      // the span in quarter seconds; one with at least WSM_MOVING_FPS frames a
+                                      // second counts as moving: their total length, and the frames a second in them
 } wsm_frame_stats;
+#define WSM_MOVING_BIN_MS 250
+#define WSM_MOVING_FPS    8           // the same line as Windows' desktop-mirror measurement (sim_cli.hpp kMovingFps)
 // 0, or -1 when to <= from.
 int wsm_frame_stats_of(const uint64_t *t_ns, int n, uint64_t from_ns, uint64_t to_ns, wsm_frame_stats *out);
 
-// How a window's frames are counted (wsm-agent apps, `ui fps --capture`). auto = screencapturekit, else
-// display-stream, else window-poll. screencapturekit: an SCStream of the window, a frame when its content changed.
-// display-stream: a CGDisplayStream of the window's display, a frame when its update touches the window.
-// window-poll: CGWindowListCreateImage as fast as it goes, a frame when the picture differs from the last (a lower
-// bound: it can't count more frames than it polls).
-typedef enum { WSM_CAPTURE_AUTO, WSM_CAPTURE_SCK, WSM_CAPTURE_DISPLAY, WSM_CAPTURE_POLL, WSM_CAPTURE_N } wsm_capture;
-const char *wsm_capture_name(int c);          // "auto", "screencapturekit", "display-stream", "window-poll"
+// How a window's frames are counted (wsm-agent apps, `ui fps --capture`). auto = each in this order until one
+// works. screencapturekit: an SCStream of the window, a frame when its content changed. display-stream: a
+// CGDisplayStream of the window's display, a frame when its update touches the window. window-server: the window's
+// picture straight from the window server (CGSHWCaptureWindowList, not through replayd) as fast as it goes, a frame
+// when it differs from the last. window-poll: the same with CGWindowListCreateImage. The two polled ones are lower
+// bounds: they can't count more frames than they take pictures.
+typedef enum { WSM_CAPTURE_AUTO, WSM_CAPTURE_SCK, WSM_CAPTURE_DISPLAY, WSM_CAPTURE_SERVER, WSM_CAPTURE_POLL, WSM_CAPTURE_N } wsm_capture;
+const char *wsm_capture_name(int c);          // "auto", "screencapturekit", "display-stream", "window-server", "window-poll""
 int wsm_capture_from_name(const char *name);  // -1 when unknown ("sck" is short for screencapturekit)
 
 #ifdef __cplusplus

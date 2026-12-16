@@ -155,10 +155,21 @@ int wsm_frame_stats_of(const uint64_t *t_ns, int n, uint64_t from_ns, uint64_t t
         if (gaps[ng - 1] > out->max_ms) out->max_ms = gaps[ng - 1];
     }
     free(gaps);
+    // Moving: quarter seconds from from_ns (the last may be shorter) with at least WSM_MOVING_FPS frames a second.
+    const uint64_t bin = (uint64_t)WSM_MOVING_BIN_MS * 1000000ull;
+    int moving_frames = 0;
+    for (uint64_t b0 = from_ns; b0 < to_ns; b0 += bin) {
+        const uint64_t b1 = to_ns - b0 < bin ? to_ns : b0 + bin;
+        int k = 0;
+        for (int i = 0; i < n; i++) if (t_ns[i] >= b0 && t_ns[i] < b1) k++;
+        const double len = (double)(b1 - b0) / 1e9;
+        if (k >= WSM_MOVING_FPS * len) { out->moving_s += len; moving_frames += k; }
+    }
+    out->moving_fps = out->moving_s > 0 ? moving_frames / out->moving_s : 0;
     return 0;
 }
 
-static const char *const kCaptures[WSM_CAPTURE_N] = {"auto", "screencapturekit", "display-stream", "window-poll"};
+static const char *const kCaptures[WSM_CAPTURE_N] = {"auto", "screencapturekit", "display-stream", "window-server", "window-poll"};
 const char *wsm_capture_name(int c) { return c >= 0 && c < WSM_CAPTURE_N ? kCaptures[c] : NULL; }
 int wsm_capture_from_name(const char *name) {
     if (!name) return -1;

@@ -703,8 +703,11 @@ static std::string read_stdin_all(size_t max) {
     return s;
 }
 
+static int run_streamed(const Ctx& c, const std::vector<std::string>& args, const std::string& input,
+                        const std::function<void(const std::string&)>& on_line, const std::function<bool()>& on_tick, std::string& err_text);
+
 // fps --method mirror: frames_rendered of the desktop mirror, sampled every interval for N seconds (optionally while the
-// simulator scrolls). The default, --method window, is `wsmg sim fps` on the Mac and goes the Remote way in cmd_sim.
+// simulator scrolls: the sampling starts when the Mac says the first fling is going out). The default, --method window, is `wsmg sim fps` on the Mac and goes the Remote way in cmd_sim.
 static int sim_fps(const Ctx& c, const sc::Plan& p) {
     auto sample = [&](sc::Sample& s, bool& active, std::string& why) {
         std::string body;
@@ -725,17 +728,33 @@ static int sim_fps(const Ctx& c, const sc::Plan& p) {
     const int64_t t0 = ag::now_ms();
     std::thread scroller;
     std::atomic<int> scroll_rc{0};
+    std::atomic<bool> scroll_ready{false}, scroll_done{false}, scroll_stop{false};
     std::string scroll_err;
     if (!p.scroll.empty()) {
         const Ready rd = ensure_ready(c, StartMode::Wake, 120, is_console(STD_ERROR_HANDLE), why);
         if (rd != Ready::Yes) { err("wsm: " + why + "\n"); return exit_for(rd); }
         const std::string remote = sc::remote_command(sc::scroll_args(p));
-        scroller = std::thread([&c, remote, &p, &scroll_rc, &scroll_err] {
-            const auto r = run_captured(c, ms::ssh_args(c.target, false, true, remote), "", p.seconds + 120, 1 << 16);
-            scroll_rc = r.started ? (r.timed_out ? ms::kTimeout : r.exit_code) : ms::kNoMac;
-            scroll_err = r.err.empty() ? r.error : r.err;
+        const int64_t give_up = ag::now_ms() + sc::kScrollReadyWaitMs + (p.seconds + 60) * 1000LL;
+        scroller = std::thread([&, remote, give_up] {
+            std::string e;
+            const int code = run_streamed(c, ms::ssh_args(c.target, false, true, remote), "",
+                                          [&](const std::string& l) { if (sc::is_scroll_ready_line(l)) scroll_ready = true; },
+                                          [&] { return scroll_stop.load() || ag::now_ms() > give_up; }, e);
+            scroll_rc = code == 255 ? ms::kNoMac : code;   // 255: ssh could not connect
+            scroll_err = e;
+            scroll_done = true;
         });
-        Sleep(sc::kScrollLeadMs);
+        if (!p.json && is_console(STD_ERROR_HANDLE)) err("Waiting for the simulator to start scrolling...\n");
+        const int64_t wait_until = ag::now_ms() + sc::kScrollReadyWaitMs;
+        while (!scroll_ready && !scroll_done && ag::now_ms() < wait_until) Sleep(50);
+        if (!scroll_ready) {
+            scroll_stop = true;
+            scroller.join();
+            err("wsm sim fps: the simulator did not start scrolling" + std::string(scroll_done && scroll_rc != 0 ? " (exit " + std::to_string(scroll_rc.load()) + ")" : " within 60 s") +
+                (scroll_err.empty() ? std::string(" (an older payload without scroll --ready? wsmg install)\n") : ": " + scroll_err + (scroll_err.back() == '\n' ? "" : "\n")));
+            return scroll_rc != 0 ? scroll_rc.load() : ms::kTimeout;
+        }
+        Sleep(200);   // the agent takes the request within 0.1 s, rests 30 ms on the first point, then moves
     }
     if (!p.json && is_console(STD_ERROR_HANDLE))
         err("Sampling the desktop mirror for " + std::to_string(p.seconds) + " s" + (p.scroll.empty() ? "" : " while scrolling " + p.scroll) + "...\n");

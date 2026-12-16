@@ -179,6 +179,30 @@ static void test_frames(void) {
     t[0] = 900000000ull;
     CHECK_INT(wsm_frame_stats_of(t, 1, 0, 1000000000ull, &s), 0);
     CHECK(s.frames == 1 && near(s.max_ms, 900, 1e-6));
+    CHECK(s.moving_s == 0 && s.moving_fps == 0);
+}
+
+// Moving time: quarter seconds with at least 8 frames a second.
+static void test_moving(void) {
+    wsm_frame_stats s;
+    static uint64_t t[1000];
+    int n = 0;
+    // 60 fps for the first 2 s of 4, then nothing: 2 s moving at 60
+    for (int i = 0; i < 120; i++) t[n++] = (uint64_t)i * 16666667ull;
+    CHECK_INT(wsm_frame_stats_of(t, n, 0, 4000000000ull, &s), 0);
+    CHECK(near(s.moving_s, 2.0, 1e-9));
+    CHECK(near(s.moving_fps, 60, 0.01));
+    CHECK(near(s.fps, 30, 0.01));
+    // a frame every 300 ms (3.3 fps) is never moving
+    n = 0;
+    for (int i = 0; i < 13; i++) t[n++] = (uint64_t)i * 300000000ull;
+    CHECK_INT(wsm_frame_stats_of(t, n, 0, 4000000000ull, &s), 0);
+    CHECK(s.moving_s == 0 && s.moving_fps == 0);
+    // all of a 1.1 s span at 60: the short last bin (0.1 s) counts by its own length
+    n = 0;
+    for (int i = 0; i < 66; i++) t[n++] = (uint64_t)i * 16666667ull;
+    CHECK_INT(wsm_frame_stats_of(t, n, 0, 1100000000ull, &s), 0);
+    CHECK(near(s.moving_s, 1.1, 1e-9));
 }
 
 static void test_capture_names(void) {
@@ -187,6 +211,9 @@ static void test_capture_names(void) {
     CHECK(wsm_capture_name(WSM_CAPTURE_N) == NULL && wsm_capture_name(-1) == NULL);
     CHECK(wsm_capture_from_name("sck") == WSM_CAPTURE_SCK && wsm_capture_from_name("screencapturekit") == WSM_CAPTURE_SCK);
     CHECK(wsm_capture_from_name("window-poll") == WSM_CAPTURE_POLL && wsm_capture_from_name("auto") == WSM_CAPTURE_AUTO);
+    CHECK(wsm_capture_from_name("window-server") == WSM_CAPTURE_SERVER);
+    CHECK_STR(wsm_capture_name(WSM_CAPTURE_SERVER), "window-server");
+    CHECK(WSM_CAPTURE_SERVER < WSM_CAPTURE_POLL && WSM_CAPTURE_DISPLAY < WSM_CAPTURE_SERVER);   // auto's order
     CHECK(wsm_capture_from_name("vnc") == -1 && wsm_capture_from_name(NULL) == -1 && wsm_capture_from_name("") == -1);
 }
 
@@ -196,6 +223,7 @@ int main(void) {
     test_clock();
     test_plan();
     test_frames();
+    test_moving();
     test_capture_names();
     return test_summary("test_motion");
 }

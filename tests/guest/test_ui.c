@@ -583,6 +583,103 @@ static void test_motion_ops(void) {
     CHECK_INT(wsm_ui_op_from_name("fps"), WSM_UI_FPS);
 }
 
+// drag --for/--bounce/--pause: strokes repeated in one request.
+static void test_repeat_strokes(void) {
+    wsm_ui_req r;
+    const char *a1[] = {"drag", "--at", "1,2", "--at", "1,200", "--ms", "250", "--for", "5000", "--bounce", "--pause", "80", NULL};
+    CHECK(argsn(&r, a1) == 0 && r.for_ms == 5000 && r.bounce == 1 && r.pause_ms == 80);
+    {
+        wsm_ui_req back;
+        snprintf(r.id, sizeof r.id, "%s", "s1");
+        char *j = wsm_ui_req_json(&r);
+        CHECK(j && strstr(j, "\"for_ms\":5000") && strstr(j, "\"bounce\":true") && strstr(j, "\"pause_ms\":80"));
+        CHECK(j && wsm_ui_req_parse(j, strlen(j), &back) == 0 && back.for_ms == 5000 && back.bounce && back.pause_ms == 80);
+        if (j) wsm_ui_req_free(&back);
+        free(j);
+        r.npath = 1;   // one point (a tap) can't repeat
+        CHECK(wsm_ui_req_json(&r) == NULL);
+        r.npath = 2;
+        r.for_ms = 0;  // bounce and pause need for
+        CHECK(wsm_ui_req_json(&r) == NULL);
+        r.op = WSM_UI_FPS;
+        r.for_ms = 100;
+        CHECK(wsm_ui_req_json(&r) == NULL);
+    }
+    const char *a2[] = {"drag", "--at", "1,2", "--ms", "250", "--for", "5000", NULL};
+    CHECK(argsn(&r, a2) == -1);   // one point
+    const char *a3[] = {"drag", "--at", "1,2", "--at", "3,4", "--bounce", NULL};
+    CHECK(argsn(&r, a3) == -1);   // bounce without for
+    const char *a4[] = {"drag", "--at", "1,2", "--at", "3,4", "--ms", "250", "--for", "10001", NULL};
+    CHECK(argsn(&r, a4) == -1);
+    const char *a5[] = {"drag", "--at", "1,2", "--at", "3,4", "--ms", "250", "--for", "900", "--pause", "2001", NULL};
+    CHECK(argsn(&r, a5) == -1);
+    const char *a6[] = {"fps", "--app", "a.b", "--window", "3", "--for", "900", NULL};
+    CHECK(argsn(&r, a6) == -1);
+    const char *a7[] = {"drag", "--at", "1,2", "--at", "3,4", "--for", "900", NULL};
+    CHECK(argsn(&r, a7) == -1);   // a stroke needs a length
+    const char *bad = "{\"v\":1,\"id\":\"s2\",\"op\":\"drag\",\"path\":[[1,2],[3,4]],\"ms\":200,\"for_ms\":-5}";
+    wsm_ui_req back;
+    CHECK(wsm_ui_req_parse(bad, strlen(bad), &back) != 0);
+}
+
+static void test_proc(void) {
+    wsm_ui_proc p;
+    memset(&p, 0, sizeof p);
+    p.pid = 812; p.ppid = 1; p.uid = 501;
+    snprintf(p.label, sizeof p.label, "%s", "com.wsm.apps");
+    p.gui_domain = 1; p.audit_ok = 1; p.asid = 100006;
+    p.aflags = WSM_AU_GRAPHIC_ACCESS | WSM_AU_CONSOLE_ACCESS;
+    p.cg_session = 1; p.on_console = 1; p.login_done = 1; p.screen_capture = 1;
+    CHECK(wsm_ui_proc_gui(&p) == 1);
+    char t[600];
+    wsm_ui_proc_text(&p, t, sizeof t);
+    CHECK(strstr(t, "pid 812") && strstr(t, "com.wsm.apps in gui/501") && strstr(t, "window server: yes") &&
+          strstr(t, "remote: no") && strstr(t, "Screen Recording: allowed"));
+    wsm_buf b;
+    wsm_buf_init(&b);
+    wsm_ui_proc_json(&p, &b);
+    CHECK(b.p && strstr(b.p, "\"launchd_job\":\"com.wsm.apps\"") && strstr(b.p, "\"gui_domain\":true") &&
+          strstr(b.p, "\"can_capture\":true") && strstr(b.p, "\"audit_session\":100006"));
+    {   // the whole thing is valid JSON
+        char doc[1200];
+        snprintf(doc, sizeof doc, "{\"x\":1%s}", b.p ? b.p : "");
+        char err[80];
+        wj *v = wj_parse(doc, strlen(doc), err, sizeof err);
+        CHECK(v != NULL);
+        wj_free(v);
+    }
+    wsm_buf_free(&b);
+    // an ssh session: no window server access, no CG session
+    p.aflags = WSM_AU_TTY | WSM_AU_REMOTE;
+    p.cg_session = 0;
+    p.label[0] = 0;
+    p.gui_domain = -1;
+    CHECK(wsm_ui_proc_gui(&p) == 0);
+    wsm_ui_proc_text(&p, t, sizeof t);
+    CHECK(strstr(t, "not a launchd job") && strstr(t, "window server: no") && strstr(t, "GUI session: none"));
+    // one sign of a GUI session is enough to try: window server access without a CG session, or the other way round
+    p.aflags = WSM_AU_GRAPHIC_ACCESS;
+    CHECK(wsm_ui_proc_gui(&p) == 1);
+    p.aflags = 0;
+    p.cg_session = 1;
+    CHECK(wsm_ui_proc_gui(&p) == 1);
+    p.audit_ok = 0;
+    p.cg_session = 0;
+    CHECK(wsm_ui_proc_gui(&p) == 0);   // nothing known and no CG session
+    p.cg_session = 1;
+    CHECK(wsm_ui_proc_gui(&p) == 1);
+    snprintf(p.label, sizeof p.label, "%s", "com.wsm.apps");
+    p.gui_domain = 0;
+    wsm_ui_proc_text(&p, t, sizeof t);
+    CHECK(strstr(t, "NOT the one in gui/501") != NULL);
+    // launchctl print
+    CHECK_INT(wsm_ui_launchctl_pid("com.wsm.apps = {\n\tactive count = 1\n\tpath = /x\n\tstate = running\n\tpid = 812\n\tlast exit code = 0\n}"), 812);
+    CHECK_INT(wsm_ui_launchctl_pid("gui/501/com.wsm.apps = {\n\tstate = not running\n\tppid = 1\n}"), 0);
+    CHECK_INT(wsm_ui_launchctl_pid(NULL), 0);
+    CHECK_INT(wsm_ui_launchctl_pid("pid = 77"), 77);
+    CHECK_INT(wsm_ui_launchctl_pid("\tpid = x\n"), 0);
+}
+
 static void test_char_keys(void) {
     uint16_t k = 0;
     uint32_t f = 0;
@@ -660,6 +757,8 @@ int main(int argc, char **argv) {
     test_tree();
     test_sim_ops();
     test_motion_ops();
+    test_repeat_strokes();
+    test_proc();
     test_char_keys();
     test_call();
     return test_summary("test_ui");

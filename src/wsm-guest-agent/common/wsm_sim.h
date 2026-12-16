@@ -131,6 +131,7 @@ typedef struct {
     int bounce;             // scroll --bounce, fps --scroll (unless --one-way): every other fling the other way, so
                             // the content keeps moving instead of stopping at the end of the list
     int capture;            // fps --capture: a wsm_capture (0 = auto)
+    int ready;              // scroll --seconds --ready: print WSM_SIM_READY_LINE on stdout as the first fling goes out
     int no_move;            // --no-move: leave an off-screen window where it is
     double distance;        // scroll: 0.1..0.9 (0.5)
     const char *text;       // type: points into argv
@@ -141,6 +142,13 @@ typedef struct {
     double title_bar;       // --title-bar N (-1: measured)
     int json;               // list --json
 } wsm_sim_args;
+
+// scroll --ready: the line it prints (alone, flushed) when the flinging begins; Windows' `wsm sim fps --method mirror`
+// starts sampling then (src/wsm-runtime/include/wsm/sim_cli.hpp, kScrollReadyLine: keep the two the same).
+#define WSM_SIM_READY_LINE "wsm-sim: scrolling"
+// scroll --seconds and fps --scroll send their flings in requests of up to this long each (the agent repeats the
+// fling within one request; between requests there is one round trip).
+#define WSM_SIM_FLING_CHUNK_MS 5000
 
 const char *wsm_sim_cmd_name(int cmd);
 // argv[0] is the command. 0 and a filled, or -1 with err set (a usage error).

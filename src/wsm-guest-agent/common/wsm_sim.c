@@ -494,11 +494,13 @@ int wsm_sim_parse_args(int argc, const char *const *argv, wsm_sim_args *a, char 
             i++;
         } else if (!strcmp(x, "--bounce") && c == WSM_SIM_SCROLL) {
             a->bounce = 1;
+        } else if (!strcmp(x, "--ready") && c == WSM_SIM_SCROLL) {
+            a->ready = 1;
         } else if (!strcmp(x, "--one-way") && c == WSM_SIM_FPS) {
             a->bounce = -1;
         } else if (!strcmp(x, "--capture") && next && c == WSM_SIM_FPS) {
             if ((a->capture = wsm_capture_from_name(next)) < 0)
-                return set_err(err, errlen, "--capture is auto, screencapturekit (sck), display-stream or window-poll");
+                return set_err(err, errlen, "--capture is auto, screencapturekit (sck), display-stream, window-server or window-poll");
             i++;
         } else if (!strcmp(x, "--scroll") && next && c == WSM_SIM_FPS) {
             if (strcmp(next, "up") && strcmp(next, "down") && strcmp(next, "left") && strcmp(next, "right"))
@@ -576,6 +578,7 @@ int wsm_sim_parse_args(int argc, const char *const *argv, wsm_sim_args *a, char 
             if (a->ease < 0) a->ease = WSM_EASE_FLING;   // a flick: iOS scrolls on with its own momentum
             if (a->seconds > 0 && a->repeat != 1) return set_err(err, errlen, "scroll takes --repeat or --seconds, not both");
             if (a->seconds < 0) a->seconds = 0;
+            if (a->ready && !a->seconds) return set_err(err, errlen, "--ready goes with --seconds");
             break;
         case WSM_SIM_TYPE:
             if ((npos == 1) == a->text_stdin || npos > 1) return set_err(err, errlen, "usage: type TEXT | type --stdin");
