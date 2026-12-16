@@ -11,6 +11,7 @@ public partial class App : Application
         // not leave a dialog or a half-drawn window behind.
         UnhandledException += (_, e) =>
         {
+            Diag.Error("Unhandled exception", e.Exception);
             if (Options.Screenshot == null) return;
             Shot.Fail($"Unhandled exception: {e.Exception}");
             e.Handled = true;
@@ -20,7 +21,9 @@ public partial class App : Application
     {
         // WsmManager.exe passes its switches on: --settings (= --page Settings), --setup, --snapshots (= --page
         // Snapshots: the Mac page's Snapshots section), --page <name>, --screenshot <file.png>. --state <name> pins the header chip and banner (Lifecycle.States).
+        // --isolate with --page Page/section makes only that section of the page (a check: which section crashes).
         Options = StartOptions.Parse(Environment.GetCommandLineArgs());
+        Diag.Begin();
         if (Options.State != null) Lifecycle.Pin(Options.State);
         Main = new MainWindow(Options.Page, Options.Setup);
         Main.Activate();
@@ -37,6 +40,7 @@ public sealed class StartOptions
     public bool Setup;
     public string? Screenshot;
     public string? State;
+    public bool Isolate;
     public static StartOptions Parse(string[] argv)
     {
         var o = new StartOptions();
@@ -49,6 +53,7 @@ public sealed class StartOptions
             else if (a == "--page" && i + 1 < argv.Length) o.Page = argv[++i];
             else if (a == "--screenshot" && i + 1 < argv.Length) o.Screenshot = Path.GetFullPath(argv[++i]);
             else if (a == "--state" && i + 1 < argv.Length) o.State = argv[++i].ToLowerInvariant();
+            else if (a == "--isolate") o.Isolate = true;
         }
         if (o.Page != null && o.Page.Equals("Setup", StringComparison.OrdinalIgnoreCase)) { o.Setup = true; o.Page = null; }
         return o;

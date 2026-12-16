@@ -9,8 +9,8 @@ public sealed partial class MacPage : SectionPage
     {
         InitializeComponent();
         Build("Mac", useTabs: false, searchable: false,
-            new("running", "Running", new RunningSection()),
-            new("desktop", "Desktop", new DesktopSection()),
-            new("snapshots", "Snapshots", new SnapshotsSection()));
+            new("running", "Running", () => new RunningSection()),
+            new("desktop", "Desktop", () => new DesktopSection()),
+            new("snapshots", "Snapshots", () => new SnapshotsSection()));
     }
 }

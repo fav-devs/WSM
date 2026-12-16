@@ -10,7 +10,7 @@ public sealed partial class AppsPage : SectionPage
     {
         InitializeComponent();
         Build("Apps", useTabs: true, searchable: false,
-            new("apps", "Apps", new LibrarySection()),
-            new("developer", "Developer", new DeveloperSection()));
+            new("apps", "Apps", () => new LibrarySection()),
+            new("developer", "Developer", () => new DeveloperSection()));
     }
 }

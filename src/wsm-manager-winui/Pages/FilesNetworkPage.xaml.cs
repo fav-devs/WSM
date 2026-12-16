@@ -8,8 +8,8 @@ public sealed partial class FilesNetworkPage : SectionPage
     {
         InitializeComponent();
         Build("Files & Network", useTabs: false, searchable: false,
-            new("files", "Files", new FilesSection()),
-            new("network", "Network", new NetworkSection()),
-            new("links", "Links", new LinksSection()));
+            new("files", "Files", () => new FilesSection()),
+            new("network", "Network", () => new NetworkSection()),
+            new("links", "Links", () => new LinksSection()));
     }
 }

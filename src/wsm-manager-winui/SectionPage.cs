@@ -24,22 +24,29 @@ public interface ISection
 // so a code-only page (and a base it cannot create) crashes Navigate natively. Hence also not abstract.
 public class SectionPage : Page
 {
-    public sealed record Section(string Key, string Label, FrameworkElement View);
+    // A section as the host page lists it: Make builds it, inside a try/catch here, so a section that throws while it
+    // is made shows a notice naming it (and Diag logs it) and the rest of the page still works.
+    public sealed record Section(string Key, string Label, Func<FrameworkElement> Make);
+    public sealed record Part(string Key, string Label, FrameworkElement View);
+
+    // --page Tag/section --isolate: the page makes that one section only, so a crash while making or showing it can
+    // be told apart from one in its neighbours (scripts/smoke-winui.ps1 retries a failing page this way).
+    public static (Type Page, string Key)? Only;
 
     readonly PageShell shell = new();
-    readonly List<Section> sections = new();
+    readonly List<Part> sections = new();
     readonly Dictionary<string, FrameworkElement> tabViews = new();
     readonly ContentPresenter tabContent = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     SelectorBar? bar;
     bool tabs, onScreen;
-    Section? current;
+    Part? current;
     string? pendingKey;
     AutoSuggestBox? search;
 
     public SectionPage() { }
 
     public string Title => shell.Title;
-    public IReadOnlyList<Section> Sections => sections;
+    public IReadOnlyList<Part> Sections => sections;
     public string? CurrentSection => current?.Key;
 
     // Called once from the subclass constructor.
@@ -48,7 +55,9 @@ public class SectionPage : Page
         Content = shell;
         shell.Title = title;
         tabs = useTabs;
-        sections.AddRange(list);
+        if (Only is { } only && only.Page == GetType() && list.Any(s => s.Key == only.Key))
+            list = list.Where(s => s.Key == only.Key).ToArray();
+        foreach (var s in list) sections.Add(new(s.Key, s.Label, Make(title, s)));
         if (tabs)
         {
             shell.Scrolls = false;
@@ -96,6 +105,37 @@ public class SectionPage : Page
         }
     }
 
+    static FrameworkElement Make(string page, Section s)
+    {
+        Diag.Step($"make {page}/{s.Key}");
+        try
+        {
+            var v = s.Make();
+            Diag.Step($"made {page}/{s.Key} ({v.GetType().Name})");
+            return v;
+        }
+        catch (Exception e)
+        {
+            Diag.Error($"{page} > {s.Label} ({s.Key}) could not be made", e);
+            return new InfoBar
+            {
+                IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Error,
+                Title = $"{s.Label} could not be shown",
+                Message = $"{e.GetType().Name}: {e.Message} (details in logs\\manager-ui.log)",
+            };
+        }
+    }
+
+    // Shown/Hidden of one section, logged and caught so one section's failure names it and spares the page.
+    void Notify(Part p, bool shown)
+    {
+        if (p.View is not ISection s) return;
+        var what = $"{Title}/{p.Key} {(shown ? "shown" : "hidden")}";
+        Diag.Step(what);
+        try { if (shown) s.Shown(); else s.Hidden(); }
+        catch (Exception e) { Diag.Error($"{Title} > {p.Label} ({p.Key}) failed when {(shown ? "shown" : "hidden")}", e); }
+    }
+
     public T? Find<T>() where T : class => sections.Select(s => s.View).OfType<T>().FirstOrDefault();
 
     // Brings a section into view (stacked) or picks its tab. Safe before the page is laid out.
@@ -121,15 +161,15 @@ public class SectionPage : Page
             pendingKey = null;
             Select(key);
         }
-        else foreach (var s in sections) (s.View as ISection)?.Shown();
+        else foreach (var s in sections) Notify(s, true);
     }
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
         onScreen = false;
-        if (tabs) (current?.View as ISection)?.Hidden();
-        else foreach (var s in sections) (s.View as ISection)?.Hidden();
+        if (tabs) { if (current != null) Notify(current, false); }
+        else foreach (var s in sections) Notify(s, false);
     }
 
     void Select(string key)
@@ -141,7 +181,7 @@ public class SectionPage : Page
             return;
         }
         if (current == next && tabContent.Content != null) return;
-        (current?.View as ISection)?.Hidden();
+        if (current != null) Notify(current, false);
         current = next;
         if (!tabViews.TryGetValue(key, out var shown))
         {
@@ -152,7 +192,7 @@ public class SectionPage : Page
             tabViews[key] = shown;
         }
         tabContent.Content = shown;
-        if (onScreen) (next.View as ISection)?.Shown();
+        if (onScreen) Notify(next, true);
     }
 
     static bool IsFill(FrameworkElement v) => v is SectionShell { Fill: true } || (v as UserControl)?.Content is SectionShell { Fill: true };

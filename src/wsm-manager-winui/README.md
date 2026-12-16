@@ -67,7 +67,7 @@ XAML markup itself is only parsed, not compiled, so it doesn't replace a Windows
 
 ## Run
 
-    WsmManager.exe [--settings | --setup | --snapshots | --page <name>] [--screenshot <file.png>]
+    WsmManager.exe [--settings | --setup | --snapshots | --page <name> [--isolate]] [--screenshot <file.png>]
 
 `WsmManager.exe` (in `bin\`, no window of its own) starts wsmd, keeps one Manager per WSM root (a second start brings
 the open one to the front), starts `bin\winui\WsmManagerWinUI.exe` with `WSM_ROOT` and the switches, and restarts
@@ -83,8 +83,15 @@ repair WSM. `--winui`, `--webview`, `WSM_MANAGER_UI` and `runtime\config\manager
   every page but Setup falls back to the wizard.
 - `--screenshot <file.png>`: waits ~6 s for the page's data, saves the window content (RenderTargetBitmap, no title
   bar caption buttons), writes what was shown to `<file>.page.txt` (`Setup`, `Mac`, `Mac/snapshots`) and exits: 0
-  saved, 2 unknown page, 3 crash (reason in `<file>.error.txt`), 4 no picture.
-  `scripts/smoke-winui.ps1` runs it for every page, against the live wsmd or `tools/mock-wsmd` (`-Mock ready`).
+  saved, 2 unknown page, 3 crash (reason in `<file>.error.txt`; a section that threw while it was made, or a page
+  that failed to load, is caught and named there, after the picture), 4 no picture. `<file>.progress.txt` lists the
+  run's steps (`navigate Mac`, `make Mac/desktop`, `Mac/desktop shown`): after a native crash, which leaves no error
+  file, its last line names the page or section being made.
+  `scripts/smoke-winui.ps1` runs it for every page, against the live wsmd or `tools/mock-wsmd` (`-Mock ready`), and
+  retries a page that fails one section at a time.
+- `--isolate` (with `--page Page/section`): the page makes only that section, to tell which one fails.
+- `WSM_MANAGER_TRACE=1`: the same steps also go to `<WSM root>\logs\manager-ui.log`, where caught failures always go
+  (`Diag.cs`).
 
 ## Layout
 
@@ -94,7 +101,8 @@ repair WSM. `--winui`, `--webview`, `WSM_MANAGER_UI` and `runtime\config\manager
   resource profile restart tracking.
 - `Actions.cs`: app open/install/remove and the install job poller, system apps, diagnostics, updates, Ctrl+K palette.
 - `Bridge.cs`: P/Invoke to `wsm_manager_bridge.dll`.
-- `App.xaml.cs`, `Shot.cs`: startup switches (`StartOptions`) and `--screenshot`.
+- `App.xaml.cs`, `Shot.cs`, `Diag.cs`: startup switches (`StartOptions`), `--screenshot`, and the steps and caught
+  failures of showing a page (`progress.txt`, `logs\manager-ui.log`).
 - `PageShell.cs`: the frame every page uses, after PowerToys Settings: a fixed page title (with optional buttons beside
   it) and a 900 px column of cards centered in the window. No intro blurb.
 - `Visuals.cs`: `Badge` (colored status pill with a glyph), `MonitorPreview` (drawn monitor showing the Mac desktop's

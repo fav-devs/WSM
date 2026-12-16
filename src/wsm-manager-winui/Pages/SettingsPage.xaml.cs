@@ -8,8 +8,8 @@ public sealed partial class SettingsPage : SectionPage
     {
         InitializeComponent();
         Build("Settings", useTabs: false, searchable: true,
-            new("general", "General", new GeneralSection()),
-            new("mac", "Mac", new MacSettingsSection()),
-            new("configuration", "Configuration", new ConfigurationSection()));
+            new("general", "General", () => new GeneralSection()),
+            new("mac", "Mac", () => new MacSettingsSection()),
+            new("configuration", "Configuration", () => new ConfigurationSection()));
     }
 }

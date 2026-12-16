@@ -9,8 +9,8 @@ public sealed partial class ResourcesPage : SectionPage
     {
         InitializeComponent();
         Build("Resources", useTabs: false, searchable: false,
-            new("performance", "Performance", new PerformanceSection()),
-            new("memory", "Memory", new MemorySection()),
-            new("storage", "Disk space", new StorageSection()));
+            new("performance", "Performance", () => new PerformanceSection()),
+            new("memory", "Memory", () => new MemorySection()),
+            new("storage", "Disk space", () => new StorageSection()));
     }
 }
