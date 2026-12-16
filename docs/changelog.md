@@ -29,6 +29,11 @@ Most of this work is **not yet released** and much of it has not run on a real W
   Links -> Files & Network > Links; Devices -> Devices & Notifications > Devices; Notifications -> Devices &
   Notifications > Notifications; General (Settings) -> Settings > General; Mac settings (MacSettings) -> Settings >
   Mac; Configuration -> Settings > Configuration. `--page` also takes `Page/section` (`Mac/desktop`).
+  The six pages are built in code, but each has a `.xaml` file: `Frame.Navigate` creates pages through the XAML type
+  information, and without it every page but Setup crashed (0xC0000005). A page or section that fails to show is now
+  named: in a notice on the page, in `logs\manager-ui.log`, and with `--screenshot` in `<png>.error.txt` and
+  `<png>.progress.txt` (the step a native crash stopped at). `--page Page/section --isolate` makes one section alone,
+  and `smoke-winui.ps1` uses it to name the section of a failing page.
 
 ### Windows and the whole Mac
 
