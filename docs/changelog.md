@@ -128,6 +128,10 @@ Most of this work is **not yet released** and much of it has not run on a real W
   decelerating speed); taps hover for 30 ms and hold 100 ms after checking the Simulator window is key, with an
   optional `--retry`; a Simulator window left off every display is moved onto the main one
   ([ios-simulator.md](ios-simulator.md)).
+- `wsm dev`: a JS dev loop for React Native and Expo apps (Metro on Windows or in the Mac, a synced Mac copy, the
+  dev client rebuilt only when its native fingerprint changes, keep-awake, reconnect after sleep), and `wsm dev bench`
+  to measure where Metro is faster ([wsm-dev.md](wsm-dev.md)). The Mac side is `wsmg dev` in the guest payload, and
+  nothing polls: wsmd's state comes from `GET /api/events`, the app's exit from `caffeinate -w` in the Mac.
 
 ### Build and quality
 

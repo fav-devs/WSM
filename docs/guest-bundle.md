@@ -99,6 +99,7 @@ warns that grants will not survive updates.
 | `sip status [--json]\|off [--value V]\|on` | System Integrity Protection in the VM: OpenCore's `csr-active-config` (off = 0x67), from the next start; `status --json` gives the configured and the running state. Needs passwordless sudo (it does the `sudo -n`); no OpenCore is exit 8. Also `--relax`/`--restore` for unattended grants. [sip.md](sip.md) |
 | `glass status [--json]\|on\|off` (also `full\|reduced`) | Visual effects (Liquid Glass and transparency), the user's setting (`wsm glass`, the Manager's toggle): `on` = `full` (the default), `off` = `reduced`. Runs as the user, no sudo (`src/wsm-guest/agent/wsm-glass.sh`). Keeps the setting in `~/Library/Application Support/WSM/transparency` (`full` or `reduced`; absent or anything else is full); `on`/`off` also write macOS's `com.apple.universalaccess reduceTransparency` (best effort: macOS may protect that domain) and `ReduceTransparencyEnabled` + `EnhancedBackgroundContrastEnabled` in every simulator device that has booted once (booted ones through `xcrun simctl spawn`, shut-down ones in their plist), each device recording the mode in `data/Library/Preferences/.wsm-transparency`. The last line of stdout is `{"setting":"full","macos":"full\|reduced\|unknown","simulators":N,"simulators_reduced":N}`. `trim` (macOS, each connect) and `sim-tune` (each booted device whose marker differs, printing `GLASS <udid> full\|reduced`) follow the same file. Exit 0 ok, 1 setting not saved, 2 usage. Apps pick it up when reopened (or log out and in); simulator apps when relaunched. [glass.md](glass.md) |
 | `config`, `lib-inspect`, `lib-meta`, `lib-pkg`, `lib-update` | wsm.toml `[guest]` and the app library scripts, called by the host |
+| `dev session\|metro\|hmr-probe\|probe\|version ARGS` | `wsm dev`'s Mac helper (`src/wsm-guest/dev/wsm-dev.mjs`, Node.js; no macOS permission, so not a `wsm-agent` mode), run by `wsm.exe` over ssh. Finds Node 22+ in `~/.local/bin`, Homebrew or `/usr/local/bin` (`WSMG_DEV_PATH` replaces that list); exit 3 without Node, 4 when it is older, 127 when the helper is missing. Its long-running commands push lines and end when stdin closes; [wsm-dev.md](wsm-dev.md) |
 | `version [--json]`, `commands` | |
 
 ### Install steps (atomic, with rollback)
@@ -264,6 +265,7 @@ In the payload, each old name is a shim, `shims/<old name>`, that runs `wsmg <su
 | `wsm_session`, `~/Library/Caches/WSM/wsm_dropper` | `wsmg session ARGS`, `wsmg dropper X Y FILE..` | |
 | (new) | `wsmg open-on-windows PATH`, `wsmg launch-on-windows KIND TARGET`, `wsmg companion open\|quit\|status` | |
 | (new) | `wsmg sim list\|boot\|tap\|swipe\|scroll\|type\|home\|screenshot\|geometry\|fps` (= `wsm-agent sim`, [ios-simulator.md](ios-simulator.md)) | `wsm sim ...` runs `~/bin/wsmg sim ...` |
+| (new) | `wsmg dev ARGS` (`wsm dev`'s Mac helper) | `wsm.exe` runs `[ -x "$HOME/bin/wsmg" ] \|\| exit 199; exec "$HOME/bin/wsmg" dev ...`; there is no copied fallback (an older payload is reported, and wsmd updates it) |
 | `src/wsm-guest/agent/wsm-guest-config.sh` | `wsmg config check\|apply` (operations on stdin) | copy to `~/Library/Caches/WSM/lib` + `sh .../wsm-guest-config.sh` -> `wsmg config` when it has the command |
 | `src/wsm-guest/agent/wsm-lib-{inspect,meta,pkg,update}.sh` | `wsmg lib-inspect\|lib-meta\|lib-pkg\|lib-update ARGS` | the same: `prefer_wsmg` in `wsm/app_library_api.hpp` |
 | `packaging/qemu/virtio-fs-wsm/real-mac/wsmfs-mount.sh` + its LaunchDaemon | `wsmg fs status\|mount\|unmount` | the daemon itself is still installed by `install-real-mac.ps1` |
@@ -301,6 +303,7 @@ Every file WSM runs inside a set-up Mac comes from the payload, so a new Mac get
 | wsm-memd (adaptive memory) and the bus client it uses | yes (sources; built at install) | `wsmg memory` (root LaunchDaemon `com.wsm.memd`) |
 | WsmBus.kext (prebuilt `bin/WsmBus.kext`) and `inject-kext.sh` | yes (kext only with `--prebuilt`) | `wsmg memory kext` |
 | Bluetooth: `src/wsm-guest/agent/wsm-bt-diag.sh`, `wsm-bt-opencore.sh`, `wsm-bt-usbmap.sh` (Lilu and BlueToolFixup themselves only as prebuilt `bin/`, not yet shipped) | yes (scripts) | `wsmg bluetooth [status\|diag\|ports\|nvram\|install\|usbmap\|remove]` |
+| `wsm dev`'s Mac helper (`src/wsm-guest/dev/wsm-dev.mjs`) | yes | `wsmg dev` (with Node 22+; [wsm-dev.md](wsm-dev.md)) |
 
 Outside it on purpose:
 

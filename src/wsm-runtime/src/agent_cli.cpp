@@ -5,6 +5,8 @@
 #include "wsm/agent_policy.hpp"
 #include "wsm/mac_build.hpp"
 #include "wsm/mac_build_driver.hpp"
+#include "wsm/api_auth.hpp"
+#include "wsm/dev_loop.hpp"
 #include "wsm/mac_shell.hpp"
 #include "wsm/mcp_server.hpp"
 #include "wsm/notify_rules.hpp"
@@ -19,8 +21,8 @@
 #include <io.h>
 
 #include <atomic>
-#include <condition_variable>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -28,7 +30,9 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -888,6 +892,10 @@ static int cmd_agent(const Ctx& c, const std::vector<std::string>& a) {
     return ms::kOk;
 }
 
+// ------------------------------------------------------------------ wsm dev
+
+#include "dev_cli.inc"
+
 // ------------------------------------------------------------------ wsm mcp
 
 class WinBackend : public mcp::Backend {
@@ -1484,6 +1492,8 @@ const char* usage_text() {
            "                          exit codes: 0 ok, 1 failed, 2 usage, 3 Mac not running, 5 WSM not running, 124 timeout,\n"
            "                          255 no connection; exec returns the Mac command's own\n"
            "  wsm terminal install|remove|status   The \"macOS\" profile in Windows Terminal\n"
+           "  wsm dev [PROJECT] [--metro windows|mac] [--src DIR] [--no-rebuild] ...   Expo/React Native: dev client in the\n"
+           "                          Simulator, Metro, reload on save; wsm dev bench measures where Metro reloads faster (docs/wsm-dev.md)\n"
            "  wsm ssh-forget          Forget the Mac's ssh host key (after reinstalling macOS)\n"
            "Builds with MacBuild in macOS (docs/wsm-build.md):\n"
            "  wsm build PROJECT [--profile P] [--fast|--no-fast] [--install] [--output PATH] [--json FILE] [-- MACBUILD-ARGS]\n"
@@ -1507,7 +1517,7 @@ bool dispatch(DaemonCall call, int& exit_code) {
     LocalFree(wargv);
     const std::string verb = args.empty() ? "shell" : args[0];
     static const char* const ours[] = {"shell", "exec", "--", "-e", "--exec", "path", "start", "stop", "sleep", "wake", "status", "wait",
-                                       "terminal", "ssh-forget", "mcp", "ui", "screenshot", "sim", "agent", "build", "--cd", "--home", "~"};
+                                       "terminal", "ssh-forget", "mcp", "ui", "screenshot", "sim", "agent", "build", "dev", "--cd", "--home", "~"};
     bool mine = false;
     for (const char* o : ours) if (verb == o) mine = true;
     if (!mine) return false;
@@ -1526,6 +1536,7 @@ bool dispatch(DaemonCall call, int& exit_code) {
     else if (verb == "sim") exit_code = cmd_sim(c, rest);
     else if (verb == "agent") exit_code = cmd_agent(c, rest);
     else if (verb == "build") exit_code = cmd_build(c, rest);
+    else if (verb == "dev") exit_code = cmd_dev(c, rest);
     else exit_code = cmd_power(c, verb, rest);
     return true;
 }

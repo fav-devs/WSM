@@ -65,6 +65,7 @@ target_link_libraries(wsm-netbridge PRIVATE ws2_32 iphlpapi)
 
 add_executable(wsm src/wsm_cli.cpp src/agent_cli.cpp)
 target_link_libraries(wsm PRIVATE
+    ws2_32      # wsm dev: wsmd's event stream, Metro's /status and a free port on Windows
     wsm-core
     wsm-compositor
     wsm-services

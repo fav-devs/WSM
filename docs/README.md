@@ -33,6 +33,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [AI agents](agents.md) | `wsm mcp`, switches and the activity log |
 | [`wsm build`](wsm-build.md) | MacBuild/EAS builds in the Mac with live stage times, deltas and diagnostics |
 | [iOS Simulator automation](ios-simulator.md) | `wsm sim`: tap, swipe, type in device points; screenshots; fps |
+| [`wsm dev`](wsm-dev.md) | Fast JS loop for React Native and Expo apps: Metro, sync, dev-client rebuilds by fingerprint |
 | [Networking](networking.md) | NAT, port forwards, a LAN address for the Mac |
 | [Resource profiles](resource-profiles.md) | Lean and desktop sizes for the Mac |
 | [Host resources](host-resources.md) | Live CPU cap and priority for the VM |

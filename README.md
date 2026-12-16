@@ -44,6 +44,7 @@ nothing about you is sent anywhere.
 | **Resources** | Size the Mac at setup. Optional profiles start it lean for app windows and larger for the desktop. | [resource-profiles](docs/resource-profiles.md) |
 | **Networking** | NAT by default (nothing can reach the Mac), port forwards, or a real LAN address through a bridged adapter. | [networking](docs/networking.md) |
 | **Command line and agents** | `wsm` gives a macOS shell in any terminal, like `wsl`. `wsm mcp` lets MCP-capable AI agents use the Mac, behind switches, with an activity log. | [mac-shell](docs/mac-shell.md), [agents](docs/agents.md), [ios-simulator](docs/ios-simulator.md) |
+| **React Native / Expo dev loop** | `wsm dev` hot-reloads your app in the iOS Simulator as you edit on Windows: Metro, a synced Mac copy, and a dev-client rebuild only when the native fingerprint changes. | [wsm-dev](docs/wsm-dev.md) |
 | **Inside the Mac** | One versioned guest payload (`wsmg`) that updates itself, a menu-bar Companion that shows Windows from the Mac, and running Mac apps mirrored in the tray. | [guest-bundle](docs/guest-bundle.md), [companion](docs/companion.md), [mac-apps-mirroring](docs/mac-apps-mirroring.md), [wsm-menu](docs/wsm-menu.md) |
 | **Unattended setup** | First-boot provisioning (account, locale, SSH, agent) and the macOS privacy grants WSM's helpers need, without clicking through dialogs. | [unattended-setup](docs/unattended-setup.md), [unattended-grants](docs/unattended-grants.md) |
 | **Virtual devices** | A shared-memory bus between Windows and the Mac for sound, microphone, camera, game controllers and dedicated USB devices. Windows keeps the hardware. | [wsm-bus](docs/wsm-bus.md), [virtual-devices](docs/virtual-devices.md) |
@@ -196,6 +197,7 @@ says how far it got. **Planned** is not merged, or exists only as a study.
 | Clipboard images and rich text, drag out, taskbar progress | Experimental | Pure parts unit-tested on Linux |
 | Guest payload `wsmg`, Companion, Mac apps in the tray | Experimental | Linux tests; wired into the daemon, not run on a Mac |
 | `wsm` shell and `wsm mcp` for agents | Experimental | Unit-tested on Linux |
+| `wsm dev` (Expo/React Native dev loop) | Experimental | Decision logic and Mac helper unit-tested on Linux; Metro latency measured on Linux; not run on Windows or a Mac |
 | Unattended first boot and privacy grants | Experimental | Linux tests with mocked macOS tools |
 | WSM bus, sound, microphone, camera, input, dedicated USB | Experimental | Linux tests only; QEMU device and kext not yet compiled for the target |
 | GPU selection | Experimental | Unit tests; AMD does not work yet |
