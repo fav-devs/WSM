@@ -11,6 +11,7 @@ VERSION=12
 STAMP=/Library/WSM/trim-version
 SIP_STAMP=/Library/WSM/trim-sip   # the SIP state the last full trim ran under (on | off)
 U=$(id -u)
+QUIET_JOBS=() QUIET_PROCS=()   # what this connect turns off or freezes on purpose: told to the watchdog (below)
 # Keep the Dock out of captured application pixels, including runtimes already trimmed.
 # (Not while Mac Desktop mode is on: wsm-desktop.sh keeps its marker file then, see there.)
 DESKTOP_MARKER="$HOME/Library/Application Support/WSM/desktop-mode"
@@ -71,6 +72,7 @@ elif ! nc_disabled; then                    # off (the default): trimmed, as bef
     launchctl disable gui/$U/$NC_JOB 2>/dev/null; sudo -n launchctl disable user/$U/$NC_JOB 2>/dev/null
     sudo -n launchctl bootout gui/$U/$NC_JOB 2>/dev/null
 fi
+notify_on || QUIET_JOBS+=($NC_JOB)
 # Bluetooth (docs/virtual-devices.md): with no controller in the VM, bluetoothd exits at once and launchd
 # restarts it every ~30 s, and it kernel-panicked the guest twice (pmap_page_protect in bluetoothd's
 # vm_fault), so it is trimmed. With a USB Bluetooth controller (WSM's virtual dongle wsm-bt, or one given
@@ -91,6 +93,7 @@ elif ! bt_disabled; then                    # no controller: trimmed
     sudo -n launchctl disable system/$BT_JOB 2>/dev/null
     sudo -n launchctl bootout system/$BT_JOB 2>/dev/null
 fi
+bt_present || QUIET_JOBS+=($BT_JOB)
 # SIP (docs/sip.md; the Manager's "System Integrity Protection" toggle, `wsmg sip`). With SIP on, launchd ignores
 # `launchctl disable` for Apple's own jobs and refuses bootout (error 150): it starts the Spotlight helpers at every
 # boot and killall only makes it respawn them, so they are frozen instead (SIGSTOP stays until they exit; nothing
@@ -111,7 +114,9 @@ if sip_off; then
 else
     SIP=on
     for p in corespotlightd spotlightknowledged; do sudo -n pkill -STOP -f "(^|/)$p" 2>/dev/null; done
+    QUIET_PROCS+=(corespotlightd spotlightknowledged)
 fi
+QUIET_JOBS+=($SPOTLIGHT_JOBS)
 # Visual effects (Liquid Glass and transparency): macOS follows the user's setting (wsmg glass; the file
 # ~/Library/Application Support/WSM/transparency says "reduced", otherwise full, the default). Here, before the
 # up-to-date check, so a runtime trimmed when WSM still forced Reduce Transparency on gets the setting at its next
@@ -121,15 +126,9 @@ RT=false RT_NUM=0
     { RT=true; RT_NUM=1; }
 [[ "$(defaults read com.apple.universalaccess reduceTransparency 2>/dev/null)" == "$RT_NUM" ]] ||
     defaults write com.apple.universalaccess reduceTransparency -bool $RT 2>/dev/null
-# The stamp alone isn't proof: launchd writes its override database lazily, so a runtime that
-# was powered off right after trimming kept the stamp but lost the disables (seen: 10 of ~140).
-# Re-apply whenever a sentinel job is no longer disabled.
-applied() { launchctl print-disabled gui/$U 2>/dev/null | grep -q '"com.apple.tipsd" => disabled' &&
-            launchctl print-disabled gui/$U 2>/dev/null | grep -q '"com.apple.suggestd" => disabled'; }
-# A change of SIP state reruns the whole trim: with SIP off, the system jobs it refused before can be disabled now.
-[[ "$1" != "--force" && -f $STAMP && "$(cat $STAMP)" == "$VERSION" && "$(cat $SIP_STAMP 2>/dev/null)" == "$SIP" ]] && applied &&
-    { echo "trim: up to date (v$VERSION, SIP $SIP)"; exit 0; }
 
+# The jobs a full trim turns off (below the up-to-date check). Listed up here because the watchdog's list needs them
+# at every connect.
 user_jobs=(
   # Siri, Apple Intelligence, suggestions, knowledge graph
   com.apple.assistantd com.apple.assistant_service com.apple.assistant_cdmd com.apple.siri.context.service
@@ -178,6 +177,26 @@ system_jobs=(
   com.apple.InstallerDiagnostics.installerdiagd com.apple.InstallerDiagnostics.installerdiagwatcher
   com.apple.wifip2pd com.apple.wifivelocityd com.apple.biometrickitd com.apple.inputanalyticsd com.apple.mediaanalysisd
 )
+# The guest watchdog (wsm-agent watchdog, docs/guest-watchdog.md) reports launchd jobs that restart in a loop. The
+# jobs WSM turns off (with SIP on, launchd may start some of them anyway, and bluetoothd without a controller exits
+# and is restarted every ~30 s) and the processes it freezes are WSM's doing, not news: listed here at every connect,
+# the watchdog stays quiet about them.
+QUIET_FILE="$HOME/Library/Application Support/WSM/watchdog/wsm-quiet"
+mkdir -p "${QUIET_FILE:h}" 2>/dev/null &&
+{ print -r -- "# Written by wsm-trim.sh (v$VERSION, SIP $SIP) at every connect: launchd jobs WSM turns off and processes it"
+  print -r -- "# freezes on purpose. The watchdog does not report crash loops or runaways of these. Rewritten each time."
+  quiet_all=($QUIET_JOBS $user_jobs $system_jobs)
+  for j in ${(u)quiet_all}; do print -r -- "job $j"; done
+  for p in ${(u)QUIET_PROCS}; do print -r -- "proc $p"; done
+} > "$QUIET_FILE.new" && mv -f "$QUIET_FILE.new" "$QUIET_FILE"
+# The stamp alone isn't proof: launchd writes its override database lazily, so a runtime that
+# was powered off right after trimming kept the stamp but lost the disables (seen: 10 of ~140).
+# Re-apply whenever a sentinel job is no longer disabled.
+applied() { launchctl print-disabled gui/$U 2>/dev/null | grep -q '"com.apple.tipsd" => disabled' &&
+            launchctl print-disabled gui/$U 2>/dev/null | grep -q '"com.apple.suggestd" => disabled'; }
+# A change of SIP state reruns the whole trim: with SIP off, the system jobs it refused before can be disabled now.
+[[ "$1" != "--force" && -f $STAMP && "$(cat $STAMP)" == "$VERSION" && "$(cat $SIP_STAMP 2>/dev/null)" == "$SIP" ]] && applied &&
+    { echo "trim: up to date (v$VERSION, SIP $SIP)"; exit 0; }
 
 # The App Store and Apple ID: kept on (WSM offers the App Store), and switched back on for
 # runtimes trimmed before v8, which had them off.
