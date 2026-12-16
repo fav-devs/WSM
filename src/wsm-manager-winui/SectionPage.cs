@@ -65,9 +65,9 @@ public class SectionPage : Page
             shell.Scrolls = false;
             shell.ShowHeader = false;
             shell.Body = tabContent;
-            // The sidebar item names the section: no heading repeating it (its buttons stay).
+            // One heading per page: the section's own title (the page title row above it stays hidden).
             foreach (var sec in sections)
-                if (sec.View is SectionShell sh || (sec.View as UserControl)?.Content is SectionShell) (sec.View as SectionShell ?? (SectionShell)((UserControl)sec.View).Content).ShowTitle = false;
+                if (sec.View is SectionShell sh || (sec.View as UserControl)?.Content is SectionShell) (sec.View as SectionShell ?? (SectionShell)((UserControl)sec.View).Content).ShowTitle = true;
         }
         else
         {

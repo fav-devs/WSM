@@ -15,7 +15,7 @@ public sealed class SectionShell : UserControl
     readonly TextBlock title = new() { Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"], TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
     readonly ContentPresenter headerRight = new() { VerticalAlignment = VerticalAlignment.Center };
     readonly ContentPresenter body = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-    readonly Grid head = new() { ColumnSpacing = 8, Margin = new Thickness(0, 0, 0, 12) };
+    readonly Grid head = new() { ColumnSpacing = 8, Margin = new Thickness(0, 16, 0, 12) };   // a gap above the heading, under the window top
     readonly Grid root = new();
 
     public SectionShell()
