@@ -25,6 +25,12 @@ Most of this work is **not yet released** and much of it has not run on a real W
 - **Per-window capture** with the `wsm_winshot` helper (changed-row frames, adaptive polling), on by default.
 - **Window resize sync**: Snap and Maximize resize the Mac window; placement goes through Accessibility in one step,
   snapped tiles are kept, and sheets and dialogs stay with their window ([window-resize.md](window-resize.md)).
+- **Windows Snap for Mac app windows**: Win+arrows, dragging to a screen edge, Snap Layouts over the green button
+  and FancyZones work (a zero-width `WS_THICKFRAME`). An app that keeps its shape (iOS Simulator) is shown 1:1 in the
+  middle of the tile on black as soon as it has answered, instead of stuck at the left with the rest transparent
+  ([window-mode-resize.md](window-mode-resize.md#4a-snap-with-an-app-that-keeps-its-shape-ios-simulator-letterbox-not-stuck-at-the-left)).
+  To test, with TextEdit and with Simulator: Win+Left/Right/Up/Down, drag to the left, right and top edge, Snap
+  Layouts over the green button, a FancyZones zone; then unsnap and check the old size comes back.
 - Unicode and IME text input; multi-resolution icons everywhere; optional sharper scaling for fractional DPI.
 - **Desktop mode**: the whole macOS desktop in one window or full screen, with hotkey, tray entry, CLI and scale
   modes ([desktop-mode.md](desktop-mode.md)).

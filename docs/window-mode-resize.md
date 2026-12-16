@@ -193,6 +193,50 @@ and the tests drive it with a fake guest:
 
 Under the old timed expiry these tests fail with 8 checks, including `asks_late == 0`.
 
+### 4a. Snap with an app that keeps its shape (iOS Simulator): letterbox, not stuck at the left
+
+Windows Snap (Win+arrows, dragging to a screen edge, Snap Layouts, FancyZones) works on Mac app windows since
+they have `WS_THICKFRAME` (a zero-width frame through `WM_NCCALCSIZE`; a maximized window is clamped to the work
+area). An app with a fixed aspect ratio cannot take the tile's size. Snapped to the left half (1280x1392), iOS
+Simulator answers `place 65: want 2560,31 1280x1392, got 2560,31 616x1391 via accessibility` and stays there.
+
+**Cause.** The runtime reports a Mac window only when its frame changes, and the compositor ran
+`reconcile_mac_report` only on those reports. The answer (616x1391) arrived well inside `windows_wins_ms`
+(2.5 s), so the letterbox was not due yet, and no later report came to make it due. The picture stayed at the
+left of the tile with the rest of the window transparent.
+
+**Change.**
+
+- A recheck timer on the compositor's control window (`kSizeRecheckTimer`, every 250 ms) calls
+  `reconcile_mac_report` again with the Mac's last frame. It runs only while `sync::needs_recheck` says a window
+  is still waiting: its size differs from the Mac's and it is not letterboxed yet, or it is letterboxed but no
+  longer snapped/maximized. It is armed by every size Windows gives a window (`windows_sized`) and by every
+  report that leaves a window waiting, and it stops itself when none is. It never runs for more than
+  `kRecheckForMs` (10 s) after Windows last sized the window, nor for a window being dragged, fullscreen,
+  minimized or a menu.
+- Aspect lock, no 2.5 s wait. When the window is snapped or maximized and the Mac answered this Windows size
+  with a frame that is short in one dimension only and matches the other within 3 pt (`one_side_short`), and
+  has kept that frame for 300 ms (`mac_settle_ms`; the compositor tracks when the Mac window took its current
+  size, `mac_size_ms`), it is letterboxed at once and that size is not asked for again. No size limit is
+  learned from it: a "maximum width 616" would stop the user from widening the window after unsnapping.
+  For the same reason the 2.5 s path learns no limits from a snapped window that is short in one dimension only.
+- Letterbox drawing is unchanged: `frame_view` centres the picture 1:1 (`centered_placement`, shrunk only if it
+  is bigger than the window), `layout` puts the black `background_visual` below it over the whole client area,
+  and `map_point` maps the pointer through the same view, so a click on the black bars goes nowhere and a click
+  on the picture lands at the right Mac point.
+- Unsnap: Windows puts the old size back, which is asked of the Mac like any other size; the letterbox goes
+  as soon as the sizes match (or, if they never do, when the Windows window follows the Mac after 2.5 s).
+
+**Tests** (`wsm_window_sync_tests`): a `Compositor` model that only sees reports when the frame changes plus the
+250 ms timer, against `AspectMac` (616/1391 shape, 1391 pt Mac screen):
+
+- Win+Left to 1280x1392: one report (616x1391), letterboxed within 1 s, one ask, no Windows resize, no limits
+  learned, timer stopped; unsnapping to 400x903 matches again and clears the letterbox;
+- a Mac window that already had its final shape (no report at all): letterboxed by the timer after 2.5 s;
+- the old compositor (reports only): never letterboxed, which is the bug;
+- an ordinary app (TextEdit) snapped: takes the size, no letterbox;
+- `one_side_short`, and pointer mapping through a letterboxed view at 100 % and 150 %.
+
 ## Files
 
 Host:
@@ -255,7 +299,13 @@ Tests:
    than the monitor. It must letterbox and stay still. `logs\window-stream.log` must show at most two
    `place ...` lines for it, none later. Zoom with Windows Magnifier, change the display scale, and move the
    window to a monitor with another DPI: no `place` lines may appear.
-6. Unit tests. Run `ctest -R "wsm_window_(resize|sync)|wsm_guest_display|wsm_winshot_protocol"`.
+6. Snap (section 4a). With TextEdit and with iOS Simulator, try Win+Left, Win+Right, Win+Up (maximize),
+   Win+Down (restore), dragging the title bar to the left/right edge and to the top, the Snap Layouts flyout over
+   the green button, and a FancyZones zone if PowerToys is installed. TextEdit must fill the tile. Simulator
+   must be centred in the tile on black within about a second, take clicks at the right place, and show at
+   most one `place` line per snap in `logs\window-stream.log`. Unsnapping (Win+Down, or dragging the window
+   off the edge) must bring back the size it had before, without black bars.
+7. Unit tests. Run `ctest -R "wsm_window_(resize|sync)|wsm_guest_display|wsm_winshot_protocol"`.
 
 ## 5. Measured on the live Mac: why it was 3-5 fps, and the capture backend (macOS 26.7, vGPU)
 
