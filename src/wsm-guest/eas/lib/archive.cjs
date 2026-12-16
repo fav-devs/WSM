@@ -2,7 +2,7 @@
 // Cached, incremental version of eas-cli's makeProjectTarballAsync (docs/eas-prestage.md).
 //
 // What eas-cli 28 puts in the project tarball when requireCommit is false (vcs/clients/git.js):
-//   1. `.git` of `git clone --no-checkout --no-hardlinks --depth 1 file://<root>`
+//   1. `.git` of `git clone --no-checkout --no-hardlinks --depth 1 file://<git top level>`
 //      (left out when .easignore ignores `.git`);
 //   2. every working-tree path that `fs.cp(root, clone, { filter })` copies, where filter is
 //      eas-cli's Ignore (.git and node_modules always; .easignore if it exists, else every .gitignore).
@@ -149,24 +149,33 @@ function linkOrCopy(src, dst) {
 
 // ---- part 1: the shallow clone's .git -----------------------------------------------------------
 
+// The URL eas-cli clones from (GitClient.makeShallowCopyAsync): `git rev-parse --show-toplevel`, which is the real
+// path (macOS: /var/... is /private/var/...; any symlinked project dir), as file://<top> or, on Windows, file:///<C:/top>.
+// It ends up as remote.origin.url in the archive's .git, so it must be this one and not the root as we were given it.
+function cloneUrl(top) {
+  return process.platform === 'win32' ? `file:///${top}` : `file://${top}`;
+}
+
 async function gitPartKey(root) {
-  const [head, ref, ver, cfg] = await Promise.all([
+  const [top, head, ref, ver, cfg] = await Promise.all([
+    git(root, ['rev-parse', '--show-toplevel']),
     git(root, ['rev-parse', 'HEAD']),
     git(root, ['symbolic-ref', '-q', 'HEAD'], { allowFail: true }),
     git(root, ['--version']),
     // every config scope: clone behaviour (templates, pack settings, replace refs) can come from any of them
     git(root, ['config', '--list', '--show-scope'], { allowFail: true }),
   ]);
-  return { head: head.trim(), key: sha256('git-part-v1', path.resolve(root), head.trim(), ref.trim(), ver.trim(), cfg) };
+  const url = cloneUrl(top.trim());
+  return { head: head.trim(), url, key: sha256('git-part-v2', path.resolve(root), url, head.trim(), ref.trim(), ver.trim(), cfg) };
 }
 
 // Same commands as GitClient.makeShallowCopyAsync for the clone (requireCommit false), then the
 // clone's .git as gzip members: pack files stored, the rest at `level`.
-async function buildGitPart(root, cacheDir, key, level, easignorePath) {
+async function buildGitPart(root, url, cacheDir, key, level, easignorePath) {
   const work = fs.mkdtempSync(path.join(cacheDir, 'clone-'));
   const dest = path.join(work, 'c');
   try {
-    await run('git', ['clone', '--no-checkout', '--no-hardlinks', '--depth', '1', `file://${root}`, dest], { cwd: root });
+    await run('git', ['clone', '--no-checkout', '--no-hardlinks', '--depth', '1', url, dest], { cwd: root });
     if (easignorePath && fs.existsSync(easignorePath)) {
       const list = (await git(dest, ['ls-files', '--exclude-from', easignorePath, '--ignored', '--cached', '-z'])).split('\0').filter(Boolean);
       for (const f of list) fs.rmSync(path.join(dest, f), { recursive: true, force: true });
@@ -217,10 +226,10 @@ async function buildArchive(opts) {
     // part 1 runs while part 2 is walked
     const gitPromise = opts.includeGit ? (async () => {
       const t = Date.now();
-      const { key, head } = await gitPartKey(root);
+      const { key, head, url } = await gitPartKey(root);
       const file = path.join(cacheDir, 'git', `${key}.gz`);
       let hit = fs.existsSync(file);
-      if (!hit) await buildGitPart(root, cacheDir, key, level, opts.easignorePath);
+      if (!hit) await buildGitPart(root, url, cacheDir, key, level, opts.easignorePath);
       stats.timings.git = Date.now() - t;
       stats.git = { hit, head };
       return { key, file };
