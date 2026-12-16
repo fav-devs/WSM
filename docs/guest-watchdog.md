@@ -22,6 +22,9 @@ On a real macOS 26 guest under QEMU/WHPX:
 - The simulator pushes the load to about 400 on its first boot, with no clue which process it was.
 - A crash can end a long build without a word.
 
+In Windows, each change of its level or summary is also a line in WSM's `logs\\mac-watchdog.log`, which the
+diagnostics export includes.
+
 ## What it detects
 
 | Kind | Source | Notification |

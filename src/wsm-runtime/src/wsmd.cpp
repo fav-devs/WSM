@@ -40,6 +40,7 @@
 #include "wsm/dev_tools.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/app_installer.hpp"
+#include <regex>
 #include "wsm/diagnostic_output.hpp"
 #include "wsm/reims_registry.hpp"
 #include "wsm/network_service.hpp"
@@ -328,6 +329,7 @@ bool export_diagnostics(const std::string& root, std::string& out_path) {
     r << "\n== setup log (tail) ==\n" << tail(fs::path(root) / "logs" / "provision.log", 64 * 1024);
     r << "\n== daemon runtime log (tail) ==\n" << tail(fs::path(root) / "logs" / "wsm-default-qemu.log", 32 * 1024);
     r << "\n== serial (tail) ==\n" << tail(fs::path(root) / "logs" / "wsm-default-serial.log", 16 * 1024);
+    r << "\n== Mac watchdog (tail) ==\n" << tail(fs::path(root) / "logs" / "mac-watchdog.log", 16 * 1024);
     r << "\n== apps.json ==\n" << tail(fs::path(root) / "runtime" / "config" / "apps.json", 32 * 1024);
     char stamp[32]; SYSTEMTIME st; GetLocalTime(&st);
     snprintf(stamp, sizeof(stamp), "%04d%02d%02d-%02d%02d%02d-%03d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
@@ -915,6 +917,26 @@ int main(int argc, char** argv) {
         if (kind == 'B') { clip_transfer.on_mac_offer(payload); return; }
         if (kind == 'D') { drag_out.on_offer(payload); return; }
         auto d = integ.on_guest_event(kind, payload, steady_now_ms());
+        if (kind == 'G') {
+            // The Mac watchdog's findings go to WSM's own logs (and so into the diagnostics report), one line
+            // each time the level or summary changes, whether or not notifications are on.
+            static std::mutex mu;
+            static std::string last;
+            std::string now = integ.watchdog_json(steady_now_ms());
+            const auto cut = now.find(",\"age_ms\"");
+            if (cut != std::string::npos) now = now.substr(0, cut) + "}";
+            std::lock_guard<std::mutex> lk(mu);
+            // Compared without the age the summary carries ("... 9 min ago: ..."), which changes by itself.
+            static const std::regex age("[0-9]+ (s|min|h|d) ago");
+            const std::string key = std::regex_replace(now, age, "ago");
+            if (key != last && now != "null") {
+                last = key;
+                SYSTEMTIME st; GetLocalTime(&st);
+                char when[32];
+                snprintf(when, sizeof when, "%04d-%02d-%02d %02d:%02d:%02d ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+                std::ofstream(std::filesystem::path(wsm_root) / "logs" / "mac-watchdog.log", std::ios::app) << when << now << "\n";
+            }
+        }
         if (!d) return;
         // Allowed L request: act off the watch thread (ShellExecute can block on a slow app or drive).
         std::thread([d = *d, &share_on_cache] {
