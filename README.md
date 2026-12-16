@@ -71,7 +71,7 @@ Videos: [iOS Simulator](docs/media/ios.mp4) · [Xcode](docs/media/xcode.mp4) · 
 |---|---|
 | Windows | Windows 11, or Windows 10 21H2 or newer, on an Intel or AMD **x64** PC. Windows 11 on ARM64 installs the same build but runs macOS in software emulation (TCG), several times slower. |
 | Virtualization | Virtualization enabled in the firmware (BIOS/UEFI) and the **Windows Hypervisor Platform** (WHPX) feature turned on. |
-| GPU | A Vulkan-capable GPU. NVIDIA is the tested path. AMD Radeon does not work today; see [amd-gpu](docs/amd-gpu.md). |
+| GPU | A Vulkan-capable GPU. NVIDIA is supported, and so is AMD Radeon (tested on an RX 5700, with Metal 3 in macOS); see [amd-gpu](docs/amd-gpu.md). |
 | Memory | 6 GB minimum. 8 GB or more for Xcode. 16 GB for the iOS Simulator, with at least 8 GB given to the Mac. |
 | Disk | An SSD. Setup checks for about 60 GB free: the macOS installer image (13-20 GB) plus the Mac's disk, which is about 20 GB after setup and grows with your apps. |
 | Other | An internet connection for setup, which downloads macOS from Apple. Windows' OpenSSH client (an optional feature, normally installed). |

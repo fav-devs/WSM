@@ -1,7 +1,7 @@
 # Running the Mac VM on an AMD GPU (Radeon RX 5700 / Navi10)
 
-Status: **does not work today; the fault is inside reims-vgpu / metal2vulkan (closed binary), not in WSM.**
-Keep the Mac on the NVIDIA card (default). The GPU selection setting below is experimental.
+Status: **works. Tested on an RX 5700 (Navi10): the Mac reports "AMD Radeon RX 5700, 8 GB, Metal 3" and draws its desktop, apps and the iOS Simulator (Dec 2026, macOS 26).**
+Other AMD cards are not tested. The sections below are the earlier investigation, from when the screen stayed empty; they are kept as history.
 
 ## What was tested
 Host: Windows 11, RTX 3060 (10de:2503, driver 610.88) + RX 5700 (1002:731f, AMD proprietary 25.10.30.02, Vulkan 1.4).
