@@ -288,7 +288,7 @@ Metro in the Mac and says why.
 | Symptom | Likely cause |
 |---|---|
 | `eas.json has no build profile with "developmentClient": true and "ios": {"simulator": true}` | Add one (above), or pass `--profile`. |
-| `WSM's tools aren't installed in the Mac yet` or `... are older than this wsm.exe` | The guest payload: WSM installs or updates it about 30 s after the Mac connects. Manager > General > WSM tools in macOS shows it and has Update. |
+| `WSM's tools aren't installed in the Mac yet` or `... are older than this wsm.exe` | The guest payload: WSM installs or updates it about 30 s after the Mac connects. Manager > Settings > General > WSM tools in macOS shows it and has Update. |
 | `wsm dev needs Node.js 22 or newer in the Mac` | Install Node 22+ in the Mac (macbuild's setup brings it), in `~/.local/bin`, Homebrew or `/usr/local/bin`. |
 | `macbuild is not installed in the Mac` | Install macbuild there, or build a dev client yourself and install it once; `wsm dev` keeps an installed one. |
 | The app shows "Could not connect to development server" | Metro died or is still starting: see the status line and `dev-<name>-metro.log`. With Metro on Windows, check that nothing else has the port. |

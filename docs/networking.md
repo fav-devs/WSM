@@ -6,7 +6,7 @@ the safe default and it needs no administrator rights. This page covers what to 
 
 Files & Network > Network in the Manager (Ctrl+K "network"), or `wsm net ...` on the command line, controls everything below.
 
-![the Network page](media/networking/network-nat-light.png)
+![Manager > Files & Network > Network](media/networking/network-nat-light.png)
 
 ## Which option should I use?
 

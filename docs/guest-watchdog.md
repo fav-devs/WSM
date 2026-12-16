@@ -1,13 +1,16 @@
-# Guest watchdog (`wsm-watchdog`)
+# Guest watchdog (`wsm-agent watchdog`)
 
-A small daemon in the macOS guest that answers two questions: "what just crashed?" and "why is my Mac
+A mode of `wsm-agent` in the macOS guest that answers two questions: "what just crashed?" and "why is my Mac
 slow?". It watches crash and panic reports, launchd crash loops, the load average and processes that
 keep a CPU busy. Each finding is written to a local history file and, rate limited, posted as a Windows
 notification through the usual `N` line (see [guest-notifications.md](guest-notifications.md)). Its
 current state is sent to the host as a `G` line, so `wsm status` and `/api/vm/status` can show it.
 
 It ships in the guest payload ([guest-bundle.md](guest-bundle.md)) and is **on by default**: the
-`watchdog` agent, LaunchAgent `com.wsm.watchdog`, published at `~/bin/wsm-watchdog`.
+`watchdog` agent, LaunchAgent `com.wsm.watchdog`, which runs `~/bin/wsm-agent watchdog run`. It is not a
+binary of its own: it is a mode of the one signed `wsm-agent` (`com.wsm.agent`), with its permissions, like
+`notify`, `apps` and `winbus`. `~/bin/wsm-watchdog` is a forwarding shim (`exec wsm-agent watchdog "$@"`)
+for scripts written before.
 
 ## Why
 
@@ -58,6 +61,23 @@ Services with a non-zero last exit status (or already tracked) are candidates; f
 forgotten, and may be reported again (after the one-day gap) if it starts looping again. Jobs that are
 stable are looked at less often (back off from 60 s to 15 min), and at most 16 `launchctl print` calls run
 per scan.
+
+**What WSM turns off on purpose is not reported.** `wsm-trim.sh` disables jobs (bluetoothd without a
+Bluetooth controller, the notification job when notifications are off, Spotlight with SIP off, its lists of
+background jobs) and freezes processes with SIGSTOP (corespotlightd and spotlightknowledged with SIP on). At
+every connect it writes them to `<support>/watchdog/wsm-quiet`:
+
+```
+# Written by wsm-trim.sh ... Rewritten each time.
+job com.apple.bluetoothd
+proc corespotlightd
+```
+
+When a loop starts, the watchdog checks that list (re-read when it changes) and then
+`launchctl print-disabled` (`system`, or `gui/<uid>` and `user/<uid>`): a job that is listed or disabled
+(by WSM or by the user) is logged as `not reported` and left out of the state. These calls run only when a
+loop starts, not on every scan. A `proc` in the list is never a runaway, and its crash reports go to the
+history without a notification.
 
 The `system` domain is read without root. If a macOS version refuses that, `gui/<uid>` still works and
 `/tmp/wsm-watchdog.log` says `launchctl print system did not run`; panics and crashes do not depend on it.
@@ -124,6 +144,7 @@ older than the last boot are not announced.
 | `<support>/watchdog/state.json` | the latest state (what `status` reads) |
 | `<support>/watchdog/history.jsonl` | append-only, one event per line; moved to `history.1.jsonl` beyond `history_max_kb` |
 | `<support>/watchdog/seen`, `rate` | the report watermark and the rate limiter |
+| `<support>/watchdog/wsm-quiet` | written by `wsm-trim.sh`: the jobs and processes WSM turns off on purpose (above) |
 | `/tmp/wsm-watchdog.log` | the daemon's log (stderr) |
 
 A history line:
@@ -137,7 +158,9 @@ and `"top":[{"name","pid","pct"}]`; runaways add `"pid"`, `"pct"`, `"secs"`.
 
 ## Commands
 
-`wsmg watchdog ...` runs `~/bin/wsm-watchdog ...`:
+`wsmg watchdog ...` runs `~/bin/wsm-agent watchdog ...` (also `wsmg agent watchdog ...`). A `wsm-agent`
+from before the watchdog has no such mode: `wsmg` then says to reinstall the payload
+(`wsmg install --rebuild`) and exits 127. `wsm-agent modes` lists the modes.
 
 | Command | |
 |---|---|
@@ -208,12 +231,14 @@ The Manager does not show it yet; it reads the same `/api/vm/status`.
 |---|---|
 | `src/wsm-guest-agent/watchdog/wsm_watchdog_core.{c,h}` | pure detection logic: report parsing, hints, launchctl and ps parsing, crash-loop, load and runaway trackers, rate limiter, JSON |
 | `src/wsm-guest-agent/watchdog/wsm_watchdog_engine.{c,h}` | files, history, outbox, one scan/tick; launchctl/ps/loadavg come through an ops table |
-| `src/wsm-guest-agent/watchdog/wsm_watchdog_main.c` | CLI, the kqueue loop (a plain timer loop on other systems, for tests) |
+| `src/wsm-guest-agent/watchdog/wsm_watchdog_main.c` | `watchdog_main`, the `wsm-agent watchdog` mode: CLI, the kqueue loop (a plain timer loop on other systems, for tests). Built into `wsm-agent` by `build-all.sh`; with `-DWSM_WATCHDOG_STANDALONE` it has its own `main` (tests only) |
+| `src/wsm-guest/agent/wsm-trim.sh` | writes `wsm-quiet` |
 | `src/wsm-guest-agent/watchdog/com.wsm.watchdog.plist` | the LaunchAgent template |
 | `src/wsm-runtime/include/wsm/watchdog_model.hpp` | host: validates `G` lines, keeps the last state |
 | `tests/fixtures/watchdog/` | panic, crash, jetsam reports; `launchctl print` and `ps` output |
 | `tests/guest/test_watchdog.c` | unit tests on the fixtures, and the engine end to end with fake launchctl/ps/load |
 | `tests/guest/test-watchdog.sh` | the CLI and the run loop (Linux timer mode) |
+| `tests/guest/test-trim-quiet.sh` | `wsm-trim.sh`'s `wsm-quiet` (SIP on and off, with and without a controller) |
 
 Run: `sh tests/guest/run-all.sh` (guest) and `sh tests/run-host-model-tests.sh` (host).
 
@@ -221,7 +246,8 @@ Run: `sh tests/guest/run-all.sh` (guest) and `sh tests/run-host-model-tests.sh` 
 
 The tests run on Linux. To check on the guest:
 
-- the kqueue loop and its idle cost (`top -pid $(pgrep wsm-watchdog)`, should stay at 0.0 %);
+- the kqueue loop and its idle cost (`top -pid $(pgrep -f 'wsm-agent watchdog run')`, should stay at 0.0 %);
+- `launchctl print-disabled system` as the user (the quiet check reads it);
 - `launchctl print system` as the user on macOS 26 (crash loops of system daemons depend on it);
 - that panic reports in `/Library/Logs/DiagnosticReports` are readable by the guest user;
 - the exact report formats of macOS 26: the fixtures follow the documented `.panic` / `.ips` formats.

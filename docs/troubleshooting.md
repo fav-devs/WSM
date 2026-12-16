@@ -89,7 +89,7 @@ passwords out of the file. `wsm config rollback` undoes the last apply ([wsmfile
 
 | Symptom or message | What to do |
 |---|---|
-| Stuck at the macOS login window | `wsm session stop`. If that does not help: Manager > Shut down, then start again; the runtime account signs in at boot ([full-session.md](full-session.md#install--test-needs-the-owner)). |
+| Stuck at the macOS login window | `wsm session stop`. If that does not help: Shut down macOS from the status chip in the Manager's title bar, then start again; the runtime account signs in at boot ([full-session.md](full-session.md#install--test-needs-the-owner)). |
 | Stop the full session before changing its account. | Stop it first (tray, or `wsm session stop`). |
 | No full-session password is saved on this PC. | Set the account up again from the Manager's full-session card. |
 
