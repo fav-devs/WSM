@@ -545,9 +545,9 @@ static void test_motion_ops(void) {
     const char *a11[] = {"drag", "--at", "1,2", "--ms", "10001", NULL};
     CHECK(argsn(&r, a11) == -1);
     const char *c1[] = {"fps", "--app", "a.b", "--window", "3", "--capture", "sck", NULL};
-    CHECK(argsn(&r, c1) == 0 && r.capture == WSM_UI_CAPTURE_SCK);
+    CHECK(argsn(&r, c1) == 0 && r.capture == WSM_CAPTURE_SCK);
     const char *c2[] = {"fps", "--app", "a.b", "--window", "3", "--capture", "window-poll", NULL};
-    CHECK(argsn(&r, c2) == 0 && r.capture == WSM_UI_CAPTURE_POLL);
+    CHECK(argsn(&r, c2) == 0 && r.capture == WSM_CAPTURE_POLL);
     const char *c3[] = {"fps", "--app", "a.b", "--window", "3", "--capture", "x", NULL};
     CHECK(argsn(&r, c3) == -1);
     const char *c4[] = {"drag", "--at", "1,2", "--capture", "sck", NULL};
@@ -560,25 +560,25 @@ static void test_motion_ops(void) {
         snprintf(q.app, sizeof q.app, "%s", "a.b");
         q.window = 5;
         q.ms = 3000;
-        q.capture = WSM_UI_CAPTURE_DISPLAY;
+        q.capture = WSM_CAPTURE_DISPLAY;
         char *j = wsm_ui_req_json(&q);
         CHECK(j && strstr(j, "\"capture\":\"display-stream\"") && wsm_ui_req_parse(j, strlen(j), &back) == 0 &&
-              back.capture == WSM_UI_CAPTURE_DISPLAY && back.ms == 3000);
+              back.capture == WSM_CAPTURE_DISPLAY && back.ms == 3000);
         if (j) wsm_ui_req_free(&back);
         free(j);
-        q.capture = WSM_UI_CAPTURE_AUTO;
+        q.capture = WSM_CAPTURE_AUTO;
         j = wsm_ui_req_json(&q);
         CHECK(j && !strstr(j, "capture"));
         free(j);
         q.op = WSM_UI_MOVE;
-        q.capture = WSM_UI_CAPTURE_SCK;
+        q.capture = WSM_CAPTURE_SCK;
         q.has_xy = 1;
         CHECK(wsm_ui_req_json(&q) == NULL);   // capture is for fps only
         const char *bad = "{\"v\":1,\"id\":\"c8\",\"op\":\"fps\",\"app\":\"a.b\",\"window\":5,\"ms\":3000,\"capture\":\"vnc\"}";
         CHECK(wsm_ui_req_parse(bad, strlen(bad), &back) != 0);
     }
-    CHECK_STR(wsm_ui_capture_name(WSM_UI_CAPTURE_POLL), "window-poll");
-    CHECK(wsm_ui_capture_name(WSM_UI_CAPTURE_N) == NULL);
+    CHECK_STR(wsm_capture_name(WSM_CAPTURE_POLL), "window-poll");
+    CHECK(wsm_capture_name(WSM_CAPTURE_N) == NULL);
     CHECK_STR(wsm_ui_op_name(WSM_UI_MOVE), "move");
     CHECK_INT(wsm_ui_op_from_name("fps"), WSM_UI_FPS);
 }

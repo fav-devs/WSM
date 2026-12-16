@@ -38,13 +38,7 @@ typedef enum { WSM_UI_TREE, WSM_UI_CLICK, WSM_UI_TYPE, WSM_UI_KEY, WSM_UI_SHOT, 
 #define WSM_UI_FPS_MIN_MS 500
 #define WSM_UI_FPS_MAX_MS 25000
 
-// fps: how to count a window's frames. auto = ScreenCaptureKit, else display-stream, else window-poll.
-// screencapturekit: an SCStream of the window, a frame when its content changed. display-stream: a CGDisplayStream
-// of the window's display, a frame when its update touches the window. window-poll: CGWindowListCreateImage as fast
-// as it goes, a frame when the picture differs from the last (a lower bound: it can't count more than it polls).
-typedef enum { WSM_UI_CAPTURE_AUTO, WSM_UI_CAPTURE_SCK, WSM_UI_CAPTURE_DISPLAY, WSM_UI_CAPTURE_POLL, WSM_UI_CAPTURE_N } wsm_ui_capture;
-const char *wsm_ui_capture_name(int c);          // "auto", "screencapturekit", "display-stream", "window-poll"
-int wsm_ui_capture_from_name(const char *name);  // -1 when unknown ("sck" is short for screencapturekit)
+// fps --capture: a wsm_capture (common/wsm_motion.h).
 #define WSM_UI_FPS_START_MS 30000            // how long the agent waits for ScreenCaptureKit to start
 
 // fps: the agent marks the request as counting (<id>.started); a client that drives the window meanwhile starts
@@ -78,7 +72,7 @@ typedef struct {
     int ease;               // drag: a wsm_ease, -1 = linear
     int retry;              // drag with one point (a tap) and a window: tap once more if the window showed no new
                             // frame within 0.7 s (needs Screen Recording)
-    int capture;            // fps: a wsm_ui_capture
+    int capture;            // fps: a wsm_capture
 } wsm_ui_req;
 
 const char *wsm_ui_op_name(int op);

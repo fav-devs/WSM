@@ -77,6 +77,9 @@ int main() {
           p.args == std::vector<std::string>({"fps", "--scroll", "left", "--hz", "display", "--seconds", "25", "--json", "-d", "X"}));
     CHECK(ok({"fps", "--method", "window", "--scroll", "down"}, p) && p.args == std::vector<std::string>({"fps", "--scroll", "down"}));
     CHECK(p.summary == "fps 5 s (window) scrolling down");
+    CHECK(ok({"fps", "--capture", "window-poll", "--scroll", "down", "--one-way"}, p) && p.kind == Kind::Remote &&
+          p.args == std::vector<std::string>({"fps", "--capture", "window-poll", "--scroll", "down", "--one-way"}));
+    CHECK(ok({"scroll", "down", "--seconds", "8", "--bounce"}, p) && p.args.size() == 5);
     CHECK(bad({"fps", "--seconds", "26"}).find("1..25") != std::string::npos);
     CHECK(bad({"fps", "--interval", "100"}).find("--method mirror") != std::string::npos);
     CHECK(!bad({"fps", "--scroll", "sideways"}).empty());
@@ -95,11 +98,13 @@ int main() {
     CHECK(!bad({"fps", "--method", "mirror", "--seconds", "1", "--interval", "2000"}).empty());
     CHECK(!bad({"fps", "--method", "mirror", "--scroll", "left"}).empty());
     CHECK(!bad({"fps", "--method", "mirror", "--hz", "120"}).empty());
+    CHECK(!bad({"fps", "--method", "mirror", "--capture", "sck"}).empty());
+    CHECK(!bad({"fps", "--method", "mirror", "--scroll", "down", "--one-way"}).empty());
     CHECK(!bad({"fps", "--method", "mirror", "extra"}).empty());
     CHECK(ok({"fps", "--seconds", "9", "--method", "mirror", "--scroll", "down", "-d", "X"}, p) && p.kind == Kind::Fps);
     {
         const auto s = scroll_args(p);
-        CHECK(s == std::vector<std::string>({"scroll", "down", "--repeat", "25", "--ms", "250", "--pause", "200", "--device", "X"}));
+        CHECK(s == std::vector<std::string>({"scroll", "down", "--seconds", "11", "--bounce", "--ms", "250", "--pause", "100", "--device", "X"}));
     }
 
     // The command for the Mac, and what the Mac's shell makes of it.

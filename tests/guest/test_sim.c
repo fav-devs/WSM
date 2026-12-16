@@ -340,6 +340,21 @@ static void test_motion_args(void) {
     CHECK(parse(&a, "fps", "--pause", "50", NULL, NULL, NULL, NULL, err) == -1);
     CHECK(parse(&a, "fps", "extra", NULL, NULL, NULL, NULL, NULL, err) == -1 && strstr(err, "usage: fps"));
     CHECK(parse(&a, "fps", "--retry", NULL, NULL, NULL, NULL, NULL, err) == -1);
+    // fps keeps the content moving for the whole count: it flings back and forth unless --one-way.
+    CHECK(parse(&a, "fps", "--scroll", "down", NULL, NULL, NULL, NULL, err) == 0 && a.bounce == 1 && a.capture == WSM_CAPTURE_AUTO);
+    CHECK(parse(&a, "fps", "--scroll", "down", "--one-way", NULL, NULL, NULL, err) == 0 && a.bounce == 0);
+    CHECK(parse(&a, "fps", "--one-way", NULL, NULL, NULL, NULL, NULL, err) == -1 && strstr(err, "go with --scroll"));
+    CHECK(parse(&a, "fps", NULL, NULL, NULL, NULL, NULL, NULL, err) == 0 && a.bounce == 0);
+    CHECK(parse(&a, "fps", "--capture", "window-poll", NULL, NULL, NULL, NULL, err) == 0 && a.capture == WSM_CAPTURE_POLL);
+    CHECK(parse(&a, "fps", "--capture", "sck", "--scroll", "up", NULL, NULL, err) == 0 && a.capture == WSM_CAPTURE_SCK);
+    CHECK(parse(&a, "fps", "--capture", "vnc", NULL, NULL, NULL, NULL, err) == -1 && strstr(err, "--capture"));
+    CHECK(parse(&a, "scroll", "down", "--capture", "sck", NULL, NULL, NULL, err) == -1);
+    // scroll for a time, back and forth (what `wsm sim fps --method mirror` runs).
+    CHECK(parse(&a, "scroll", "down", NULL, NULL, NULL, NULL, NULL, err) == 0 && a.seconds == 0 && !a.bounce);
+    CHECK(parse(&a, "scroll", "down", "--seconds", "8", "--bounce", NULL, NULL, err) == 0 && a.seconds == 8 && a.bounce);
+    CHECK(parse(&a, "scroll", "down", "--seconds", "301", NULL, NULL, NULL, err) == -1);
+    CHECK(parse(&a, "scroll", "down", "--seconds", "8", "--repeat", "3", NULL, err) == -1 && strstr(err, "not both"));
+    CHECK(parse(&a, "tap", "1", "2", "--bounce", NULL, NULL, NULL, err) == -1);
 }
 
 // A 2560x1440 main display (menu bar 25 pt, Dock at the bottom) and a 1920x1080 one to its left.

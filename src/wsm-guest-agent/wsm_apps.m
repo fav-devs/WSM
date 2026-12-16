@@ -1049,7 +1049,7 @@ static CGDirectDisplayID displayOf(CGRect rect, CGRect *bounds) {
     return best;
 }
 
-// Counts the frames a window shows, three ways (wsm_ui_capture):
+// Counts the frames a window shows, three ways (wsm_capture):
 //  - screencapturekit: an SCStream of the window delivers a "complete" frame only when the window's content
 //    changed, so their times are the window's own frame times (at most at the display's rate). macOS 12.3.
 //  - display-stream: a CGDisplayStream of the window's display; a frame counts when its dirty rectangles touch the
@@ -1059,7 +1059,7 @@ static CGDirectDisplayID displayOf(CGRect rect, CGRect *bounds) {
 // All need Screen Recording. Small frames: only their timing matters.
 @interface WsmFrames : NSObject
 @property(copy) NSString *error;
-@property(copy) NSString *method;      // the wsm_ui_capture name in use
+@property(copy) NSString *method;      // the wsm_capture name in use
 @property(atomic) BOOL abandoned;      // a start timed out: stop the stream if it starts after all
 @property(atomic) int polls;           // window-poll: pictures taken
 @property double startMs;              // how long ScreenCaptureKit took to start
@@ -1375,11 +1375,11 @@ static NSString *framesUnavailable(void) {
 // listing what failed ("screencapturekit: ...; display-stream: ...").
 static WsmFrames *startFrames(long wid, CGRect bounds, int capture, int sckTimeoutMs, NSString **why) {
     NSMutableArray<NSString *> *failed = [NSMutableArray array];
-    for (int m = WSM_UI_CAPTURE_SCK; m < WSM_UI_CAPTURE_N; m++) {
-        if (capture != WSM_UI_CAPTURE_AUTO && capture != m) continue;
+    for (int m = WSM_CAPTURE_SCK; m < WSM_CAPTURE_N; m++) {
+        if (capture != WSM_CAPTURE_AUTO && capture != m) continue;
         WsmFrames *f = [[WsmFrames alloc] init];
         BOOL ok = NO;
-        if (m == WSM_UI_CAPTURE_SCK) {
+        if (m == WSM_CAPTURE_SCK) {
             if (@available(macOS 12.3, *)) {
                 ok = [f startWindow:(CGWindowID)wid timeoutMs:sckTimeoutMs];
                 // A stream that runs sends the whole window at once; one that sends nothing at all counts nothing.
@@ -1391,7 +1391,7 @@ static WsmFrames *startFrames(long wid, CGRect bounds, int capture, int sckTimeo
             } else {
                 f.error = @"ScreenCaptureKit needs macOS 12.3";
             }
-        } else if (m == WSM_UI_CAPTURE_DISPLAY) {
+        } else if (m == WSM_CAPTURE_DISPLAY) {
             ok = [f startDisplayStreamForWindow:bounds];
         } else {
             ok = [f startPollWindow:(CGWindowID)wid];
@@ -1400,7 +1400,7 @@ static WsmFrames *startFrames(long wid, CGRect bounds, int capture, int sckTimeo
             if (failed.count) f.error = [failed componentsJoinedByString:@"; "];   // what it fell back from
             return f;
         }
-        [failed addObject:[NSString stringWithFormat:@"%s: %@", wsm_ui_capture_name(m), f.error ?: @"failed"]];
+        [failed addObject:[NSString stringWithFormat:@"%s: %@", wsm_capture_name(m), f.error ?: @"failed"]];
     }
     *why = [failed componentsJoinedByString:@"; "];
     return nil;
@@ -1435,10 +1435,11 @@ static void uiFps(const wsm_ui_req *r, NSRunningApplication *a) {
         }
         NSString *fellBack = f.error;
         f.error = nil;
-        // ScreenCaptureKit's first frame is the whole window, not one the app drew; the others need a moment too.
+        // Tell a scrolling client to begin now: its first fling is under way when the count starts. ScreenCaptureKit's
+        // first frame is the whole window, not one the app drew; the others need a moment too.
+        wsm_ui_mark_started(gSupport, ident.UTF8String);
         usleep(250000);
         const uint64_t from = monoNs();
-        wsm_ui_mark_started(gSupport, ident.UTF8String);
         const int polls0 = f.polls;
         sleepUntilNs(from + (uint64_t)ms * 1000000ull);
         const uint64_t to = monoNs();
