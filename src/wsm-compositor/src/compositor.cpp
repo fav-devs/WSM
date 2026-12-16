@@ -54,6 +54,8 @@ constexpr UINT WM_WSM_PROGRESS         = WM_APP + 9;   // wParam window id, lPar
 constexpr UINT WM_DWMSENDICONICTHUMBNAIL_ = 0x0323;
 constexpr UINT WM_DWMSENDICONICLIVEPREVIEWBITMAP_ = 0x0326;
 constexpr UINT WM_WSM_PARK             = WM_APP + 6;   // lParam 1 = hide every app window (desktop mode)
+constexpr UINT_PTR kSizeRecheckTimer   = 1;            // control window: windows waiting for the Mac's size (window_sync.hpp)
+constexpr UINT kSizeRecheckMs          = 250;
 
 std::wstring utf8_to_wide(const std::string& s) {
     if (s.empty()) return {};
@@ -225,6 +227,8 @@ struct WindowEntry {
     sync::SizeLimits limits;       // what the Mac app accepts (learned from refusals)
     int64_t windows_size_ms = 0;   // Windows (snap, maximize, drag) last gave the window a size of its own
     bool letterbox = false;        // the Mac window can't fill the Windows window: drawn 1:1 in the middle
+    int mac_w = 0, mac_h = 0;      // the Mac window's size at the last report, and since when (steady_ms)
+    int64_t mac_size_ms = sync::MacReport::kNoReport;
     RECT restored_rect{};
     // Taskbar / Alt+Tab thumbnails: DWM can't capture a WS_EX_NOREDIRECTIONBITMAP window, so it asks us
     // (DwmSetIconicThumbnail / LivePreviewBitmap) and we answer from this copy of the last frame.
@@ -340,6 +344,7 @@ struct RootlessCompositor::Impl {
     std::thread pump_thread;
     DWORD pump_thread_id = 0;
     HWND control_hwnd = nullptr;
+    bool recheck_armed = false;   // kSizeRecheckTimer is running (compositor thread only)
     UINT taskbar_created_msg = 0;            // "TaskbarButtonCreated": Explorer (re)made a button, overlays are gone
     ComPtr<ITaskbarList3> taskbar;           // created on the pump thread (an STA) when first needed
 
@@ -475,6 +480,8 @@ struct RootlessCompositor::Impl {
         const float k = drawn_scale.load();
         const int64_t now = steady_ms();
         e.windows_size_ms = now;
+        // The Mac may answer with a size it then keeps (or not answer at all): look again without a report.
+        arm_size_recheck();
         const auto d = e.size_sync.windows_changed(static_cast<int>(std::lround(c.right / k)), static_cast<int>(std::lround(c.bottom / k)),
                                                     now, e.bounds.width, e.bounds.height);
         w = d.w; h = d.h;
@@ -1106,6 +1113,9 @@ struct RootlessCompositor::Impl {
                 std::unique_ptr<CreateUpdatePayload> p(reinterpret_cast<CreateUpdatePayload*>(lParam));
                 const auto ask = self->handle_create_or_update(p->desc, p->title);
                 if (ask) self->send_resize(p->desc.window_id, ask->first, ask->second);
+                return 0;
+            } else if (msg == WM_TIMER && wParam == kSizeRecheckTimer) {
+                self->size_recheck();
                 return 0;
             } else if (msg == WM_WSM_DESTROY) {
                 uint64_t wid = static_cast<uint64_t>(wParam);
@@ -1807,51 +1817,86 @@ struct RootlessCompositor::Impl {
             entry.visible = desc.visible != 0;
             entry.modal = (desc.style_flags & (1u << 4)) != 0;
             set_owner(entry, desc.parent_window_id);
-            RECT cur{};
-            GetWindowRect(entry.hwnd, &cur);
             entry.bounds = desc.bounds;
-            const auto display = display_rect(entry);
-            bool same = cur.left == display.left && cur.top == display.top &&
-                        cur.right == display.right && cur.bottom == display.bottom;
-            if (!same && !entry.in_move && !entry.fullscreen && !entry.menu) {
-                // Two sides can resize: the Mac app (zoom, its own resize) and Windows (Snap,
-                // Maximize). The one the user just used wins; the other follows. The guard in
-                // SizeSync keeps them from chasing each other.
-                const float k = drawn_scale.load();
-                const int64_t now = steady_ms();
-                RECT c{}; GetClientRect(entry.hwnd, &c);
-                const int cw = static_cast<int>(std::lround(c.right / k)), ch = static_cast<int>(std::lround(c.bottom / k));
-                const bool zoomed = windows_placed_it(entry.hwnd);   // maximized or snapped
-                // One decision, unit tested with a clamping fake guest (window_sync.hpp): Windows is authoritative
-                // for a size it just chose; the Mac is asked at most twice per size; a size it refused is never asked
-                // again; then the Windows window follows the Mac once (an echo, not a new user size).
-                sync::MacReport rep;
-                rep.mac_w = entry.bounds.width; rep.mac_h = entry.bounds.height;
-                rep.win_w = cw; rep.win_h = ch;
-                rep.zoomed = zoomed;
-                rep.now_ms = now;
-                rep.windows_size_ms = entry.windows_size_ms;
-                rep.windows_wins_ms = kWindowsWinsMs;
-                const auto out = sync::reconcile_mac_report(entry.size_sync, rep, entry.letterbox);
-                if (out.ask_mac) ask_mac = std::make_pair(out.ask_w, out.ask_h);
-                if (out.learned.any()) entry.limits = out.learned;
-                entry.letterbox = out.letterbox;
-                if (out.place_windows) {
-                    entry.applying = true;
-                    SetWindowPos(entry.hwnd, nullptr, display.left, display.top,
-                                 display.right - display.left, display.bottom - display.top,
-                                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
-                    entry.applying = false;
-                }
-            } else if (same) {
-                entry.letterbox = false;
+            if (entry.bounds.width != entry.mac_w || entry.bounds.height != entry.mac_h) {
+                entry.mac_w = entry.bounds.width; entry.mac_h = entry.bounds.height;
+                entry.mac_size_ms = steady_ms();
             }
+            reconcile_size(entry, ask_mac);
             if (!entry.in_move) entry.anchor_right = entry.anchor_bottom = false;   // an edge drag has settled
             layout(entry);
             if (!entry.visible || parked.load()) { if (IsWindowVisible(entry.hwnd)) ShowWindow(entry.hwnd, SW_HIDE); }
             else if (!IsWindowVisible(entry.hwnd)) ShowWindow(entry.hwnd, SW_SHOWNOACTIVATE);
         }
         return ask_mac;
+    }
+
+    // Caller holds the mutex (compositor thread). The Mac window's size against the Windows window's:
+    // one decision, unit tested with fake Macs (window_sync.hpp). Windows is authoritative for a size it
+    // just chose; the Mac is asked at most twice per size; a size it refused is never asked again; then
+    // the Windows window follows the Mac once (an echo, not a new user size), or, snapped/maximized,
+    // shows it 1:1 in the middle on black. From every window-list update, and from the recheck timer
+    // while the answer is pending (the runtime reports a frame only when it changes).
+    void reconcile_size(WindowEntry& entry, std::optional<std::pair<int, int>>& ask_mac) {
+        RECT cur{};
+        GetWindowRect(entry.hwnd, &cur);
+        const auto display = display_rect(entry);
+        const bool same = cur.left == display.left && cur.top == display.top &&
+                          cur.right == display.right && cur.bottom == display.bottom;
+        if (same) { entry.letterbox = false; return; }
+        // Never reposition it while the user is dragging it.
+        if (entry.in_move || entry.fullscreen || entry.menu) return;
+        sync::MacReport rep = size_report(entry);
+        const auto out = sync::reconcile_mac_report(entry.size_sync, rep, entry.letterbox);
+        if (out.ask_mac) ask_mac = std::make_pair(out.ask_w, out.ask_h);
+        if (out.learned.any()) entry.limits = out.learned;
+        entry.letterbox = out.letterbox;
+        if (out.place_windows) {
+            entry.applying = true;
+            SetWindowPos(entry.hwnd, nullptr, display.left, display.top,
+                         display.right - display.left, display.bottom - display.top,
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+            entry.applying = false;
+        }
+        if (sync::needs_recheck(size_report(entry), entry.letterbox)) arm_size_recheck();
+    }
+    sync::MacReport size_report(const WindowEntry& entry) {
+        const float k = drawn_scale.load();
+        RECT c{}; GetClientRect(entry.hwnd, &c);
+        sync::MacReport rep;
+        rep.mac_w = entry.bounds.width; rep.mac_h = entry.bounds.height;
+        rep.win_w = static_cast<int>(std::lround(c.right / k)); rep.win_h = static_cast<int>(std::lround(c.bottom / k));
+        rep.zoomed = windows_placed_it(entry.hwnd);   // maximized or snapped
+        rep.now_ms = steady_ms();
+        rep.windows_size_ms = entry.windows_size_ms;
+        rep.windows_wins_ms = kWindowsWinsMs;
+        rep.mac_size_ms = entry.mac_size_ms;
+        return rep;
+    }
+    void arm_size_recheck() {
+        if (control_hwnd && !recheck_armed) recheck_armed = SetTimer(control_hwnd, kSizeRecheckTimer, kSizeRecheckMs, nullptr) != 0;
+    }
+    // WM_TIMER on the control window: the windows still waiting are looked at again with the Mac's
+    // last report. The timer stops once none is.
+    void size_recheck() {
+        std::vector<std::pair<uint64_t, std::pair<int, int>>> asks;
+        bool pending = false;
+        {
+            std::lock_guard<std::recursive_mutex> lock(mutex);
+            for (auto& [wid, e] : windows) {
+                auto& entry = *e;
+                if (!entry.hwnd || entry.fullscreen || entry.menu || entry.in_move || IsIconic(entry.hwnd)) continue;
+                if (!sync::needs_recheck(size_report(entry), entry.letterbox)) continue;
+                const bool before = entry.letterbox;
+                std::optional<std::pair<int, int>> ask;
+                reconcile_size(entry, ask);
+                if (ask) asks.emplace_back(wid, *ask);
+                if (entry.letterbox != before) layout(entry);
+                pending = pending || sync::needs_recheck(size_report(entry), entry.letterbox);
+            }
+            if (!pending) { KillTimer(control_hwnd, kSizeRecheckTimer); recheck_armed = false; }
+        }
+        for (const auto& [wid, a] : asks) send_resize(wid, a.first, a.second);
     }
 
     void handle_destroy(uint64_t wid) {
