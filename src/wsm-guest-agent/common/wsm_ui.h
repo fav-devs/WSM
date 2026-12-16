@@ -73,7 +73,12 @@ typedef struct {
     int retry;              // drag with one point (a tap) and a window: tap once more if the window showed no new
                             // frame within 0.7 s (needs Screen Recording)
     int capture;            // fps: a wsm_capture
+    int for_ms;             // drag with 2+ points: make the stroke again and again until this long has passed
+                            // (0 = once), up to WSM_UI_MAX_DRAG_MS; one request, so no round trip between strokes
+    int bounce;             // drag with for_ms: every other stroke goes back along the path
+    int pause_ms;           // drag with for_ms: between strokes, 0..WSM_UI_MAX_PAUSE_MS
 } wsm_ui_req;
+#define WSM_UI_MAX_PAUSE_MS 2000
 
 const char *wsm_ui_op_name(int op);
 int wsm_ui_op_from_name(const char *name);   // -1 when unknown
@@ -95,12 +100,42 @@ int wsm_ui_req_parse(const char *json, size_t len, wsm_ui_req *r);
 //   screenshot [--app B] [--max PX] [--base64 | --out FILE]
 //   windows    --app B
 //   drag       [--app B] [--window N] --at X,Y [--at X,Y ...] [--ms N] [--hz N|display] [--ease E] [--retry]
+//              [--for MS [--bounce] [--pause MS]]
 //   move       --app B --window N --to X,Y
-//   fps        --app B --window N [--ms N]                   (default 5000)
+//   fps        --app B --window N [--ms N] [--capture C]     (default 5000)
 // click, type and key also take --window N (needs --app); type takes --keycodes.
 // 0 and r filled, or -1 with err set. out_mode: 0 = print the picture's path, 1 = --base64, 2 = --out.
 int wsm_ui_parse_args(int argc, const char *const *argv, wsm_ui_req *r, int *wants_stdin, int *out_mode,
                       char *out_file, size_t out_file_len, char *err, size_t errlen);
+
+// ---- the process that captures (fps): is it in the logged-in user's GUI session?
+// A capture from a process outside it (an ssh session, a job in the user's background domain) gets nothing from
+// WindowServer or replayd. fps answers say which process counted and where it runs.
+#define WSM_AU_INITIAL         0x0001ull   // <bsm/audit_session.h> AU_SESSION_FLAG_*
+#define WSM_AU_GRAPHIC_ACCESS  0x0010ull
+#define WSM_AU_TTY             0x0020ull
+#define WSM_AU_REMOTE          0x1000ull
+#define WSM_AU_CONSOLE_ACCESS  0x2000ull
+typedef struct {
+    int pid, ppid, uid;
+    char label[128];        // the launchd job (XPC_SERVICE_NAME), "" when not started by launchd as a job
+    int gui_domain;         // `launchctl print gui/<uid>/<label>` names this pid: 1; names no or another pid: 0; unknown: -1
+    int audit_ok;           // getaudit_addr worked
+    unsigned asid;
+    unsigned long long aflags;
+    int cg_session;         // CGSessionCopyCurrentDictionary: 1 = there is one (a window server session), 0 = none
+    int on_console, login_done;   // from it (-1 = not said)
+    int screen_capture;     // CGPreflightScreenCaptureAccess: 1/0, -1 unknown
+} wsm_ui_proc;
+// 0 when it clearly can't capture: no GUI session (CGSessionCopyCurrentDictionary) and no window server access in
+// its audit session (or none known). 1 otherwise.
+int wsm_ui_proc_gui(const wsm_ui_proc *p);
+// One line for people: "pid 812, launchd job com.wsm.apps in gui/501; audit session 100006 (window server: yes, ...)".
+void wsm_ui_proc_text(const wsm_ui_proc *p, char *out, size_t n);
+// ,"capture_process":{...}
+void wsm_ui_proc_json(const wsm_ui_proc *p, wsm_buf *b);
+// The pid in `launchctl print` output ("\tpid = 812"), or 0 when it has none.
+int wsm_ui_launchctl_pid(const char *text);
 
 // ---- the spool
 // The client: writes <support>/ui/<id>.req atomically (r->id must be set and valid). 0 or -1.

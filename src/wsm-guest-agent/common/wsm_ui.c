@@ -84,7 +84,7 @@ static int req_valid(const wsm_ui_req *r) {
     // A window is always one of the named app's, and only the pointer and keyboard ops raise one.
     if (r->window < 0 || (double)r->window > WSM_UI_MAX_WINDOW || (r->window && (!r->app[0] || !window_op(r->op)))) return 0;
     if (r->keycodes && r->op != WSM_UI_TYPE) return 0;
-    if (r->op != WSM_UI_DRAG && (r->npath || r->hz || r->ease != -1 || r->retry)) return 0;
+    if (r->op != WSM_UI_DRAG && (r->npath || r->hz || r->ease != -1 || r->retry || r->for_ms || r->bounce || r->pause_ms)) return 0;
     if (r->op != WSM_UI_DRAG && r->op != WSM_UI_FPS && r->ms) return 0;
     if (r->capture < 0 || r->capture >= WSM_CAPTURE_N || (r->capture && r->op != WSM_UI_FPS)) return 0;
     if (r->op != WSM_UI_CLICK && r->op != WSM_UI_MOVE && r->has_xy) return 0;
@@ -105,6 +105,9 @@ static int req_valid(const wsm_ui_req *r) {
             for (int i = 0; i < r->npath; i++)
                 if (!isfinite(r->path[i][0]) || !isfinite(r->path[i][1]) || !in_screen(r->path[i][0]) || !in_screen(r->path[i][1])) return 0;
             if (!wsm_motion_hz_valid(r->hz) || r->ease < -1 || r->ease >= WSM_EASE_N) return 0;
+            if (r->for_ms < 0 || r->for_ms > WSM_UI_MAX_DRAG_MS || r->pause_ms < 0 || r->pause_ms > WSM_UI_MAX_PAUSE_MS) return 0;
+            if (r->for_ms && (r->npath < 2 || r->retry || r->ms < 1)) return 0;
+            if (!r->for_ms && (r->bounce || r->pause_ms)) return 0;
             return !r->retry || (r->npath == 1 && r->window);
         case WSM_UI_MOVE:
             return r->window && r->has_xy && isfinite(r->x) && isfinite(r->y) && in_screen(r->x) && in_screen(r->y);
@@ -157,6 +160,9 @@ char *wsm_ui_req_json(const wsm_ui_req *r) {
             if (r->hz) put_num(&b, "hz", r->hz);
             if (r->ease >= 0) wsm_buf_json_kv(&b, 1, "ease", wsm_ease_name(r->ease));
             if (r->retry) wsm_buf_puts(&b, ",\"retry\":true");
+            if (r->for_ms) put_num(&b, "for_ms", r->for_ms);
+            if (r->bounce) wsm_buf_puts(&b, ",\"bounce\":true");
+            if (r->pause_ms) put_num(&b, "pause_ms", r->pause_ms);
             break;
         }
     }
@@ -201,7 +207,8 @@ int wsm_ui_req_parse(const char *json, size_t len, wsm_ui_req *r) {
     if (app && copy_str(r->app, sizeof r->app, app)) goto out;
     if (get_int(v, "depth", &r->depth) || get_int(v, "max", &r->max_nodes) || get_int(v, "max_px", &r->max_px) ||
         get_bool(v, "right", &r->right) || get_bool(v, "double", &r->dbl) || get_int(v, "ms", &r->ms) ||
-        get_bool(v, "keycodes", &r->keycodes) || get_int(v, "hz", &r->hz) || get_bool(v, "retry", &r->retry))
+        get_bool(v, "keycodes", &r->keycodes) || get_int(v, "hz", &r->hz) || get_bool(v, "retry", &r->retry) ||
+        get_int(v, "for_ms", &r->for_ms) || get_bool(v, "bounce", &r->bounce) || get_int(v, "pause_ms", &r->pause_ms))
         goto out;
     const wj *ease = wj_get(v, "ease"), *cap = wj_get(v, "capture");
     if (ease && (r->ease = wsm_ease_from_name(wj_str(ease))) < 0) goto out;
@@ -312,8 +319,17 @@ int wsm_ui_parse_args(int argc, const char *const *argv, wsm_ui_req *r, int *wan
             i++;
         } else if (!strcmp(a, "--capture") && next && r->op == WSM_UI_FPS) {
             if ((r->capture = wsm_capture_from_name(next)) < 0)
-                return set_err(err, errlen, "--capture is auto, screencapturekit (sck), display-stream or window-poll");
+                return set_err(err, errlen, "--capture is auto, screencapturekit (sck), display-stream, window-server or window-poll");
             i++;
+        } else if ((!strcmp(a, "--for") || !strcmp(a, "--pause")) && next && r->op == WSM_UI_DRAG) {
+            const int is_for = !strcmp(a, "--for");
+            long v = strtol(next, &end, 10);
+            if (*end || end == next || v < 0 || v > (is_for ? WSM_UI_MAX_DRAG_MS : WSM_UI_MAX_PAUSE_MS))
+                return set_err(err, errlen, is_for ? "--for is 0..10000 (ms)" : "--pause is 0..2000 (ms)");
+            if (is_for) r->for_ms = (int)v; else r->pause_ms = (int)v;
+            i++;
+        } else if (!strcmp(a, "--bounce") && r->op == WSM_UI_DRAG) {
+            r->bounce = 1;
         } else if (!strcmp(a, "--retry") && r->op == WSM_UI_DRAG) {
             r->retry = 1;
         } else if (!strcmp(a, "--window") && next && window_op(r->op)) {
@@ -380,6 +396,8 @@ int wsm_ui_parse_args(int argc, const char *const *argv, wsm_ui_req *r, int *wan
                 if (!(isfinite(r->path[i][0]) && isfinite(r->path[i][1]) && in_screen(r->path[i][0]) && in_screen(r->path[i][1])))
                     return set_err(err, errlen, "--at is off the screen");
             if (r->retry && (r->npath != 1 || !r->window)) return set_err(err, errlen, "--retry is for a tap (one --at) in a --window");
+            if (r->for_ms && (r->npath < 2 || r->retry || r->ms < 1)) return set_err(err, errlen, "--for repeats a stroke: two or more --at, and --ms");
+            if (!r->for_ms && (r->bounce || r->pause_ms)) return set_err(err, errlen, "--bounce and --pause go with --for");
             break;
         case WSM_UI_MOVE:
             if (!r->app[0] || !r->window || !r->has_xy) return set_err(err, errlen, "move takes --app B --window N --to X,Y");
@@ -391,6 +409,70 @@ int wsm_ui_parse_args(int argc, const char *const *argv, wsm_ui_req *r, int *wan
             break;
     }
     if (r->window && !r->app[0]) return set_err(err, errlen, "--window needs --app");
+    return 0;
+}
+
+// ------------------------------------------------------------------ the capturing process
+
+int wsm_ui_proc_gui(const wsm_ui_proc *p) {
+    // Both signs must say no: one wrong reading should not stop a capture that would work.
+    const int no_access = !p->audit_ok || !(p->aflags & WSM_AU_GRAPHIC_ACCESS);
+    return !(p->cg_session != 1 && no_access);
+}
+
+static const char *yes_no(int v) { return v < 0 ? "?" : v ? "yes" : "no"; }
+
+void wsm_ui_proc_text(const wsm_ui_proc *p, char *out, size_t n) {
+    if (!out || !n) return;
+    char job[220], au[200], cg[120];
+    if (!p->label[0]) snprintf(job, sizeof job, "not a launchd job");
+    else if (p->gui_domain == 1) snprintf(job, sizeof job, "launchd job %s in gui/%d", p->label, p->uid);
+    else if (p->gui_domain == 0) snprintf(job, sizeof job, "launchd job %s, but NOT the one in gui/%d", p->label, p->uid);
+    else snprintf(job, sizeof job, "launchd job %s (domain unknown)", p->label);
+    if (p->audit_ok)
+        snprintf(au, sizeof au, "audit session %u (window server: %s, console: %s, remote: %s, tty: %s)", p->asid,
+                 yes_no(!!(p->aflags & WSM_AU_GRAPHIC_ACCESS)), yes_no(!!(p->aflags & WSM_AU_CONSOLE_ACCESS)),
+                 yes_no(!!(p->aflags & WSM_AU_REMOTE)), yes_no(!!(p->aflags & WSM_AU_TTY)));
+    else snprintf(au, sizeof au, "audit session unknown");
+    if (p->cg_session == 1) snprintf(cg, sizeof cg, "GUI session: on console %s, login done %s", yes_no(p->on_console), yes_no(p->login_done));
+    else snprintf(cg, sizeof cg, "GUI session: none");
+    snprintf(out, n, "pid %d (parent %d, uid %d), %s; %s; %s; Screen Recording: %s", p->pid, p->ppid, p->uid, job, au, cg,
+             p->screen_capture < 0 ? "?" : p->screen_capture ? "allowed" : "not allowed");
+}
+
+static void put_tri(wsm_buf *b, const char *key, int v) {
+    char t[80];
+    snprintf(t, sizeof t, ",\"%s\":%s", key, v < 0 ? "null" : v ? "true" : "false");
+    wsm_buf_puts(b, t);
+}
+
+void wsm_ui_proc_json(const wsm_ui_proc *p, wsm_buf *b) {
+    char t[160];
+    snprintf(t, sizeof t, ",\"capture_process\":{\"pid\":%d,\"ppid\":%d,\"uid\":%d", p->pid, p->ppid, p->uid);
+    wsm_buf_puts(b, t);
+    if (p->label[0]) wsm_buf_json_kv(b, 1, "launchd_job", p->label);
+    else wsm_buf_puts(b, ",\"launchd_job\":null");
+    put_tri(b, "gui_domain", p->gui_domain);
+    if (p->audit_ok) {
+        snprintf(t, sizeof t, ",\"audit_session\":%u,\"audit_flags\":%llu", p->asid, p->aflags);
+        wsm_buf_puts(b, t);
+    }
+    put_tri(b, "window_server_access", p->audit_ok ? !!(p->aflags & WSM_AU_GRAPHIC_ACCESS) : -1);
+    put_tri(b, "gui_session", p->cg_session);
+    put_tri(b, "on_console", p->on_console);
+    put_tri(b, "screen_recording", p->screen_capture);
+    put_tri(b, "can_capture", wsm_ui_proc_gui(p));
+    wsm_buf_puts(b, "}");
+}
+
+int wsm_ui_launchctl_pid(const char *text) {
+    if (!text) return 0;
+    for (const char *s = text; (s = strstr(s, "pid = ")) != NULL; s++) {
+        if (s != text && s[-1] != '\t' && s[-1] != ' ' && s[-1] != '\n') continue;   // not "ppid = " or "lastpid"
+        char *end;
+        long v = strtol(s + 6, &end, 10);
+        if (end != s + 6 && (*end == '\n' || *end == 0 || *end == '\r') && v > 0 && v < 1000000000) return (int)v;
+    }
     return 0;
 }
 
