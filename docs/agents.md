@@ -125,10 +125,23 @@ wsm ui key cmd+s
 
 Screen points are the Mac's (top-left origin), the same in the tree, the screenshot's position and clicks.
 
-`wsmg ui` has two more operations, used by `wsm sim`: `windows --app B` lists an app's on-screen windows
-(number, title, bounds, front to back), and `drag [--app B] [--window N] --at X,Y [--at X,Y ...] [--ms N]`
-presses, follows the points at an even speed and releases (one point: press and hold). `--window N` (click, drag,
-type, key) raises that window of the app first; `type --keycodes` sends ASCII as US key codes.
+`wsmg ui` has more operations, used by `wsm sim`:
+
+- `windows --app B` lists an app's on-screen windows (number, title, bounds, front to back) and the displays
+  (bounds, visible area without menu bar and Dock, main, refresh rate).
+- `drag [--app B] [--window N] --at X,Y [--at X,Y ...] [--ms N] [--hz N|display] [--ease E] [--retry]` moves the
+  pointer to the first point and waits 30 ms, presses, follows the points and releases (one point: press and
+  hold). Events go out on a steady clock, 120 a second by default (`--hz`, 10..480, or the display's rate),
+  each at the position the ease curve gives for that moment: `linear` (the default here), `in-out`, `out` or
+  `fling` (a flick that slows down and lifts while still moving). With `--window`, it first checks that the app
+  is active and the window is key and in front at the first point, and reports `"frontmost"`. `--retry` (a tap
+  in a window, needs Screen Recording) taps once more when the window drew nothing within 0.7 s.
+- `move --app B --window N --to X,Y` moves a window (Accessibility) and answers its new bounds.
+- `fps --app B --window N [--ms N]` counts the window's frames with ScreenCaptureKit for N ms (500..25000,
+  default 5000; needs Screen Recording and macOS 12.3) and answers `fps`, `frames`, frame-interval `p50_ms`,
+  `p95_ms`, `max_ms` and `display_hz`. The agent keeps serving other requests while it counts.
+
+`--window N` (click, drag, type, key) raises that window of the app first; `type --keycodes` sends ASCII as US key codes.
 
 ## The iOS Simulator
 

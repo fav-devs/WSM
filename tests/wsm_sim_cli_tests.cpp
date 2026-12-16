@@ -65,17 +65,38 @@ int main() {
           p.args == std::vector<std::string>({"screenshot", "--base64", "-d", "X"}));
     CHECK(ok({"screenshot", "-o", "a.png", "--base64"}, p) && p.out_file == "a.png" && p.args.size() == 2);
 
-    // fps.
-    CHECK(ok({"fps"}, p) && p.kind == Kind::Fps && p.seconds == 5 && p.interval_ms == 250 && p.scroll.empty() && !p.json);
-    CHECK(ok({"fps", "--seconds", "10", "--interval", "100", "--json", "--scroll", "down", "--device", "iPhone 15"}, p) && p.seconds == 10 &&
-          p.interval_ms == 100 && p.json && p.scroll == "down" && p.device == "iPhone 15");
-    CHECK(!bad({"fps", "--seconds", "0"}).empty());
-    CHECK(!bad({"fps", "--seconds", "301"}).empty());
-    CHECK(!bad({"fps", "--interval", "10"}).empty());
-    CHECK(!bad({"fps", "--seconds", "1", "--interval", "2000"}).empty());
-    CHECK(!bad({"fps", "--scroll", "left"}).empty());
+    // Gesture options pass through; their values are not coordinates.
+    CHECK(ok({"scroll", "down", "--hz", "display", "--ease", "fling"}, p) && p.args.size() == 6);
+    CHECK(ok({"swipe", "1", "2", "3", "4", "--hz", "240", "--ease", "in-out", "--no-move"}, p) && p.args.size() == 10);
+    CHECK(ok({"tap", "1", "2", "--retry"}, p) && p.args.back() == "--retry");
+
+    // fps, the default method: the Simulator window, counted on the Mac (`wsmg sim fps`).
+    CHECK(ok({"fps"}, p) && p.kind == Kind::Remote && p.method == "window" && p.args == std::vector<std::string>({"fps"}) && p.seconds == 5);
+    CHECK(ok({"fps", "--scroll", "left", "--hz", "display", "--seconds", "25", "--json", "-d", "X"}, p) && p.kind == Kind::Remote &&
+          p.scroll == "left" && p.seconds == 25 && p.json &&
+          p.args == std::vector<std::string>({"fps", "--scroll", "left", "--hz", "display", "--seconds", "25", "--json", "-d", "X"}));
+    CHECK(ok({"fps", "--method", "window", "--scroll", "down"}, p) && p.args == std::vector<std::string>({"fps", "--scroll", "down"}));
+    CHECK(p.summary == "fps 5 s (window) scrolling down");
+    CHECK(bad({"fps", "--seconds", "26"}).find("1..25") != std::string::npos);
+    CHECK(bad({"fps", "--interval", "100"}).find("--method mirror") != std::string::npos);
+    CHECK(!bad({"fps", "--scroll", "sideways"}).empty());
     CHECK(!bad({"fps", "extra"}).empty());
-    CHECK(ok({"fps", "--seconds", "9", "--scroll", "down", "-d", "X"}, p));
+    CHECK(!bad({"fps", "--method", "host"}).empty());
+    CHECK(!bad({"fps", "--method"}).empty());
+
+    // fps --method mirror: the Windows desktop mirror's counters.
+    CHECK(ok({"fps", "--method", "mirror"}, p) && p.kind == Kind::Fps && p.method == "mirror" && p.seconds == 5 && p.interval_ms == 250 &&
+          p.scroll.empty() && !p.json);
+    CHECK(ok({"fps", "--method", "mirror", "--seconds", "10", "--interval", "100", "--json", "--scroll", "down", "--device", "iPhone 15"}, p) &&
+          p.seconds == 10 && p.interval_ms == 100 && p.json && p.scroll == "down" && p.device == "iPhone 15");
+    CHECK(!bad({"fps", "--method", "mirror", "--seconds", "0"}).empty());
+    CHECK(!bad({"fps", "--method", "mirror", "--seconds", "301"}).empty());
+    CHECK(!bad({"fps", "--method", "mirror", "--interval", "10"}).empty());
+    CHECK(!bad({"fps", "--method", "mirror", "--seconds", "1", "--interval", "2000"}).empty());
+    CHECK(!bad({"fps", "--method", "mirror", "--scroll", "left"}).empty());
+    CHECK(!bad({"fps", "--method", "mirror", "--hz", "120"}).empty());
+    CHECK(!bad({"fps", "--method", "mirror", "extra"}).empty());
+    CHECK(ok({"fps", "--seconds", "9", "--method", "mirror", "--scroll", "down", "-d", "X"}, p) && p.kind == Kind::Fps);
     {
         const auto s = scroll_args(p);
         CHECK(s == std::vector<std::string>({"scroll", "down", "--repeat", "25", "--ms", "250", "--pause", "200", "--device", "X"}));
@@ -139,7 +160,9 @@ int main() {
         CHECK(t.find("idle 1.0 s (33%)") != std::string::npos && t.find("state: mixed") != std::string::npos);
         const std::string j = fps_json(r, 250);
         mj::Value jv;
-        CHECK(mj::parse(j, jv) && jv.is_obj() && near(jv.num("moving_fps", 0), 60) && jv.str("state") == "mixed" && near(jv.num("interval_ms", 0), 250));
+        CHECK(mj::parse(j, jv) && jv.is_obj() && near(jv.num("moving_fps", 0), 60) && jv.str("state") == "mixed" && near(jv.num("interval_ms", 0), 250) &&
+              jv.str("method") == "mirror");
+        CHECK(t.rfind("method: WSM's desktop mirror", 0) == 0 && t.find("not the Simulator window") != std::string::npos);
     }
     // All idle; all moving with a slow stretch; a counter reset skipped.
     {

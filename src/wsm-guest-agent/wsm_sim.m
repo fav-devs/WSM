@@ -8,15 +8,21 @@
 //
 //   wsm-agent sim list [--json]                         devices, their state, runtime and screen in points
 //   wsm-agent sim boot NAME|UDID [--no-open]            boot (waits for it) and open its Simulator window
-//   wsm-agent sim tap X Y [--ms HOLD]                   device points, top-left of the visible screen
-//   wsm-agent sim swipe X1 Y1 X2 Y2 [--ms N]
-//   wsm-agent sim scroll up|down|left|right [--repeat N] [--ms N] [--distance F] [--pause MS]
+//   wsm-agent sim tap X Y [--ms HOLD] [--retry]         device points, top-left of the visible screen
+//   wsm-agent sim swipe X1 Y1 X2 Y2 [--ms N] [--hz N|display] [--ease E]
+//   wsm-agent sim scroll up|down|left|right [--repeat N] [--ms N] [--distance F] [--pause MS] [--hz N|display] [--ease E]
 //   wsm-agent sim type TEXT | type --stdin              the device's hardware keyboard (US key codes)
 //   wsm-agent sim home                                  Device > Home (cmd+shift+h)
 //   wsm-agent sim screenshot [--out FILE.png | --base64]  the device's own framebuffer (simctl io)
 //   wsm-agent sim geometry [--json]                     where the screen is: window, title bar, scale
+//   wsm-agent sim fps [--seconds N] [--scroll DIR [--hz N] [--ms N] [--pause MS] [--distance F] [--ease E]] [--json]
+//                                                       frames a second of the device's Simulator window (ScreenCaptureKit)
 // Every command takes --device NAME|UDID (needed when more than one simulator is booted); the pointer
-// commands take --title-bar N (points) to override the measured title bar.
+// commands take --title-bar N (points) to override the measured title bar, and --no-move.
+//
+// Gestures are sampled by the agent on a 120 Hz clock (--hz), along an ease curve (swipe: in-out, scroll: fling,
+// a flick that lifts while still moving so iOS carries on with its own momentum): common/wsm_motion.h. A window
+// that is off every display is moved onto the main display first (--no-move leaves it), and said so on stderr.
 //
 // It runs fine over ssh: simctl talks to CoreSimulator, and the pointer and keys go through the `ui` spool to
 // `wsm-agent apps watch`, the Aqua-session LaunchAgent (com.wsm.apps) that actually uses the Accessibility and
@@ -27,6 +33,7 @@
 #import <Foundation/Foundation.h>
 #include "common/wsm_b64.h"
 #include "common/wsm_json.h"
+#include "common/wsm_motion.h"
 #include "common/wsm_outbox.h"
 #include "common/wsm_sim.h"
 #include "common/wsm_ui.h"
@@ -169,15 +176,11 @@ static NSString *grantHelp(int code) {
            @"then `wsmg agents disable apps; wsmg agents enable apps`";
 }
 
-// One ui request; *answer is the parsed "ok":true document (wj_free it) and, when raw is given, *raw its text
-// (free it). 0, or the exit code (printed).
-static int uiCall(wsm_ui_req *r, int timeout_ms, wj **answer, char **raw, size_t *rawLen) {
-    char *resp = NULL, err[300];
-    size_t len = 0;
+// An answer from the agent (resp is taken over): *answer is the parsed "ok":true document (wj_free it) and, when
+// raw is given, *raw its text (free it). 0, or the exit code (printed).
+static int uiAnswer(char *resp, size_t len, wj **answer, char **raw, size_t *rawLen) {
     *answer = NULL;
     if (raw) *raw = NULL;
-    int rc = wsm_ui_call(gSupport, r, timeout_ms, &resp, &len, err, sizeof err);
-    if (rc) return fail(rc, @(err));
     char jerr[80];
     wj *v = wj_parse(resp, len, jerr, sizeof jerr);
     if (raw && v) { *raw = resp; *rawLen = len; }
@@ -200,6 +203,27 @@ static int uiCall(wsm_ui_req *r, int timeout_ms, wj **answer, char **raw, size_t
     return 0;
 }
 
+// One ui request, waiting up to timeout_ms for the answer (uiAnswer).
+static int uiCall(wsm_ui_req *r, int timeout_ms, wj **answer, char **raw, size_t *rawLen) {
+    char *resp = NULL, err[300];
+    size_t len = 0;
+    *answer = NULL;
+    if (raw) *raw = NULL;
+    int rc = wsm_ui_call(gSupport, r, timeout_ms, &resp, &len, err, sizeof err);
+    if (rc) return fail(rc, @(err));
+    return uiAnswer(resp, len, answer, raw, rawLen);
+}
+
+static double numOr(const wj *v, const char *key, double dflt) {
+    const wj *x = v ? wj_get(v, key) : NULL;
+    return x && x->t == WJ_NUM ? x->n : dflt;
+}
+
+static int boolIs(const wj *v, const char *key, int want) {   // the key is there and is `want`
+    const wj *x = v ? wj_get(v, key) : NULL;
+    return x && x->t == WJ_BOOL && !!x->b == !!want;
+}
+
 static BOOL simulatorRunning(void) {
     return runTool(@[ @"/usr/bin/pgrep", @"-xq", @"Simulator" ], 10, NULL, NULL) == 0;
 }
@@ -208,7 +232,58 @@ typedef struct {
     int idx;            // into gDevs
     wsm_sim_window win;
     wsm_sim_geom g;
+    int moved;          // the window was off every display and was moved onto the main one
+    wsm_sim_rect moved_from;
 } Target;
+
+// The window is (partly) off every display: move it onto the main display (findTarget). Says so on stderr even
+// while boot waits quietly: a window the person can't see is worth knowing about.
+static void bringOnScreen(const wsm_sim_args *a, Target *t, const wsm_sim_display *disp, int nd) {
+    double nx = 0, ny = 0;
+    const int place = nd > 0 ? wsm_sim_place(t->win.r, disp, nd, &nx, &ny) : -1;
+    if (place <= 0) return;
+    const wsm_sim_device *d = &gDevs[t->idx];
+    const wsm_sim_rect was = t->win.r;
+    if (a->no_move) {
+        fprintf(stderr, "wsm sim: warning: %s's Simulator window is off-screen (at %.0f,%.0f, %.0fx%.0f) and --no-move left it there: "
+                        "pointer input there reaches no window\n", d->name, was.x, was.y, was.w, was.h);
+        return;
+    }
+    wsm_ui_req m;
+    wsm_ui_req_init(&m);
+    m.op = WSM_UI_MOVE;
+    snprintf(m.app, sizeof m.app, "%s", WSM_SIM_BUNDLE);
+    m.window = t->win.id;
+    m.has_xy = 1;
+    m.x = nx;
+    m.y = ny;
+    char *resp = NULL, err[300];
+    size_t len = 0;
+    wj *v = NULL;
+    int rc = wsm_ui_call(gSupport, &m, 10000, &resp, &len, err, sizeof err);
+    const char *why = rc ? err : NULL;
+    if (!rc) {
+        const int q = gQuiet;
+        gQuiet = 0;   // the agent's reason, on a line of its own, then the line below
+        rc = uiAnswer(resp, len, &v, NULL, NULL);
+        gQuiet = q;
+    }
+    if (rc) {
+        fprintf(stderr, "wsm sim: warning: %s's Simulator window is off-screen (at %.0f,%.0f, %.0fx%.0f) and could not be moved%s%s; "
+                        "drag it onto a display (or pass --no-move)\n", d->name, was.x, was.y, was.w, was.h, why ? ": " : "", why ? why : "");
+        return;
+    }
+    t->win.r.x = numOr(v, "x", nx);
+    t->win.r.y = numOr(v, "y", ny);
+    t->win.r.w = numOr(v, "width", was.w);
+    t->win.r.h = numOr(v, "height", was.h);
+    wj_free(v);
+    t->moved = 1;
+    t->moved_from = was;
+    fprintf(stderr, "wsm sim: %s's Simulator window was off-screen (at %.0f,%.0f, %.0fx%.0f); moved it onto the main display, to %.0f,%.0f%s\n",
+            d->name, was.x, was.y, was.w, was.h, t->win.r.x, t->win.r.y,
+            place == 2 ? ". It is larger than the display, so part of it is still hidden: Simulator's Window > Fit Screen shrinks it" : "");
+}
 
 // The booted device the command means, its Simulator window and where its screen is.
 static int findTarget(const wsm_sim_args *a, Target *t) {
@@ -232,6 +307,8 @@ static int findTarget(const wsm_sim_args *a, Target *t) {
     wj_free(v);
     wsm_sim_window *wins = NULL;
     int titles = 0, nw = wsm_sim_parse_windows(raw, rawLen, &wins, &titles);
+    wsm_sim_display disp[16];
+    const int nd = wsm_sim_parse_displays(raw, rawLen, disp, 16);   // 0 from an agent older than this
     free(raw);
     if (nw < 0) return fail(WSM_SIM_EXIT_FAIL, @"WSM's helper gave an unreadable window list");
     char err[1500];
@@ -239,6 +316,8 @@ static int findTarget(const wsm_sim_args *a, Target *t) {
     if (k < 0) { free(wins); return fail(WSM_SIM_EXIT_NOTFOUND, @(err)); }
     t->win = wins[k];
     free(wins);
+    t->moved = 0;
+    bringOnScreen(a, t, disp, nd);
     if (wsm_sim_geometry(t->win.r, d->pt_w, d->pt_h, a->title_bar, &t->g, err, sizeof err)) return fail(WSM_SIM_EXIT_FAIL, @(err));
     return 0;
 }
@@ -249,6 +328,14 @@ static void putDevice(wsm_buf *b, const wsm_sim_device *d) {
     wsm_buf_json_kv(b, 1, "runtime", d->runtime);
 }
 
+static void putMoved(wsm_buf *b, const Target *t) {
+    if (!t->moved) return;
+    char tx[200];
+    snprintf(tx, sizeof tx, ",\"moved_from\":{\"x\":%.0f,\"y\":%.0f,\"width\":%.0f,\"height\":%.0f}", t->moved_from.x, t->moved_from.y,
+             t->moved_from.w, t->moved_from.h);
+    wsm_buf_puts(b, tx);
+}
+
 static int printOk(wsm_buf *b) {   // {"ok":true<b>}
     if (b->oom) return fail(WSM_SIM_EXIT_FAIL, @"out of memory");
     printf("{\"ok\":true%.*s}\n", (int)b->len, b->p ? b->p : "");
@@ -256,27 +343,54 @@ static int printOk(wsm_buf *b) {   // {"ok":true<b>}
     return 0;
 }
 
-// A gesture in device points: one point = a tap held for ms; two = a swipe over ms.
-static int gesture(const Target *t, const double (*pts)[2], int n, int ms, wsm_buf *out) {
+typedef struct {
+    int ms, hz, ease, retry;   // hz: 0 = 120, WSM_MOTION_HZ_DISPLAY; ease: -1 = linear
+} Motion;
+
+// A gesture in device points: one point = a tap held for ms; two = a swipe over ms, sampled at m->hz along
+// m->ease. *hzUsed (when given) = the rate the agent used.
+static int gesture(const Target *t, const double (*pts)[2], int n, const Motion *m, wsm_buf *out, int *hzUsed) {
     wsm_ui_req r;
     wsm_ui_req_init(&r);
     r.op = WSM_UI_DRAG;
     snprintf(r.app, sizeof r.app, "%s", WSM_SIM_BUNDLE);
     r.window = t->win.id;
-    r.ms = ms;
+    r.ms = m->ms;
+    r.hz = m->hz;
+    r.ease = m->ease;
+    r.retry = m->retry && n == 1;
+    const int ms = m->ms;
     char err[300];
     for (int i = 0; i < n; i++) {
         if (wsm_sim_to_screen(&t->g, pts[i][0], pts[i][1], &r.path[i][0], &r.path[i][1], err, sizeof err)) return fail(WSM_SIM_EXIT_USAGE, @(err));
     }
     r.npath = n;
     wj *v = NULL;
-    int rc = uiCall(&r, ms + 15000, &v, NULL, NULL);
+    // --retry: up to 10 s to start watching the window and two taps; wsm_ui_call stops at the agent's 30 s anyway.
+    int rc = uiCall(&r, ms * (r.retry ? 2 : 1) + (r.retry ? 27000 : 15000), &v, NULL, NULL);
     if (rc) return rc;
     const char *cov = wj_str(wj_get(v, "covered_by"));
     if (cov && *cov) {
         fprintf(stderr, "wsm sim: warning: %s is in front of the Simulator window there; the gesture may have gone to it\n", cov);
         if (out) wsm_buf_json_kv(out, 1, "covered_by", cov);
     }
+    if (boolIs(v, "frontmost", 0)) {
+        fprintf(stderr, "wsm sim: warning: the Simulator window did not become the key window; the gesture may only have focused it\n");
+        if (out) wsm_buf_puts(out, ",\"frontmost\":false");
+    }
+    const char *noRetry = wj_str(wj_get(v, "retry_unavailable"));
+    if (r.retry && noRetry) {
+        fprintf(stderr, "wsm sim: warning: --retry needs the Simulator window's frames (%s); tapped once\n", noRetry);
+        if (out) wsm_buf_json_kv(out, 1, "retry_unavailable", noRetry);
+    } else if (r.retry && out) {
+        wsm_buf_puts(out, boolIs(v, "reacted", 1) ? ",\"reacted\":true" : ",\"reacted\":false");
+        wsm_buf_puts(out, boolIs(v, "retried", 1) ? ",\"retried\":true" : ",\"retried\":false");
+    }
+    if (r.retry && boolIs(v, "reacted", 0))
+        fprintf(stderr, "wsm sim: warning: the Simulator window drew nothing after the tap, tapped twice (is something there to tap?)\n");
+    const int hz = (int)numOr(v, "hz", 0), events = (int)numOr(v, "events", -1);
+    const double late = numOr(v, "late_ms", -1);
+    if (hzUsed) *hzUsed = hz;
     wj_free(v);
     if (out) {
         char tx[300];
@@ -288,6 +402,11 @@ static int gesture(const Target *t, const double (*pts)[2], int n, int ms, wsm_b
         }
         snprintf(tx, sizeof tx, ",\"ms\":%d", ms);
         wsm_buf_puts(out, tx);
+        if (hz > 0) {   // an agent older than the clocked gestures answers without these
+            snprintf(tx, sizeof tx, ",\"hz\":%d,\"events\":%d,\"late_ms\":%.2f", hz, events, late);
+            wsm_buf_puts(out, tx);
+            if (n > 1) wsm_buf_json_kv(out, 1, "ease", wsm_ease_name(m->ease >= 0 ? m->ease : WSM_EASE_LINEAR));
+        }
     }
     return 0;
 }
@@ -400,18 +519,20 @@ static int cmdPointer(const wsm_sim_args *a) {
     wsm_buf b;
     wsm_buf_init(&b);
     putDevice(&b, &gDevs[t.idx]);
+    putMoved(&b, &t);
+    const Motion m = {a->ms, a->hz, a->ease, a->retry};
     if (a->cmd == WSM_SIM_TAP) {
         const double p[1][2] = {{a->v[0], a->v[1]}};
-        rc = gesture(&t, p, 1, a->ms, &b);
+        rc = gesture(&t, p, 1, &m, &b, NULL);
     } else if (a->cmd == WSM_SIM_SWIPE) {
         const double p[2][2] = {{a->v[0], a->v[1]}, {a->v[2], a->v[3]}};
-        rc = gesture(&t, p, 2, a->ms, &b);
+        rc = gesture(&t, p, 2, &m, &b, NULL);
     } else {
         double p[2][2];
         wsm_sim_scroll_path(t.g.dev_w, t.g.dev_h, a->dir, a->distance, p[0], p[1]);
         for (int i = 0; i < a->repeat && !rc; i++) {
             if (i && a->pause_ms) usleep((useconds_t)a->pause_ms * 1000u);
-            rc = gesture(&t, (const double (*)[2])p, 2, a->ms, i == a->repeat - 1 ? &b : NULL);
+            rc = gesture(&t, (const double (*)[2])p, 2, &m, i == a->repeat - 1 ? &b : NULL, NULL);
         }
         char tx[80];
         snprintf(tx, sizeof tx, ",\"repeat\":%d", a->repeat);
@@ -525,6 +646,7 @@ static int cmdGeometry(const wsm_sim_args *a) {
         wsm_buf b;
         wsm_buf_init(&b);
         putDevice(&b, d);
+        putMoved(&b, &t);
         char tx[80];
         snprintf(tx, sizeof tx, ",\"window_id\":%ld,\"geometry\":", t.win.id);
         wsm_buf_puts(&b, tx);
@@ -540,6 +662,94 @@ static int cmdGeometry(const wsm_sim_args *a) {
     return 0;
 }
 
+// Frames a second of the device's Simulator window, counted by the agent with ScreenCaptureKit (a frame counts
+// when the window's content changed), optionally while this process flings the screen in a->dir. This is the
+// Simulator window on the Mac, not WSM's mirror of the Mac on Windows (`wsm sim fps --method mirror` there).
+static int cmdFps(const wsm_sim_args *a) {
+    Target t;
+    int rc = findTarget(a, &t);
+    if (rc) return rc;
+    const wsm_sim_device *d = &gDevs[t.idx];
+    wsm_ui_req r;
+    wsm_ui_req_init(&r);
+    r.op = WSM_UI_FPS;
+    snprintf(r.app, sizeof r.app, "%s", WSM_SIM_BUNDLE);
+    r.window = t.win.id;
+    r.ms = a->seconds * 1000;
+    char err[300];
+    if ((rc = wsm_ui_start(gSupport, &r, err, sizeof err))) return fail(rc, @(err));
+    // The agent counts on a queue of its own and answers when done; meanwhile, scroll.
+    double p[2][2];
+    if (a->dir[0]) wsm_sim_scroll_path(t.g.dev_w, t.g.dev_h, a->dir, a->distance, p[0], p[1]);
+    const Motion m = {a->ms, a->hz, a->ease, 0};
+    const int64_t give_up = wsm_now_ms() + r.ms + 15000;
+    int flings = 0, hz = 0, got;
+    char *resp = NULL;
+    size_t len = 0;
+    while ((got = wsm_ui_poll(gSupport, r.id, &resp, &len)) == 0) {
+        if (wsm_now_ms() > give_up) {
+            wsm_ui_cancel(gSupport, r.id);
+            return fail(WSM_UI_EXIT_NOAGENT, @"WSM's helper did not answer the frame count (is `wsm-agent apps watch` running? "
+                                             @"`wsmg agents enable apps`)");
+        }
+        if (!a->dir[0]) { usleep(50000); continue; }
+        if ((rc = gesture(&t, (const double (*)[2])p, 2, &m, NULL, &hz))) {
+            wsm_ui_cancel(gSupport, r.id);
+            return rc;
+        }
+        flings++;
+        if (a->pause_ms) usleep((useconds_t)a->pause_ms * 1000u);
+    }
+    if (got < 0) return fail(WSM_SIM_EXIT_FAIL, @"WSM's helper gave an unreadable answer");
+    wj *v = NULL;
+    if ((rc = uiAnswer(resp, len, &v, NULL, NULL))) return rc;
+    const double fps = numOr(v, "fps", 0), secs = numOr(v, "seconds", 0), p50 = numOr(v, "p50_ms", 0), p95 = numOr(v, "p95_ms", 0),
+                 mx = numOr(v, "max_ms", 0), dhz = numOr(v, "display_hz", 0);
+    const int frames = (int)numOr(v, "frames", 0);
+    const char *method = wj_str(wj_get(v, "method")) ?: "screencapturekit", *warn = wj_str(wj_get(v, "warning"));
+    const char *state = fps >= 8 ? "moving" : "idle";   // the same line as Windows' mirror measurement (kMovingFps)
+    if (warn && *warn) fprintf(stderr, "wsm sim: warning: %s\n", warn);
+    if (a->json) {
+        wsm_buf b;
+        wsm_buf_init(&b);
+        putDevice(&b, d);
+        putMoved(&b, &t);
+        wsm_buf_json_kv(&b, 1, "method", method);
+        wsm_buf_json_kv(&b, 1, "measured", "simulator-window");
+        char tx[400];
+        snprintf(tx, sizeof tx, ",\"window_id\":%ld,\"seconds\":%.3f,\"frames\":%d,\"fps\":%.2f,\"p50_ms\":%.2f,\"p95_ms\":%.2f,"
+                 "\"max_ms\":%.1f,\"display_hz\":%.0f", t.win.id, secs, frames, fps, p50, p95, mx, dhz);
+        wsm_buf_puts(&b, tx);
+        wsm_buf_json_kv(&b, 1, "state", state);
+        if (a->dir[0]) {
+            wsm_buf_puts(&b, ",\"scroll\":{");
+            wsm_buf_json_kv(&b, 0, "direction", a->dir);
+            snprintf(tx, sizeof tx, ",\"flings\":%d,\"hz\":%d,\"ms\":%d,\"pause_ms\":%d,\"distance\":%.3g", flings, hz, a->ms, a->pause_ms,
+                     a->distance);
+            wsm_buf_puts(&b, tx);
+            wsm_buf_json_kv(&b, 1, "ease", wsm_ease_name(a->ease));
+            wsm_buf_puts(&b, "}");
+        } else {
+            wsm_buf_puts(&b, ",\"scroll\":null");
+        }
+        if (warn && *warn) wsm_buf_json_kv(&b, 1, "warning", warn);
+        wj_free(v);
+        return printOk(&b);
+    }
+    printf("method: %s: frames of %s's Simulator window (window %ld) on the Mac, counted when its content changes "
+           "(not WSM's mirror on Windows)\n", !strcmp(method, "screencapturekit") ? "ScreenCaptureKit" : method, d->name, t.win.id);
+    printf("fps: %.1f over %.2f s (%d frames); frame interval p50 %.1f ms, p95 %.1f ms, max %.1f ms", fps, secs, frames, p50, p95, mx);
+    if (dhz > 0) printf("; display %.0f Hz", dhz);
+    printf("\n");
+    if (a->dir[0])
+        printf("input: %d %s scrolls %s at %d Hz (%d ms each, %d ms apart)\n", flings, wsm_ease_name(a->ease), a->dir, hz, a->ms, a->pause_ms);
+    else
+        printf("input: none (an idle screen draws few frames; --scroll down measures scrolling)\n");
+    printf("state: %s\n", state);
+    wj_free(v);
+    return 0;
+}
+
 int sim_main(int argc, const char **argv) {
     @autoreleasepool {
         setvbuf(stdout, NULL, _IOLBF, 0);
@@ -548,10 +758,13 @@ int sim_main(int argc, const char **argv) {
         char err[300];
         if (argc < 2 || !strcmp(argv[1], "help") || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) {
             fprintf(argc < 2 ? stderr : stdout,
-                    "usage: wsm-agent sim list [--json] | boot NAME|UDID [--no-open] | tap X Y [--ms HOLD]\n"
-                    "                         | swipe X1 Y1 X2 Y2 [--ms N] | scroll up|down|left|right [--repeat N] [--ms N] [--distance F] [--pause MS]\n"
+                    "usage: wsm-agent sim list [--json] | boot NAME|UDID [--no-open] | tap X Y [--ms HOLD] [--retry]\n"
+                    "                         | swipe X1 Y1 X2 Y2 [--ms N] [--hz N|display] [--ease E]\n"
+                    "                         | scroll up|down|left|right [--repeat N] [--ms N] [--distance F] [--pause MS] [--hz N|display] [--ease E]\n"
                     "                         | type TEXT | type --stdin | home | screenshot [--out FILE.png|--base64] | geometry [--json]\n"
-                    "       every command: --device NAME|UDID; pointer commands: --title-bar N. Coordinates: device points.\n"
+                    "                         | fps [--seconds N] [--scroll up|down|left|right [--hz N] [--ms N] [--pause MS] [--distance F]] [--json]\n"
+                    "       every command: --device NAME|UDID; pointer commands: --title-bar N, --no-move. Coordinates: device points.\n"
+                    "       --hz: events a second (10..480, display; default 120). --ease: linear, in-out (swipe), out, fling (scroll).\n"
                     "       docs/ios-simulator.md\n");
             return argc < 2 ? WSM_SIM_EXIT_USAGE : 0;
         }
@@ -563,6 +776,7 @@ int sim_main(int argc, const char **argv) {
             case WSM_SIM_TYPE: case WSM_SIM_HOME: return cmdKeys(&a);
             case WSM_SIM_SHOT: return cmdScreenshot(&a);
             case WSM_SIM_GEOMETRY: return cmdGeometry(&a);
+            case WSM_SIM_FPS: return cmdFps(&a);
         }
         return WSM_SIM_EXIT_USAGE;
     }

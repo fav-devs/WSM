@@ -3,9 +3,10 @@
 // Most subcommands run `wsmg sim ...` on the Mac (wsm_sim, src/wsm-guest-agent/wsm_sim.m) and pass its output
 // and exit code through. Two are partly Windows-side:
 //   screenshot [--out FILE]   the Mac sends the PNG as base64; wsm writes FILE on Windows
-//   fps [--seconds N] [--interval MS] [--scroll up|down] [--json]
-//                             samples frames_rendered of the Windows desktop mirror (GET /api/desktop) and
-//                             reports frames per second, and how much of the time the picture moved
+//   fps                       --method window (the default) is `wsmg sim fps` on the Mac: the Simulator window's own
+//                             frames, counted with ScreenCaptureKit. --method mirror [--seconds N] [--interval MS]
+//                             [--scroll up|down] samples frames_rendered of the Windows desktop mirror
+//                             (GET /api/desktop): what reaches Windows, not what the simulator draws
 // Exit codes: wsm_sim's (0 ok, 1 failed, 2 usage, 3 no such device / not booted / no window, 5 WSM's Mac helper
 // not running, 6 missing permission), plus wsm's own (docs/mac-shell.md).
 #pragma once
@@ -30,6 +31,7 @@ struct Plan {
     std::string out_file;            // Screenshot: where on Windows ("" = a name made from the time)
     bool read_stdin = false;         // type with no text: the text comes from wsm's stdin
     // fps
+    std::string method;              // "window" (Remote: `wsmg sim fps`) or "mirror" (Fps: the desktop mirror)
     int seconds = 5, interval_ms = 250;
     std::string scroll;              // "up" / "down": scroll the simulator while sampling
     std::string device;              // fps --scroll: which simulator
@@ -40,15 +42,19 @@ struct Plan {
 inline const char* usage() {
     return "usage: wsm sim list [--json]\n"
            "       wsm sim boot NAME|UDID [--no-open]\n"
-           "       wsm sim tap X Y [--ms HOLD]                  (device points, top-left of the screen)\n"
-           "       wsm sim swipe X1 Y1 X2 Y2 [--ms N]\n"
-           "       wsm sim scroll up|down|left|right [--repeat N] [--ms N] [--distance F] [--pause MS]\n"
+           "       wsm sim tap X Y [--ms HOLD] [--retry]        (device points, top-left of the screen; hold 100 ms)\n"
+           "       wsm sim swipe X1 Y1 X2 Y2 [--ms N] [--hz N|display] [--ease E]\n"
+           "       wsm sim scroll up|down|left|right [--repeat N] [--ms N] [--distance F] [--pause MS] [--hz N|display] [--ease E]\n"
            "       wsm sim type TEXT | type < file\n"
            "       wsm sim home\n"
            "       wsm sim screenshot [--out FILE.png]\n"
            "       wsm sim geometry [--json]\n"
-           "       wsm sim fps [--seconds N] [--interval MS] [--scroll up|down] [--json]   (needs `wsm desktop`)\n"
-           "       every command: --device NAME|UDID (needed when several simulators are booted)\n";
+           "       wsm sim fps [--seconds N] [--scroll up|down|left|right] [--hz N] [--json]\n"
+           "                                    (the Simulator window's frames on the Mac; --seconds 1..25)\n"
+           "       wsm sim fps --method mirror [--seconds N] [--interval MS] [--scroll up|down] [--json]\n"
+           "                                    (the frames of WSM's desktop mirror on Windows; needs `wsm desktop`)\n"
+           "       every command: --device NAME|UDID (needed when several simulators are booted)\n"
+           "       gestures: --hz events a second (10..480 or display; 120), --ease linear|in-out|out|fling, --no-move\n";
 }
 
 inline bool is_number(const std::string& s, double lo, double hi) {
@@ -81,7 +87,8 @@ inline bool parse(const std::vector<std::string>& a, bool stdin_is_pipe, Plan& p
     // Options that take a value, so their values are not counted as positional arguments.
     auto takes_value = [&](const std::string& o) {
         return o == "--device" || o == "-d" || o == "--ms" || o == "--repeat" || o == "--pause" || o == "--distance" ||
-               o == "--title-bar" || o == "--out" || o == "-o" || o == "--seconds" || o == "--interval" || o == "--scroll";
+               o == "--title-bar" || o == "--out" || o == "-o" || o == "--seconds" || o == "--interval" || o == "--scroll" ||
+               o == "--hz" || o == "--ease" || o == "--method";
     };
     std::vector<std::string> pos;
     std::string device;
@@ -100,24 +107,66 @@ inline bool parse(const std::vector<std::string>& a, bool stdin_is_pipe, Plan& p
     }
 
     if (cmd == "fps") {
+        p.method = "window";
+        std::vector<std::string> rest{"fps"};
+        for (size_t i = 1; i < a.size(); ++i) {
+            if (a[i] == "--method") {
+                if (i + 1 >= a.size() || (a[i + 1] != "window" && a[i + 1] != "mirror")) { err = "wsm sim fps: --method is window or mirror\n"; return false; }
+                p.method = a[++i];
+            } else {
+                rest.push_back(a[i]);
+            }
+        }
+        if (p.method == "window") {
+            // `wsmg sim fps` on the Mac (wsm_sim judges the details); checked here only to fail fast.
+            p.kind = Kind::Remote;
+            for (size_t i = 1; i < rest.size(); ++i) {
+                const std::string& x = rest[i];
+                const std::string v = i + 1 < rest.size() ? rest[i + 1] : std::string();
+                if (x == "--seconds") {
+                    if (!is_int(v, 1, 25, &p.seconds)) {
+                        err = "wsm sim fps: --seconds is 1..25 (the Mac counts in one request; --method mirror goes to 300)\n";
+                        return false;
+                    }
+                    ++i;
+                } else if (x == "--scroll") {
+                    if (v != "up" && v != "down" && v != "left" && v != "right") { err = "wsm sim fps: --scroll is up, down, left or right\n"; return false; }
+                    p.scroll = v;
+                    ++i;
+                } else if (x == "--interval") {
+                    err = "wsm sim fps: --interval is for --method mirror (the window method times every frame)\n";
+                    return false;
+                } else if (takes_value(x)) {
+                    ++i;
+                } else if (x == "--json") {
+                    p.json = true;
+                } else if (x.size() < 2 || x[0] != '-') {
+                    err = "wsm sim fps: unexpected " + x + "\n";
+                    return false;
+                }
+            }
+            p.args = rest;
+            p.summary = "fps " + std::to_string(p.seconds) + " s (window)" + (p.scroll.empty() ? "" : " scrolling " + p.scroll);
+            return true;
+        }
         p.kind = Kind::Fps;
         p.device = device;
-        for (size_t i = 1; i < a.size(); ++i) {
-            const std::string& x = a[i];
-            const std::string v = i + 1 < a.size() ? a[i + 1] : std::string();
+        for (size_t i = 1; i < rest.size(); ++i) {
+            const std::string& x = rest[i];
+            const std::string v = i + 1 < rest.size() ? rest[i + 1] : std::string();
             if (x == "--seconds") { if (!is_int(v, 1, 300, &p.seconds)) { err = "wsm sim fps: --seconds is 1..300\n"; return false; } ++i; }
             else if (x == "--interval") { if (!is_int(v, 50, 2000, &p.interval_ms)) { err = "wsm sim fps: --interval is 50..2000 ms\n"; return false; } ++i; }
             else if (x == "--scroll") {
-                if (v != "up" && v != "down") { err = "wsm sim fps: --scroll is up or down\n"; return false; }
+                if (v != "up" && v != "down") { err = "wsm sim fps --method mirror: --scroll is up or down\n"; return false; }
                 p.scroll = v;
                 ++i;
             }
             else if (x == "--device" || x == "-d") ++i;
             else if (x == "--json") p.json = true;
-            else { err = "wsm sim fps: unexpected " + x + "\n"; return false; }
+            else { err = "wsm sim fps --method mirror: unexpected " + x + "\n"; return false; }
         }
         if (p.interval_ms > p.seconds * 1000) { err = "wsm sim fps: --interval is longer than --seconds\n"; return false; }
-        p.summary = "fps " + std::to_string(p.seconds) + " s" + (p.scroll.empty() ? "" : " scrolling " + p.scroll);
+        p.summary = "fps " + std::to_string(p.seconds) + " s (mirror)" + (p.scroll.empty() ? "" : " scrolling " + p.scroll);
         return true;
     }
 
@@ -276,7 +325,9 @@ inline std::string fmt(double v, int decimals = 1) {
 }
 
 inline std::string fps_text(const FpsStats& r) {
-    std::string o = "fps " + fmt(r.fps) + " over " + fmt(r.seconds) + " s (" + std::to_string(r.frames) + " frames; uploads " +
+    std::string o = "method: WSM's desktop mirror on Windows (frames rendered of the Mac's screen, GET /api/desktop); "
+                    "not the Simulator window (that is the default, --method window)\n";
+    o += "fps " + fmt(r.fps) + " over " + fmt(r.seconds) + " s (" + std::to_string(r.frames) + " frames; uploads " +
                     fmt(r.uploads_per_s) + "/s)\n";
     if (r.moving_intervals)
         o += "moving " + fmt(r.moving_seconds) + " s (" + fmt(100.0 * (1.0 - r.idle_fraction), 0) + "%): " + fmt(r.moving_fps) +
@@ -289,7 +340,7 @@ inline std::string fps_text(const FpsStats& r) {
 }
 
 inline std::string fps_json(const FpsStats& r, int interval_ms) {
-    return "{\"seconds\":" + fmt(r.seconds, 3) + ",\"interval_ms\":" + std::to_string(interval_ms) + ",\"frames\":" + std::to_string(r.frames) +
+    return "{\"method\":\"mirror\",\"seconds\":" + fmt(r.seconds, 3) + ",\"interval_ms\":" + std::to_string(interval_ms) + ",\"frames\":" + std::to_string(r.frames) +
            ",\"fps\":" + fmt(r.fps, 2) + ",\"uploads\":" + std::to_string(r.uploads) + ",\"uploads_per_s\":" + fmt(r.uploads_per_s, 2) +
            ",\"moving_seconds\":" + fmt(r.moving_seconds, 3) + ",\"moving_fps\":" + fmt(r.moving_fps, 2) + ",\"min_moving_fps\":" +
            fmt(r.min_moving_fps, 2) + ",\"max_fps\":" + fmt(r.max_fps, 2) + ",\"idle_seconds\":" + fmt(r.idle_seconds, 3) +

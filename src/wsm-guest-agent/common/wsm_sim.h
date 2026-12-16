@@ -66,6 +66,21 @@ int wsm_sim_title_matches(const char *title, const char *name, const char *runti
 int wsm_sim_match_window(const wsm_sim_window *w, int nw, const wsm_sim_device *devs, int ndev, int idx, int titles, char *err,
                          size_t errlen);
 
+// The displays in the same answer ("displays":[{"x","y","width","height","main","visible":[x,y,w,h],"hz"}]).
+typedef struct {
+    wsm_sim_rect r;        // screen points, top-left origin of the main display
+    wsm_sim_rect visible;  // without the menu bar and the Dock
+    int main;
+    double hz;             // refresh rate, 0 = not known
+} wsm_sim_display;
+// Count (at most max), 0 when the answer lists none, -1 when it is unreadable.
+int wsm_sim_parse_displays(const char *json, size_t len, wsm_sim_display *out, int max);
+// Whether window `win` is on the displays, and where to put it when not. 0: all of it is on some display (it may
+// span two). 1: part or all of it is off every display: put its top-left at (*x, *y), centred across the top of the
+// main display's visible area. 2: the same, but the window is larger than that area (it can't all be seen).
+// -1: no displays to go by (nothing is moved).
+int wsm_sim_place(wsm_sim_rect win, const wsm_sim_display *d, int n, double *x, double *y);
+
 typedef struct {
     wsm_sim_rect screen;   // the device screen in the window (screen points)
     double scale;          // window points per device point
@@ -94,16 +109,26 @@ int wsm_sim_scroll_path(double dev_w, double dev_h, const char *dir, double dist
 
 typedef enum {
     WSM_SIM_LIST, WSM_SIM_BOOT, WSM_SIM_TAP, WSM_SIM_SWIPE, WSM_SIM_SCROLL, WSM_SIM_TYPE, WSM_SIM_HOME,
-    WSM_SIM_SHOT, WSM_SIM_GEOMETRY, WSM_SIM_NCMDS
+    WSM_SIM_SHOT, WSM_SIM_GEOMETRY, WSM_SIM_FPS, WSM_SIM_NCMDS
 } wsm_sim_cmd;
+
+#define WSM_SIM_TAP_MS     100   // a tap's hold: 60 ms was sometimes too short for iOS to take it as a touch
+#define WSM_SIM_SWIPE_MS   300
+#define WSM_SIM_SCROLL_MS  250
+#define WSM_SIM_FPS_MAX_S  25    // the agent's requests expire after 30 s
 
 typedef struct {
     int cmd;
     char device[192];       // --device / -d, or boot's argument
     double v[4];            // tap X Y, swipe X1 Y1 X2 Y2
-    int ms;                 // tap: hold (default 60); swipe: length (300); scroll: each swipe's length (250)
-    int repeat, pause_ms;   // scroll: how many swipes (1..100) and the pause between them (200)
-    char dir[8];            // scroll: up|down|left|right
+    int ms;                 // tap: hold (WSM_SIM_TAP_MS); swipe: length (300); scroll, fps --scroll: each swipe's length (250)
+    int repeat, pause_ms;   // scroll: how many swipes (1..100) and the pause between them (200; fps --scroll: 100)
+    char dir[8];            // scroll, fps --scroll: up|down|left|right ("" = fps without scrolling)
+    int hz;                 // swipe, scroll, fps --scroll: events a second, 10..480 or WSM_MOTION_HZ_DISPLAY (-1); 0 = 120
+    int ease;               // swipe (default in-out), scroll and fps --scroll (default fling): a wsm_ease
+    int retry;              // tap --retry: once more when the window drew nothing
+    int seconds;            // fps: 1..WSM_SIM_FPS_MAX_S (5)
+    int no_move;            // --no-move: leave an off-screen window where it is
     double distance;        // scroll: 0.1..0.9 (0.5)
     const char *text;       // type: points into argv
     int text_stdin;         // type --stdin

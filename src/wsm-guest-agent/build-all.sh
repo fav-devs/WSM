@@ -38,7 +38,7 @@ failed=""
 fail() { echo "build-all: $1 FAILED" >&2; failed="$failed $1"; }
 
 CFLAGS="-O2 -Wall -Wextra -fobjc-arc -mmacosx-version-min=12.0 -I$HERE"
-COMMON="$HERE/common/wsm_b64.c $HERE/common/wsm_json.c $HERE/common/wsm_outbox.c $HERE/common/wsm_hostcmd.c $HERE/common/wsm_apps.c $HERE/common/wsm_clip.c $HERE/common/wsm_ui.c"
+COMMON="$HERE/common/wsm_b64.c $HERE/common/wsm_json.c $HERE/common/wsm_outbox.c $HERE/common/wsm_hostcmd.c $HERE/common/wsm_apps.c $HERE/common/wsm_clip.c $HERE/common/wsm_ui.c $HERE/common/wsm_motion.c"
 run mkdir -p "$OUT"
 
 # wsm-agent: ONE executable holding every compiled module that needs a macOS permission (TCC keys grants on the

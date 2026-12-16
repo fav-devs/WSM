@@ -6,7 +6,7 @@
 // over ssh) writes a request to <support>/ui/<id>.req and waits for <id>.resp; the watch agent takes
 // requests every 0.1 s, does them, and answers.
 //
-//   request   {"v":1,"id":"..","op":"tree|click|type|key|screenshot|windows|drag","app":"<bundle>"?,
+//   request   {"v":1,"id":"..","op":"tree|click|type|key|screenshot|windows|drag|move|fps","app":"<bundle>"?,
 //              "window":N?, ...op fields}
 //   response  {"ok":true, ...}  or  {"ok":false,"error":"..","code":N}
 //
@@ -28,9 +28,14 @@ extern "C" {
 #define WSM_UI_MAX_PATH     16                // drag: waypoints
 #define WSM_UI_MAX_DRAG_MS  10000             // drag: the longest gesture
 
-// windows: the app's on-screen windows (number, title, bounds), for tools that aim inside one window
-//          (wsm_sim). drag: a pointer gesture along waypoints (one point: press and hold, a tap).
-typedef enum { WSM_UI_TREE, WSM_UI_CLICK, WSM_UI_TYPE, WSM_UI_KEY, WSM_UI_SHOT, WSM_UI_WINDOWS, WSM_UI_DRAG, WSM_UI_NOPS } wsm_ui_op;
+// windows: the app's on-screen windows (number, title, bounds) and the displays, for tools that aim inside one
+//          window (wsmg sim). drag: a pointer gesture along waypoints (one point: press and hold, a tap), posted on a
+//          clock of hz events a second (common/wsm_motion.h). move: puts one of the app's windows at x,y.
+//          fps: counts the frames one window shows for ms milliseconds (ScreenCaptureKit; answered when done).
+typedef enum { WSM_UI_TREE, WSM_UI_CLICK, WSM_UI_TYPE, WSM_UI_KEY, WSM_UI_SHOT, WSM_UI_WINDOWS, WSM_UI_DRAG, WSM_UI_MOVE, WSM_UI_FPS,
+               WSM_UI_NOPS } wsm_ui_op;
+#define WSM_UI_FPS_MIN_MS 500
+#define WSM_UI_FPS_MAX_MS 25000              // under WSM_UI_TTL_MS with room for the answer
 
 // Exit codes of `wsm_apps ui` (and the "code" of a failed response).
 enum { WSM_UI_EXIT_FAIL = 1, WSM_UI_EXIT_USAGE = 2, WSM_UI_EXIT_NOTFOUND = 3, WSM_UI_EXIT_NOAGENT = 5, WSM_UI_EXIT_NOGRANT = 6 };
@@ -41,22 +46,28 @@ typedef struct {
     char app[256];          // bundle id, "" = the frontmost app (screenshot: "" = the whole screen)
     int depth, max_nodes;   // tree: 1..30, 1..3000
     char target[128];       // click: an element id from the tree ("0.2.5"), or ""
-    int has_xy;             // click: at x,y (screen points, top-left origin)
+    int has_xy;             // click: at x,y (screen points, top-left origin); move: the window's new top-left
     double x, y;
     int right, dbl;         // click: right button, double click
     char *text;             // type (malloc'ed, <= WSM_UI_MAX_TEXT bytes, UTF-8)
     char keys[65];          // key: "cmd+shift+t"
     int max_px;             // screenshot: the longest side of the picture, 200..4096
-    long window;            // click, drag, type, key: raise this window (a CGWindowID of `app`) first; 0 = none
+    long window;            // click, drag, type, key: raise this window (a CGWindowID of `app`) first; 0 = none.
+                            // move, fps: the window (required)
     int keycodes;           // type: ASCII as US key codes (apps that read key codes, like the iOS Simulator)
     int npath;              // drag: 1..WSM_UI_MAX_PATH waypoints (screen points, top-left origin)
     double path[WSM_UI_MAX_PATH][2];
-    int ms;                 // drag: the gesture's length (one point: how long it is held), 0..WSM_UI_MAX_DRAG_MS
+    int ms;                 // drag: the gesture's length (one point: how long it is held), 0..WSM_UI_MAX_DRAG_MS;
+                            // fps: how long to count, WSM_UI_FPS_MIN_MS..WSM_UI_FPS_MAX_MS
+    int hz;                 // drag: events a second (wsm_motion_hz_valid; 0 = 120, WSM_MOTION_HZ_DISPLAY = the display's)
+    int ease;               // drag: a wsm_ease, -1 = linear
+    int retry;              // drag with one point (a tap) and a window: tap once more if the window showed no new
+                            // frame within 0.7 s (needs Screen Recording)
 } wsm_ui_req;
 
 const char *wsm_ui_op_name(int op);
 int wsm_ui_op_from_name(const char *name);   // -1 when unknown
-void wsm_ui_req_init(wsm_ui_req *r);         // defaults: depth 12, max_nodes 400, max_px 1568
+void wsm_ui_req_init(wsm_ui_req *r);         // defaults: depth 12, max_nodes 400, max_px 1568, ease -1
 void wsm_ui_req_free(wsm_ui_req *r);
 
 // "0", "0.12.3": dot-separated child indexes, at most 32 levels. 1 when valid.
@@ -73,7 +84,9 @@ int wsm_ui_req_parse(const char *json, size_t len, wsm_ui_req *r);
 //   key        [--app B] COMBO
 //   screenshot [--app B] [--max PX] [--base64 | --out FILE]
 //   windows    --app B
-//   drag       [--app B] [--window N] --at X,Y [--at X,Y ...] [--ms N]
+//   drag       [--app B] [--window N] --at X,Y [--at X,Y ...] [--ms N] [--hz N|display] [--ease E] [--retry]
+//   move       --app B --window N --to X,Y
+//   fps        --app B --window N [--ms N]                   (default 5000)
 // click, type and key also take --window N (needs --app); type takes --keycodes.
 // 0 and r filled, or -1 with err set. out_mode: 0 = print the picture's path, 1 = --base64, 2 = --out.
 int wsm_ui_parse_args(int argc, const char *const *argv, wsm_ui_req *r, int *wants_stdin, int *out_mode,
@@ -97,6 +110,10 @@ void wsm_ui_cancel(const char *support, const char *id);
 // timeout_ms for the answer. 0 and *out (malloc'ed) = the answer document (it may still say "ok":false);
 // otherwise WSM_UI_EXIT_NOAGENT (agent not running or no answer) or WSM_UI_EXIT_FAIL, with err set.
 int wsm_ui_call(const char *support, wsm_ui_req *r, int timeout_ms, char **out, size_t *len, char *err, size_t errlen);
+// The first half of wsm_ui_call, for a client that does other things while the agent works (poll with wsm_ui_poll,
+// give up with wsm_ui_cancel): checks the agent, gives r a fresh id, writes it. 0, or WSM_UI_EXIT_NOAGENT /
+// WSM_UI_EXIT_FAIL with err set.
+int wsm_ui_start(const char *support, wsm_ui_req *r, char *err, size_t errlen);
 // "<now>-<pid>-<n>": unique per process and call.
 void wsm_ui_new_id(char *out, size_t n, int64_t now_ms);
 // Removes pictures in <support>/ui older than max_age_ms (the agent, now and then). Returns how many.

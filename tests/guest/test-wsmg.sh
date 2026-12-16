@@ -119,6 +119,7 @@ expect "menubar" [ "$(sh "$H/bin/wsmg" menubar)" = "wsm-agent apps menubar" ]
 expect "ui -> wsm-agent apps ui" [ "$(sh "$H/bin/wsmg" ui click --id 0.2)" = "wsm-agent apps ui click --id 0.2" ]
 expect "ui windows/drag go to the apps mode" [ "$(sh "$H/bin/wsmg" ui drag --at 1,2 --at 3,4)" = "wsm-agent apps ui drag --at 1,2 --at 3,4" ]
 expect "sim -> wsm-agent sim" [ "$(sh "$H/bin/wsmg" sim tap 120 300 --device 'iPhone 16 Pro')" = "wsm-agent sim tap 120 300 --device iPhone 16 Pro" ]
+expect "sim fps -> wsm-agent sim fps" [ "$(sh "$H/bin/wsmg" sim fps --scroll down --hz 120)" = "wsm-agent sim fps --scroll down --hz 120" ]
 expect "sim with a wsm-agent built before the sim mode: rebuild message" sh -c '
     out=$(MOCK_AGENT_MODES="winshot apps" sh "$1/bin/wsmg" sim list 2>&1); rc=$?
     [ $rc = 127 ] && case "$out" in *"no sim mode"*) exit 0 ;; esac; exit 1' _ "$H"

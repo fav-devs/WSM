@@ -9,7 +9,7 @@ CC = clang
 CFLAGS = -O2 -Wall -Wextra -fobjc-arc -mmacosx-version-min=12.0
 FRAMEWORKS = -framework Foundation -framework AppKit -framework CoreGraphics -framework CoreServices -framework ImageIO 	-framework UniformTypeIdentifiers -framework ScreenCaptureKit -framework ApplicationServices -framework CoreMedia 	-framework CoreVideo -framework IOKit -framework CoreFoundation -lcompression -lsqlite3
 
-COMMON = common/wsm_b64.c common/wsm_json.c common/wsm_outbox.c common/wsm_hostcmd.c common/wsm_apps.c common/wsm_clip.c common/wsm_ui.c
+COMMON = common/wsm_b64.c common/wsm_json.c common/wsm_outbox.c common/wsm_hostcmd.c common/wsm_apps.c common/wsm_clip.c common/wsm_ui.c common/wsm_motion.c
 NOTIFY = notify/wsm_bplist.c notify/wsm_notify_core.c notify/wsm_notify_tap.c
 LINK = link_router/wsm_link.c link_router/wsm_link_open.c
 MODES = wsm_agent_main.m wsm_winshot.m wsm_apps.m notify/wsm_notify.m wsm_netwatch.m wsm_guest_agent.m wsm_bridge.c \

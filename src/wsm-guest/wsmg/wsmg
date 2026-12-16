@@ -1383,8 +1383,8 @@ menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | 
            winshot ARGS | apps [--watch|--json] | menubar | session ARGS | dropper X Y FILE..
            agent MODE ARGS   (wsm-agent: the one compiled program with the macOS permissions; modes: winshot apps notify
                               netwatch winbus guest sim. `wsmg agent self-check` shows what it has been granted)
-           ui tree|click|type|key|screenshot|windows|drag ARGS   (agents: the screen, through the Aqua helper)
-           sim list|boot|tap|swipe|scroll|type|home|screenshot|geometry ARGS   (the iOS Simulator: wsm-agent sim,
+           ui tree|click|type|key|screenshot|windows|drag|move|fps ARGS   (agents: the screen, through the Aqua helper)
+           sim list|boot|tap|swipe|scroll|type|home|screenshot|geometry|fps ARGS   (the iOS Simulator: wsm-agent sim,
                               docs/ios-simulator.md)
            companion [open|quit|status]
 EOF
