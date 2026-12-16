@@ -75,6 +75,11 @@ public abstract class SectionPage : Page
             }
             foreach (var s in sections) column.Children.Add(s.View);
             shell.Body = column;
+            // A section made to fill the window (the wsm.toml editor) gets the window's height here, where the
+            // column is as tall as its content: it would otherwise start at its minimum and grow with its text.
+            var fills = sections.Where(s => IsFill(s.View)).Select(s => s.View).ToList();
+            if (fills.Count > 0)
+                SizeChanged += (_, e) => { foreach (var v in fills) v.Height = Math.Max(420, e.NewSize.Height - 120); };
         }
         if (searchable)
         {
@@ -137,7 +142,7 @@ public abstract class SectionPage : Page
         if (!tabViews.TryGetValue(key, out var shown))
         {
             // A section that does not scroll by itself gets a ScrollViewer of its own in a tab.
-            shown = next.View is SectionShell { Fill: true } || (next.View as UserControl)?.Content is SectionShell { Fill: true }
+            shown = IsFill(next.View)
                 ? next.View
                 : new ScrollViewer { Content = next.View, HorizontalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 0, 40) };
             tabViews[key] = shown;
@@ -145,6 +150,8 @@ public abstract class SectionPage : Page
         tabContent.Content = shown;
         if (onScreen) (next.View as ISection)?.Shown();
     }
+
+    static bool IsFill(FrameworkElement v) => v is SectionShell { Fill: true } || (v as UserControl)?.Content is SectionShell { Fill: true };
 
     // ---------- search within the page (Settings) ----------
     // Every SettingsCard / SettingsExpander header of every section, and the cards inside expanders.
