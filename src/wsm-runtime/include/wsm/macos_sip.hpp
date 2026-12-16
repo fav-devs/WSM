@@ -6,7 +6,8 @@
 // csr-active-config in OpenCore's config.plist, which OpenCore writes at every boot, so a change applies at the next
 // full stop and start of the VM. wsmd never restarts macOS for it.
 //
-// Settings: runtime\config\macos.json {"sip": "off"|"on", "sip_acknowledged": bool}, default off / false.
+// Settings: runtime\config\macos.json {"sip": "off"|"on", "sip_acknowledged": bool}, default off / false. The same
+// file holds "transparency" (macos_glass.hpp): merge_settings skips it, glass::macos_file_json keeps it when saving.
 // Informed choice: while sip_acknowledged is false wsmd never touches SIP in the guest (it does not even read it at
 // connect). A POST /api/settings/macos (the Manager's dialog, `wsm sip on|off`) is the user's choice and sets it.
 //
@@ -38,7 +39,8 @@ inline std::string settings_json(const Settings& s) {
     return "{\"sip\":" + mj::quote(s.sip) + ",\"sip_acknowledged\":" + (s.acknowledged ? "true" : "false") + "}";
 }
 
-// macos.json back into `s`. Returns "" or what is wrong (then `s` is unchanged).
+// macos.json back into `s`. "transparency" is macos_glass.hpp's and is skipped. Returns "" or what is wrong (then `s`
+// is unchanged).
 inline std::string merge_settings(Settings& s, const std::string& json) {
     mj::Value v;
     if (!mj::parse(json, v) || !v.is_obj()) return "expected a JSON object";
@@ -50,7 +52,7 @@ inline std::string merge_settings(Settings& s, const std::string& json) {
         } else if (k == "sip_acknowledged") {
             if (val.t != mj::Value::T::Bool) return "sip_acknowledged must be true or false";
             n.acknowledged = val.b;
-        } else {
+        } else if (k != "transparency") {
             return "unknown key: " + k;
         }
     }
