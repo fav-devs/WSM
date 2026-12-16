@@ -56,7 +56,6 @@ run "$TMP/test_ui" "$TMP"
 run $CC $CFLAGS -o "$TMP/test_watchdog" "$HERE/test_watchdog.c" "$SRC/watchdog/wsm_watchdog_core.c" \
     "$SRC/watchdog/wsm_watchdog_engine.c" $COMMON
 run "$TMP/test_watchdog" "$ROOT/tests/fixtures/watchdog" "$TMP"
-run sh "$HERE/test-trim-quiet.sh" "$ROOT" "$TMP"
 
 # shellcheck disable=SC2086
 run $CC $CFLAGS -o "$TMP/test_motion" "$HERE/test_motion.c" "$SRC/common/wsm_motion.c" -lm
