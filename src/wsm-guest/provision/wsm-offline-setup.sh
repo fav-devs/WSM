@@ -171,7 +171,7 @@ done
 # SettingsUAUPlugin/IndexSettings inside UserAccountUpdater and blocks Finder from starting.
 for svc in com.apple.backupd-helper com.apple.backupd com.apple.metadata.mds.spindump \
            com.apple.softwareupdated com.apple.mobile.softwareupdated com.apple.analyticsd \
-           com.apple.ReportCrash.Root com.apple.diagnosticd.osactivity; do
+           com.apple.diagnosticd.osactivity; do
     defaults write "$OVR" "$svc" -bool true
 done
 defaults write "$D/Library/Preferences/com.apple.SoftwareUpdate" AutomaticCheckEnabled -bool false

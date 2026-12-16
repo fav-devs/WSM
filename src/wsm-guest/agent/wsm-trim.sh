@@ -7,7 +7,7 @@
 # Kept on purpose, because apps rely on them: accountsd, cloudd (CloudKit), contactsd, quicklook,
 # talagent (window restoration), usernoted, coreaudiod, networking, mobileassetd (fonts),
 # keychain/security, WindowServer/Dock/Finder (the session), wallpaper (WSM's flat backdrop).
-VERSION=12
+VERSION=13
 STAMP=/Library/WSM/trim-version
 SIP_STAMP=/Library/WSM/trim-sip   # the SIP state the last full trim ran under (on | off)
 U=$(id -u)
@@ -161,13 +161,13 @@ user_jobs=(
   # (com.apple.notificationcenterui.agent: handled above, it depends on the notifications switch)
   # Contacts sync (contactsd itself stays), diagnostics, crash reporting, hardware we don't have
   com.apple.AddressBook.SourceSync com.apple.AddressBook.abd com.apple.AddressBook.AssistantService
-  com.apple.metrickitd com.apple.diagnosticextensionsd com.apple.ReportCrash com.apple.spindump_agent
+  com.apple.metrickitd com.apple.diagnosticextensionsd com.apple.spindump_agent
   com.apple.accessibility.heard com.apple.wifi.WiFiAgent com.apple.remindd com.apple.SafariBookmarksSyncAgent
   com.apple.weatherd com.apple.tipsd com.apple.helpd
 )
 system_jobs=(
   com.apple.analyticsd com.apple.audioanalyticsd com.apple.ecosystemanalyticsd com.apple.wifianalyticsd
-  com.apple.osanalytics.osanalyticshelper com.apple.systemstats.analysis com.apple.systemstats.daily
+  com.apple.systemstats.analysis com.apple.systemstats.daily
   com.apple.systemstats.microstackshot_periodic com.apple.spindump com.apple.metadata.mds.spindump
   com.apple.PerfPowerServices com.apple.PerfPowerServicesExtended com.apple.perfpowermetricd
   com.apple.triald.system com.apple.modelmanagerd com.apple.contextstored
@@ -206,6 +206,13 @@ store_user=(com.apple.appstoreagent com.apple.appstorecomponentsd com.apple.comm
 messages_user=(com.apple.imagent com.apple.imcore.imtransferagent com.apple.imdpersistence.IMDPersistenceAgent
                com.apple.telephonyutilities.callservicesd com.apple.StatusKitAgent)
 for j in $messages_user; do launchctl enable gui/$U/$j 2>/dev/null; sudo launchctl enable user/$U/$j 2>/dev/null; done
+# The crash reporter stays on (v13): the watchdog reads its reports; it only runs when something crashes.
+launchctl enable gui/$U/com.apple.ReportCrash 2>/dev/null; sudo launchctl enable user/$U/com.apple.ReportCrash 2>/dev/null
+launchctl bootstrap gui/$U /System/Library/LaunchAgents/com.apple.ReportCrash.plist 2>/dev/null
+# Its system half, and the helper that writes the .ips files: without them no report is ever written.
+for j in com.apple.ReportCrash.Root com.apple.osanalytics.osanalyticshelper; do
+  sudo launchctl enable system/$j 2>/dev/null; sudo launchctl bootstrap system /System/Library/LaunchDaemons/$j.plist 2>/dev/null
+done
 for j in $store_user; do launchctl enable gui/$U/$j 2>/dev/null; sudo launchctl enable user/$U/$j 2>/dev/null; done
 sudo launchctl enable system/com.apple.appstored 2>/dev/null
 
