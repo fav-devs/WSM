@@ -1,0 +1,34 @@
+#!/bin/sh
+# Mock clang: checks that every .c/.m input exists, writes a small script as the "binary" (it prints
+# its name and arguments; wsm-memd also answers `run --status FILE`, wsm-agent `modes`). MOCK_CLANG_FAIL=<name,...> makes the build of those outputs fail.
+out="" prev=""
+for a in "$@"; do
+    [ "$prev" = -o ] && out=$a
+    case "$a" in *.c|*.m) [ -f "$a" ] || { echo "clang: no such file: $a" >&2; exit 1; } ;; esac
+    prev=$a
+done
+[ -n "$out" ] || { echo "clang: no -o" >&2; exit 1; }
+n=$(basename "$out")
+case ",${MOCK_CLANG_FAIL:-}," in *",$n,"*) echo "clang: mock failure for $n" >&2; exit 1 ;; esac
+if [ "$n" = wsm-memd ]; then
+    # answers `run --status FILE` like the real daemon: a status file (it rewrites it each second) until stopped
+    cat > "$out" <<'MEMD'
+#!/bin/sh
+[ "$1" = run ] || { echo "wsm-memd $*"; exit 0; }
+st=""
+while [ $# -gt 0 ]; do [ "$1" = --status ] && st=$2; shift; done
+printf '%s' '{"enabled":true,"active":true,"total_mib":8192,"used_mib":2048,"allowance_mib":8192,"target_mib":3072,"error":""}' > "$st"
+exec sleep 30
+MEMD
+elif [ "$n" = wsm-agent ]; then
+    # answers `modes` like the real one (wsmg checks for a mode before it runs it); MOCK_AGENT_MODES overrides the list
+    cat > "$out" <<'AGENT'
+#!/bin/sh
+if [ "$1" = modes ]; then printf '%s\n' ${MOCK_AGENT_MODES:-winshot apps notify netwatch winbus guest sim watchdog}; exit 0; fi
+echo "wsm-agent $*"
+AGENT
+else
+    # shellcheck disable=SC2016  # $* belongs to the generated script
+    printf '#!/bin/sh\necho "%s $*"\n' "$n" > "$out"
+fi
+chmod 755 "$out"

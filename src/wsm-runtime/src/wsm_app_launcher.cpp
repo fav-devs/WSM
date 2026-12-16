@@ -5,16 +5,25 @@
 // is asleep), and returns. If something goes wrong it says so in a normal Windows dialog.
 //
 //   wsmlaunch.exe <bundle-id>          open an installed Mac app
-//   wsmlaunch.exe --install <file>     install a .dmg/.pkg/.zip/.app (Explorer double-click)
+//   wsmlaunch.exe --install <file>     install a .dmg/.pkg/.zip/.app (Explorer double-click, "Add to WSM"), after
+//                                      showing what it holds (launcher_confirm.inc)
 //   wsmlaunch.exe --background         start WSM's service at sign-in (warms the runtime)
+//   wsmlaunch.exe --mac-app activate|hide|quit <bundle-id>
+//                                      a running Mac app (the "Mac apps" taskbar button's jump list)
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <commctrl.h>
 
+#include <cwctype>
 #include <filesystem>
 #include <string>
+
+#include "wsm/api_auth.hpp"
+#include "wsm/app_library.hpp"
+#include "wsm/paths.hpp"
+#include "wsm/wsmd_instance.hpp"
 
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -39,6 +48,15 @@ SOCKET connect_wsmd() {
 bool ensure_service() {
     SOCKET s = connect_wsmd();
     if (s != INVALID_SOCKET) { closesocket(s); return true; }
+    // A wsmd that is still starting does not listen yet, but already holds its mutex: wait for it, never start a second.
+    if (wsm::runtime::wsmd_running(wsm::core::resolve_wsm_root())) {
+        for (int i = 0; i < 100; ++i) {
+            Sleep(100);
+            s = connect_wsmd();
+            if (s != INVALID_SOCKET) { closesocket(s); return true; }
+        }
+        return false;
+    }
     std::wstring path = exe_dir() + L"\\wsmd.exe";
     STARTUPINFOW si{}; si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
@@ -58,7 +76,8 @@ std::string post(const std::string& path, const std::string& body) {
     if (s == INVALID_SOCKET) return {};
     DWORD to = 60000;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
-    std::string req = "POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: " +
+    std::string req = "POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\n" +
+                      wsm::api_auth::header_line(wsm::api_auth::read_token()) + "Content-Length: " +
                       std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
     send(s, req.data(), static_cast<int>(req.size()), 0);
     std::string resp; char buf[4096]; int n;
@@ -94,7 +113,8 @@ std::string get(const std::string& path) {
     if (s == INVALID_SOCKET) return {};
     DWORD to = 10000;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
-    std::string req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    std::string req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n" + wsm::api_auth::header_line(wsm::api_auth::read_token()) +
+                      "Connection: close\r\n\r\n";
     send(s, req.data(), static_cast<int>(req.size()), 0);
     std::string resp; char buf[4096]; int n;
     while ((n = recv(s, buf, sizeof(buf), 0)) > 0) resp.append(buf, n);
@@ -174,6 +194,8 @@ int install(const std::wstring& file) {
     return 0;
 }
 
+#include "launcher_confirm.inc"   // open_with_wsm: what a .dmg/.pkg holds, before installing it
+
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -188,9 +210,98 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
         if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
         AllowSetForegroundWindow(ASFW_ANY);
-        return install(argv[2]);
+        return open_with_wsm(argv[2]);
     }
-    std::wstring wid = argv[1];
+    if (std::wstring(argv[1]) == L"--mac-app") {
+        // POST /api/mac/apps/<verb> (docs/mac-apps-mirroring.md). wsmd validates the bundle id; this only
+        // refuses what could not be one, so the JSON needs no escaping.
+        if (argc < 4) return 2;
+        const std::wstring verb = argv[2], wb = argv[3];
+        if (verb != L"activate" && verb != L"hide" && verb != L"quit") return 2;
+        std::string bundle;
+        for (wchar_t c : wb) {
+            if (!(iswalnum(c) && c < 0x80) && c != L'.' && c != L'-') return 2;
+            bundle.push_back(static_cast<char>(c));
+        }
+        if (bundle.empty() || bundle.size() > 255) return 2;
+        WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
+        if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
+        AllowSetForegroundWindow(ASFW_ANY);   // the app's windows may come to the front
+        std::string r = post("/api/mac/apps/" + utf8(verb), "{\"bundle\":\"" + bundle + "\"}");
+        if (r.find("\"ok\":true") == std::string::npos) {
+            std::string e = json_field(r, "error");
+            if (e == "mac not connected" || r.empty()) error_box(L"macOS isn't running. Open WSM to start it.");
+            else if (e == "not running") error_box(widen(bundle) + L" isn't running on the Mac any more.");
+            else error_box(e.empty() ? L"The Mac app couldn't be reached." : widen(e));
+            return 1;
+        }
+        return 0;
+    }
+    if (std::wstring(argv[1]) == L"--full-session" || std::wstring(argv[1]) == L"--full-session-stop") {
+        // "macOS (full session)" in the Start menu: the daemon boots macOS if needed, swaps the console to the
+        // full-session account and opens the whole Mac screen full screen (docs/full-session.md).
+        WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
+        if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
+        AllowSetForegroundWindow(ASFW_ANY);
+        const bool stop = std::wstring(argv[1]) == L"--full-session-stop";
+        std::string r = post(stop ? "/api/session/stop" : "/api/session/start", "{}");
+        if (r.empty()) { error_box(L"The macOS runtime didn't respond. Open WSM to see what's wrong."); return 1; }
+        if (r.find("\"ok\":false") != std::string::npos) {
+            if (r.find("restart_required") != std::string::npos) {
+                if (MessageBoxW(nullptr, L"Restart macOS with more resources?\n\nOpen Mac apps will close. macOS shuts down cleanly and starts again with the desktop profile, then the full session opens.",
+                                L"WSM - macOS full session", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES)
+                    r = post("/api/session/start", "{\"restart_for_profile\":true}");
+                else return 0;
+            }
+            if (r.find("\"ok\":false") != std::string::npos) {
+                std::string e = json_field(r, "error");
+                error_box(e.empty() ? L"The full session couldn't start." : widen(e));
+                return 1;
+            }
+        }
+        return 0;
+    }
+    // Protocol handlers registered in HKCU (notify_os.cpp): a toast click (wsm-app:<bundle>), "open this link in
+    // macOS" (wsm-open:<url>) and the .url "Open in macOS" verb. The URL goes through the daemon's allowlist.
+    std::wstring first = argv[1];
+    if (first.rfind(L"wsm-open:", 0) == 0 || first == L"--open-url-file") {
+        std::string url = utf8(first);
+        if (first == L"--open-url-file") {
+            url.clear();
+            if (argc < 3) return 2;
+            wchar_t line[2100]{}; std::wstring f = argv[2];
+            GetPrivateProfileStringW(L"InternetShortcut", L"URL", L"", line, 2100, f.c_str());
+            url = utf8(line);
+        } else {
+            std::string u = url.substr(9);
+            if (u.rfind("//", 0) == 0) u = u.substr(2);
+            std::string d;                                         // percent-decode
+            for (size_t i = 0; i < u.size(); ++i) {
+                if (u[i] == '%' && i + 2 < u.size() && isxdigit(static_cast<unsigned char>(u[i + 1])) && isxdigit(static_cast<unsigned char>(u[i + 2]))) {
+                    d.push_back(static_cast<char>(std::stoi(u.substr(i + 1, 2), nullptr, 16))); i += 2;
+                } else d.push_back(u[i]);
+            }
+            url = d;
+        }
+        WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
+        if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
+        std::string body = "{\"mac\":true,\"url\":\"";
+        for (char c : url) { if (c == '"' || c == '\\') body.push_back('\\'); if (static_cast<unsigned char>(c) >= 0x20) body.push_back(c); }
+        body += "\"}";
+        std::string r = post("/api/open-url", body);
+        if (r.find("\"ok\":true") == std::string::npos) {
+            std::string e = json_field(r, "error");
+            error_box(e.empty() ? L"The link couldn't be opened on the Mac." : widen(e));
+            return 1;
+        }
+        return 0;
+    }
+    std::wstring wid = first;
+    if (wid.rfind(L"wsm-app:", 0) == 0) {                                      // toast click: bring the app forward
+        wid = wid.substr(8);
+        while (!wid.empty() && (wid.back() == L'/' || wid.back() == L'\\')) wid.pop_back();
+        while (!wid.empty() && wid.front() == L'/') wid.erase(0, 1);
+    }
     std::string id(wid.begin(), wid.end());
 
     WSADATA wsa{};

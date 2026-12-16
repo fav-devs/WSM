@@ -1,10 +1,23 @@
+#include "wsm/gpu_select.hpp"
 #include "wsm/child_processes.hpp"
 #include "wsm/runtime_host.hpp"
+#include "wsm/canvas_state.hpp"
+#include "wsm/second_display_api.hpp"
+#include "wsm/guest_display_api.hpp"
+#include <sstream>
 #include "wsm/qmp_unix.hpp"
 #include "wsm/qemu_extra_args.hpp"
+#include "wsm/extra_args_merge.hpp"
+#include "wsm/qmp_locate.hpp"
+#include "wsm/devices/device_settings.hpp"
+#include "wsm/audio_input.hpp"
+#include "wsm/net_config.hpp"
 #include "wsm/process_identity.hpp"
 #include "wsm/vm_health.hpp"
 #include "wsm/ssh_port.hpp"
+#include "wsm/restore_manager.hpp"
+#include "wsm/bus/bus_connect.hpp"
+#include "wsm/bus/meminfo.hpp"
 
 #include <windows.h>
 #include <psapi.h>
@@ -14,6 +27,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <mutex>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -31,6 +46,48 @@ const char* rt_state_name(RtState s) {
     }
     return "unknown";
 }
+
+std::string locate_qmp_socket(const std::string& vm_dir, std::string* from) {
+    struct Cached { std::string path, from; ULONGLONG at = 0; };
+    static std::mutex m;
+    static std::map<std::string, Cached> cache;
+    {
+        std::lock_guard<std::mutex> lk(m);
+        auto it = cache.find(vm_dir);
+        if (it != cache.end() && GetTickCount64() - it->second.at < 3000) {
+            if (from) *from = it->second.from;
+            return it->second.path;
+        }
+    }
+    std::string toml;
+    {
+        std::ifstream f(vm_dir + "\\vm.toml", std::ios::binary);
+        toml.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    // AF_UNIX sockets are files (reparse points) on Windows: their attributes are readable while they exist
+    auto exists = [](const std::string& p) { return GetFileAttributesA(p.c_str()) != INVALID_FILE_ATTRIBUTES; };
+    std::vector<qmploc::TempSocket> temp;
+    char tmp[MAX_PATH + 1] = {};
+    const DWORD n = GetTempPathA(MAX_PATH, tmp);
+    if (n && n < MAX_PATH) {
+        WIN32_FIND_DATAA fd{};
+        const std::string dir = std::string(tmp) + "reims-ctl\\";
+        HANDLE h = FindFirstFileA((dir + "*.qmp").c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                temp.push_back({dir + fd.cFileName, (uint64_t(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime});
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+    }
+    const auto c = qmploc::choose(vm_dir, toml, exists, temp);
+    std::lock_guard<std::mutex> lk(m);
+    cache[vm_dir] = {c.path, c.from, GetTickCount64()};
+    if (from) *from = c.from;
+    return c.path;
+}
+
+std::string RuntimeHost::qmp_socket() const { return locate_qmp_socket(vm_dir_); }
 
 RuntimeHost::RuntimeHost(std::string root, std::string vm) : root_(std::move(root)), vm_(std::move(vm)) {
     vm_dir_ = root_ + "\\runtime\\reims-ctl\\vms\\" + vm_;
@@ -51,7 +108,10 @@ int RuntimeHost::reims(const std::string& args, std::string* out) const {
     si.hStdOutput = wr; si.hStdError = wr; si.hStdInput = nul;   // never wait on an input nobody gives
     PROCESS_INFORMATION pi{};
     std::vector<char> buf(cmd.begin(), cmd.end()); buf.push_back(0);
-    BOOL started = wsm::runtime::create_owned_process_a(nullptr, buf.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, root_.c_str(), &si, &pi);
+    // Only the three standard handles are inherited: reims-ctl starts QEMU, and QEMU must not end up holding
+    // any other handle of wsmd (a listen socket of the WebDAV share, for one).
+    BOOL started = wsm::runtime::create_owned_process_with_handles_a(nullptr, buf.data(), CREATE_NO_WINDOW, nullptr, root_.c_str(), &si, &pi,
+                                                                     {wr, nul, wr});
     if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
     if (!started) {
         CloseHandle(rd); CloseHandle(wr); return -1;
@@ -75,6 +135,39 @@ uint32_t RuntimeHost::pid() const {
     return process_runs_executable(p, root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe") ? p : 0;
 }
 
+// The other VMs under vms\ whose QEMU runs (clones started for a test): their directories and QEMU pids.
+static std::vector<std::pair<fs::path, uint32_t>> other_running_vms(const std::string& root, const std::string& vm) {
+    std::vector<std::pair<fs::path, uint32_t>> out;
+    const std::string exe = root + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe";
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(root + "\\runtime\\reims-ctl\\vms", ec)) {
+        if (e.path().filename().string() == vm) continue;
+        std::ifstream f(e.path() / "qemu.pid");
+        uint32_t p = 0;
+        if ((f >> p) && p && process_runs_executable(p, exe)) out.emplace_back(e.path(), p);
+    }
+    return out;
+}
+
+uint32_t RuntimeHost::memory_qemu_pid() const {
+    const uint32_t own = pid();
+    std::vector<uint32_t> others;
+    if (!own)
+        for (const auto& [dir, p] : other_running_vms(root_, vm_)) others.push_back(p);
+    return bus::mem::choose_qemu_pid(own, others);
+}
+
+std::string RuntimeHost::bus_device_name() const {
+    fs::path dir = vm_dir_;
+    if (!pid()) {
+        const auto others = other_running_vms(root_, vm_);
+        if (others.size() == 1) dir = others[0].first;
+    }
+    std::ifstream f(dir / "vm.toml", std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return bus::connect::device_name(text);
+}
+
 bool RuntimeHost::qmp(const std::string& json, std::string& resp, uint32_t timeout_ms) const {
     return wsm::core::QmpUnixClient(qmp_socket()).execute(json, resp, timeout_ms);
 }
@@ -85,8 +178,22 @@ RtStatus RuntimeHost::status() const {
     s.pid = pid();
     if (!s.pid) { s.state = RtState::Off; return s; }
     std::string r;
+    s.qmp_socket = locate_qmp_socket(vm_dir_, &s.qmp_from);
     s.qmp_reachable = qmp("{\"execute\":\"query-status\"}", r, 1500);
-    if (!s.qmp_reachable) s.state = RtState::Starting;
+    if (!s.qmp_reachable) {
+        // QEMU has run for 2 minutes and its QMP still does not answer: not "starting" any more (that state once never
+        // ended, and kept everything that waits for "running" off). Running, without QMP; the status says so.
+        s.state = RtState::Starting;
+        if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, s.pid)) {
+            FILETIME created{}, exited{}, kernel{}, user{}, now{};
+            if (GetProcessTimes(h, &created, &exited, &kernel, &user)) {
+                GetSystemTimeAsFileTime(&now);
+                const auto ft = [](const FILETIME& f) { return (uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
+                if (ft(now) > ft(created) && (ft(now) - ft(created)) / 10000 > 120000) s.state = RtState::Running;
+            }
+            CloseHandle(h);
+        }
+    }
     else if (r.find("\"running\": true") != std::string::npos || r.find("\"running\":true") != std::string::npos) s.state = RtState::Running;
     else if (r.find("\"paused\"") != std::string::npos) s.state = RtState::Paused;
     else if (r.find("shutdown") != std::string::npos) s.state = RtState::Stopping;
@@ -159,10 +266,26 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
         fs::rename(vm_dir_ + "\\qemu.pid", vm_dir_ + "\\qemu.pid.stale-" + std::to_string(GetTickCount64()), ec);
         if (ec) { err = "WSM couldn't preserve the stale runtime process record."; return false; }
     }
+    if (start_size_provider_) {                    // resource profiles: this cold start's CPU and memory
+        int want_cpus = 0; uint64_t want_mib = 0;
+        if (start_size_provider_(want_cpus, want_mib)) {
+            int cur_cpus = 0; uint64_t cur_mib = 0;
+            resources(cur_cpus, cur_mib);
+            std::string set_err;
+            if ((want_cpus != cur_cpus || want_mib != cur_mib) && !set_resources_locked(want_cpus, want_mib, set_err))
+                std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "resource profile not applied: " << set_err << "\n";
+        }
+    }
+    // A restore point / clone / Mac switch is changing the disk (docs/snapshots.md): never start over it.
+    if (fs::exists(root_ + "\\runtime\\config\\restore-journal.json")) {
+        err = "WSM is finishing a restore point operation; try again in a moment."; return false;
+    }
     apply_profile();
     ensure_free_ssh_port();
     std::string out;
     if (reims("start " + vm_, &out) != 0) { err = "The macOS runtime didn't start."; return false; }
+    if (started_cb_) { int c = 0; uint64_t m = 0; resources(c, m); started_cb_(c, m); }
+    if (after_start_) after_start_();
     return done();
 }
 
@@ -182,11 +305,38 @@ void RuntimeHost::resources(int& cpus, uint64_t& memory_mib) const {
 }
 
 bool RuntimeHost::set_resources(int cpus, uint64_t memory_mib, std::string& err) {
+    std::lock_guard<std::mutex> l(mu_);
+    return set_resources_locked(cpus, memory_mib, err);
+}
+
+bool RuntimeHost::set_resources_locked(int cpus, uint64_t memory_mib, std::string& err) {
     if (!fs::exists(vm_dir_ + "\\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
     if (fs::exists(root_ + "\\runtime\\config\\setup-running")) { err = "macOS is still being set up."; return false; }
-    std::lock_guard<std::mutex> l(mu_);
     if (reims("set " + vm_ + " --cpus " + std::to_string(cpus) + " --memory " + std::to_string(memory_mib) + "M") != 0) {
         err = "WSM couldn't save the runtime's resources."; return false;
+    }
+    return true;
+}
+
+std::string RuntimeHost::gpu_select() const {
+    std::ifstream toml(vm_dir_ + "\\vm.toml");
+    std::string line;
+    while (std::getline(toml, line)) {
+        if (line.rfind("MESA_VK_DEVICE_SELECT", 0) != 0) continue;
+        const auto q1 = line.find('"'), q2 = line.rfind('"');
+        if (q1 != std::string::npos && q2 > q1) return line.substr(q1 + 1, q2 - q1 - 1);
+    }
+    return "";
+}
+
+bool RuntimeHost::set_gpu_select(const std::string& setting, std::string& err) {
+    std::lock_guard<std::mutex> l(mu_);
+    if (!fs::exists(vm_dir_ + "\\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
+    bool ok = false;
+    const auto v = wsm::runtime::gpu::env_value_for(setting, ok);
+    if (!ok) { err = "Use Auto or a vendor:device id such as 10de:2503."; return false; }
+    if (reims("set " + vm_ + " --env MESA_VK_DEVICE_SELECT=" + (v ? *v : std::string())) != 0) {
+        err = "WSM couldn't save the graphics adapter."; return false;
     }
     return true;
 }
@@ -227,11 +377,63 @@ void RuntimeHost::apply_profile() {
     // held open for input and frame capture (QEMU serves one client per QMP socket).
     std::string d = vm_dir_;
     for (auto& c : d) if (c == '\\') c = '/';
-    if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos ||
-        all.find("l2-cache-size=32M") == std::string::npos) {
-        reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
+    // The LAN card (Settings > Network > Bridged) rides on the same extra-args string, so the two
+    // checks below keep it in step with the setting: NAT leaves no trace of it in vm.toml.
+    const std::string lan = net_args_ ? net_args_() : std::string();
+    const std::string mic = audio_args_ ? audio_args_() : std::string();
+    // WSM bus / UVC camera: only devices this QEMU has (DeviceHost checks), so a stock QEMU still starts.
+    const std::string dev = devices_args_ ? devices_args_() : std::string();
+    // Canvas display (window mode, off by default; docs/canvas-display.md) reads head 1 through the same VNC server.
+    canvas::Settings canvas_set;
+    { std::ifstream f(root_ + "/runtime/config/canvas-display.json", std::ios::binary); std::stringstream ss; ss << f.rdbuf(); canvas::from_json(ss.str(), canvas::Settings{}, canvas_set); }
+    const std::string canvas_args = canvas::extra_args(canvas_set);
+    // The Mac's screen size (Settings > Mac display; docs/window-mode-resize.md): by default the largest Windows
+    // monitor's, so window mode is 1:1 there instead of a 1920x1080 picture scaled up. Applied at a VM start.
+    const gd::Choice disp = gd::resolve(gd::load(root_, all), gd::windows_monitors());
+    // Real extra Mac displays for Desktop mode (off by default; docs/multi-display.md): VNC servers for heads 2 and 3, and one
+    // resolution value for all four heads. Off: nothing here changes (the single value, no extra servers).
+    const sd::Settings multi = sd::load_settings(root_);
+    const std::string multi_args = sd::extra_args(multi);
+    std::string disp_args = gd::extra_args(disp);
+    std::string want_res = disp.width > 0 ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string();
+    if (multi.enabled()) {
+        const auto mons = gd::windows_monitors();
+        const sd::Size head0{disp.width > 0 ? disp.width : gd::kDeviceW, disp.height > 0 ? disp.height : gd::kDeviceH};
+        const sd::Plan plan = sd::plan_for(multi, mons, -1, head0);
+        sd::Size sz[sd::kMaxExtra];
+        for (int i = 0; i < sd::kMaxExtra; ++i)
+            sz[i] = i < static_cast<int>(plan.sizes.size()) ? plan.sizes[static_cast<size_t>(i)] : sd::size_for(multi, i, -1, mons, head0);
+        want_res = sd::resolution_value(disp, sz, std::clamp(multi.count, 1, sd::kMaxExtra));
+        disp_args = sd::resolution_arg(want_res);
+        std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "Extra Mac displays: " << multi.count << " (heads 2.." << (1 + multi.count) << "), resolution " << want_res << '\n';
+    }
+    const bool res_changed = sd::current_resolution(all) != want_res;
+    if (res_changed)
+        std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "Mac display: " << (disp.width ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string("device default")) << " (" << disp.why << ")\n";
+    if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || !qmploc::has_own_qmp(all, vm_dir_) || canvas::args_present(all) != !canvas_args.empty() || sd::args_need_update(all, multi) || res_changed ||
+        all.find("l2-cache-size=32M") == std::string::npos ||
+        net::has_lan_card(all) != !lan.empty() ||
+        audio::has_mic_card(all) != !mic.empty() ||
+        !wsm::devices::args_match(all, dev)) {
+        // WSM's own arguments; everything else already in vm.toml (a hand-added or installer-added
+        // `-device wsm-fs-pci,...`, extra -qmp sockets, ...) is kept: reims-ctl's --extra-args replaces the whole list.
+        const std::string wsm_args = "-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
-              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") + "\"");
+              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") +
+              " " + qmploc::own_qmp_arg(vm_dir_) +   // WSM's own QMP: never depends on where reims-ctl puts its socket
+              (lan.empty() ? "" : " " + lan) + (canvas_args.empty() ? "" : " " + canvas_args) + (multi_args.empty() ? "" : " " + multi_args) + (disp_args.empty() ? "" : " " + disp_args) + (mic.empty() ? "" : " " + mic) + (dev.empty() ? "" : " " + dev);
+        const auto existing = xargs::parse_toml_extra_args(all);
+        std::vector<std::string> unsafe;
+        const std::string merged = xargs::merge(wsm_args, existing, &unsafe);
+        for (const auto& u : unsafe)
+            std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "vm.toml: could not keep the argument (it has a quote or line break): " << u << "\n";
+        if (xargs::merged_tokens(wsm_args, existing) != existing) {
+            const std::string bak = vm_dir_ + "\\vm.toml.pre-extra-args";
+            std::error_code bec;
+            if (!std::filesystem::exists(bak)) std::filesystem::copy_file(vm_dir_ + "\\vm.toml", bak, bec);
+            std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "vm.toml extra args updated (WSM's part only; " << xargs::preserved_args(existing).size() << " other argument(s) kept)\n";
+            reims("set " + vm_ + " --extra-args \"" + merged + "\"");
+        }
     }
     std::string v = profile_state();
     if (v.empty() || v == "0") {
@@ -271,6 +473,8 @@ bool RuntimeHost::compact(std::string& err, uint64_t* before_bytes, uint64_t* af
     namespace fs = std::filesystem;
     std::lock_guard<std::mutex> l(mu_);
     if (pid()) { err = "The runtime must be stopped first."; return false; }
+    // Rewriting the image drops its internal snapshots: never silently throw restore points away.
+    if (SnapshotManager(root_).image_has_points()) { err = "Delete the restore points first: freeing up space rewrites the disk and would discard them."; return false; }
     const std::string bin = root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-img.exe";
     const std::string disk = vm_dir_ + "\\disk.qcow2", tmp = vm_dir_ + "\\disk.compact.qcow2", old = vm_dir_ + "\\disk.old.qcow2";
     std::error_code ec;

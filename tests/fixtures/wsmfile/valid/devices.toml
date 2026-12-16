@@ -1,0 +1,23 @@
+schema_version = 1
+# Every [devices] key (docs/virtual-devices.md).
+[devices]
+bus = true
+wifi_status = false
+
+[devices.audio]
+enabled = true
+output = "default"
+input = "Microphone (USB Audio)"
+
+[devices.camera]
+mode = "extension"
+device = "default"
+
+[devices.input]
+enabled = false
+
+[devices.usb]
+remember = [
+  { device = "0a12:0001", choice = "ask" },
+  { device = "1915:520f@2-1.3", choice = "mac" },
+]

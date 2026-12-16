@@ -1,0 +1,4 @@
+#!/bin/sh
+# Mock launchctl for wsm-sim-tune.sh (`simctl spawn UDID launchctl ...`): logs the call to $MOCK_LOG and succeeds.
+echo "launchctl ${MOCK_SPAWN:+[spawn $MOCK_SPAWN] }$*" >> "${MOCK_LOG:-/dev/null}"
+exit 0

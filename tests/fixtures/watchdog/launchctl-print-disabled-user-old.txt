@@ -1,0 +1,4 @@
+disabled services = {
+	"com.apple.Siri.agent" => true
+	"com.apple.photoanalysisd" => false
+}

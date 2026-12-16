@@ -31,17 +31,16 @@ cat > "$HOME/Library/LaunchAgents/com.wsm.mount.plist" <<'EOF'
 EOF
 launchctl load -w "$HOME/Library/LaunchAgents/com.wsm.mount.plist" 2>/dev/null || true
 
-echo "==> [2/3] Building wsm-guest-agent..."
-clang -O2 -Wall -fobjc-arc "$SCRIPT_DIR/wsm_guest_agent.m" \
-    -o /tmp/wsm-guest-agent \
-    -framework Foundation -framework AppKit -framework CoreGraphics
-
-sudo mkdir -p /usr/local/bin
-sudo mv /tmp/wsm-guest-agent /usr/local/bin/wsm-guest-agent
-sudo chmod +x /usr/local/bin/wsm-guest-agent
+echo "==> [2/3] Building wsm-agent (its guest mode is the legacy wsm-guest-agent)..."
+# The source path must not contain spaces; build-all.sh signs with the stable identity when there is one.
+OUT=$(mktemp -d /tmp/wsm-agent-build.XXXXXX)
+sh "$SCRIPT_DIR/build-all.sh" --only wsm-agent --out "$OUT"
+mkdir -p "$HOME/bin"
+cp "$OUT"/* "$HOME/bin/"
+rm -rf "$OUT"
 
 echo "==> [3/3] Registering LaunchAgent (com.wsm.guestagent)..."
-cp "$SCRIPT_DIR/com.wsm.guestagent.plist" "$HOME/Library/LaunchAgents/com.wsm.guestagent.plist"
+sed "s#/Users/wsm/#$HOME/#g" "$SCRIPT_DIR/com.wsm.guestagent.plist" > "$HOME/Library/LaunchAgents/com.wsm.guestagent.plist"
 launchctl unload "$HOME/Library/LaunchAgents/com.wsm.guestagent.plist" 2>/dev/null || true
 launchctl load -w "$HOME/Library/LaunchAgents/com.wsm.guestagent.plist"
 

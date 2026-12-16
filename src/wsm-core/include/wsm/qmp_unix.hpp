@@ -26,7 +26,8 @@ public:
     explicit QmpUnixClient(std::string socket_path = {});
 
     bool execute(const std::string& json_cmd, std::string& response, uint32_t timeout_ms = 3000) const;
-    bool capture_screendump_ppm(const std::string& out_ppm_path, std::string& err) const;
+    // head: which display of the gfx device (0 = the main one; 1 = the canvas display, docs/canvas-display.md).
+    bool capture_screendump_ppm(const std::string& out_ppm_path, std::string& err, int head = 0) const;
     bool send_mouse_click(int32_t abs_x_32k, int32_t abs_y_32k, const std::string& button = "left") const;
     bool send_key_qcode(const std::string& qcode) const;
     bool send_key_combo(const std::vector<std::string>& qcodes, uint32_t hold_ms = 30) const;
@@ -49,7 +50,7 @@ public:
     QmpSession& operator=(const QmpSession&) = delete;
 
     bool execute(const std::string& json_cmd, std::string& response, uint32_t timeout_ms = 3000);
-    bool capture_screendump_ppm(const std::string& out_ppm_path, std::string& err);
+    bool capture_screendump_ppm(const std::string& out_ppm_path, std::string& err, int head = 0);
     void close();
 
 private:

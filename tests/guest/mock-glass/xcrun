@@ -1,0 +1,21 @@
+#!/bin/sh
+# Mock xcrun simctl: `list devices [booted]` lists $MOCK_SIM_BOOTED (space-separated UDIDs) as Booted, and without
+# "booted" also $MOCK_SIM_BOOTING as Booting; `spawn UDID CMD...` runs CMD with MOCK_SPAWN=UDID (the defaults mock
+# then writes into that device), and fails for a UDID in $MOCK_SIM_SPAWN_FAIL. Every call is logged to $MOCK_LOG.
+echo "xcrun $*" >> "${MOCK_LOG:-/dev/null}"
+[ "${1:-}" = simctl ] || { echo "xcrun: mock: only simctl" >&2; exit 1; }
+shift
+case "${1:-}" in
+    list)
+        echo "== Devices =="
+        echo "-- iOS 26.0 --"
+        for u in ${MOCK_SIM_BOOTED:-}; do echo "    iPhone 17 ($u) (Booted) "; done
+        [ "${3:-}" = booted ] && exit 0
+        for u in ${MOCK_SIM_BOOTING:-}; do echo "    iPhone 17 Pro ($u) (Booting) "; done
+        exit 0 ;;
+    spawn)
+        u=$2; shift 2
+        case " ${MOCK_SIM_SPAWN_FAIL:-} " in *" $u "*) echo "An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405)" >&2; exit 149 ;; esac
+        MOCK_SPAWN=$u exec "$@" ;;
+    *) exit 0 ;;
+esac

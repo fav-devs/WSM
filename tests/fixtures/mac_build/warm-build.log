@@ -1,0 +1,57 @@
+macbuild: fingerprint 3f9c0e2b7d1a
+building notes for ios (development) on this Mac, log: /Users/dev/.local/share/macbuild/builds/20261214180000-notes/build.log
+[34m[SETUP_WORKINGDIR][39m Running setup_workingdir
+[SETUP_WORKINGDIR] 2026-12-14T10:01:17-08:00
+[34m[START_BUILD][39m Running start_build
+[START_BUILD] 2026-12-14T10:01:19-08:00
+[34m[READ_EAS_JSON][39m Running read_eas_json
+[READ_EAS_JSON] 2026-12-14T10:01:20-08:00
+[34m[READ_PACKAGE_JSON][39m Running read_package_json
+[READ_PACKAGE_JSON] 2026-12-14T10:01:21-08:00
+[34m[INSTALL_DEPENDENCIES][39m Running install_dependencies
+[INSTALL_DEPENDENCIES] 2026-12-14T10:01:22-08:00
+[34m[READ_APP_CONFIG][39m Running read_app_config
+[READ_APP_CONFIG] 2026-12-14T10:02:57-08:00
+[34m[PREPARE_CREDENTIALS][39m Running prepare_credentials
+[PREPARE_CREDENTIALS] 2026-12-14T10:03:00-08:00
+[34m[PREBUILD][39m Running prebuild
+[PREBUILD] 2026-12-14T10:03:04-08:00
+[34m[INSTALL_PODS][39m Installing pods
+[INSTALL_PODS] 2026-12-14T10:03:39-08:00
+[INSTALL_PODS] Pod installation complete! There are 98 dependencies from the Podfile and 121 total pods installed.
+[34m[CONFIGURE_EXPO_UPDATES][39m Running configure_expo_updates
+[CONFIGURE_EXPO_UPDATES] 2026-12-14T10:06:49-08:00
+[34m[EAGER_BUNDLE][39m Running "expo export:embed --eager --platform ios --dev false"
+[EAGER_BUNDLE] 2026-12-14T10:06:51-08:00
+[EAGER_BUNDLE] iOS Bundled 181234ms index.js (2311 modules)
+[EAGER_BUNDLE] Writing bundle output to: dist/main.jsbundle
+[EAGER_BUNDLE] Copying 23 asset files
+[EAGER_BUNDLE] Done copying assets
+[34m[RUN_FASTLANE][39m Running "fastlane ios build"
+[RUN_FASTLANE] 2026-12-14T10:10:01-08:00
+[RUN_FASTLANE] [10:08:55]: $ set -o pipefail && xcodebuild -workspace ./notes.xcworkspace -scheme notes -configuration Debug -destination 'generic/platform=iOS Simulator' -archivePath /Users/dev/Library/Developer/Xcode/Archives/notes.xcarchive archive | tee /Users/dev/Library/Logs/gym/notes-notes.log | xcpretty
+[RUN_FASTLANE] [10:09:02]: ▸ Compiling ExpoModulesCore
+[RUN_FASTLANE] [10:09:30]: ▸ Compiling React-Core [WARN] deprecated
+[RUN_FASTLANE] remark: compile job cache hit for 'llvmcas://1a2b' => '/tmp/a.o'
+[RUN_FASTLANE] remark: compile job cache hit for 'llvmcas://1a2c' => '/tmp/b.o'
+[RUN_FASTLANE] remark: compile job cache hit for 'llvmcas://1a2d' => '/tmp/c.o'
+[RUN_FASTLANE] remark: compile job cache miss for 'llvmcas://1a2e'
+[RUN_FASTLANE] [10:21:50]: ▸ Linking notes
+[RUN_FASTLANE] ** ARCHIVE SUCCEEDED **
+[34m[PREPARE_ARTIFACTS][39m Running prepare_artifacts
+[PREPARE_ARTIFACTS] 2026-12-14T10:23:21-08:00
+macbuild: phase times
+  SETUP_WORKINGDIR        2s
+  START_BUILD             1s
+  READ_EAS_JSON           1s
+  READ_PACKAGE_JSON       1s
+  INSTALL_DEPENDENCIES    1m 35s
+  READ_APP_CONFIG         3s
+  PREPARE_CREDENTIALS     4s
+  PREBUILD                35s
+  INSTALL_PODS            3m 10s
+  CONFIGURE_EXPO_UPDATES  2s
+  EAGER_BUNDLE            3m 10s
+  RUN_FASTLANE            13m 20s
+  PREPARE_ARTIFACTS       6s
+  total                   22m 10s

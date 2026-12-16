@@ -67,9 +67,9 @@ int main(int argc, char** argv) {
     SendMessageW(hwnd, WM_KEYDOWN, VK_ESCAPE, 0); SendMessageW(hwnd, WM_KEYUP, VK_ESCAPE, 0);
     RECT restored{}; GetWindowRect(hwnd, &restored); CHECK(same_rect(restored, original));
     // The guest green traffic-light button uses the same fullscreen path.
-    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, 0);
+    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, 0); SendMessageW(hwnd, WM_NCLBUTTONUP, HTMAXBUTTON, 0);   // a click: the button acts on release
     GetWindowRect(hwnd, &updated); CHECK(same_rect(updated, full));
-    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, 0);
+    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, 0); SendMessageW(hwnd, WM_NCLBUTTONUP, HTMAXBUTTON, 0);   // a click: the button acts on release
     GetWindowRect(hwnd, &updated); CHECK(same_rect(updated, original));
     const int presses_before = mouse_presses.load();
     SendMessageW(hwnd, WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(200, 100));

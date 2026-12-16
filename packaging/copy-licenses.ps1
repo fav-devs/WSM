@@ -12,8 +12,10 @@ $required = @(
     'LICENSES/third-party/LGPL-3.0.txt', 'LICENSES/third-party/QEMU-COPYING.txt',
     'LICENSES/third-party/QEMU-LICENSE.txt', 'LICENSES/third-party/reims-vgpu-NOTICE.txt',
     'LICENSES/third-party/metal2vulkan-NOTICE.txt', 'LICENSES/third-party/maclator-LICENSE.txt',
-    'LICENSES/third-party/rebar-LICENSE.txt', 'LICENSES/third-party/WebView2-LICENSE.txt',
-    'LICENSES/third-party/WebView2-NOTICE.txt'
+    'LICENSES/third-party/rebar-LICENSE.txt', 'LICENSES/third-party/dotnet-LICENSE.txt',
+    'LICENSES/third-party/WindowsAppSDK-LICENSE.txt', 'LICENSES/third-party/WindowsAppSDK-NOTICE.txt',
+    'LICENSES/third-party/CommunityToolkit-LICENSE.txt',
+    'LICENSES/third-party/WebView2-LICENSE.txt', 'LICENSES/third-party/WebView2-NOTICE.txt'
 )
 foreach ($relative in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $Root $relative) -PathType Leaf)) {
@@ -29,3 +31,12 @@ foreach ($relative in $required) {
 }
 New-Item -ItemType Directory -Path (Join-Path $Stage 'licenses') -Force | Out-Null
 Copy-Item -LiteralPath $edk -Destination (Join-Path $Stage 'licenses/edk2-licenses.txt') -Force
+# The Manager ships the .NET runtime (self-contained publish): add the runtime's own third-party notices from the
+# .NET SDK that built it, next to dotnet-LICENSE.txt.
+$dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
+$dotnetNotices = if ($dotnet) { Join-Path (Split-Path -Parent $dotnet.Source) 'ThirdPartyNotices.txt' } else { '' }
+if ($dotnetNotices -and (Test-Path -LiteralPath $dotnetNotices -PathType Leaf)) {
+    Copy-Item -LiteralPath $dotnetNotices -Destination (Join-Path $Stage 'licenses/dotnet-ThirdPartyNotices.txt') -Force
+} else {
+    throw 'Missing the .NET runtime third-party notices (ThirdPartyNotices.txt next to dotnet.exe): install the .NET 9 SDK used to build the Manager'
+}

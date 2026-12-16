@@ -11,5 +11,8 @@ target_link_libraries(wsm-compositor PUBLIC
     d3d11
     dxgi
     dcomp
+    d3dcompiler
     user32
+    ole32      # drag and drop (RegisterDragDrop, DoDragDrop)
+    shell32    # CF_HDROP, SHCreateStdEnumFmtEtc
 )

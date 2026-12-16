@@ -171,7 +171,7 @@ done
 # SettingsUAUPlugin/IndexSettings inside UserAccountUpdater and blocks Finder from starting.
 for svc in com.apple.backupd-helper com.apple.backupd com.apple.metadata.mds.spindump \
            com.apple.softwareupdated com.apple.mobile.softwareupdated com.apple.analyticsd \
-           com.apple.ReportCrash.Root com.apple.diagnosticd.osactivity; do
+           com.apple.diagnosticd.osactivity; do
     defaults write "$OVR" "$svc" -bool true
 done
 defaults write "$D/Library/Preferences/com.apple.SoftwareUpdate" AutomaticCheckEnabled -bool false
@@ -189,9 +189,15 @@ defaults write "$H/Library/Preferences/com.apple.dock" autohide-delay -float 864
 defaults write "$H/Library/Preferences/com.apple.dock" autohide-time-modifier -float 0
 defaults write "$H/Library/Preferences/com.apple.dock" no-bouncing -bool true
 defaults write "$H/Library/Preferences/com.apple.dock" launchanim -bool false
-# Motion on (fluid in-app and web animations at ~60 fps); transparency stays reduced (GPU work).
+# Motion on (fluid in-app and web animations at ~60 fps). Transparency follows the user's visual effects setting
+# (wsmg glass, ~/Library/Application Support/WSM/transparency): full, with Liquid Glass, unless that file says
+# "reduced" (it does not exist yet at first boot, so this is the default, full).
+RT=false TV=""
+TF="$H/Library/Application Support/WSM/transparency"
+if [ -f "$TF" ]; then read -r TV < "$TF" || true; fi
+[ "$TV" = reduced ] && RT=true
 defaults write "$H/Library/Preferences/com.apple.universalaccess" reduceMotion -bool false
-defaults write "$H/Library/Preferences/com.apple.universalaccess" reduceTransparency -bool true
+defaults write "$H/Library/Preferences/com.apple.universalaccess" reduceTransparency -bool "$RT"
 defaults write "$H/Library/Preferences/NSGlobalDomain" NSAutomaticWindowAnimationsEnabled -bool false
 defaults write "$H/Library/Preferences/com.apple.loginwindow" TALLogoutSavesState -bool false
 # Record the current macOS build/version for UserAccountUpdater so loginwindow launches Dock and

@@ -36,6 +36,12 @@ WizardStyle=modern
 CloseApplications=no
 RestartApplications=no
 
+[InstallDelete]
+; Leftovers of the web (WebView2) Manager, replaced by the WinUI Manager in bin\winui: its HTML folder and its
+; browser profile. Nothing of the user's is in either.
+Type: filesandordirs; Name: "{app}\ui"
+Type: filesandordirs; Name: "{app}\cache\webview2"
+
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
@@ -129,13 +135,14 @@ begin
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
     Services := Locator.ConnectServer('', 'root\CIMV2');
     Processes := Services.ExecQuery('SELECT ExecutablePath, ProcessId FROM Win32_Process WHERE ' +
-      'Name="wsmd.exe" OR Name="WsmManager.exe" OR Name="wsm.exe" OR Name="wsmlaunch.exe"');
+      'Name="wsmd.exe" OR Name="WsmManager.exe" OR Name="WsmManagerWinUI.exe" OR Name="wsm.exe" OR Name="wsmlaunch.exe" OR Name="wsm-netbridge.exe"');
     for I := 0 to Processes.Count - 1 do begin
       Process := Processes.ItemIndex(I);
       if not VarIsNull(Process.ExecutablePath) then begin
         FileName := NormalPath(Process.ExecutablePath);
         if (FileName = TargetBin + 'wsmd.exe') or
            (FileName = TargetBin + 'wsmmanager.exe') or
+           (FileName = TargetBin + 'winui\wsmmanagerwinui.exe') or
            (FileName = TargetBin + 'wsm.exe') or
            (FileName = TargetBin + 'wsmlaunch.exe') then begin
           Log('Closing this installation''s WSM program: ' + FileName);

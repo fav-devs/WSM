@@ -1,5 +1,6 @@
 #include "wsm/app_installer.hpp"
 #include "wsm/guest_app_path.hpp"
+#include "wsm/icon_builder.hpp"
 #include "wsm/shell_integration.hpp"
 
 #include <windows.h>
@@ -121,23 +122,8 @@ int run_hidden_w(std::wstring cmdline, DWORD timeout_ms) {
 } // namespace
 
 bool png_to_ico(const std::string& png_path, const std::string& ico_path) {
-    std::ifstream in(png_path, std::ios::binary);
-    if (!in) return false;
-    std::string png((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (png.size() < 24 || png.compare(1, 3, "PNG") != 0) return false;
-    auto u32 = [](uint32_t v, std::string& o) { for (int i = 0; i < 4; ++i) o += static_cast<char>((v >> (8 * i)) & 0xFF); };
-    auto u16 = [](uint16_t v, std::string& o) { o += static_cast<char>(v & 0xFF); o += static_cast<char>(v >> 8); };
-    std::string ico;
-    u16(0, ico); u16(1, ico); u16(1, ico);               // ICONDIR: reserved, type=icon, count
-    ico += '\0'; ico += '\0'; ico += '\0'; ico += '\0';  // 256x256 (0 = 256), no palette, reserved
-    u16(1, ico); u16(32, ico);                           // planes, bpp
-    u32(static_cast<uint32_t>(png.size()), ico);
-    u32(22, ico);                                        // data offset
-    ico += png;
-    fs::create_directories(fs::path(ico_path).parent_path());
-    std::ofstream out(ico_path, std::ios::binary | std::ios::trunc);
-    out.write(ico.data(), static_cast<std::streamsize>(ico.size()));
-    return static_cast<bool>(out);
+    // Multi-resolution (16..256) ico from the guest's master png; see icon_builder.hpp.
+    return master_png_to_ico(png_path, ico_path);
 }
 
 AppInstaller::AppInstaller(std::string wsm_root, RuntimeHost& runtime, WindowStreamer& streamer,
@@ -241,18 +227,16 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
 
     const std::string inbox = "Library/Caches/WSM/inbox";
     streamer_.guest_exec("mkdir -p ~/" + inbox + " ~/Library/Caches/WSM/icons", nullptr, 20000);
-    if (!streamer_.copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-install.sh", "Library/Caches/WSM/wsm-install.sh")) {
-        fail("The installer couldn't be copied into the macOS runtime."); return;
-    }
-    std::string install_cmd;
+    // The command is built around run_guest_tool's: `wsmg install-app ...` or the copied wsm-install.sh.
+    std::string install_args;
+    std::function<std::string(const std::string&)> wrap;
     if (builtin) {
         // Ships with macOS: nothing to copy, the script only reports it (path vetted in start_builtin).
         set(45, "Adding " + guest_app_name(path));
-        const std::string command = "zsh ~/Library/Caches/WSM/wsm-install.sh --builtin " +
-                                    guest_shell_quote(path) + " ~/Library/Caches/WSM/icons";
+        install_args = "--builtin " + guest_shell_quote(path) + " ~/Library/Caches/WSM/icons";
         // SSH is launched through the Windows ANSI API; encode UTF-8 commands so Unicode app
         // names arrive unchanged and shell metacharacters remain inside the quoted argument.
-        install_cmd = "printf %s " + guest_command_base64(command) + " | base64 -D | zsh";
+        wrap = [](const std::string& command) { return "printf %s " + guest_command_base64(command) + " | base64 -D | zsh"; };
     } else {
     // 2. Copy in. A folder (.app on Windows) is packed first; it can't be copied as one file.
     const std::string display_name = utf8_filename(path);
@@ -293,14 +277,18 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
 
     // 3. Install inside macOS.
     set(45, "Installing");
-    install_cmd = "zsh ~/Library/Caches/WSM/wsm-install.sh ~/" + inbox + "/" + remote_name + " ~/Library/Caches/WSM/icons; "
-                  "rc=$?; rm -f ~/" + inbox + "/" + remote_name + "; exit $rc";
+    install_args = "~/" + inbox + "/" + remote_name + " ~/Library/Caches/WSM/icons";
+    // The copy is removed whatever happens, except when the copied script runs next (run_guest_tool's
+    // fallback codes; a 127 from the script itself leaves it in the inbox cache).
+    wrap = [rm = "~/" + inbox + "/" + remote_name](const std::string& command) {
+        return command + "; rc=$?; [ $rc -eq " + std::to_string(guesttool::kNoWsmg) + " ] || [ $rc -eq 127 ] || rm -f " + rm + "; exit $rc";
+    };
     }
     struct Found { std::string id, name, ver, app, png; };
     std::vector<Found> found;
     std::string last_error;
-    int rc = streamer_.guest_exec(
-        install_cmd,
+    int rc = streamer_.run_guest_tool(
+        guesttool::kInstallApp, install_args,
         nullptr, 120 * 60 * 1000,   // Xcode: unpacking a .xip and its first-launch setup
         [&](const std::string& line) {
             if (line.rfind("STAGE ", 0) == 0) set(60, line.substr(6));
@@ -310,6 +298,7 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
                 if (f.size() >= 5 && !f[0].empty()) found.push_back({f[0], f[1], f[2], f[3], f[4]});
             }
         });
+    if (rc == WindowStreamer::kToolCopyFailed) { fail("The installer couldn't be copied into the macOS runtime."); return; }
     if (rc != 0 || found.empty()) {
         std::string why = last_error.empty() ? "the installer stopped unexpectedly" : last_error;
         fail(std::string(builtin ? "Couldn't add " : "Couldn't install ") +

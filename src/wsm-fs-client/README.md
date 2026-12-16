@@ -1,0 +1,52 @@
+# WsmFsClient.kext: native macOS client for the wsm-fs-pci shared-memory file system
+
+One kext with two parts. **WsmFsPCI** is an IOKit driver for QEMU's `wsm-fs-pci`, PCI 1234:5747. Its transport is defined in `../wsm-fs-kext/wsm_fs_proto.h`. **wsmfs** is a VFS that speaks the FUSE protocol (7.31) to the Windows backend, `src/wsm-virtiofs`, over that device.
+
+| File | Role |
+|---|---|
+| `WsmFsPCI.cpp/.hpp` | Maps BAR0 uncached and BAR1. BAR1 tries write-back, then write-through, write-combine, uncached; the mode used is in IORegistry `WsmFsBar1Cache`. Sets up MSI (INTx fallback). Sets CTRL to ENABLE \| IRQ_ON_COMPLETE \| IRQ_IF_WANTED [\| HOST_POLL]. Publishes a `wsmfs_chan`. |
+| `wsmfs_chan.c/.h` | Transport: 32-slot allocator, submit/wait, orphans, EPOCH, invalidation-ring consumer, sysctls. |
+| `wsmfs_vfs.c` | The VFS: nodes/vnodes, caches, readdirplus, read/write, mutations, pagein/pageout, ring callbacks. |
+| `wsmfs_fake.c` | In-memory FUSE host, built only with `WSMFS_SELFTEST=1` and mounted with `mount_wsmfs -o fake,ro`. It lets the VFS run without the device and checks FORGET/RELEASE accounting. |
+| `mount_wsmfs.c` | `sudo mount_wsmfs [-o ro,ttl=ms,uid=,gid=,noxattr,fake] none <dir>` |
+| `tools/wsmfs_check.c`, `tests/` | Pattern, read, statdir, smallread and mmap checks. `selftest.sh` is the fake-host test; `mk-guest-test.sh` embeds the tools in a guest script. |
+| `build.sh` | Builds on the guest over ssh with `-Wall -Wextra -Werror`. **Fails if any import is unresolved or resolves to `com.apple.kpi.private`.** |
+
+## Transport (M1)
+- **Submit:** fill the slot, store-release SUBMITTED, then ring the doorbell. With HOST_POLL there is no doorbell, so no VM exit.
+- **Wait:** spin first (`vfs.wsmfs.spin_us`, default 50). Then set WANT_IRQ, issue a full barrier, and use `assert_wait_timeout` → re-check → `thread_block`. The **interrupt filter** (primary context) wakes waiters directly with `thread_wakeup`: no work-loop hop and no mutex.
+- **Safety net:** a 10 ms re-check timeout.
+- **Measured:** spin 0 costs ~77-80 µs per GETATTR round trip; it was ~609 µs before this change. Of that, filter to running thread is ~11 µs; the rest is host service plus interrupt injection. With a spin long enough to catch the reply (host_poll=1) it is ~11 µs.
+- **Timeouts:** 30 s gives EIO; the slot is orphaned and reaped once the host marks it DONE.
+- **EPOCH:** a changed EPOCH makes the mount stale (EIO; remount).
+
+## VFS (M2, M4, M5-lite)
+- **Nodes** are keyed by FUSE nodeid and hold attributes, a dentry (parent + name) and nlookup. Nodes without a vnode go on an LRU; trimming sends BATCH_FORGET. FORGET accounting is proven exact by the fake.
+- **READDIRPLUS** (512 KiB chunks) primes the attribute and dentry caches, so `ls -l` needs no per-file requests.
+- **Reads:** 1 MiB FUSE READs served straight from the slot, with one cached chunk plus async read-ahead per vnode.
+- **Writes:** write-through. Create, mkdir, remove, rmdir, rename and setattr invalidate the name, attribute and listing caches after each change.
+- **mmap:** pagein and pageout go directly between the UPL and FUSE READ/WRITE, with a separate pager handle and lock. There is no cluster layer yet.
+- **Coherence:** the host's invalidation ring (`wsmfs_notify_ring` at BAR1+2048) is drained at the start of lookup/getattr/readdir/open/read and by a 100 ms `thread_call`. The poll catches changes hidden behind VFS name-cache hits, which never reach the FS.
+  - INODE expires the attributes and invalidates UBC pages and read chunks.
+  - ENTRY removes the dentry, purges the name and negative entries, and marks the listing dirty.
+  - ALL or overflow drops everything.
+  - With a ring, the default TTL is 60 s (`vfs.wsmfs.ring_ttl_ms`); `-o ttl=` still overrides it.
+- **Symlinks:** the host stores a symlink as a `WSMLNK1
+<target>` file with FILE_ATTRIBUTE_SYSTEM and reports S_IFLNK.
+  - The client creates VLNK vnodes. `vnop_symlink` sends FUSE SYMLINK (`name\0target\0`). `vnop_readlink` sends FUSE READLINK and caches the target with the attribute TTL; ring invalidations drop it.
+  - Hard links return ENOTSUP.
+- **Xattrs:** nothing is stored by default: getxattr gives ENOATTR, listxattr returns an empty list, removexattr gives ENOATTR, and setxattr is accepted and discarded (`vfs.wsmfs.noxattr_set_errno`, 0). EPERM there broke `cp -p` and `cp -R`. No `._` files are created.
+  - `-o xattr`: ENOTSUP, so the VFS keeps xattrs in AppleDouble `._` files, as on FAT/SMB.
+- **chmod** is forwarded as FATTR_MODE; the host does not persist modes yet.
+- **Not done:** a UBC/cluster read path and locks.
+
+## Tunables (`sysctl vfs.wsmfs`)
+- Transport: `spin_us`, `host_poll`, `timeout_s`.
+- Caches: `attr_ttl_ms`, `ring_ttl_ms`, `readdir_bytes`, `max_held`, `max_lru`, `readahead`.
+- Counters: `st_*` (transport, including the `st_lat_*` wait breakdown, which is writable so it can be zeroed) and `v_*` (VFS).
+
+## Known issues
+- **Host: rename onto a file that is open on Windows fails with EACCES.** The file can be held open by a Mac fd or by the host handle cache. This breaks `git init`/`git clone`, which rename `config.lock` over `config`. Fix it on the host with POSIX rename/delete semantics.
+- **Host: no x bits.** Files report 0644, so scripts (e.g. `node_modules/.bin`) cannot be executed until the host persists FATTR_MODE.
+- **Parallel readers of one file** share one read cache per vnode. Results are correct but slower.
+- **Spotlight (mds) indexes a fresh mount**, which adds background load.

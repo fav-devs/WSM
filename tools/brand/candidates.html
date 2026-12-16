@@ -1,0 +1,16 @@
+<!doctype html><meta charset=utf-8><style>
+body{margin:0;font:14px "Segoe UI",sans-serif;background:#e9ecf3;width:1500px}
+.row{display:grid;grid-template-columns:repeat(3,1fr);gap:0}
+.pane{padding:36px 30px;display:grid;justify-items:center;gap:22px}
+.dark{background:#14161d;color:#eee}.light{background:#f3f4f8;color:#222}
+h2{margin:0;font-size:20px}small{opacity:.7}
+.big{width:300px;height:300px;filter:drop-shadow(0 18px 24px rgba(0,0,0,.35))}
+.sizes{display:flex;align-items:end;gap:18px}.sizes img{display:block}
+.tray{display:flex;gap:10px;align-items:center;background:#1f2937;padding:6px 12px;border-radius:8px}
+</style><div class=row id=r></div><script>
+const names=["1  Stacked windows","2  Two panes","3  W monogram"];
+r.innerHTML=names.map((n,i)=>`<div class="pane ${i==1?'':''}light"><h2>${n}</h2><img class=big src=candidate-${i+1}.svg>
+<div class=sizes>${[16,24,32,48,64].map(s=>`<img src=candidate-${i+1}.svg width=${s} height=${s}>`).join("")}</div><small>16 / 24 / 32 / 48 / 64 px</small></div>`).join("")
++names.map((n,i)=>`<div class="pane dark"><img class=big src=candidate-${i+1}.svg><div class=sizes>${[16,24,32,48,64].map(s=>`<img src=candidate-${i+1}.svg width=${s} height=${s}>`).join("")}</div><div class=tray><img src=candidate-${i+1}.svg width=16 height=16><span>tray, 16 px on dark</span></div></div>`).join("");
+r.style.gridTemplateColumns="repeat(3,1fr)";
+</script>

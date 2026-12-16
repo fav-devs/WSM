@@ -1,0 +1,8 @@
+schema_version = 1
+[vm]
+auto_start = true
+idle_shutdown = true
+[links]
+rules = [{ match = "corp.example", target = "windows" }]
+[network]
+mode = "nat"

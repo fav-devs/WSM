@@ -1,0 +1,934 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fav-devs/WSM/blob/main/docs/wsmfile.schema.json",
+  "title": "wsm.toml (Wsmfile)",
+  "description": "Declarative configuration of WSM, the Windows Subsystem for macOS. Every key is optional; keys that are not written are not managed. Reference: docs/wsmfile.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Format version of this file. Always 1."
+    },
+    "include": {
+      "type": "object",
+      "description": "Files layered under this one (this file wins). Tables merge key by key; values and arrays are replaced.",
+      "additionalProperties": false,
+      "properties": {
+        "files": {
+          "type": "array",
+          "description": "Paths, relative to this file or absolute; %NAME% expands environment variables.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16
+        },
+        "required": {
+          "type": "boolean",
+          "description": "When false, a missing include is skipped with a warning. Default true."
+        }
+      }
+    },
+    "vm": {
+      "type": "object",
+      "description": "The macOS virtual machine.",
+      "additionalProperties": false,
+      "properties": {
+        "cpus": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 64,
+          "description": "CPU cores for macOS (with memory_mib). Applies at the next macOS start. POST /api/settings/resources."
+        },
+        "memory_mib": {
+          "type": "integer",
+          "minimum": 4096,
+          "maximum": 1048576,
+          "description": "Memory for macOS in MiB (with cpus). Applies at the next macOS start."
+        },
+        "gpu": {
+          "type": "string",
+          "pattern": "^(auto|[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4})$",
+          "description": "\"auto\" or a PCI vendor:device id. POST /api/settings/gpu."
+        },
+        "auto_start": {
+          "type": "boolean",
+          "description": "Start WSM when you sign in to Windows. POST /api/settings/auto-start."
+        },
+        "idle_shutdown": {
+          "type": "boolean",
+          "description": "Shut macOS down after it has been paused for a while. POST /api/settings/idle-shutdown."
+        },
+        "audio_input": {
+          "type": "boolean",
+          "description": "Microphone for Mac apps (next macOS start). POST /api/settings/audio-input."
+        },
+        "display": {
+          "type": "object",
+          "description": "Display settings.",
+          "additionalProperties": false,
+          "properties": {
+            "ui_scale": {
+              "description": "\"auto\" or a percentage 100..300 in steps of 25. POST /api/settings/ui-scale.",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "auto"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 300,
+                  "multipleOf": 25
+                }
+              ]
+            },
+            "extra": {
+              "type": "object",
+              "description": "Real extra Mac displays for Desktop mode, one per extra Windows monitor (next macOS start). POST /api/settings/second-display. See docs/multi-display.md.",
+              "additionalProperties": false,
+              "properties": {
+                "mode": {
+                  "type": "string",
+                  "enum": ["off", "auto", "on"],
+                  "description": "off: one Mac display (Span all still works); auto/on: Desktop mode shows one Mac display per Windows monitor."
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2,
+                  "description": "How many extra Mac displays (heads 2 and 3 of the virtual GPU)."
+                },
+                "main_monitor": {
+                  "type": "integer",
+                  "minimum": -1,
+                  "maximum": 15,
+                  "description": "Windows monitor (EnumDisplayMonitors order) that shows the main Mac display ; -1 (the default) = the primary monitor."
+                },
+                "monitor_1": {
+                  "type": "integer",
+                  "minimum": -1,
+                  "maximum": 15,
+                  "description": "Windows monitor of extra display 1; -1 = the next free one in index order."
+                },
+                "monitor_2": {
+                  "type": "integer",
+                  "minimum": -1,
+                  "maximum": 15,
+                  "description": "Windows monitor of extra display 2; -1 = the next free one in index order."
+                },
+                "size_1": {
+                  "type": "string",
+                  "pattern": "^(auto|[0-9]{3,4}x[0-9]{3,4})$",
+                  "description": "\"auto\" (the monitor's own size) or WIDTHxHEIGHT in pixels, 640 to 8192."
+                },
+                "size_2": {
+                  "type": "string",
+                  "pattern": "^(auto|[0-9]{3,4}x[0-9]{3,4})$",
+                  "description": "\"auto\" (the monitor's own size) or WIDTHxHEIGHT in pixels, 640 to 8192."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "description": "Host resources.",
+      "additionalProperties": false,
+      "properties": {
+        "host_usage": {
+          "type": "string",
+          "enum": [
+            "balanced",
+            "low",
+            "unlimited"
+          ],
+          "description": "How much of the PC macOS may use. POST /api/settings/host-usage."
+        },
+        "profiles": {
+          "type": "object",
+          "description": "Resource profiles: a lean size for app windows and a bigger one for the Mac desktop. POST /api/settings/resource-profiles.",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Use profiles (vm.cpus and vm.memory_mib must then be left out)."
+            },
+            "lean": {
+              "type": "object",
+              "description": "Size for app windows.",
+              "additionalProperties": false,
+              "properties": {
+                "cpus": {
+                  "type": "integer",
+                  "minimum": 2,
+                  "maximum": 64,
+                  "description": "CPU cores"
+                },
+                "memory_mib": {
+                  "type": "integer",
+                  "minimum": 4096,
+                  "maximum": 1048576,
+                  "description": "Memory in MiB (multiples of 256)"
+                }
+              },
+              "required": [
+                "cpus",
+                "memory_mib"
+              ]
+            },
+            "desktop": {
+              "type": "object",
+              "description": "Size for the Mac desktop and full session.",
+              "additionalProperties": false,
+              "properties": {
+                "cpus": {
+                  "type": "integer",
+                  "minimum": 2,
+                  "maximum": 64,
+                  "description": "CPU cores"
+                },
+                "memory_mib": {
+                  "type": "integer",
+                  "minimum": 4096,
+                  "maximum": 1048576,
+                  "description": "Memory in MiB (multiples of 256)"
+                }
+              },
+              "required": [
+                "cpus",
+                "memory_mib"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "apps": {
+      "type": "object",
+      "description": "The Mac app library.",
+      "additionalProperties": false,
+      "properties": {
+        "update_policy": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "ask",
+            "off"
+          ],
+          "description": "Default update policy for apps. POST /api/library/settings."
+        },
+        "update_check": {
+          "type": "string",
+          "enum": [
+            "daily",
+            "weekly",
+            "off"
+          ],
+          "description": "How often WSM checks for app updates."
+        },
+        "update_time": {
+          "type": "string",
+          "pattern": "^(|([01][0-9]|2[0-3]):[0-5][0-9])$",
+          "description": "\"HH:MM\" local time for checks, or \"\" for any time macOS runs."
+        },
+        "start_vm_for_updates": {
+          "type": "boolean",
+          "description": "Let the update check start macOS. Default false: updates only run while macOS is already running."
+        },
+        "remove_unlisted": {
+          "type": "boolean",
+          "description": "Remove apps that are not listed in apps.install (Apple's own apps are never removed)."
+        },
+        "install": {
+          "type": "array",
+          "description": "Apps that must be installed. POST /api/library/install.",
+          "items": {
+            "type": "object",
+            "description": "One app.",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,255}$",
+                "description": "Bundle id, e.g. org.mozilla.firefox."
+              },
+              "source": {
+                "type": "string",
+                "pattern": "^(cask|mas|url|file|builtin):.+$",
+                "description": "cask:<token>, mas:<App Store id>, url:https://..., file:C:\\\\path\\\\App.dmg or builtin:/Applications/Safari.app."
+              },
+              "version": {
+                "type": "string",
+                "description": "Pin: never update past this version."
+              },
+              "update": {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "ask",
+                  "off"
+                ],
+                "description": "Update policy for this app (default: apps.update_policy). POST /api/library/policy."
+              }
+            },
+            "required": [
+              "source"
+            ]
+          }
+        }
+      }
+    },
+    "links": {
+      "type": "object",
+      "description": "Which links open where. POST /api/settings/links.",
+      "additionalProperties": false,
+      "properties": {
+        "mac_to_windows": {
+          "type": "boolean",
+          "description": "Links clicked in Mac apps open in Windows."
+        },
+        "default": {
+          "type": "string",
+          "enum": [
+            "windows",
+            "mac"
+          ],
+          "description": "Where links without a rule open."
+        },
+        "ask_first": {
+          "type": "array",
+          "description": "Hosts that ask before opening.",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9.*=-]{1,253}$"
+          },
+          "maxItems": 200
+        },
+        "rules": {
+          "type": "array",
+          "description": "Host rules, first match wins (same shape as link-rules.json).",
+          "items": {
+            "type": "object",
+            "description": "A rule.",
+            "additionalProperties": false,
+            "properties": {
+              "match": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9.*=-]{1,253}$",
+                "description": "Host pattern, e.g. github.com or *.apple.com."
+              },
+              "target": {
+                "type": "string",
+                "enum": [
+                  "mac",
+                  "windows"
+                ],
+                "description": "Where it opens."
+              }
+            },
+            "required": [
+              "match",
+              "target"
+            ]
+          },
+          "maxItems": 500
+        }
+      }
+    },
+    "notifications": {
+      "type": "object",
+      "description": "Mac notifications as Windows toasts. POST /api/settings/notifications.",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Show Mac notifications on Windows."
+        },
+        "respect_focus_assist": {
+          "type": "boolean",
+          "description": "Stay quiet while Windows Focus Assist is on."
+        },
+        "show_body": {
+          "type": "boolean",
+          "description": "Show the text (false: only the app name)."
+        },
+        "rate_per_minute": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120,
+          "description": "At most this many toasts a minute."
+        },
+        "rate_per_app_per_minute": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "description": "At most this many toasts a minute per app."
+        },
+        "apps": {
+          "type": "array",
+          "description": "Per-app rules.",
+          "items": {
+            "type": "object",
+            "description": "A rule.",
+            "additionalProperties": false,
+            "properties": {
+              "bundle": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,255}$",
+                "description": "The app's bundle id."
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "default",
+                  "mute",
+                  "silent"
+                ],
+                "description": "default, mute or silent (no sound)."
+              }
+            },
+            "required": [
+              "bundle",
+              "mode"
+            ]
+          }
+        }
+      }
+    },
+    "hotkeys": {
+      "type": "object",
+      "description": "Global shortcuts. \"\" turns one off, \"default\" restores it. POST /api/settings/hotkeys.",
+      "additionalProperties": false,
+      "properties": {
+        "show-hide": {
+          "type": "string",
+          "description": "Show or hide all Mac windows."
+        },
+        "launcher": {
+          "type": "string",
+          "description": "Quick launcher."
+        },
+        "pause-resume": {
+          "type": "string",
+          "description": "Pause or resume macOS."
+        },
+        "desktop": {
+          "type": "string",
+          "description": "Open or close the Mac desktop."
+        }
+      }
+    },
+    "files": {
+      "type": "object",
+      "description": "Files between Windows and the Mac.",
+      "additionalProperties": false,
+      "properties": {
+        "windows_drives": {
+          "type": "boolean",
+          "description": "Windows drives in Mac apps under ~/Windows. POST /api/share."
+        },
+        "mac_files": {
+          "type": "boolean",
+          "description": "Mac files in Explorer (needs macOS running). POST /api/files/start|stop."
+        }
+      }
+    },
+    "network": {
+      "type": "object",
+      "description": "Mac networking. POST /api/net/mode, /api/net/forward.",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "nat",
+            "bridged"
+          ],
+          "description": "nat (default) or bridged (a LAN address)."
+        },
+        "adapter": {
+          "type": "string",
+          "description": "Windows adapter for bridged mode (name or id)."
+        },
+        "prune_forwards": {
+          "type": "boolean",
+          "description": "Remove port forwards that are not listed here."
+        },
+        "forward": {
+          "type": "array",
+          "description": "Port forwards from the PC to the Mac.",
+          "items": {
+            "type": "object",
+            "description": "A forward.",
+            "additionalProperties": false,
+            "properties": {
+              "host": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "description": "PC port."
+              },
+              "guest": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "description": "Mac port."
+              },
+              "proto": {
+                "type": "string",
+                "enum": [
+                  "tcp",
+                  "udp"
+                ],
+                "description": "Protocol."
+              },
+              "bind": {
+                "type": "string",
+                "enum": [
+                  "127.0.0.1",
+                  "0.0.0.0"
+                ],
+                "description": "Who may connect on the PC."
+              },
+              "label": {
+                "type": "string",
+                "maxLength": 40,
+                "description": "A name for it."
+              }
+            },
+            "required": [
+              "host",
+              "guest"
+            ]
+          }
+        }
+      }
+    },
+    "integration": {
+      "type": "object",
+      "description": "Windows integration of the app library. POST /api/settings/integration.",
+      "additionalProperties": false,
+      "properties": {
+        "start_menu_folder": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[^<>:\"/\\\\|?*]*$",
+          "description": "Start menu folder for Mac apps (\"\" = top level). Default \"Mac Apps\"."
+        },
+        "desktop_shortcuts": {
+          "type": "boolean",
+          "description": "A Desktop shortcut for each Mac app."
+        },
+        "context_menu": {
+          "type": "boolean",
+          "description": "\"Add to WSM\" on .dmg, .pkg, .zip, .tgz and .app in Explorer."
+        },
+        "open_with": {
+          "type": "array",
+          "description": "File types that open with WSM on double-click.",
+          "items": {
+            "type": "string",
+            "enum": [
+              ".dmg",
+              ".pkg",
+              ".app"
+            ],
+            "description": "A file type."
+          },
+          "maxItems": 3,
+          "uniqueItems": true
+        }
+      }
+    },
+    "guest": {
+      "type": "object",
+      "description": "Inside macOS: run at provisioning and on every apply (idempotent). POST /api/guest/config.",
+      "additionalProperties": false,
+      "properties": {
+        "start_vm": {
+          "type": "boolean",
+          "description": "Start macOS to apply this section when it is off. Default false."
+        },
+        "command_line_tools": {
+          "type": "boolean",
+          "description": "Install the Xcode Command Line Tools."
+        },
+        "homebrew": {
+          "type": "boolean",
+          "description": "Install Homebrew."
+        },
+        "brew": {
+          "type": "array",
+          "description": "Homebrew formulae to install.",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._@+/-]{1,100}$"
+          },
+          "maxItems": 300,
+          "uniqueItems": true
+        },
+        "defaults": {
+          "type": "array",
+          "description": "defaults write entries.",
+          "items": {
+            "type": "object",
+            "description": "One preference.",
+            "additionalProperties": false,
+            "properties": {
+              "domain": {
+                "type": "string",
+                "description": "Preference domain, e.g. com.apple.dock or NSGlobalDomain."
+              },
+              "key": {
+                "type": "string",
+                "description": "Preference key."
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "bool",
+                  "int",
+                  "float",
+                  "string"
+                ],
+                "description": "Value type (default: from the value)."
+              },
+              "value": {
+                "description": "The value.",
+                "type": [
+                  "boolean",
+                  "integer",
+                  "number",
+                  "string"
+                ]
+              },
+              "current_host": {
+                "type": "boolean",
+                "description": "Write to the current-host (ByHost) domain."
+              }
+            },
+            "required": [
+              "domain",
+              "key",
+              "value"
+            ]
+          }
+        },
+        "launch_agents": {
+          "type": "array",
+          "description": "Launch agents in ~/Library/LaunchAgents.",
+          "items": {
+            "type": "object",
+            "description": "An agent.",
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,120}$",
+                "description": "Its label (not com.wsm.* or com.apple.*)."
+              },
+              "program": {
+                "type": "array",
+                "description": "Program and arguments; the first is an absolute path.",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "maxItems": 64
+              },
+              "run_at_load": {
+                "type": "boolean",
+                "description": "Start at login. Default true."
+              },
+              "keep_alive": {
+                "type": "boolean",
+                "description": "Restart when it quits. Default false."
+              }
+            },
+            "required": [
+              "label",
+              "program"
+            ]
+          }
+        },
+        "scripts": {
+          "type": "array",
+          "description": "Shell scripts run by zsh as the Mac user.",
+          "items": {
+            "type": "object",
+            "description": "A script.",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,80}$",
+                "description": "A unique name."
+              },
+              "run": {
+                "type": "string",
+                "enum": [
+                  "once",
+                  "always"
+                ],
+                "description": "once (default): again only when the text changes; always: on every apply."
+              },
+              "shell": {
+                "type": "string",
+                "description": "The script text."
+              }
+            },
+            "required": [
+              "name",
+              "shell"
+            ]
+          }
+        }
+      }
+    },
+    "shell": {
+      "type": "object",
+      "description": "Windows shell options.",
+      "additionalProperties": false,
+      "properties": {
+        "iconic_thumbnails": {
+          "type": "boolean",
+          "description": "Taskbar previews drawn by WSM. POST /api/settings/iconic-thumbnails."
+        },
+        "sharper_scaling": {
+          "type": "boolean",
+          "description": "Sharper scaling of Mac windows. POST /api/settings/native-resample."
+        },
+        "full_session_shortcut": {
+          "type": "boolean",
+          "description": "Start menu entry \"macOS (full session)\". POST /api/session/shortcut."
+        }
+      }
+    },
+    "windows": {
+      "type": "object",
+      "description": "Window mode. POST /api/settings/canvas-display (docs/canvas-display.md).",
+      "additionalProperties": false,
+      "properties": {
+        "canvas": {
+          "type": "string",
+          "enum": ["off", "auto", "on"],
+          "description": "Canvas display (experimental): arrange the streamed Mac windows on a hidden second Mac display and crop them from it. Default off."
+        },
+        "canvas_source": {
+          "type": "string",
+          "enum": ["auto", "vnc", "screendump"],
+          "description": "Where the canvas display's pixels come from. auto: VNC head 1 when the VM was started with it, else QMP screendumps."
+        }
+      }
+    },
+    "snapshots": {
+      "type": "object",
+      "description": "Restore points. POST /api/snapshots {\"action\":\"settings\"}.",
+      "additionalProperties": false,
+      "properties": {
+        "keep_auto_points": {
+          "type": "integer",
+          "minimum": -1,
+          "maximum": 50,
+          "description": "Automatic restore points kept (-1 = all)."
+        },
+        "reserve_gb": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2048,
+          "description": "Free space kept for macOS, in GB."
+        },
+        "before_wsm_update": {
+          "type": "boolean",
+          "description": "A restore point before each WSM update."
+        },
+        "before_repair": {
+          "type": "boolean",
+          "description": "A restore point before a repair."
+        },
+        "safety_before_restore": {
+          "type": "boolean",
+          "description": "A safety point before restoring another one."
+        }
+      }
+    },
+    "devices": {
+      "type": "object",
+      "description": "Virtual devices for the Mac, shared with Windows over the WSM bus (docs/virtual-devices.md). GET/POST /api/settings/devices. bus, wifi_status, audio and camera apply at the next macOS start; input and usb apply at once. Everything is off by default.",
+      "additionalProperties": false,
+      "properties": {
+        "bus": {
+          "type": "boolean",
+          "description": "Add the WSM bus device even with no bus feature on (it is added anyway for audio, the camera extension, input and wifi_status). Needs a QEMU built with packaging/qemu/wsm-bus."
+        },
+        "wifi_status": {
+          "type": "boolean",
+          "description": "Send the PC's Wi-Fi name and signal to the Mac (cosmetic; no Wi-Fi device). The name needs Windows location permission."
+        },
+        "audio": {
+          "type": "object",
+          "description": "WSM Speakers / WSM Microphone on the Mac (the WSM Audio plug-in), bridged to Windows audio devices.",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Turn the WSM Audio devices on."
+            },
+            "output": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "Windows playback device (its name as Manager > Devices & Notifications > Devices shows it) or \"default\".",
+              "not": {
+                "const": "off"
+              }
+            },
+            "input": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "Windows microphone (its name), \"default\", or \"off\" for no WSM Microphone. Microphone access follows Windows' privacy setting."
+            }
+          }
+        },
+        "camera": {
+          "type": "object",
+          "description": "A Windows webcam for Mac apps.",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "off",
+                "uvc",
+                "extension"
+              ],
+              "description": "off; uvc = a USB webcam that macOS drives itself (QEMU wsm-uvc device, no Mac software); extension = the WSM Camera CMIO extension over the bus (needs a signed extension or SIP off)."
+            },
+            "device": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "Windows camera (its name) or \"default\"."
+            },
+            "transfer": {
+              "type": "string",
+              "enum": [
+                "iso",
+                "bulk"
+              ],
+              "description": "USB transfer type for mode = \"uvc\" (iso is what macOS expects; bulk allows more bandwidth)."
+            }
+          }
+        },
+        "input": {
+          "type": "object",
+          "description": "Windows keyboards, mice and game controllers exposed to macOS as native HID devices (Windows keeps them).",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "description": "Share input devices with the Mac."
+            },
+            "rules": {
+              "type": "array",
+              "maxItems": 64,
+              "description": "First match wins; with no rule, game controllers are shared while the WSM window is focused and keyboards/mice are not (the WSM window already types into the Mac).",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "match",
+                  "forward"
+                ],
+                "properties": {
+                  "match": {
+                    "type": "string",
+                    "pattern": "^(keyboard|mouse|gamepad|\\*|[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}|xinput:[0-3]|path:.+)$",
+                    "description": "keyboard, mouse, gamepad, * (any), vvvv:pppp (USB ids), xinput:0..3 (an Xbox controller slot) or path:<Raw Input device path>."
+                  },
+                  "forward": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "focused",
+                      "always"
+                    ],
+                    "description": "off; focused = only while a WSM window is in front; always."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "usb": {
+          "type": "object",
+          "description": "The dedicated USB device flow (`wsm usb devices|give|return`).",
+          "additionalProperties": false,
+          "properties": {
+            "remember": {
+              "type": "array",
+              "description": "Devices that go to the Mac (or stay with Windows) without asking. This list replaces WSM's remembered choices; a device not listed is asked about.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "device",
+                  "choice"
+                ],
+                "properties": {
+                  "device": {
+                    "type": "string",
+                    "pattern": "^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}([/@][^\"\\\\\\u0000-\\u001f]+)?$",
+                    "maxLength": 160,
+                    "description": "vvvv:pppp, vvvv:pppp/<serial> or vvvv:pppp@<port>, as `wsm usb devices` shows it."
+                  },
+                  "choice": {
+                    "type": "string",
+                    "enum": [
+                      "ask",
+                      "mac",
+                      "windows"
+                    ],
+                    "description": "mac = give it to the Mac when macOS starts (never past a warning that needs confirmation); windows = never offer it; ask."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "description": "Adaptive memory (docs/adaptive-memory.md): macOS holds what it uses plus headroom and gives the rest back to Windows. GET/POST /api/settings/memory. adaptive and limit_mib apply at once; release applies at the next macOS start. On by default.",
+      "additionalProperties": false,
+      "properties": {
+        "adaptive": {
+          "type": "boolean",
+          "description": "Let wsm-memd in the Mac give unused memory back (default true). false: macOS keeps all of its RAM."
+        },
+        "limit_mib": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4194304,
+          "description": "A ceiling on what macOS may use, in MiB (0 = none; otherwise at least 2048). macOS still gets what it needs plus headroom."
+        },
+        "release": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "trim",
+            "trim-reset",
+            "off"
+          ],
+          "description": "How Windows takes back what macOS gave (wsm-bus-pci balloon= in vm.toml, next macOS start). auto: trim-reset on WSM's shared-section RAM, discard on private RAM. off: macOS gives memory back but Windows keeps it."
+        }
+      }
+    }
+  }
+}

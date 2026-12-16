@@ -1,0 +1,20 @@
+// Eight deliberately different logo directions: shapes, palettes and ideas all vary. node tools/brand/bold/make.mjs
+import fs from "node:fs"; import path from "node:path";
+const dir = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
+const svg = (b, d = "") => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><defs>${d}</defs>${b}</svg>\n`;
+const lg = (id, a, b, x2 = 0, y2 = 1) => `<linearGradient id="${id}" x1="0" y1="0" x2="${x2}" y2="${y2}"><stop offset="0" stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>`;
+// pixel W on a 7x7 grid
+const px = () => { const rows = ["X.....X", "X.....X", "X..X..X", "X..X..X", "X.X.X.X", "XX...XX", "X.....X"]; let o = ""; rows.forEach((r, y) => [...r].forEach((c, x) => { if (c === "X") o += `<rect x="${232 + x * 80}" y="${232 + y * 80}" width="72" height="72" rx="14" fill="#7CF5C8"/>`; })); return o; };
+const V = {
+  "1-circle-panes": svg(`<circle cx="512" cy="512" r="480" fill="url(#g)"/><path d="M250 330H430L512 600L594 330H774L640 770H520L512 740L504 770H384Z" fill="#fff" opacity=".0"/><path d="M236 300L372 740H452L512 540L572 740H652L788 300H690L612 590L552 380H472L412 590L334 300Z" fill="#fff"/>`, lg("g", "#19C7B2", "#0B3D91")),
+  "2-hexagon": svg(`<path d="M512 56L930 284V740L512 968L94 740V284Z" fill="url(#g)" stroke="#fff" stroke-opacity=".0"/><rect x="300" y="300" width="424" height="424" rx="40" fill="none" stroke="#fff" stroke-width="64"/><circle cx="512" cy="512" r="70" fill="#fff"/>`, lg("g", "#FF9F43", "#E8472E")),
+  "3-wordmark": svg(`<rect x="32" y="32" width="960" height="960" rx="224" fill="#0B0B0F"/><text x="512" y="600" text-anchor="middle" font-family="Segoe UI Variable Display,Segoe UI,Arial Black,sans-serif" font-weight="900" font-size="270" letter-spacing="-12" fill="#fff">WSM</text><rect x="212" y="660" width="600" height="28" rx="14" fill="#2F7BFF"/>`),
+  "4-light-tile": svg(`<rect x="32" y="32" width="960" height="960" rx="224" fill="#F4F6FB"/><rect x="32.5" y="32.5" width="959" height="959" rx="223.5" fill="none" stroke="#D5DAE6"/><path d="M236 300L372 740L512 470L652 740L788 300" fill="none" stroke="#1F6BFF" stroke-width="104" stroke-linecap="round" stroke-linejoin="round"/><circle cx="512" cy="300" r="56" fill="#1F6BFF"/>`),
+  "5-diamond": svg(`<g transform="rotate(45 512 512)"><rect x="150" y="150" width="724" height="724" rx="150" fill="url(#g)"/></g><rect x="352" y="352" width="320" height="320" rx="36" fill="none" stroke="#fff" stroke-width="56" />`, lg("g", "#5EEAD4", "#1D4ED8", 1, 1)),
+  "6-arch-door": svg(`<rect x="32" y="32" width="960" height="960" rx="224" fill="#12372A"/><path d="M312 800V440A200 200 0 0 1 712 440V800Z" fill="#7CF5C8"/><path d="M312 800V440A200 200 0 0 1 512 240V800Z" fill="#fff" opacity=".9"/><rect x="232" y="800" width="560" height="40" rx="20" fill="#7CF5C8"/>`),
+  "7-bridge": svg(`<rect x="32" y="32" width="960" height="960" rx="224" fill="url(#g)"/><rect x="190" y="560" width="220" height="220" rx="20" fill="#fff"/><circle cx="714" cy="670" r="110" fill="#fff"/><path d="M300 540C300 320 724 320 724 540" fill="none" stroke="#fff" stroke-width="56" stroke-linecap="round"/>`, lg("g", "#FF7A6B", "#C2235A")),
+  "8-pixel-w": svg(`<rect x="32" y="32" width="960" height="960" rx="224" fill="#0E1624"/>${px()}`),
+};
+for (const [k, v] of Object.entries(V)) fs.writeFileSync(path.join(dir, `${k}.svg`), v);
+const n = Object.keys(V);
+fs.writeFileSync(path.join(dir, "sheet.html"), `<!doctype html><meta charset=utf-8><style>body{margin:0;width:1600px;font:15px "Segoe UI",sans-serif;background:#f3f4f8}.g{display:grid;grid-template-columns:repeat(4,1fr)}.c{padding:26px;display:grid;justify-items:center;gap:14px;border:1px solid #e1e3ea}.d{background:#14161d;color:#eee}.big{width:250px;height:250px}.s{display:flex;gap:14px;align-items:end}</style><div class=g id=g></div><script>const n=${JSON.stringify(n)};g.innerHTML=n.map((k,i)=>'<div class="c '+(i%2?'d':'')+'"><b>'+k+'</b><img class=big src="'+k+'.svg"><div class=s>'+[16,24,32,48].map(s=>'<img src="'+k+'.svg" width='+s+' height='+s+'>').join('')+'</div></div>').join('')</script>`);

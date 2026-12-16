@@ -1,0 +1,18 @@
+# expect: ok
+schema_version = 1
+[vm]
+cpus = 0x4
+memory_mib = 8_192
+[[network.forward]]
+host = 0o17720
+guest = 0b1010000
+[[guest.defaults]]
+domain = "com.example"
+key = "ratio"
+type = "float"
+value = 1.5e0
+[[guest.defaults]]
+domain = "com.example"
+key = "whole"
+type = "float"
+value = 2

@@ -5,17 +5,40 @@
 // injects host keyboard/mouse/scroll events via CGEventPost,
 // syncs NSPasteboard <-> Windows Clipboard, and launches .app bundles
 // (routing ARM64-only binaries through rebar/maclator when on x86_64 guest).
+//
+// Line-channel subcommands (wsm_bridge.c, docs/guest-host-protocol.md):
+//   wsm-guest-agent pump | bridge | drain | cmd <COMMAND> [ARG]
+// relay the guest helpers' events (Mac notifications `N`, URLs for Windows `U`) to the host and run
+// host commands (NOTIFY_ACK, OPENURL). Link routing (link_router/, docs/link-router.md):
+//   wsm-guest-agent route [--dry-run] <url> | emit-url <url>
+// WSM Companion / Finder "Open on Windows" (docs/companion.md):
+//   wsm-guest-agent open-on-windows <path> | launch-on-windows app|file|folder|url <target>
+// Any other first argument keeps the original behaviour below (a port number, default 4445).
 
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 
 #include <arpa/inet.h>
+#include <dlfcn.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <stdint.h>
 #include <string.h>
+#include "wsm_bridge.h"
+#include "link_router/wsm_link_open.h"
+
+typedef CGImageRef (*CGWindowListCreateImageFn)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption);
+
+static CGImageRef capture_window_image(CGWindowID wid) {
+    static CGWindowListCreateImageFn fn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ fn = (CGWindowListCreateImageFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage"); });
+    if (!fn) return NULL;
+    return fn(CGRectNull, kCGWindowListOptionIncludingWindow, wid,
+              kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution);
+}
 
 #define WSM_MAGIC 0x57534D31u
 #define WSM_PROTO_VERSION 1u
@@ -189,13 +212,9 @@ static void sync_visible_windows(int fd) {
         if (titleLen > 0) [buf appendBytes:titleUtf8 length:titleLen];
         send_frame(fd, 2 /* Window */, 0x0102 /* WindowUpdated */, buf.bytes, (uint32_t)buf.length);
 
-        // Capture per-window image as BGRA32 (zero-desktop-chrome, rootless)
-        CGImageRef img = CGWindowListCreateImage(
-            CGRectNull,
-            kCGWindowListOptionIncludingWindow,
-            (CGWindowID)wid,
-            kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution
-        );
+        // Capture per-window image as BGRA32 (zero-desktop-chrome, rootless).
+        // CGWindowListCreateImage is obsoleted in the macOS 15 SDK; resolve it with dlsym.
+        CGImageRef img = capture_window_image((CGWindowID)wid);
         if (img) {
             uint32_t w = (uint32_t)CGImageGetWidth(img);
             uint32_t h = (uint32_t)CGImageGetHeight(img);
@@ -230,7 +249,15 @@ static void sync_visible_windows(int fd) {
     CFRelease(list);
 }
 
-int main(int argc, const char *argv[]) {
+int guest_main(int argc, const char *argv[]) {
+    if (argc >= 2 && (!strcmp(argv[1], "pump") || !strcmp(argv[1], "bridge") || !strcmp(argv[1], "drain") || !strcmp(argv[1], "cmd") ||
+                      !strcmp(argv[1], "open-on-windows") || !strcmp(argv[1], "launch-on-windows"))) {
+        wsm_link_install_bridge_hook();
+        @autoreleasepool { return wsm_bridge_main(argc, argv); }
+    }
+    if (argc >= 2 && (!strcmp(argv[1], "route") || !strcmp(argv[1], "emit-url"))) {
+        @autoreleasepool { return wsm_link_main(argc, argv); }
+    }
     @autoreleasepool {
         int port = 4445;
         if (argc >= 2) port = atoi(argv[1]);

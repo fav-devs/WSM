@@ -1,0 +1,47 @@
+system/com.apple.bluetoothd = {
+	active count = 0
+	path = /System/Library/LaunchDaemons/com.apple.bluetoothd.plist
+	type = LaunchDaemon
+	state = spawn scheduled
+
+	program = /usr/sbin/bluetoothd
+	arguments = {
+		/usr/sbin/bluetoothd
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		XPC_SERVICE_NAME => com.apple.bluetoothd
+	}
+
+	domain = system
+	minimum runtime = 10
+	exit timeout = 5
+	runs = @RUNS@
+	last exit code = 1
+
+	semaphores = {
+		successful exit => 0
+	}
+
+	endpoints = {
+		"com.apple.server.bluetooth" = {
+			port = 0x2e103
+			active = 0
+			managed = 1
+			reset = 0
+			hide = 0
+			watching = 1
+		}
+	}
+
+	event triggers = {
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 12
+	properties = keepalive | runatload | inferred program
+}

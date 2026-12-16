@@ -1,0 +1,20 @@
+<UserControl x:Class="WsmManager.Sections.StorageSection"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:tk="using:CommunityToolkit.WinUI.Controls"
+      xmlns:local="using:WsmManager">
+  <!-- Disk space: the disk macOS lives on and "Free up space". A section of the Resources page (was the Storage card on
+       the General page). The card stays hidden until wsmd answers GET /api/system/storage. -->
+  <local:SectionShell Title="Disk space">
+    <StackPanel Style="{StaticResource CardStack}">
+      <tk:SettingsCard x:Name="StorageCard" Header="Storage" Visibility="Collapsed">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEDA2;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="12">
+          <local:Badge x:Name="DriveBadge" Glyph="&#xEDA2;" Visibility="Collapsed"/>
+          <Button x:Name="FreeSpaceButton" Content="Free up space" Click="FreeSpace_Click"
+                  ToolTipService.ToolTip="Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open."/>
+        </StackPanel>
+      </tk:SettingsCard>
+    </StackPanel>
+  </local:SectionShell>
+</UserControl>

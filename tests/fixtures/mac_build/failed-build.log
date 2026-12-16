@@ -1,0 +1,30 @@
+macbuild: fingerprint 3f9c0e2b7d1a
+building notes for ios (development) on this Mac, log: /Users/dev/.local/share/macbuild/builds/20261215170000-notes/build.log
+[34m[SETUP_WORKINGDIR][39m Running setup_workingdir
+[34m[START_BUILD][39m Running start_build
+[34m[READ_EAS_JSON][39m Running read_eas_json
+[34m[READ_PACKAGE_JSON][39m Running read_package_json
+[34m[INSTALL_DEPENDENCIES][39m Running install_dependencies
+[34m[READ_APP_CONFIG][39m Running read_app_config
+[34m[PREPARE_CREDENTIALS][39m Running prepare_credentials
+[34m[PREBUILD][39m Running prebuild
+[34m[INSTALL_PODS][39m Installing pods
+[INSTALL_PODS] Pod installation complete! There are 98 dependencies from the Podfile and 121 total pods installed.
+[34m[CONFIGURE_EXPO_UPDATES][39m Running configure_expo_updates
+[34m[RUN_FASTLANE][39m Running "fastlane ios build"
+[RUN_FASTLANE] [11:00:01]: $ set -o pipefail && xcodebuild -workspace ./notes.xcworkspace -scheme notes -configuration Release -destination 'generic/platform=iOS' archive | xcpretty
+[RUN_FASTLANE] ❌ /ios/notes/NotesStore.swift:48:12: error: value of type 'NotesStore' has no member 'syncNow'
+[RUN_FASTLANE] ** ARCHIVE FAILED **
+macbuild: phase times
+  SETUP_WORKINGDIR        2s
+  START_BUILD             1s
+  READ_EAS_JSON           1s
+  READ_PACKAGE_JSON       1s
+  INSTALL_DEPENDENCIES    1m 35s
+  READ_APP_CONFIG         3s
+  PREPARE_CREDENTIALS     4s
+  PREBUILD                35s
+  INSTALL_PODS            3m 10s
+  CONFIGURE_EXPO_UPDATES  2s
+  RUN_FASTLANE            4m 00s
+  total                   9m 34s

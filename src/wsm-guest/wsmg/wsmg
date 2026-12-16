@@ -1,0 +1,1558 @@
+#!/bin/sh
+# wsmg: the WSM guest tool. One versioned payload, one entry point (docs/guest-bundle.md).
+#
+#   wsmg <command> [args...]        run a guest helper (see `wsmg help`)
+#   wsmg install [--from <dir>]     install/upgrade this payload (atomic, rolls back on failure)
+#   wsmg rollback | doctor | status | uninstall | version | agents | build
+#
+# Layout (all under one directory; WSMG_HOME overrides it for tests):
+#   ~/Library/Application Support/WSM/guest/<version>/   the payload (+ build/ with the compiled helpers)
+#   ~/Library/Application Support/WSM/guest/current      -> <version>
+#   ~/Library/Application Support/WSM/guest/previous     -> the version before (rollback target)
+#   ~/bin/wsmg                                           -> current/wsmg
+# Every compiled module that needs a macOS permission is a mode of ONE executable, wsm-agent (winshot, apps, notify,
+# netwatch, winbus, guest, sim, watchdog), published as a real file at one stable path (~/bin/wsm-agent), together with ~/Applications/*.app
+# and ~/Library/Caches/WSM/wsm_dropper: TCC keys path grants on the executable's real path, so a versioned path would lose
+# every grant on each update, and one path means each permission is granted once. The old names (~/bin/wsm_winshot,
+# wsm_notify, wsm_apps, wsm_netwatch, wsm-winbus, wsm-guest-agent, wsm-watchdog) are forwarding shell scripts for older
+# callers; the LaunchAgents and wsmg run wsm-agent itself (TCC does not follow a script).
+#
+# POSIX sh on purpose: it runs before anything is compiled, over ssh, and is tested on Linux.
+set -eu
+WSMG_SELF_VERSION_FALLBACK=0.0.0
+
+# ------------------------------------------------------------------ locations
+resolve_self() {   # prints the directory of the real file behind $0 (symlinks followed)
+    p=$0
+    case "$p" in */*) ;; *) p=$(command -v -- "$p" || echo "$p") ;; esac
+    n=0
+    while [ -L "$p" ] && [ "$n" -lt 20 ]; do
+        l=$(readlink "$p")
+        case "$l" in /*) p=$l ;; *) p=$(dirname "$p")/$l ;; esac
+        n=$((n + 1))
+    done
+    cd -P "$(dirname "$p")" && pwd -P
+}
+SELF_DIR=$(resolve_self)
+ROOT=${WSMG_HOME:-$HOME/Library/Application Support/WSM/guest}
+BIN=${WSMG_BIN:-$HOME/bin}
+APPS_DIR=${WSMG_APPS_DIR:-$HOME/Applications}
+AGENTS_DIR=${WSMG_LAUNCH_AGENTS:-$HOME/Library/LaunchAgents}
+CACHES=${WSMG_CACHES:-$HOME/Library/Caches/WSM}
+SUPPORT=${WSM_SUPPORT_DIR:-$HOME/Library/Application Support/WSM}
+UID_NUM=$(id -u)
+LOG="$ROOT/install.log"
+VERSION_RE='^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*(-[0-9A-Za-z.]+)?$'
+ALL_AGENTS="notify winshot winbus apps companion watchdog"
+DEFAULT_AGENTS="apps companion watchdog"
+
+say() { printf '%s\n' "$*"; }
+err() { printf 'wsmg: %s\n' "$*" >&2; }
+die() { err "$1"; exit "${2:-1}"; }
+log() {
+    [ -d "$ROOT" ] || return 0
+    printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG" 2>/dev/null || true
+}
+
+# ------------------------------------------------------------------ manifest
+# guest-manifest.json is written by scripts/build-guest-bundle.py in a fixed layout: top-level fields
+# one per line, then one file object per line. Only that layout is accepted (strict sed patterns),
+# which keeps a JSON parser out of the shell; the host parses the same file as real JSON.
+mf_field() {   # <manifest> <key>  -> value of a top-level string field
+    sed -n "s/^  \"$2\": \"\\([^\"]*\\)\",\\{0,1\\}\$/\\1/p" "$1" | head -n 1
+}
+mf_files() {   # <manifest>  -> "<sha256> <mode> <path>" per file
+    sed -n 's/^    {"path": "\([A-Za-z0-9._/+-]*\)", "mode": "\([0-7][0-7][0-7]\)", "size": [0-9]*, "sha256": "\([0-9a-f]\{64\}\)"},\{0,1\}$/\3 \2 \1/p' "$1"
+}
+mf_check() {   # <manifest>: well-formed? prints the reason when not
+    [ -f "$1" ] || { echo "no manifest"; return 1; }
+    v=$(mf_field "$1" version)
+    printf '%s\n' "$v" | grep -Eq "$VERSION_RE" || { echo "bad version '$v'"; return 1; }
+    [ "$(mf_field "$1" name)" = wsm-guest ] || { echo "not a wsm-guest manifest"; return 1; }
+    total=$(grep -c '^    {"path": ' "$1" || true)
+    good=$(mf_files "$1" | wc -l | tr -d ' ')
+    [ "$total" -gt 0 ] && [ "$total" = "$good" ] || { echo "malformed file list ($good of $total entries readable)"; return 1; }
+    if mf_files "$1" | awk '{print $3}' | grep -Eq '(^|/)\.\.(/|$)|^/'; then echo "unsafe path in file list"; return 1; fi
+    return 0
+}
+
+sha_tool() {
+    if command -v sha256sum >/dev/null 2>&1; then echo sha256sum
+    elif command -v shasum >/dev/null 2>&1; then echo "shasum -a 256"
+    else echo "openssl"; fi
+}
+sha_files() {   # <dir> <relative paths...> -> "<sha>  <path>" lines (cwd = dir)
+    d=$1; shift
+    t=$(sha_tool)
+    if [ "$t" = openssl ]; then
+        (cd "$d" && for f in "$@"; do printf '%s  %s\n' "$(openssl dgst -sha256 -r "$f" | cut -d' ' -f1)" "$f"; done)
+    else
+        # shellcheck disable=SC2086  # the tool name is a word list
+        (cd "$d" && $t "$@")
+    fi
+}
+sha_stdin() {
+    t=$(sha_tool)
+    if [ "$t" = openssl ]; then openssl dgst -sha256 -r | cut -d' ' -f1
+    else
+        # shellcheck disable=SC2086
+        $t | cut -d' ' -f1
+    fi
+}
+content_id() {   # <manifest>: sha256 over "<sha256> <mode> <path>\n" sorted by path (same as the builder)
+    mf_files "$1" | LC_ALL=C sort -t' ' -k3,3 | sha_stdin
+}
+verify_payload() {   # <dir>: every file of <dir>/guest-manifest.json present with the right sha256
+    m="$1/guest-manifest.json"
+    why=$(mf_check "$m") || { echo "$why"; return 1; }
+    want=$(mf_field "$m" content_id)
+    [ "$(content_id "$m")" = "$want" ] || { echo "content_id does not match the file list"; return 1; }
+    exp=$(mf_files "$m" | awk '{print $1"  "$3}' | LC_ALL=C sort)
+    # shellcheck disable=SC2046  # payload paths never contain spaces (mf_files pattern)
+    got=$(sha_files "$1" $(mf_files "$m" | awk '{print $3}') 2>/dev/null | sed 's/^\([0-9a-f]*\) [ *]/\1  /' | LC_ALL=C sort) || true
+    if [ "$exp" != "$got" ]; then
+        bad=$(printf '%s\n' "$exp" | while read -r h p; do
+            printf '%s\n' "$got" | grep -qxF "$h  $p" || printf '%s ' "$p"; done)
+        echo "files changed or missing: $bad"
+        return 1
+    fi
+    return 0
+}
+
+version_ge() {   # <a> <b>: a >= b (MAJOR.MINOR.PATCH, a release sorts after its pre-releases)
+    awk -v a="$1" -v b="$2" 'function split3(v, o,   m, p) {
+            p = index(v, "-"); o[4] = p ? substr(v, p + 1) : "~"; if (p) v = substr(v, 1, p - 1)
+            m = split(v, x, "."); o[1] = x[1] + 0; o[2] = x[2] + 0; o[3] = x[3] + 0 }
+        BEGIN { split3(a, A); split3(b, B)
+            for (i = 1; i <= 3; i++) { if (A[i] > B[i]) exit 0; if (A[i] < B[i]) exit 1 }
+            exit (A[4] >= B[4]) ? 0 : 1 }'
+}
+
+# ------------------------------------------------------------------ installed state
+cur_dir() { [ -d "$ROOT/current" ] && (cd -P "$ROOT/current" && pwd -P) || return 1; }
+cur_version() { d=$(cur_dir) || return 1; basename "$d"; }
+prev_version() { [ -d "$ROOT/previous" ] && basename "$(cd -P "$ROOT/previous" && pwd -P)" || return 1; }
+# Payload directory to dispatch from: the installed current version, else the directory wsmg runs from
+# (an extracted bundle, or the repository checkout).
+payload_dir() {
+    if [ -f "$SELF_DIR/guest-manifest.json" ] || [ -d "$SELF_DIR/src/wsm-guest-agent" ]; then echo "$SELF_DIR"; return; fi
+    up=$(cd "$SELF_DIR/../../.." 2>/dev/null && pwd -P || true)   # src/wsm-guest/wsmg in a checkout
+    if [ -n "$up" ] && [ -d "$up/src/wsm-guest-agent" ]; then echo "$up"; return; fi
+    cur_dir || echo "$SELF_DIR"
+}
+my_version() {
+    pd=$(payload_dir)
+    if [ -f "$pd/guest-manifest.json" ]; then mf_field "$pd/guest-manifest.json" version
+    elif [ -f "$pd/src/wsm-guest/wsmg/VERSION" ]; then tr -d ' \n' < "$pd/src/wsm-guest/wsmg/VERSION"
+    else echo "$WSMG_SELF_VERSION_FALLBACK"; fi
+}
+
+swap_link() {   # <target (relative)> <link path>: atomic replace of a symlink
+    tmp="$2.new.$$"
+    rm -f "$tmp"; ln -s "$1" "$tmp"
+    if [ "$(uname -s)" = Darwin ]; then mv -fh "$tmp" "$2"; else mv -fT "$tmp" "$2"; fi
+}
+
+lock() {
+    mkdir -p "$ROOT"
+    if mkdir "$ROOT/.lock" 2>/dev/null; then echo $$ > "$ROOT/.lock/pid"; return 0; fi
+    op=$(cat "$ROOT/.lock/pid" 2>/dev/null || echo 0)
+    if [ "$op" != 0 ] && kill -0 "$op" 2>/dev/null; then die "another wsmg install is running (pid $op)" 75; fi
+    rm -rf "$ROOT/.lock"; mkdir "$ROOT/.lock" && echo $$ > "$ROOT/.lock/pid"
+}
+unlock() { rm -rf "$ROOT/.lock"; }
+
+# ------------------------------------------------------------------ helpers: build, publish, agents
+# name | build output | stable path
+published_list() {
+    cat <<EOF
+wsm-agent|wsm-agent|$BIN/wsm-agent
+wsm-guest-agent|wsm-guest-agent|$BIN/wsm-guest-agent
+wsm_notify|wsm_notify|$BIN/wsm_notify
+wsm_winshot|wsm_winshot|$BIN/wsm_winshot
+wsm_netwatch|wsm_netwatch|$BIN/wsm_netwatch
+wsm-winbus|wsm-winbus|$BIN/wsm-winbus
+wsm_apps|wsm_apps|$BIN/wsm_apps
+wsm_dropper|wsm_dropper|$CACHES/wsm_dropper
+wsm-watchdog|wsm-watchdog|$BIN/wsm-watchdog
+companion|WSM Companion.app|$APPS_DIR/WSM Companion.app
+linkrouter|WSM Link Router.app|$APPS_DIR/WSM Link Router.app
+EOF
+}
+
+do_build() {   # <payload dir> <out dir>: compiled helpers (prebuilt bin/ wins unless --rebuild)
+    pd=$1 out=$2
+    mkdir -p "$out"
+    if [ "${REBUILD:-0}" = 0 ] && [ -x "$pd/bin/wsm-guest-agent" ]; then
+        say "using prebuilt helpers from the payload"
+        cp -R "$pd/bin/." "$out/"
+        # The bundle stores "WSM Companion.app" as "WSM+Companion.app" (no spaces in payload paths).
+        for f in "$out"/*+*; do
+            [ -e "$f" ] || continue
+            n=$(basename "$f" | tr '+' ' ')
+            rm -rf "${out:?}/$n"
+            mv "$f" "$out/$n"
+        done
+        return 0
+    fi
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/wsmg-build.XXXXXX")
+    # build-all.sh needs a source path without spaces (Application Support has one)
+    cp -R "$pd/src/wsm-guest-agent" "$tmp/src"
+    # the bus contract (wsm-memd includes it as ../wsm-runtime/include/wsm/bus, the repository layout)
+    if [ -d "$pd/src/wsm-runtime" ]; then cp -R "$pd/src/wsm-runtime" "$tmp/wsm-runtime"; fi
+    rc=0
+    sh "$tmp/src/build-all.sh" --out "$tmp/out" || rc=$?
+    [ -d "$tmp/out" ] && cp -R "$tmp/out/." "$out/"
+    rm -rf "$tmp"
+    [ -x "$out/wsm-guest-agent" ] || { err "build: wsm-guest-agent was not built"; return 1; }
+    [ "$rc" = 0 ] || err "build: some helpers were not built (see above); continuing without them"
+    return 0
+}
+
+same_tree() { if [ -d "$1" ]; then diff -r "$1" "$2" >/dev/null 2>&1; else cmp -s "$1" "$2"; fi; }
+
+publish_one() {   # <source> <dest> <name>: real copy, replaced atomically (a directory: swapped by two renames)
+    src=$1 dst=$2
+    [ -e "$src" ] || return 0
+    if [ -e "$dst" ] && same_tree "$src" "$dst"; then return 0; fi
+    mkdir -p "$(dirname "$dst")"
+    rm -rf "$dst.wsmg-new" "$dst.wsmg-old"
+    cp -R "$src" "$dst.wsmg-new"
+    if [ -d "$src" ]; then
+        [ -e "$dst" ] && mv "$dst" "$dst.wsmg-old"
+        mv "$dst.wsmg-new" "$dst"
+        rm -rf "$dst.wsmg-old"
+    else
+        chmod 755 "$dst.wsmg-new"
+        mv -f "$dst.wsmg-new" "$dst"
+    fi
+    say "published $dst"
+    echo "$3" >> "$ROOT/.changed"
+}
+
+publish() {   # <version dir>
+    vd=$1 rec="$ROOT/published"
+    : > "$rec.new"
+    : > "$ROOT/.changed"
+    published_list | while IFS='|' read -r name out dst; do
+        src="$vd/build/$out"
+        [ -e "$src" ] || continue
+        # The link router changes the Mac's default browser: only update it where the user installed it.
+        if [ "$name" = linkrouter ] && [ ! -e "$dst" ]; then continue; fi
+        publish_one "$src" "$dst" "$name"
+        printf '%s|%s\n' "$name" "$dst" >> "$rec.new"
+    done
+    mv -f "$rec.new" "$rec"
+    mkdir -p "$BIN"
+    if [ "$(readlink "$BIN/wsmg" 2>/dev/null || true)" != "$ROOT/current/wsmg" ]; then
+        swap_link "$ROOT/current/wsmg" "$BIN/wsmg"
+    fi
+}
+
+agent_label() { echo "com.wsm.$1"; }
+agent_template() {   # <name> <payload dir>
+    case "$1" in
+        notify) echo "$2/src/wsm-guest-agent/notify/com.wsm.notify.plist" ;;
+        winshot) echo "$2/src/wsm-guest-agent/com.wsm.winshot.plist" ;;
+        winbus) echo "$2/src/wsm-guest-agent/window/com.wsm.winbus.plist" ;;
+        apps) echo "$2/src/wsm-guest-agent/com.wsm.apps.plist" ;;
+        companion) echo "$2/src/wsm-guest-agent/companion/com.wsm.companion.plist" ;;
+        watchdog) echo "$2/src/wsm-guest-agent/watchdog/com.wsm.watchdog.plist" ;;
+    esac
+}
+agent_published() {
+    case "$1" in notify|winshot|winbus|apps|watchdog) echo wsm-agent ;; companion) echo companion ;; esac
+}
+agent_binary() {
+    case "$1" in
+        notify|winshot|winbus|apps|watchdog) echo "$BIN/wsm-agent" ;;
+        companion) echo "$APPS_DIR/WSM Companion.app/Contents/MacOS/WSMCompanion" ;;
+    esac
+}
+enabled_agents() {
+    if [ -f "$ROOT/agents" ]; then grep -E '^[a-z]+$' "$ROOT/agents" || true; return; fi
+    # First install: the defaults, plus whatever an older installer already set up.
+    { for a in $DEFAULT_AGENTS; do echo "$a"; done
+      for a in $ALL_AGENTS; do [ -f "$AGENTS_DIR/$(agent_label "$a").plist" ] && echo "$a"; done; } | sort -u
+}
+sed_repl() { printf '%s' "$1" | sed 's/[\\&#]/\\&/g'; }
+
+apply_agents() {   # <payload dir>: write the enabled LaunchAgents, (re)load those that changed
+    pd=$1
+    en=$(enabled_agents)
+    printf '%s\n' "$en" | grep . > "$ROOT/agents.new" || true
+    mv -f "$ROOT/agents.new" "$ROOT/agents"
+    mkdir -p "$AGENTS_DIR"
+    h=$(sed_repl "$HOME/")
+    for a in $ALL_AGENTS; do
+        label=$(agent_label "$a") plist="$AGENTS_DIR/$(agent_label "$a").plist"
+        if ! printf '%s\n' "$en" | grep -qx "$a"; then
+            if [ -f "$plist" ] && grep -q 'generated by wsmg' "$plist"; then
+                launchctl bootout "gui/$UID_NUM/$label" 2>/dev/null || true
+                rm -f "$plist"; say "agent $a: off"
+            fi
+            continue
+        fi
+        tpl=$(agent_template "$a" "$pd")
+        bin=$(agent_binary "$a")
+        if [ ! -f "$tpl" ] || [ ! -e "$bin" ]; then err "agent $a: not available in this build (skipped)"; continue; fi
+        sed -e "s#/Users/wsm/#$h#g" -e 's#^<plist version="1.0">#<!-- generated by wsmg -->\
+<plist version="1.0">#' "$tpl" > "$plist.wsmg-new"
+        changed=0
+        cmp -s "$plist.wsmg-new" "$plist" || changed=1
+        grep -qx "$(agent_published "$a")" "$ROOT/.changed" 2>/dev/null && changed=1
+        mv -f "$plist.wsmg-new" "$plist"
+        if [ "$changed" = 1 ] || ! launchctl print "gui/$UID_NUM/$label" >/dev/null 2>&1; then
+            launchctl bootout "gui/$UID_NUM/$label" 2>/dev/null || true
+            launchctl bootstrap "gui/$UID_NUM" "$plist" 2>/dev/null || err "agent $a: launchctl bootstrap failed (no GUI session?)"
+            say "agent $a: loaded"
+        fi
+    done
+    register_apps
+}
+
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+PBS=/System/Library/CoreServices/pbs
+register_apps() {   # a new app bundle: tell LaunchServices, and the Services menu (WSM Companion's "Open on Windows")
+    grep -qxE 'companion|linkrouter' "$ROOT/.changed" 2>/dev/null || return 0
+    for app in "$APPS_DIR/WSM Companion.app" "$APPS_DIR/WSM Link Router.app"; do
+        if [ -d "$app" ] && [ -x "$LSREGISTER" ]; then "$LSREGISTER" -f "$app" >/dev/null 2>&1 || true; fi
+    done
+    if [ -x "$PBS" ]; then "$PBS" -update >/dev/null 2>&1 || true; fi
+}
+
+gc() {   # keep current and previous only
+    c=$(cur_version || true) p=$(prev_version || true)
+    for d in "$ROOT"/*; do
+        [ -d "$d" ] && [ ! -L "$d" ] || continue
+        b=$(basename "$d")
+        printf '%s\n' "$b" | grep -Eq "$VERSION_RE" || continue
+        [ "$b" = "$c" ] || [ "$b" = "$p" ] || { rm -rf "$d"; say "removed old version $b"; }
+    done
+    rm -rf "$ROOT"/.stage-* "$ROOT"/.trash-*
+}
+
+# ------------------------------------------------------------------ install / rollback
+cmd_install() {
+    from="" host_ver="" expect="" nobuild=0 force=0 enable="" disable=""
+    REBUILD=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --from) from=$2; shift 2 ;;
+            --host-version) host_ver=$2; shift 2 ;;
+            --expect-content-id) expect=$2; shift 2 ;;
+            --no-build) nobuild=1; shift ;;
+            --rebuild) REBUILD=1; shift ;;
+            --force) force=1; shift ;;
+            --enable) enable=$2; shift 2 ;;
+            --disable) disable=$2; shift 2 ;;
+            *) die "install: unknown argument $1" 2 ;;
+        esac
+    done
+    [ -n "$from" ] || from=$SELF_DIR
+    from=$(cd -P "$from" && pwd -P) || die "install: no such directory" 2
+    m="$from/guest-manifest.json"
+    why=$(verify_payload "$from") || die "install: payload rejected: $why" 3
+    ver=$(mf_field "$m" version) cid=$(mf_field "$m" content_id) minh=$(mf_field "$m" min_host_version)
+    if [ -n "$expect" ] && [ "$expect" != "$cid" ]; then die "install: content_id $cid, expected $expect" 3; fi
+    if [ -n "$host_ver" ] && [ -n "$minh" ] && ! version_ge "$host_ver" "$minh"; then
+        die "install: needs WSM $minh or newer on Windows (this host: $host_ver)" 4
+    fi
+    lock
+    trap 'unlock' EXIT INT TERM
+    log "install $ver ($cid) from $from"
+    vd="$ROOT/$ver"
+    reuse=0
+    if [ "$force" = 0 ] && [ -f "$vd/guest-manifest.json" ] && [ "$(mf_field "$vd/guest-manifest.json" content_id)" = "$cid" ] &&
+       verify_payload "$vd" >/dev/null && { [ -x "$vd/build/wsm-guest-agent" ] || [ "$nobuild" = 1 ]; }; then
+        reuse=1; say "version $ver is already installed: republishing only"
+    fi
+    if [ "$reuse" = 0 ]; then
+        st="$ROOT/.stage-$ver-$$"
+        rm -rf "$st"; mkdir -p "$st"
+        mf_files "$m" | while read -r _ mode p; do
+            mkdir -p "$st/$(dirname "$p")"
+            cp "$from/$p" "$st/$p"
+            chmod "$mode" "$st/$p"
+        done
+        cp "$m" "$st/guest-manifest.json"
+        why=$(verify_payload "$st") || { rm -rf "$st"; die "install: copy check failed: $why" 5; }
+        if [ "$nobuild" = 0 ]; then
+            do_build "$st" "$st/build" || { rm -rf "$st"; die "install: build failed; nothing changed" 6; }
+        fi
+        if [ -e "$vd" ]; then mv "$vd" "$ROOT/.trash-$ver-$$"; fi
+        mv "$st" "$vd"
+    fi
+    old=$(cur_version || true)
+    if [ -n "$old" ] && [ "$old" != "$ver" ]; then swap_link "$old" "$ROOT/previous"; fi
+    swap_link "$ver" "$ROOT/current"
+    # The watchdog is on by default, also for a Mac that installed WSM before it existed (unless turned off).
+    if [ -f "$ROOT/agents" ] && [ ! -f "$ROOT/watchdog-off-by-user" ] && ! grep -qx watchdog "$ROOT/agents"; then
+        echo watchdog >> "$ROOT/agents"
+    fi
+    if [ -n "$enable$disable" ]; then
+        en=$(enabled_agents)
+        for a in $(printf '%s' "$enable" | tr ',' ' '); do en=$(printf '%s\n%s' "$en" "$a"); [ "$a" = watchdog ] && rm -f "$ROOT/watchdog-off-by-user"; done
+        for a in $(printf '%s' "$disable" | tr ',' ' '); do en=$(printf '%s\n' "$en" | grep -vx "$a" || true); [ "$a" = watchdog ] && : > "$ROOT/watchdog-off-by-user"; done
+        printf '%s\n' "$en" | grep -E '^(notify|winshot|winbus|apps|companion|watchdog)$' | sort -u > "$ROOT/agents" || true
+    fi
+    publish "$vd"
+    apply_agents "$vd"
+    QUIET=1
+    dok=0; cmd_doctor --quick >/dev/null 2>&1 || dok=1
+    [ "${WSMG_TEST_BREAK_DOCTOR:-}" = "$ver" ] && dok=1   # tests only: simulate a failed self-check
+    QUIET=0
+    if [ "$dok" = 1 ]; then
+        if [ -n "$old" ] && [ "$old" != "$ver" ] && [ -d "$ROOT/$old" ]; then
+            err "install: $ver failed its self-check; rolling back to $old"
+            log "install $ver failed doctor; rollback to $old"
+            do_rollback_to "$old"
+            exit 7
+        fi
+        err "install: $ver installed but the self-check reports problems (wsmg doctor)"
+        log "install $ver: doctor reports problems"
+    fi
+    # The full-session account's copy of WSM Companion follows this version (only where it was set up).
+    if [ -f "$(session_plist)" ]; then session_menu_install >/dev/null 2>&1 || err "session menu: not updated (wsmg session-menu install)"; fi
+    rm -f "$ROOT/.changed"
+    gc
+    log "installed $ver"
+    say "installed $ver"
+    memory_auto
+}
+
+do_rollback_to() {   # <version>
+    t=$1
+    [ -f "$ROOT/$t/guest-manifest.json" ] || die "rollback: version $t is not on disk" 3
+    c=$(cur_version || true)
+    swap_link "$t" "$ROOT/current"
+    if [ -n "$c" ] && [ "$c" != "$t" ]; then swap_link "$c" "$ROOT/previous"; fi
+    publish "$ROOT/$t"
+    apply_agents "$ROOT/$t"
+    log "rolled back to $t"
+    say "current is now $t"
+}
+cmd_rollback() {
+    p=$(prev_version) || die "rollback: there is no previous version" 3
+    lock
+    trap 'unlock' EXIT INT TERM
+    do_rollback_to "$p"
+}
+
+# ------------------------------------------------------------------ doctor / status
+DOC_FAIL=0 DOC_WARN=0 DOC_JSON=""
+jesc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\t' '  '; }
+check() {   # <ok|warn|fail> <name> <detail>
+    case "$1" in fail) DOC_FAIL=$((DOC_FAIL + 1)) ;; warn) DOC_WARN=$((DOC_WARN + 1)) ;; esac
+    [ "${QUIET:-0}" = 1 ] || [ "${DOC_FORMAT:-text}" = json ] || printf '%-5s %-22s %s\n' "$1" "$2" "$3"
+    DOC_JSON="$DOC_JSON${DOC_JSON:+,}{\"level\":\"$1\",\"name\":\"$(jesc "$2")\",\"detail\":\"$(jesc "$3")\"}"
+}
+cmd_doctor() {
+    quick=0 DOC_FORMAT=text
+    while [ $# -gt 0 ]; do
+        case "$1" in --quick) quick=1 ;; --json) DOC_FORMAT=json ;; *) die "doctor: unknown argument $1" 2 ;; esac
+        shift
+    done
+    DOC_FAIL=0 DOC_WARN=0 DOC_JSON=""
+    if ! vd=$(cur_dir); then
+        check fail install "not installed ($ROOT/current missing)"
+    else
+        v=$(basename "$vd")
+        mv_=$(mf_field "$vd/guest-manifest.json" version 2>/dev/null || true)
+        if [ "$mv_" = "$v" ]; then check ok version "$v"; else check fail version "directory $v holds manifest '$mv_'"; fi
+        if [ "$quick" = 1 ]; then
+            if why=$(mf_check "$vd/guest-manifest.json"); then check ok manifest "readable"; else check fail manifest "$why"; fi
+        elif why=$(verify_payload "$vd"); then check ok payload "every file matches its sha256"
+        else check fail payload "$why"; fi
+        if [ -x "$vd/build/wsm-guest-agent" ]; then check ok build "wsm-guest-agent built"
+        else check fail build "wsm-guest-agent missing in $vd/build"; fi
+        for b in wsm-agent wsm_notify wsm_winshot wsm_netwatch wsm-winbus wsm_apps wsm-watchdog wsm_dropper "WSM Companion.app"; do
+            [ -e "$vd/build/$b" ] || check warn build "$b not built"
+        done
+        published_list | while IFS='|' read -r name out dst; do
+            [ -e "$vd/build/$out" ] || continue
+            if [ ! -e "$dst" ]; then
+                [ "$name" = linkrouter ] && continue
+                echo "fail|published|$dst missing"
+            elif ! same_tree "$vd/build/$out" "$dst"; then echo "warn|published|$dst differs from $v (run wsmg install --force)"
+            fi
+        done > "$ROOT/.doctor.$$" || true
+        while IFS='|' read -r lv nm dt; do check "$lv" "$nm" "$dt"; done < "$ROOT/.doctor.$$"
+        rm -f "$ROOT/.doctor.$$"
+        if [ "$(readlink "$BIN/wsmg" 2>/dev/null || true)" = "$ROOT/current/wsmg" ]; then check ok link "$BIN/wsmg"
+        else check warn link "$BIN/wsmg does not point to $ROOT/current/wsmg"; fi
+        for a in $(enabled_agents); do
+            l=$(agent_label "$a")
+            if [ ! -f "$AGENTS_DIR/$l.plist" ]; then check warn agent "$a enabled but $l.plist missing"
+            elif launchctl print "gui/$UID_NUM/$l" >/dev/null 2>&1; then check ok agent "$a loaded"
+            else check warn agent "$a not loaded"; fi
+        done
+        if [ "$quick" = 0 ] && command -v codesign >/dev/null 2>&1; then
+            f="$BIN/wsm-agent"
+            if [ -e "$f" ]; then
+                if codesign -v "$f" >/dev/null 2>&1; then check ok signature "$(basename "$f")"
+                else check warn signature "$(basename "$f") is not validly signed (TCC grants will not stick)"; fi
+            fi
+        fi
+    fi
+    if [ "$quick" = 0 ]; then
+        if command -v clang >/dev/null 2>&1; then check ok toolchain "clang found"
+        else check warn toolchain "no clang (Command Line Tools): updates must ship prebuilt helpers"; fi
+        if mkdir -p "$SUPPORT/outbox" 2>/dev/null && [ -w "$SUPPORT/outbox" ]; then check ok outbox "$SUPPORT/outbox"
+        else check fail outbox "$SUPPORT/outbox not writable"; fi
+        # the watchdog: on, and its state fresh (it rewrites state.json at least every 5 minutes)
+        if enabled_agents | grep -qx watchdog; then
+            wst="$SUPPORT/watchdog/state.json"
+            if [ ! -f "$wst" ]; then check warn watchdog "on, but no state yet (wsmg watchdog status; log: /tmp/wsm-watchdog.log)"
+            else
+                wup=$(json_num "$(cat "$wst")" updated) wnow=$(date +%s)
+                wsum=$(json_str "$(cat "$wst")" summary)
+                if [ -n "$wup" ] && [ $((wnow - wup)) -lt 900 ]; then check ok watchdog "${wsum:-running}"
+                else check warn watchdog "state is old: not running? (log: /tmp/wsm-watchdog.log)"; fi
+            fi
+        else check ok watchdog "off (wsmg watchdog on)"; fi
+        # adaptive memory (optional): its problems are warnings here; wsmg memory doctor has the fixes
+        ml=$(memory_doctor_lines 2>/dev/null || true)
+        while IFS='|' read -r lv nm dt; do
+            case "$lv" in OK) lv=ok ;; ''|SKIP) continue ;; *) lv=warn ;; esac
+            check "$lv" "memory $nm" "$dt"
+        done <<MEMDOC
+$ml
+MEMDOC
+    fi
+    if [ "$DOC_FORMAT" = json ]; then
+        printf '{"ok":%s,"failures":%d,"warnings":%d,"checks":[%s]}\n' \
+            "$([ "$DOC_FAIL" = 0 ] && echo true || echo false)" "$DOC_FAIL" "$DOC_WARN" "$DOC_JSON"
+    elif [ "${QUIET:-0}" != 1 ]; then
+        say "doctor: $DOC_FAIL failure(s), $DOC_WARN warning(s)"
+    fi
+    [ "$DOC_FAIL" = 0 ]
+}
+
+cmd_status() {
+    json=0; [ "${1:-}" = --json ] && json=1
+    if ! vd=$(cur_dir) || [ ! -f "$vd/guest-manifest.json" ]; then
+        if [ "$json" = 1 ]; then echo '{"installed":false}'; else say "not installed"; fi
+        return 0
+    fi
+    m="$vd/guest-manifest.json"
+    v=$(mf_field "$m" version) c=$(mf_field "$m" content_id) h=$(mf_field "$m" min_host_version)
+    p=$(prev_version || true)
+    ag=$(enabled_agents | awk 'BEGIN{ORS=""} {printf "%s\"%s\"", (NR>1?",":""), $0}')
+    built=$([ -x "$vd/build/wsm-guest-agent" ] && echo true || echo false)
+    if [ "$json" = 1 ]; then
+        printf '{"installed":true,"version":"%s","content_id":"%s","min_host_version":"%s","previous":%s,"built":%s,"agents":[%s]}\n' \
+            "$v" "$c" "$h" "$([ -n "$p" ] && printf '"%s"' "$p" || echo null)" "$built" "$ag"
+    else
+        say "version $v (content $c)"; say "previous ${p:-none}"; say "agents: $(enabled_agents | tr '\n' ' ')"
+    fi
+}
+
+cmd_uninstall() {
+    purge=0; [ "${1:-}" = --purge ] && purge=1
+    lock
+    trap 'unlock' EXIT INT TERM
+    for a in $ALL_AGENTS; do
+        plist="$AGENTS_DIR/$(agent_label "$a").plist"
+        if [ ! -f "$plist" ] || ! grep -q 'generated by wsmg' "$plist"; then continue; fi
+        launchctl bootout "gui/$UID_NUM/$(agent_label "$a")" 2>/dev/null || true
+        rm -f "$plist"; say "removed agent $a"
+    done
+    if [ -e "$APPS_DIR/WSM Link Router.app" ] && vd=$(cur_dir) && [ -f "$vd/src/wsm-guest-agent/link_router/install-link-router.sh" ]; then
+        sh "$vd/src/wsm-guest-agent/link_router/install-link-router.sh" --uninstall || err "link router: restore of the default apps failed"
+    fi
+    if [ -f "$(session_plist)" ]; then session_menu_remove >/dev/null 2>&1 || err "session menu: not removed (needs sudo)"; fi
+    if [ -f "$(memd_plist)" ]; then memory_disable >/dev/null 2>&1 || err "adaptive memory: not removed (needs sudo)"; fi
+    if [ -f "$ROOT/published" ]; then
+        while IFS='|' read -r _ dst; do [ -n "$dst" ] && [ -e "$dst" ] && rm -rf "$dst" && say "removed $dst"; done < "$ROOT/published"
+    fi
+    case "$(readlink "$BIN/wsmg" 2>/dev/null || true)" in "$ROOT"/*) rm -f "$BIN/wsmg" ;; esac
+    if [ "$purge" = 1 ]; then rm -rf "$SUPPORT/outbox" "$SUPPORT/apps-cmd" "$SUPPORT/host-windows.json" "$SUPPORT/watchdog"; fi
+    trap - EXIT INT TERM
+    rm -rf "$ROOT"
+    say "wsmg uninstalled"
+}
+
+cmd_agents() {
+    case "${1:-list}" in
+        list) for a in $ALL_AGENTS; do
+                  st=off; enabled_agents | grep -qx "$a" && st=on
+                  say "$a $st"; done ;;
+        enable|disable)
+            case " $ALL_AGENTS " in *" ${2:-?} "*) ;; *) die "agents: unknown agent '${2:-}'" 2 ;; esac
+            vd=$(cur_dir) || die "agents: not installed" 3
+            en=$(enabled_agents)
+            if [ "$1" = enable ]; then en=$(printf '%s\n%s' "$en" "$2"); else en=$(printf '%s\n' "$en" | grep -vx "$2" || true); fi
+            # on by default: remember that the user turned it off, so an update does not turn it on again
+            if [ "$2" = watchdog ]; then mkdir -p "$ROOT"; if [ "$1" = enable ]; then rm -f "$ROOT/watchdog-off-by-user"; else : > "$ROOT/watchdog-off-by-user"; fi; fi
+            mkdir -p "$ROOT"; printf '%s\n' "$en" | grep . | sort -u > "$ROOT/agents" || : > "$ROOT/agents"
+            apply_agents "$vd" ;;
+        *) die "usage: wsmg agents [list | enable <name> | disable <name>]" 2 ;;
+    esac
+}
+
+# ------------------------------------------------------------------ settings: the WSM menu (docs/wsm-menu.md)
+# One list of switches and actions for every front end: `wsmg settings` (text or JSON), `wsmg menu` (Terminal,
+# also from Windows through `wsm`) and the Settings submenu of WSM Companion. Each switch is read from the place
+# that owns it (the notification switch file, the LaunchServices default, the agent list), so the menu always
+# shows what the helper really does.
+SETTINGS="notifications notify-content links apps companion memory-headroom memory-shrink watchdog watchdog-notify"
+ACTIONS="restart-helpers doctor"
+NOTIFY_SWITCH="$SUPPORT/notifications"
+NOTIFY_SH=src/wsm-guest-agent/install-notify.sh
+LINK_SH=src/wsm-guest-agent/link_router/install-link-router.sh
+
+setting_info() {   # <id>: kind|title|detail (kind: toggle, choice:<a,b,..>, action)
+    case "$1" in
+        notifications) echo "toggle|Mac notifications on Windows|Mac notifications show up as Windows notifications. wsm-agent needs Full Disk Access." ;;
+        notify-content) echo "choice:full,title,none|What notifications show|full: title and text. title: the title only. none: only the app's name." ;;
+        links) echo "toggle|Open links on Windows|Web and mail links clicked on the Mac open on Windows (rules: link-rules.json). macOS asks once." ;;
+        apps) echo "toggle|Mac apps on the Windows taskbar|Running apps and Dock badges on Windows, clipboard pictures, dragging files out, screen control for agents." ;;
+        companion) echo "toggle|WSM Companion at login|The WSM menu in the Mac menu bar: Windows apps, windows and folders." ;;
+        memory-headroom) echo "choice:small,normal,large|Adaptive memory: room to spare|How much free memory macOS keeps above what it uses: small 512 MB, normal 1 GB, large 2 GB." ;;
+        memory-shrink) echo "choice:slow,normal,fast|Adaptive memory: giving back|How fast macOS gives unused memory back to Windows: slow 256 MB, normal 1 GB, fast 2 GB at most per step." ;;
+        watchdog) echo "toggle|Watchdog log|Keeps a history of kernel panics, crashes, crash loops and slowdowns for troubleshooting (wsmg watchdog history)." ;;
+        watchdog-notify) echo "toggle|Watchdog notifications|For developers: also show those findings as Windows notifications. Off by default." ;;
+        restart-helpers) echo "action|Restart WSM helpers|Restarts the helpers that are on." ;;
+        doctor) echo "action|Check WSM|Checks the installed tools and says what is wrong." ;;
+        *) return 1 ;;
+    esac
+}
+run_script() {   # like script(), without exec: <shell> <path relative to the payload> [args...]
+    sh_=$1 rel=$2; shift 2
+    pd=$(payload_dir)
+    [ -f "$pd/$rel" ] || die "missing $rel in $pd" 127
+    "$sh_" "$pd/$rel" "$@"
+}
+notify_switch() { if [ -f "$NOTIFY_SWITCH" ]; then sed -n '/^[[:space:]]*[^#[:space:]]/{s/[[:space:]]//g;p;q;}' "$NOTIFY_SWITCH"; fi; }
+notify_content() {
+    c=$( { [ -f "$NOTIFY_SWITCH" ] && sed -n 's/^[[:space:]]*content[[:space:]]*=[[:space:]]*\([a-z]*\).*/\1/p' "$NOTIFY_SWITCH" | tail -n 1; } || true)
+    case "$c" in title|none) echo "$c" ;; *) echo full ;; esac
+}
+link_router_built() { pd=$(payload_dir 2>/dev/null) && { [ -d "$pd/build/WSM Link Router.app" ] || [ -d "$pd/bin/WSM+Link+Router.app" ]; }; }
+setting_get() {   # <id>: on, off, a choice, unavailable ("" for actions)
+    case "$1" in
+        notifications)
+            if [ "$(notify_switch)" = on ] && enabled_agents | grep -qx notify; then echo on; else echo off; fi ;;
+        notify-content) notify_content ;;
+        links)
+            if [ -d "$APPS_DIR/WSM Link Router.app" ] &&
+               run_script /bin/sh "$LINK_SH" --status 2>/dev/null | grep -q '^link-router: https -> com.wsm.linkrouter'; then echo on
+            elif [ -d "$APPS_DIR/WSM Link Router.app" ] || link_router_built; then echo off
+            else echo unavailable; fi ;;
+        apps|companion|watchdog) if enabled_agents | grep -qx "$1"; then echo on; else echo off; fi ;;
+        watchdog-notify) if (cmd_watchdog config 2>/dev/null) | grep -q '^notify = on'; then echo on; else echo off; fi ;;
+        memory-headroom)
+            v=$(mem_conf_get headroom_mib)
+            if [ -z "$v" ]; then echo normal; elif [ "$v" -le 768 ]; then echo small; elif [ "$v" -ge 1536 ]; then echo large; else echo normal; fi ;;
+        memory-shrink)
+            v=$(mem_conf_get shrink_step_max_mib)
+            if [ -z "$v" ]; then echo normal; elif [ "$v" -le 512 ]; then echo slow; elif [ "$v" -ge 1536 ]; then echo fast; else echo normal; fi ;;
+        *) echo "" ;;
+    esac
+}
+mem_conf_get() {   # <key>: its whole-number value in memory.conf, or nothing
+    [ -f "$(mem_conf)" ] || return 0
+    sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\([0-9][0-9]*\)[[:space:]]*\$/\1/p" "$(mem_conf)" | tail -n 1
+}
+setting_set() {   # <id> <value>
+    case "$1" in
+        notifications)
+            if [ "$2" = on ]; then cmd_agents enable notify && run_script /bin/sh "$NOTIFY_SH" --on
+            else run_script /bin/sh "$NOTIFY_SH" --off; fi ;;
+        notify-content)
+            sw=--off; [ "$(notify_switch)" = on ] && sw=--on
+            run_script /bin/sh "$NOTIFY_SH" "$sw" --content "$2" ;;
+        links)
+            if [ "$2" = on ]; then pd=$(payload_dir); run_script /bin/sh "$LINK_SH" --install --from "$pd/build"
+            else run_script /bin/sh "$LINK_SH" --uninstall; fi ;;
+        apps|companion|watchdog) if [ "$2" = on ]; then cmd_agents enable "$1"; else cmd_agents disable "$1"; fi ;;
+        watchdog-notify) (cmd_watchdog set notify "$2") >/dev/null ;;
+        memory-headroom) case "$2" in small) memory_set headroom_mib 512 ;; large) memory_set headroom_mib 2048 ;; *) memory_set headroom_mib 1024 ;; esac ;;
+        memory-shrink) case "$2" in slow) memory_set shrink_step_max_mib 256 ;; fast) memory_set shrink_step_max_mib 2048 ;; *) memory_set shrink_step_max_mib 1024 ;; esac ;;
+    esac
+}
+setting_run() {   # <action id>
+    case "$1" in
+        restart-helpers)
+            for a in $(enabled_agents); do
+                if launchctl kickstart -k "gui/$UID_NUM/$(agent_label "$a")" >/dev/null 2>&1; then say "restarted $a"; else err "could not restart $a"; fi
+            done ;;
+        doctor) cmd_doctor ;;
+    esac
+}
+setting_choices() { k=$(setting_info "$1" | cut -d'|' -f1); case "$k" in choice:*) echo "${k#choice:}" | tr ',' ' ' ;; toggle) echo "on off" ;; esac; }
+
+cmd_settings() {
+    case "${1:-list}" in
+        list|--json)
+            json=0; { [ "${1:-}" = --json ] || [ "${2:-}" = --json ]; } && json=1
+            if [ "$json" = 0 ]; then
+                for id in $SETTINGS; do
+                    IFS='|' read -r k t _ <<EOF
+$(setting_info "$id")
+EOF
+                    v=$(setting_get "$id")
+                    case "$k" in choice:*) t="$t ($(setting_choices "$id" | tr ' ' ','))" ;; esac
+                    printf '%-15s %-11s %s\n' "$id" "$v" "$t"
+                done
+                printf 'actions: %s   (wsmg settings run ID)\n' "$(echo "$ACTIONS" | tr ' ' ',')"
+                return 0
+            fi
+            o='{"settings":[' first=1
+            for id in $SETTINGS; do
+                IFS='|' read -r k t d <<EOF
+$(setting_info "$id")
+EOF
+                ch=$(setting_choices "$id" | awk 'BEGIN{ORS=""} {for (i = 1; i <= NF; i++) printf "%s\"%s\"", (i>1?",":""), $i}')
+                kind=toggle; case "$k" in choice:*) kind=choice ;; esac
+                [ "$first" = 1 ] || o="$o,"; first=0
+                o="$o{\"id\":\"$id\",\"kind\":\"$kind\",\"title\":\"$(jesc "$t")\",\"detail\":\"$(jesc "$d")\",\"value\":\"$(setting_get "$id")\",\"choices\":[$ch]}"
+            done
+            o="$o],\"actions\":[" first=1
+            for id in $ACTIONS; do
+                IFS='|' read -r _ t d <<EOF
+$(setting_info "$id")
+EOF
+                [ "$first" = 1 ] || o="$o,"; first=0
+                o="$o{\"id\":\"$id\",\"title\":\"$(jesc "$t")\",\"detail\":\"$(jesc "$d")\"}"
+            done
+            printf '%s]}\n' "$o" ;;
+        get) case " $SETTINGS " in *" ${2:-?} "*) setting_get "$2" ;; *) die "settings: unknown setting '${2:-}'" 2 ;; esac ;;
+        set)
+            id=${2:-} v=${3:-}
+            case " $SETTINGS " in *" $id "*) ;; *) die "settings: unknown setting '$id' ($SETTINGS)" 2 ;; esac
+            case " $(setting_choices "$id") " in *" $v "*) ;; *) die "settings: $id takes $(setting_choices "$id" | tr ' ' '|')" 2 ;; esac
+            [ "$(setting_get "$id")" = unavailable ] && die "settings: $id is not available in this build" 3
+            [ "$(setting_get "$id")" = "$v" ] && { say "$id is already $v"; return 0; }
+            setting_set "$id" "$v" || die "settings: $id could not be set to $v" 1
+            say "$id: $v" ;;
+        run)
+            case " $ACTIONS " in *" ${2:-?} "*) setting_run "$2" ;; *) die "settings: unknown action '${2:-}' ($ACTIONS)" 2 ;; esac ;;
+        *) die "usage: wsmg settings [list] [--json] | get ID | set ID VALUE | run ACTION" 2 ;;
+    esac
+}
+
+# A numbered menu for Terminal (and for `wsm -- wsmg menu` from Windows): a number flips a switch, steps a
+# choice to its next value or runs an action. Reads its answers from stdin, so it is scriptable too.
+cmd_menu() {
+    while :; do
+        say ""; say "WSM on this Mac ($(cur_version 2>/dev/null || echo 'not installed'))"
+        n=0
+        for id in $SETTINGS $ACTIONS; do
+            n=$((n + 1))
+            t=$(setting_info "$id" | cut -d'|' -f2) v=$(setting_get "$id")
+            if [ -n "$v" ]; then printf '  %2d) %-12s %s\n' "$n" "[$v]" "$t"; else printf '  %2d) %-12s %s\n' "$n" "" "$t"; fi
+        done
+        printf '   q) Quit\nChoose: '
+        IFS= read -r a || { say ""; return 0; }
+        case "$a" in q|Q|quit|"") return 0 ;; *[!0-9]*) say "Type a number or q."; continue ;; esac
+        n=0 pick=""
+        for id in $SETTINGS $ACTIONS; do n=$((n + 1)); [ "$n" = "$a" ] && pick=$id; done
+        [ -n "$pick" ] || { say "No item $a."; continue; }
+        case " $ACTIONS " in *" $pick "*) (setting_run "$pick") || true; continue ;; esac
+        cur=$(setting_get "$pick")
+        [ "$cur" = unavailable ] && { say "Not available in this build."; continue; }
+        next="" first="" take=0
+        for c in $(setting_choices "$pick"); do
+            [ -z "$first" ] && first=$c
+            if [ "$take" = 1 ]; then next=$c; break; fi
+            [ "$c" = "$cur" ] && take=1
+        done
+        [ -n "$next" ] || next=$first
+        if (setting_set "$pick" "$next") >/dev/null 2>&1; then say "$pick: $next"; else say "$pick: that did not work (wsmg settings set $pick $next shows why)"; fi
+    done
+}
+
+# ------------------------------------------------------------------ the menu in the full session (docs/full-session.md)
+# The full session runs as another macOS account, which can't read this one's ~/Library. So WSM Companion is
+# copied to a system folder and started for every other account by a LaunchAgent in /Library/LaunchAgents; it
+# quits by itself in this account (--rootless-user). There it shows "Log Out and Go Back to Windows Apps",
+# which leaves a request in /Users/Shared/WSM that wsmd's full-session monitor picks up. Needs passwordless sudo.
+SYS_DIR=${WSMG_SYSTEM_DIR:-/Library/Application Support/WSM}
+SYS_AGENTS=${WSMG_SYSTEM_AGENTS:-/Library/LaunchAgents}
+REQ_DIR=${WSMG_REQUEST_DIR:-/Users/Shared/WSM}
+SESSION_LABEL=com.wsm.companion-session
+session_plist() { echo "$SYS_AGENTS/$SESSION_LABEL.plist"; }
+xml_esc() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+session_menu_install() {
+    src="$APPS_DIR/WSM Companion.app"
+    [ -x "$src/Contents/MacOS/WSMCompanion" ] || die "session-menu: WSM Companion is not installed (wsmg install)" 3
+    sudo -n true 2>/dev/null || die "session-menu: needs passwordless sudo" 5
+    app="$SYS_DIR/WSM Companion.app" tmp="$SYS_DIR/.WSM Companion.app.new"
+    sudo -n mkdir -p "$SYS_DIR" "$SYS_AGENTS" "$REQ_DIR" || die "session-menu: cannot create the folders" 1
+    sudo -n chmod 1777 "$REQ_DIR"
+    if ! same_tree "$src" "$app"; then
+        sudo -n rm -rf "$tmp"
+        sudo -n cp -R "$src" "$tmp" || die "session-menu: copy failed" 1
+        sudo -n chown -R 0:0 "$tmp"
+        { sudo -n rm -rf "$app" && sudo -n mv "$tmp" "$app"; } || die "session-menu: could not replace $app" 1
+    fi
+    pl=$(session_plist) new="$ROOT/.session-plist.$$"
+    mkdir -p "$ROOT"
+    cat > "$new" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- generated by wsmg session-menu -->
+<plist version="1.0"><dict>
+  <key>Label</key><string>$SESSION_LABEL</string>
+  <key>ProgramArguments</key><array>
+    <string>$(xml_esc "$app/Contents/MacOS/WSMCompanion")</string><string>--session</string>
+    <string>--rootless-user</string><string>$(xml_esc "$(id -un)")</string>
+  </array>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ProcessType</key><string>Interactive</string>
+</dict></plist>
+EOF
+    if ! cmp -s "$new" "$pl"; then
+        if ! { sudo -n cp "$new" "$pl" && sudo -n chown 0:0 "$pl" && sudo -n chmod 644 "$pl"; }; then rm -f "$new"; die "session-menu: could not write $pl" 1; fi
+    fi
+    rm -f "$new"
+    say "session menu installed (other accounts get WSM Companion at login)"
+}
+session_menu_remove() {
+    pl=$(session_plist)
+    [ -f "$pl" ] || [ -d "$SYS_DIR/WSM Companion.app" ] || { say "session menu: not installed"; return 0; }
+    sudo -n true 2>/dev/null || die "session-menu: needs passwordless sudo" 5
+    sudo -n rm -f "$pl"
+    sudo -n rm -rf "$SYS_DIR/WSM Companion.app"
+    say "session menu removed"
+}
+cmd_session_menu() {
+    case "${1:-status}" in
+        install) session_menu_install ;;
+        remove) session_menu_remove ;;
+        status) if [ -f "$(session_plist)" ]; then say installed; else say "not installed"; fi ;;
+        *) die "usage: wsmg session-menu [install|remove|status]" 2 ;;
+    esac
+}
+
+# ------------------------------------------------------------------ wsmfs (docs/native-storage.md)
+# The native Windows folder: the WsmFsClient kext (put into OpenCore by the host's install-real-mac.ps1) and
+# mount_wsmfs. wsmg only looks and (un)mounts; installing the kext stays on the host, it needs OpenCore.
+WSMFS_KEXT=com.wsm.kext.WsmFsClient
+WSMFS_HELPER=${WSMG_MOUNT_WSMFS:-/usr/local/libexec/mount_wsmfs}   # overridable so tests never see the real one
+cmd_fs() {
+    mp=${WSMFS_MOUNTPOINT:-/Volumes/Windows}
+    case "${1:-status}" in
+        status)
+            k=no d=no m=no dm=no
+            kmutil showloaded --list-only 2>/dev/null | grep -q "$WSMFS_KEXT" && k=yes
+            ioreg -c WsmFsPCI 2>/dev/null | grep -q WsmFsPCI && d=yes
+            mount 2>/dev/null | grep -q " on $mp (wsmfs" && m=yes
+            [ -f "${WSMG_SYSTEM_DAEMONS:-/Library/LaunchDaemons}/com.wsm.wsmfs.mount.plist" ] && dm=yes
+            if [ "${2:-}" = --json ]; then
+                printf '{"kext_loaded":%s,"device":%s,"mounted":%s,"mount_at_boot":%s,"mountpoint":"%s"}\n' \
+                    "$([ $k = yes ] && echo true || echo false)" "$([ $d = yes ] && echo true || echo false)" \
+                    "$([ $m = yes ] && echo true || echo false)" "$([ $dm = yes ] && echo true || echo false)" "$(jesc "$mp")"
+            else
+                say "kext loaded:   $k"; say "device:        $d"; say "mounted:       $m ($mp)"; say "mount at boot: $dm"
+            fi ;;
+        mount)
+            mount 2>/dev/null | grep -q " on $mp (wsmfs" && { say "already mounted at $mp"; return 0; }
+            [ -x "$WSMFS_HELPER" ] || die "fs: mount_wsmfs is not installed (install-real-mac.ps1 on Windows)" 3
+            pd=$(payload_dir)
+            sudo -n /bin/bash "$pd/packaging/qemu/virtio-fs-wsm/real-mac/wsmfs-mount.sh" || die "fs: mount failed" 1 ;;
+        unmount) mount 2>/dev/null | grep -q " on $mp (wsmfs" || { say "not mounted"; return 0; }
+                 sudo -n /sbin/umount "$mp" || die "fs: unmount failed (files open?)" 1 ;;
+        *) die "usage: wsmg fs [status [--json]|mount|unmount]" 2 ;;
+    esac
+}
+
+# ------------------------------------------------------------------ Bluetooth (docs/virtual-devices.md)
+# WSM's virtual Bluetooth dongle (QEMU wsm-bt): read-only diagnostics, and what macOS 12+ needs beside it to accept a
+# non-Apple controller (Lilu + BlueToolFixup in OpenCore, two NVRAM keys): src/wsm-guest/agent/wsm-bt-*.sh. The kexts
+# are in the payload only when it was built with them in bin/ (packaging/qemu/wsm-bt/oc-kexts.lock).
+BT_REL=src/wsm-guest/agent
+bt_kexts() {   # the folder that holds the shipped BlueToolFixup.kext
+    pd=$(payload_dir)
+    if cd_=$(cur_dir); then set -- "$cd_/bin" "$pd/bin"; else set -- "$pd/bin"; fi
+    for c in "$@"; do [ -f "$c/BlueToolFixup.kext/Contents/Info.plist" ] && { echo "$c"; return 0; }; done
+    return 1
+}
+bt_oc() {   # wsm-bt-opencore.sh ARGS, as root (it edits OpenCore's config and NVRAM)
+    s="$(payload_dir)/$BT_REL/wsm-bt-opencore.sh"
+    [ -f "$s" ] || die "bluetooth: $BT_REL/wsm-bt-opencore.sh is missing from the payload (wsmg install)" 127
+    if [ "$(id -u)" = 0 ]; then exec /bin/bash "$s" "$@"; fi
+    exec sudo -n /bin/bash "$s" "$@"
+}
+cmd_bluetooth() {
+    a=${1:-status}
+    [ $# -gt 0 ] && shift
+    case "$a" in
+        diag) script /bin/bash "$BT_REL/wsm-bt-diag.sh" "$@" ;;   # as the user: read-only, sudo -n only where it helps
+        ports) script /bin/bash "$BT_REL/wsm-bt-usbmap.sh" list ;;   # read-only: is the dongle's port internal?
+        status|nvram|usbmap|remove) bt_oc "$a" ;;
+        install)
+            d=""
+            case "${1:-}" in "" | --boardid) ;; *) d=$1; shift ;; esac
+            [ -n "$d" ] || d=$(bt_kexts) ||
+                die "bluetooth install: this WSM payload has no BlueToolFixup.kext (bin/, pinned in packaging/qemu/wsm-bt/oc-kexts.lock); give the folder that holds it" 3
+            bt_oc install "$d" "$@" ;;
+        *) die "usage: wsmg bluetooth [status|diag [MINUTES]|ports|nvram|install [DIR] [--boardid]|usbmap|remove]" 2 ;;
+    esac
+}
+
+# ------------------------------------------------------------------ SIP in the VM (docs/sip.md)
+# System Integrity Protection, set in OpenCore's csr-active-config (applies at the next start of the VM):
+# status [--json] | off [--value V] | on for the user's setting (the Manager's toggle, `wsm sip`), --relax/--restore
+# for the unattended-grants route. Root: it mounts the OpenCore ESP and edits its config.plist.
+cmd_sip() {
+    s="$(payload_dir)/src/wsm-guest-agent/grants/wsm-sip.sh"
+    [ -f "$s" ] || die "sip: src/wsm-guest-agent/grants/wsm-sip.sh is missing from the payload (wsmg install)" 127
+    [ $# -gt 0 ] || set -- status
+    case "$1" in
+        status|on|off|--status|--relax|--restore|--on|--off) ;;
+        *) die "usage: wsmg sip [status [--json]|off [--value 0x67]|on|--relax|--restore]" 2 ;;
+    esac
+    if [ "$(id -u)" = 0 ]; then exec /bin/sh "$s" "$@"; fi
+    sudo -n true 2>/dev/null || die "sip: needs passwordless sudo (it edits OpenCore's config.plist)" 3
+    exec sudo -n /bin/sh "$s" "$@"
+}
+
+# ------------------------------------------------------------------ adaptive memory (docs/adaptive-memory.md)
+# wsm-memd steers WsmBus.kext's balloon so that macOS holds what it uses plus a headroom, and Windows gets the rest.
+# It runs as root (the balloon is admin-only): a root-owned copy in the system folder and a LaunchDaemon. Needs
+# passwordless sudo, like session-menu. Settings: $SYS_DIR/memory.conf; live state: $SYS_DIR/memory.json.
+SYS_DAEMONS=${WSMG_SYSTEM_DAEMONS:-/Library/LaunchDaemons}
+SYS_LOGS=${WSMG_SYSTEM_LOGS:-/Library/Logs/WSM}
+MEMD_LABEL=com.wsm.memd
+MEM_KEYS="enabled headroom_mib floor_mib ceiling_mib granule_mib hysteresis_mib shrink_step_mib shrink_step_max_mib shrink_pct shrink_interval_s shrink_fast_interval_s hold_s backoff_s starve_rate refault_rate hint_s hint_max_mib safe_critical_s safe_stall_s safe_retry_s"
+# the long waits of the first policy: wsm-memd ignores them now; `memory enable` takes them out of an older memory.conf
+MEM_OLD_KEYS="shrink_after_s clean_wait_s cooldown_s warn_pause_s"
+memd_plist() { echo "$SYS_DAEMONS/$MEMD_LABEL.plist"; }
+mem_memd_src() {   # the installed version's wsm-memd (also when run from a staged payload), else this payload's
+    pd=$(payload_dir)
+    if cd_=$(cur_dir); then set -- "$cd_/build/wsm-memd" "$cd_/bin/wsm-memd" "$pd/build/wsm-memd" "$pd/bin/wsm-memd"
+    else set -- "$pd/build/wsm-memd" "$pd/bin/wsm-memd"; fi
+    for c in "$@"; do [ -x "$c" ] && { echo "$c"; return 0; }; done
+    return 1
+}
+mem_conf() { echo "$SYS_DIR/memory.conf"; }
+mem_state() { echo "$SYS_DIR/memory.json"; }
+json_num() { printf '%s' "$1" | sed -n "s/.*\"$2\":\([0-9-]*\).*/\1/p"; }
+json_str() { printf '%s' "$1" | sed -n "s/.*\"$2\":\"\([^\"]*\)\".*/\1/p"; }
+gb() { awk -v m="${1:-0}" 'BEGIN { printf "%.1f GB", m / 1024 }'; }
+sudo_put() {   # <file> <dest> <mode>: a root-owned copy, swapped in by a rename
+    { sudo -n cp "$1" "$2.new" && sudo -n chown 0:0 "$2.new" && sudo -n chmod "$3" "$2.new" && sudo -n mv -f "$2.new" "$2"; }
+}
+memd_loaded() { launchctl print "system/$MEMD_LABEL" >/dev/null 2>&1 || sudo -n launchctl print "system/$MEMD_LABEL" >/dev/null 2>&1; }
+memory_enable() {
+    src=$(mem_memd_src) || die "memory: wsm-memd is not built (wsmg build)" 3
+    sudo -n true 2>/dev/null || die "memory: needs passwordless sudo" 5
+    sudo -n mkdir -p "$SYS_DIR" "$SYS_DAEMONS" "$SYS_LOGS" || die "memory: cannot create the folders" 1
+    bin="$SYS_DIR/wsm-memd" conf=$(mem_conf) pl=$(memd_plist) changed=0
+    mkdir -p "$ROOT"
+    if ! cmp -s "$src" "$bin"; then
+        sudo_put "$src" "$bin" 755 || die "memory: could not install $bin" 1
+        changed=1
+    fi
+    if [ ! -f "$conf" ]; then
+        new="$ROOT/.memconf.$$"
+        cat > "$new" <<CONF
+# wsm-memd settings (docs/adaptive-memory.md). Change them with: wsmg memory set KEY VALUE
+enabled = 1
+headroom_mib = 1024
+floor_mib = 2048
+hold_s = 10
+CONF
+        sudo_put "$new" "$conf" 644 || { rm -f "$new"; die "memory: could not write $conf" 1; }
+        rm -f "$new"
+    else
+        old=$(printf '%s' "$MEM_OLD_KEYS" | tr ' ' '|')
+        if grep -Eq "^[[:space:]]*($old)[[:space:]]*=" "$conf"; then
+            new="$ROOT/.memconf.$$"
+            grep -Ev "^[[:space:]]*($old)[[:space:]]*=" "$conf" > "$new" || true
+            sudo_put "$new" "$conf" 644 || { rm -f "$new"; die "memory: could not write $conf" 1; }
+            rm -f "$new"
+            changed=1
+        fi
+    fi
+    new="$ROOT/.memd-plist.$$"
+    cat > "$new" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- generated by wsmg memory -->
+<plist version="1.0"><dict>
+  <key>Label</key><string>$MEMD_LABEL</string>
+  <key>ProgramArguments</key><array>
+    <string>$(xml_esc "$bin")</string><string>run</string>
+    <string>--config</string><string>$(xml_esc "$conf")</string>
+    <string>--status</string><string>$(xml_esc "$(mem_state)")</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>Nice</key><integer>-10</integer>
+  <key>StandardErrorPath</key><string>$(xml_esc "$SYS_LOGS/wsm-memd.log")</string>
+</dict></plist>
+PLIST
+    if ! cmp -s "$new" "$pl"; then
+        sudo_put "$new" "$pl" 644 || { rm -f "$new"; die "memory: could not write $pl" 1; }
+        changed=1
+    fi
+    rm -f "$new"
+    if memd_loaded; then
+        # a new binary or plist: restart (the old process gives its balloon back on SIGTERM first)
+        if [ "$changed" = 1 ]; then sudo -n launchctl kickstart -k "system/$MEMD_LABEL" >/dev/null 2>&1 || true; fi
+    else
+        sudo -n launchctl bootstrap system "$pl" || die "memory: launchctl bootstrap failed" 1
+    fi
+    say "adaptive memory on: wsm-memd runs as $MEMD_LABEL (wsmg memory status)"
+}
+memory_disable() {
+    pl=$(memd_plist)
+    [ -f "$pl" ] || [ -e "$SYS_DIR/wsm-memd" ] || { say "adaptive memory: not installed"; return 0; }
+    sudo -n true 2>/dev/null || die "memory: needs passwordless sudo" 5
+    # SIGTERM: wsm-memd gives macOS all of its memory back before it exits (and the kext would anyway)
+    sudo -n launchctl bootout "system/$MEMD_LABEL" >/dev/null 2>&1 || true
+    sudo -n rm -f "$pl" "$SYS_DIR/wsm-memd" "$(mem_state)"
+    say "adaptive memory off (macOS has all of its memory again; settings kept in $(mem_conf))"
+}
+memory_set() {   # <key> <value>
+    k=${1:-} v=${2:-}
+    case " $MEM_KEYS " in *" $k "*) ;; *) die "memory: unknown setting '$k' (one of: $MEM_KEYS)" 2 ;; esac
+    printf '%s' "$v" | grep -Eq '^[0-9]{1,9}$' || die "memory: $k needs a whole number" 2
+    conf=$(mem_conf) new="$ROOT/.memconf.$$"
+    sudo -n true 2>/dev/null || die "memory: needs passwordless sudo" 5
+    mkdir -p "$ROOT"
+    { if [ -f "$conf" ]; then grep -Ev "^[[:space:]]*${k}[[:space:]]*=" "$conf" || true; fi; echo "$k = $v"; } > "$new"
+    sudo -n mkdir -p "$SYS_DIR"
+    sudo_put "$new" "$conf" 644 || { rm -f "$new"; die "memory: could not write $conf" 1; }
+    rm -f "$new"
+    if memd_loaded; then sudo -n launchctl kill HUP "system/$MEMD_LABEL" >/dev/null 2>&1 || true; fi
+    say "$k = $v"
+}
+memory_status() {
+    st=$(mem_state)
+    if [ "${1:-}" = --json ]; then
+        if [ -f "$st" ]; then cat "$st"
+        else printf '{"running":false,"installed":%s}\n' "$([ -f "$(memd_plist)" ] && echo true || echo false)"; fi
+        return 0
+    fi
+    if [ ! -f "$st" ]; then
+        if [ -f "$(memd_plist)" ]; then say "adaptive memory: installed, not running yet (log: $SYS_LOGS/wsm-memd.log)"
+        else say "adaptive memory: off (wsmg memory enable)"; fi
+        return 0
+    fi
+    j=$(cat "$st")
+    on="watching only"
+    case "$j" in *'"active":true'*) on=on ;; esac
+    case "$j" in *'"enabled":false'*) on="turned off" ;; esac
+    mode=$(json_str "$j" balloon_mode)
+    rel=$(json_num "$j" released_mib)
+    case "$mode" in
+        ""|off)
+            # an older wsm-memd named modes it did not know "off": pages Windows freed say otherwise
+            if [ "${rel:-0}" -gt 0 ]; then bal="releasing, Windows freed $(gb "$rel"); mode not reported"
+            else bal=off; fi ;;
+        *) bal="$mode, Windows freed $(gb "${rel:-0}")" ;;
+    esac
+    [ "$(json_str "$j" balloon_mode_from)" = windows ] && bal="$bal (as Windows reports it)"
+    case "$j" in *'"safe_mode":true'*) on="given back for safety ($(json_str "$j" safe_why))" ;; esac
+    say "adaptive memory: $on (balloon: $bal)"
+    if [ "$on" = on ] && [ "$bal" = off ]; then
+        say "                 Windows keeps the pages: on Windows run 'wsm memory release trim', then restart macOS"
+    fi
+    say "macOS uses:      $(gb "$(json_num "$j" used_mib)") (apps, kernel, compressed; the file cache is not counted)"
+    say "macOS may use:   $(gb "$(json_num "$j" allowance_mib)") of $(gb "$(json_num "$j" total_mib)") (headroom $(gb "$(json_num "$j" headroom_mib)"), never below $(gb "$(json_num "$j" floor_mib)"))"
+    ws=$(json_num "$j" qemu_ws_mib)
+    if [ "${ws:-0}" -gt 0 ]; then ws="; QEMU holds $(gb "$ws") on the PC"; else ws=""; fi
+    say "given back:      $(gb "$(json_num "$j" balloon_mib)") (Windows freed $(gb "${rel:-0}")$ws)"
+    say "file cache:      $(gb "$(json_num "$j" cache_mib)"), compressed $(gb "$(json_num "$j" compressed_mib)")"
+    hint=$(json_num "$j" hint_total_mib)
+    if [ "${hint:-0}" -gt 0 ]; then say "free-page hints: $(gb "$hint") of free memory handed to Windows so far (it stays macOS's)"; fi
+    say "last decision:   $(json_str "$j" action): $(json_str "$j" reason) ($(json_num "$j" grows) grows, $(json_num "$j" shrinks) shrinks)"
+    e=$(json_str "$j" error)
+    if [ -n "$e" ]; then say "problem:         $e"; fi
+}
+# ---- setup and doctor: is every piece there? (docs/adaptive-memory.md#setup)
+# The pieces, in order: WsmBus.kext loaded (OpenCore puts it there), the wsm-bus-pci device (Windows adds it while its
+# release setting is not off), the device's balloon (BAL_CAPS: WsmBusBalloonCaps in ioreg), wsm-memd built, root
+# through passwordless sudo, a dry run that reads macOS's numbers. `setup` enables only when all are OK and undoes
+# its own half-done enable; `doctor` only looks.
+WSMBUS_KEXT=com.wsm.kext.WsmBus
+WSMBUS_PCI_NAME=pci1234,5748
+MEM_SETUP_WISH() { echo "$SYS_DIR/memory-setup.conf"; }   # written by first boot: adaptive=yes|no, limit_mib=N
+MS_FAIL=0 MS_WARN=0 MS_JSON=""
+ms() {   # <OK|WARN|FAIL|SKIP> <step> <detail> [fix]
+    case "$1" in FAIL) MS_FAIL=$((MS_FAIL + 1)) ;; WARN) MS_WARN=$((MS_WARN + 1)) ;; esac
+    if [ "${MS_FORMAT:-text}" = text ]; then
+        printf '%-4s %-9s %s\n' "$1" "$2" "$3"
+        [ -z "${4:-}" ] || printf '     %-9s fix: %s\n' "" "$4"
+    fi
+    MS_JSON="$MS_JSON${MS_JSON:+,}{\"result\":\"$1\",\"step\":\"$(jesc "$2")\",\"detail\":\"$(jesc "$3")\",\"fix\":\"$(jesc "${4:-}")\"}"
+}
+mem_kext_loaded() {
+    { kmutil showloaded --list-only 2>/dev/null || kextstat 2>/dev/null; } | grep -Eq "${WSMBUS_KEXT}[[:space:]]"
+}
+# WsmBus.kext as the payload ships it (bin/, built on a Mac) and the script that puts a kext into OpenCore's EFI.
+# reims-ctl builds the OpenCore image without it, so `wsmg memory kext install` adds it from inside the Mac.
+mem_kext_shipped() {
+    pd=$(payload_dir)
+    if cd_=$(cur_dir); then set -- "$cd_/bin/WsmBus.kext" "$pd/bin/WsmBus.kext"; else set -- "$pd/bin/WsmBus.kext"; fi
+    for c in "$@"; do [ -f "$c/Contents/Info.plist" ] && { echo "$c"; return 0; }; done
+    return 1
+}
+mem_inject_sh() {
+    [ -n "${WSMG_KEXT_INJECT:-}" ] && { echo "$WSMG_KEXT_INJECT"; return 0; }   # tests
+    pd=$(payload_dir)
+    if cd_=$(cur_dir); then set -- "$cd_/packaging/qemu/virtio-fs-wsm/inject-kext.sh" "$pd/packaging/qemu/virtio-fs-wsm/inject-kext.sh"
+    else set -- "$pd/packaging/qemu/virtio-fs-wsm/inject-kext.sh"; fi
+    for c in "$@"; do [ -f "$c" ] && { echo "$c"; return 0; }; done
+    return 1
+}
+memory_kext() {   # [status [--json]|install]
+    a=${1:-status}
+    case "$a" in
+        status)
+            l=no; mem_kext_loaded && l=yes
+            k=$(mem_kext_shipped) || k=""
+            i=no; [ -f "$ROOT/memory-kext-injected" ] && i=yes
+            if [ "${2:-}" = --json ]; then
+                printf '{"loaded":%s,"shipped":"%s","injected_by_wsmg":%s}\n' \
+                    "$([ $l = yes ] && echo true || echo false)" "$(jesc "$k")" "$([ $i = yes ] && echo true || echo false)"
+            else
+                say "WsmBus.kext loaded:   $l"
+                say "shipped with WSM:     ${k:-no (this payload has no prebuilt bin/WsmBus.kext)}"
+                say "put into OpenCore:    $i$([ $i = yes ] && [ $l = no ] && echo ' (restart macOS to load it)')"
+            fi ;;
+        install)
+            k=$(mem_kext_shipped) || die "memory kext: this WSM payload has no WsmBus.kext (bin/WsmBus.kext, built on a Mac)" 3
+            inj=$(mem_inject_sh) || die "memory kext: inject-kext.sh is missing from the payload" 3
+            if [ "$(id -u)" = 0 ]; then /bin/bash "$inj" "$k" || die "memory kext: inject-kext.sh failed (OpenCore EFI not found?)" 1
+            else sudo -n /bin/bash "$inj" "$k" || die "memory kext: inject-kext.sh failed (needs passwordless sudo and the OpenCore EFI)" 1; fi
+            mkdir -p "$ROOT"
+            date +%s > "$ROOT/memory-kext-injected"
+            log "adaptive memory: WsmBus.kext put into OpenCore ($k)"
+            say "WsmBus.kext is in OpenCore: restart macOS to load it, then wsmg memory setup" ;;
+        *) die "usage: wsmg memory kext [status [--json]|install]" 2 ;;
+    esac
+}
+mem_caps() { ioreg -r -c WsmBusPCI -k WsmBusBalloonCaps -d 1 2>/dev/null | sed -n 's/.*"WsmBusBalloonCaps" = \([0-9][0-9]*\).*/\1/p' | head -n 1; }
+mem_mode_name() {   # <BAL_CAPS> -> the mode in its top 32 bits
+    awk -v c="$1" 'BEGIN { m = int(c / 4294967296); n = split("off discard reset decommit trim trim-reset", a, " ");
+                           if (m >= 0 && m < n) print a[m + 1]; else print "mode-" m }'
+}
+mem_wish() {   # <key>: from first boot's memory-setup.conf (empty when not set)
+    f=$(MEM_SETUP_WISH)
+    [ -f "$f" ] || return 0
+    sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\\([A-Za-z0-9_-]*\\)[[:space:]]*\$/\\1/p" "$f" | tail -n 1
+}
+
+mem_dry_run() {   # <wsm-memd>: a few ticks taking nothing; prints the status it wrote. Fails without numbers.
+    out="$ROOT/memory-setup-dry.json"
+    secs=${WSMG_MEM_DRY_RUN_S:-4}
+    mkdir -p "$ROOT"
+    rm -f "$out"
+    "$1" run --dry-run --config "$(mem_conf)" --status "$out" > "$ROOT/memory-setup-dry.log" 2>&1 &
+    pid=$!
+    n=0 j=""
+    while [ "$n" -lt "$secs" ]; do
+        sleep 1
+        n=$((n + 1))
+        if [ -s "$out" ]; then j=$(cat "$out"); case "$j" in *'"total_mib":'[1-9]*) [ "$n" -ge 2 ] && break ;; esac; fi
+    done
+    [ -s "$out" ] && j=$(cat "$out")
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    rm -f "$out"
+    printf '%s' "$j"
+    case "$j" in *'"total_mib":'[1-9]*) ;; *) return 1 ;; esac
+    case "$j" in *'cannot read macOS memory statistics'*) return 1 ;; esac
+    return 0
+}
+mem_probe() {   # <with_dry_run 0|1>: the checks both commands share; sets MP_OK (all needed pieces there)
+    MP_OK=1
+    if mem_kext_loaded; then ms OK kext "WsmBus.kext loaded"
+    else
+        MP_OK=0
+        ms FAIL kext "WsmBus.kext is not loaded" \
+           "$(if mem_kext_shipped > /dev/null; then echo "wsmg memory kext install, then restart macOS"; else echo "this payload has no WsmBus.kext: put one in with inject-kext.sh (docs/adaptive-memory.md#the-kext), then restart macOS"; fi)"
+    fi
+    if ioreg -r -c IOPCIDevice -d 1 2>/dev/null | grep -q "$WSMBUS_PCI_NAME"; then ms OK device "wsm-bus-pci present"
+    else
+        MP_OK=0
+        ms FAIL device "no wsm-bus-pci device in this Mac" \
+           "on Windows: Manager > Memory, release Auto (or 'wsm memory release auto'), then restart macOS"
+    fi
+    caps=$(mem_caps)
+    if [ -n "$caps" ] && [ "$caps" != 0 ]; then
+        mode=$(mem_mode_name "$caps")
+        if [ "$mode" = off ]; then
+            ms WARN balloon "balloon=off: macOS can give memory back, Windows keeps it" \
+               "on Windows: release Auto (Manager > Memory, or 'wsm memory release auto'), then restart macOS"
+        else ms OK balloon "balloon=$mode (WsmBusBalloonCaps $caps)"; fi
+    elif [ "$MP_OK" = 1 ]; then
+        MP_OK=0
+        ms FAIL balloon "the device has no balloon (no WsmBusBalloonCaps)" \
+           "Windows' QEMU is too old for adaptive memory (wsm-bus-pci version 2 needed): update WSM on Windows"
+    else
+        ms SKIP balloon "not checked (needs the kext and the device)"
+    fi
+    if h=$(mem_memd_src); then ms OK daemon "wsm-memd built"
+    else
+        MP_OK=0; h=""
+        ms FAIL daemon "wsm-memd is not built" "wsmg build (needs the Command Line Tools), or reinstall: wsmg install --rebuild"
+    fi
+    if [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then ms OK root "passwordless sudo"
+    else
+        MP_OK=0
+        ms FAIL root "wsm-memd runs as root and wsmg has no passwordless sudo" "run it once yourself: sudo wsmg memory setup"
+    fi
+    [ "$1" = 1 ] || return 0
+    if [ -z "$h" ]; then ms SKIP dry-run "not run (no wsm-memd)"; return 0; fi
+    if j=$(mem_dry_run "$h"); then
+        ms OK dry-run "reads macOS: uses $(gb "$(json_num "$j" used_mib)") of $(gb "$(json_num "$j" total_mib)"), would allow $(gb "$(json_num "$j" target_mib)")"
+    else
+        MP_OK=0
+        ms FAIL dry-run "wsm-memd could not read macOS's memory numbers${j:+ ($(json_str "$j" error))}" \
+           "see $ROOT/memory-setup-dry.log"
+    fi
+}
+mem_running_check() {   # the daemon after enable / in doctor
+    st=$(mem_state)
+    if ! [ -f "$(memd_plist)" ]; then ms WARN running "adaptive memory is off" "wsmg memory setup"; return 0; fi
+    if ! memd_loaded; then ms FAIL running "installed but not loaded" "wsmg memory setup"; return 0; fi
+    n=0
+    while [ ! -s "$st" ] && [ "$n" -lt "${WSMG_MEM_WAIT_S:-5}" ]; do sleep 1; n=$((n + 1)); done
+    if [ ! -s "$st" ]; then ms WARN running "loaded, no status yet" "see $SYS_LOGS/wsm-memd.log"; return 0; fi
+    j=$(cat "$st")
+    case "$j" in
+        *'"safe_mode":true'*) ms WARN running "gave everything back for safety: $(json_str "$j" safe_why)" \
+                                 "steers again by itself later; now: wsmg memory setup" ;;
+        *'"active":true'*) ms OK running "steering: macOS may use $(gb "$(json_num "$j" allowance_mib)") of $(gb "$(json_num "$j" total_mib)")" ;;
+        *'"enabled":false'*) ms WARN running "turned off ($(json_str "$j" reason))" \
+                                "on Windows: Manager > Memory, Adaptive memory on; here: wsmg memory set enabled 1" ;;
+        *) ms WARN running "watching only: $(json_str "$j" error)" "wsmg memory doctor" ;;
+    esac
+    if [ -z "$(json_str "$j" windows_mode)" ]; then
+        ms WARN windows "no word from Windows through the bus yet" "on Windows: wsm memory status (it says why the bus is not open)"
+    else ms OK windows "Windows started the device with balloon=$(json_str "$j" windows_mode)"; fi
+}
+mem_out() {   # print the JSON form when asked
+    if [ "${MS_FORMAT:-text}" = json ]; then
+        printf '{"ok":%s,"enabled":%s,"failures":%d,"warnings":%d,"steps":[%s]%s}\n' "$([ "$MS_FAIL" = 0 ] && echo true || echo false)" \
+            "$([ -f "$(memd_plist)" ] && echo true || echo false)" "$MS_FAIL" "$MS_WARN" "$MS_JSON" "${MS_EXTRA:-}"
+    fi
+}
+memory_setup() {
+    MS_FORMAT=text force=0 MS_EXTRA=""
+    while [ $# -gt 0 ]; do
+        case "$1" in --json) MS_FORMAT=json ;; --force) force=1 ;; *) die "memory setup: unknown argument $1" 2 ;; esac
+        shift
+    done
+    MS_FAIL=0 MS_WARN=0 MS_JSON=""
+    if [ "$(mem_wish adaptive)" = no ] && [ "$force" = 0 ]; then
+        ms SKIP setup "adaptive memory was turned off at install (adaptive=no in $(MEM_SETUP_WISH))" "wsmg memory setup --force"
+        MS_EXTRA=',"skipped":"opted out"'
+        mem_out
+        return 0
+    fi
+    mem_probe 1
+    if [ "$MP_OK" != 1 ]; then
+        # never half on: what is not ready stays off; an earlier enable (now broken) is left as it was
+        [ "${MS_FORMAT}" = text ] && say "adaptive memory not enabled: fix the FAIL lines above, then run wsmg memory setup again"
+        mem_out
+        return 1
+    fi
+    was=0; [ -f "$(memd_plist)" ] && was=1
+    mkdir -p "$ROOT"
+    if (memory_enable) > "$ROOT/memory-setup-enable.log" 2>&1; then
+        rm -f "$ROOT/memory-off-by-user"
+        lim=$(mem_wish limit_mib)   # first boot's limit: the largest allowance, unless one was set since
+        if printf '%s' "$lim" | grep -Eq '^[1-9][0-9]{3,6}$' && ! grep -q '^[[:space:]]*ceiling_mib' "$(mem_conf)" 2>/dev/null; then
+            (memory_set ceiling_mib "$lim") > /dev/null 2>&1 || true
+        fi
+        case "$(cat "$(mem_state)" 2>/dev/null || true)" in
+            *'"safe_mode":true'*) sudo -n launchctl kickstart -k "system/$MEMD_LABEL" >/dev/null 2>&1 || true
+                                  rm -f "$(mem_state)" 2>/dev/null || sudo -n rm -f "$(mem_state)" || true ;;
+        esac
+        ms OK enable "wsm-memd runs as $MEMD_LABEL$([ "$was" = 1 ] && echo " (was already on)")"
+        mem_running_check
+        if [ -f "$(MEM_SETUP_WISH)" ]; then sudo -n sh -c 'echo "done = 1" >> "$1"' _ "$(MEM_SETUP_WISH)" 2>/dev/null || true; fi
+        [ "${MS_FORMAT}" = text ] && say "adaptive memory on (wsmg memory status)"
+        mem_out
+        return 0
+    fi
+    # the enable stopped half way: take back what it put in place, unless it was on before
+    [ "$was" = 1 ] || (memory_disable) > /dev/null 2>&1 || true
+    ms FAIL enable "$(tail -n 1 "$ROOT/memory-setup-enable.log" | sed 's/^wsmg: //')" "see $ROOT/memory-setup-enable.log"
+    mem_out
+    return 1
+}
+memory_doctor() {
+    MS_FORMAT=text MS_EXTRA=""
+    [ "${1:-}" = --json ] && MS_FORMAT=json
+    MS_FAIL=0 MS_WARN=0 MS_JSON=""
+    mem_probe 0
+    WSMG_MEM_WAIT_S=0 mem_running_check
+    [ "$(mem_wish adaptive)" = no ] && ms WARN opt-out "turned off at install (adaptive=no in $(MEM_SETUP_WISH))" "wsmg memory setup --force"
+    if [ "$MS_FORMAT" = text ]; then say "memory doctor: $MS_FAIL failure(s), $MS_WARN warning(s)"; else mem_out; fi
+    [ "$MS_FAIL" = 0 ]
+}
+# After an install: adaptive memory is on by default. Set up once the pieces are there (the kext is the cheap sign),
+# unless it is on already, the user turned it off (wsmg memory disable), or first boot said adaptive=no.
+memory_auto() {
+    [ "${WSMG_NO_MEMORY_AUTO:-}" = 1 ] && return 0
+    [ -f "$(memd_plist)" ] || [ -f "$ROOT/memory-off-by-user" ] || [ "$(mem_wish adaptive)" = no ] && return 0
+    if ! mem_kext_loaded; then
+        # A provisioned install (first boot wrote the wish) asked for adaptive memory: put the shipped kext into
+        # OpenCore once; it loads at the next start of macOS, and the install after that sets the rest up.
+        if [ -f "$(MEM_SETUP_WISH)" ] && [ ! -f "$ROOT/memory-kext-injected" ] && mem_kext_shipped > /dev/null; then
+            if (memory_kext install) > "$ROOT/memory-kext.log" 2>&1; then
+                say "adaptive memory: WsmBus.kext added to OpenCore; it is set up after the next restart of macOS"
+            else log "adaptive memory: WsmBus.kext could not be added to OpenCore (memory-kext.log)"; fi
+            return 0
+        fi
+        log "adaptive memory: not set up (WsmBus.kext not loaded)"; return 0
+    fi
+    if (memory_setup) > "$ROOT/memory-setup.log" 2>&1; then say "adaptive memory on (wsmg memory status)"; log "adaptive memory set up"
+    else say "adaptive memory not set up: wsmg memory setup says why"; log "adaptive memory: setup failed (memory-setup.log)"; fi
+}
+# For `wsmg doctor`: the same checks, folded into its lines. Adaptive memory is optional: never a failure there.
+memory_doctor_lines() {
+    MS_FORMAT=none MS_JSON="" MS_FAIL=0 MS_WARN=0
+    mem_probe 0 > /dev/null 2>&1
+    if [ -f "$(memd_plist)" ]; then WSMG_MEM_WAIT_S=0 mem_running_check > /dev/null 2>&1; fi
+    printf '%s' "$MS_JSON" | sed 's/},{/}\n{/g' | sed -n 's/.*"result":"\([A-Z]*\)","step":"\([^"]*\)","detail":"\([^"]*\)".*/\1|\2|\3/p'
+}
+
+cmd_memory() {
+    a=${1:-status}
+    [ $# -gt 0 ] && shift
+    case "$a" in
+        status) memory_status "$@" ;;
+        enable) memory_enable ;;
+        disable) memory_disable; mkdir -p "$ROOT"; : > "$ROOT/memory-off-by-user" ;;   # wsmg install will not turn it on again
+        setup) memory_setup "$@" ;;
+        doctor) memory_doctor "$@" ;;
+        kext) memory_kext "$@" ;;
+        set) memory_set "$@" ;;
+        config) if [ -f "$(mem_conf)" ]; then cat "$(mem_conf)"; else say "(the defaults: no $(mem_conf))"; fi ;;
+        sample) h=$(helper "$SYS_DIR/wsm-memd" wsm-memd) || exit 127; exec "$h" sample ;;
+        dry-run)   # what it would do on this Mac, taking nothing (no root, no kext needed); Ctrl-C stops
+            h=$(helper "$SYS_DIR/wsm-memd" wsm-memd) || exit 127
+            mkdir -p "$ROOT"
+            exec "$h" run --dry-run --config "$(mem_conf)" --status "$ROOT/memory-dry-run.json" ;;
+        *) die "usage: wsmg memory [status [--json]|setup [--json] [--force]|doctor [--json]|kext [status|install]|enable|disable|set KEY VALUE|config|sample|dry-run]" 2 ;;
+    esac
+}
+
+# ------------------------------------------------------------------ the watchdog (docs/guest-watchdog.md)
+# `wsm-agent watchdog run` (LaunchAgent com.wsm.watchdog, on by default) writes $SUPPORT/watchdog/{state.json,
+# history.jsonl}; these commands read them through the same mode, which also formats them. A mode of wsm-agent (the
+# one WSM executable), not a program of its own: `wsmg watchdog X` = `wsmg agent watchdog X` = `wsm-agent watchdog X`.
+cmd_watchdog() {
+    a=${1:-status}
+    [ $# -gt 0 ] && shift
+    case "$a" in
+        status|history|scan|top|config|set|test-notify)
+            w=$(agent_bin) || die "wsm-agent is not installed (wsmg install, or wsmg doctor)" 127
+            "$w" modes 2>/dev/null | grep -qx watchdog ||
+                die "this wsm-agent has no watchdog mode: reinstall the payload (wsmg install --rebuild)" 127
+            exec "$w" watchdog "$a" "$@" ;;
+        on) cmd_agents enable watchdog ;;
+        off) cmd_agents disable watchdog ;;
+        log) if [ -f /tmp/wsm-watchdog.log ]; then tail -n "${1:-50}" /tmp/wsm-watchdog.log; else say "no log yet (/tmp/wsm-watchdog.log)"; fi ;;
+        *) die "usage: wsmg watchdog [status [--json]|history [-n N] [--json]|scan FILE..|top [S]|config|set KEY VALUE|test-notify|on|off|log [N]]" 2 ;;
+    esac
+}
+
+# ------------------------------------------------------------------ dispatch
+# The helper binary: the published copy (the one TCC knows), else the current build, else the
+# payload's prebuilt one.
+helper() {   # <published path> <build name>
+    if [ -x "$1" ]; then echo "$1"; return; fi
+    pd=$(payload_dir)
+    for c in "$pd/build/$2" "$pd/bin/$2"; do [ -x "$c" ] && { echo "$c"; return; }; done
+    die "$2 is not installed (wsmg install, or wsmg doctor)" 127
+}
+agent_bin() {   # the wsm-agent to run: the published one, else the payload's build/bin; fails when there is none
+    if [ -x "$BIN/wsm-agent" ]; then echo "$BIN/wsm-agent"; return 0; fi
+    pd=$(payload_dir)
+    for c in "$pd/build/wsm-agent" "$pd/bin/wsm-agent"; do [ -x "$c" ] && { echo "$c"; return 0; }; done
+    return 1
+}
+agent_run() {   # <mode> <old published path> <old build name> [args...]: run a wsm-agent mode
+    m=$1 old=$2 oldname=$3; shift 3
+    if a=$(agent_bin); then exec "$a" "$m" "$@"; fi
+    # a guest still on a payload from before wsm-agent: the separate helper
+    h=$(helper "$old" "$oldname") || exit 127
+    exec "$h" "$@"
+}
+script() {   # <shell> <path relative to the payload> [args...]
+    sh_=$1 rel=$2; shift 2
+    pd=$(payload_dir)
+    [ -f "$pd/$rel" ] || die "missing $rel in $pd" 127
+    exec "$sh_" "$pd/$rel" "$@"
+}
+# `wsm dev`'s Mac helper (docs/wsm-dev.md): a Node.js script in the payload. It needs no macOS permission, so it is not a
+# wsm-agent mode. Node is looked for where people install it (macbuild's ~/.local/bin, Homebrew), not only on the ssh PATH.
+DEV_NODE_MAJOR=22
+cmd_dev() {
+    pd=$(payload_dir)
+    js="$pd/src/wsm-guest/dev/wsm-dev.mjs"
+    [ -f "$js" ] || die "missing src/wsm-guest/dev/wsm-dev.mjs in $pd (wsmg doctor)" 127
+    PATH="${WSMG_DEV_PATH:-$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin}:$PATH"
+    export PATH
+    command -v node >/dev/null 2>&1 || die "wsm dev needs Node.js $DEV_NODE_MAJOR or newer in the Mac, and there is none (install it, or macbuild, which brings it)" 3
+    major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+    case "$major" in ''|*[!0-9]*) major=0 ;; esac
+    [ "$major" -ge "$DEV_NODE_MAJOR" ] || die "wsm dev needs Node.js $DEV_NODE_MAJOR or newer in the Mac (it has $(node -v 2>/dev/null || echo none))" 4
+    exec node "$js" "$@"
+}
+default_from() {   # adds --from <build dir> to installer args that take one, when not given
+    case " $* " in *" --from "*) return 1 ;; esac
+    case " $* " in *" --install "*) return 0 ;; esac
+    return 1
+}
+
+usage() {
+    cat <<'EOF'
+usage: wsmg <command> [args]
+payload:   install [--from DIR] [--host-version V] [--expect-content-id ID] [--no-build|--rebuild] [--force]
+                   [--enable a,b] [--disable a,b]
+           rollback | doctor [--quick] [--json] | status [--json] | uninstall [--purge] | version [--json]
+           agents [list|enable NAME|disable NAME]     (notify winshot winbus apps companion watchdog)
+           build [--out DIR] | commands
+helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | system-icons OUT.tar
+           app-check APP | install-app FILE ICONDIR | shrink [--leftovers-only] | sim-tune
+           fullsession-account | config check|apply (< ops) | lib-inspect|lib-meta|lib-pkg|lib-update ARGS
+           fs [status|mount|unmount]   (the native Windows folder, wsmfs)
+           eas env|easignore|archive|bench|rv-inputs|timings|cache ARGS   (local EAS builds; needs node)
+           memory [status [--json]|setup [--json] [--force]|doctor [--json]|kext [status|install]|enable|disable|set KEY VALUE|config|sample|dry-run]
+                                                      (adaptive memory; setup checks every piece, then enables)
+           watchdog [status [--json]|history [-n N] [--json]|scan FILE..|top [S]|config|set KEY VALUE|test-notify|on|off|log]
+                                                      (wsm-agent watchdog: crashes, panics, crash loops, a slow Mac;
+                                                      docs/guest-watchdog.md)
+           bluetooth [status|diag [MINUTES]|ports|nvram|install [DIR] [--boardid]|usbmap|remove]
+                                                      (the virtual dongle: diagnostics; Lilu + BlueToolFixup and an
+                                                      internal-port USB map in OpenCore)
+menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | settings run ACTION
+           menu   (numbered, in Terminal) | session-menu [install|remove|status]   (the full-session account's menu)
+           sip [status [--json]|off [--value V]|on]   (System Integrity Protection in the VM, from its next start;
+                                                      also --relax/--restore for grants)
+           glass [status [--json]|on|off]   (visual effects: Liquid Glass and transparency in macOS and the iOS
+                                                      Simulator devices; on = full, off = reduced; aliases full|reduced)
+           grants ARGS | signing ARGS | sign-file FILE ID
+           firstboot | stage-firstboot ARGS | network-setup ARGS
+           notify ARGS (install-notify.sh) | notify-tap ARGS (wsm-agent notify) | link ARGS (install-link-router.sh)
+           pump | bridge | drain | cmd CMD [ARG] | route URL | emit-url URL
+           open-on-windows PATH | launch-on-windows app|window|file|folder|url TARGET
+           netwatch   (pushes the Mac's TCP listeners to the host: LISTEN/UNLISTEN/READY lines)
+           winshot ARGS | apps [--watch|--json] | menubar | session ARGS | dropper X Y FILE..
+           agent MODE ARGS   (wsm-agent: the one compiled program with the macOS permissions; modes: winshot apps notify
+                              netwatch winbus guest sim. `wsmg agent self-check` shows what it has been granted)
+           ui tree|click|type|key|screenshot|windows|drag|move|fps ARGS   (agents: the screen, through the Aqua helper)
+           sim list|boot|tap|swipe|scroll|type|home|screenshot|geometry|fps ARGS   (the iOS Simulator: wsm-agent sim,
+                              docs/ios-simulator.md)
+           companion [open|quit|status]
+           dev session|metro|hmr-probe|probe|version ARGS   (wsm dev's Mac helper: sync, Metro, the dev client; Node.js 22+)
+EOF
+}
+
+main() {
+    [ $# -gt 0 ] || { usage; exit 2; }
+    c=$1; shift
+    pd=""
+    case "$c" in
+        help|-h|--help) usage ;;
+        commands)   # the dispatch entries of main() below
+            sed -nE '/^main\(\) \{/,/^\}/s/^        ([a-z][a-z|-]*)\)([ ;].*)?$/\1/p' "$0" | tr '|' '\n' | grep -E '^[a-z]' | grep -vx 'help' | sort -u ;;
+        version) v=$(my_version)
+                 if [ "${1:-}" = --json ]; then printf '{"version":"%s"}\n' "$v"; else say "$v"; fi ;;
+        install) cmd_install "$@" ;;
+        rollback) cmd_rollback ;;
+        doctor) cmd_doctor "$@" ;;
+        status) cmd_status "$@" ;;
+        uninstall) cmd_uninstall "$@" ;;
+        agents) cmd_agents "$@" ;;
+        build) out=""
+               [ "${1:-}" = --out ] && out=$2
+               pd=$(payload_dir)
+               [ -n "$out" ] || out="$pd/build"
+               REBUILD=1 do_build "$pd" "$out" ;;
+        # --- zsh scripts (src/wsm-guest/agent)
+        trim) script zsh src/wsm-guest/agent/wsm-trim.sh "$@" ;;
+        desktop) script zsh src/wsm-guest/agent/wsm-desktop.sh "$@" ;;
+        icons) script zsh src/wsm-guest/agent/wsm-icon-masters.sh "$@" ;;
+        system-icons) script zsh src/wsm-guest/agent/wsm-system-icons.sh "$@" ;;
+        app-check) script zsh src/wsm-guest/agent/wsm-app-check.sh "$@" ;;
+        install-app) script zsh src/wsm-guest/agent/wsm-install.sh "$@" ;;
+        shrink) script zsh src/wsm-guest/agent/wsm-shrink.sh "$@" ;;
+        sim-tune) script zsh src/wsm-guest/agent/wsm-sim-tune.sh "$@" ;;
+        fullsession-account) script /bin/sh src/wsm-guest/agent/wsm-fullsession-account.sh "$@" ;;
+        # --- wsm.toml [guest] and the app library (docs/wsmfile.md, docs/app-library.md)
+        config) script /bin/sh src/wsm-guest/agent/wsm-guest-config.sh "$@" ;;
+        lib-inspect|lib-meta|lib-pkg|lib-update) script /bin/sh "src/wsm-guest/agent/wsm-$c.sh" "$@" ;;
+        fs) cmd_fs "$@" ;;
+        memory) cmd_memory "$@" ;;
+        watchdog) cmd_watchdog "$@" ;;
+        bluetooth) cmd_bluetooth "$@" ;;
+        # --- local EAS builds: archive / runtime-version caches, .easignore (docs/eas-prestage.md)
+        eas) command -v "${WSM_NODE:-node}" >/dev/null 2>&1 || die "eas: node not found (set WSM_NODE)" 127
+             script "${WSM_NODE:-node}" src/wsm-guest/eas/wsm-eas.cjs "$@" ;;
+        settings) cmd_settings "$@" ;;
+        menu) cmd_menu "$@" ;;
+        session-menu) cmd_session_menu "$@" ;;
+        # --- sh scripts
+        grants) script /bin/sh src/wsm-guest-agent/grants/wsm-grants.sh "$@" ;;
+        sip) cmd_sip "$@" ;;
+        glass) script /bin/sh src/wsm-guest/agent/wsm-glass.sh "$@" ;;   # as the user (no sudo); docs/guest-bundle.md
+        signing) script /bin/sh src/wsm-guest-agent/grants/wsm-signing.sh "$@" ;;
+        sign-file) script /bin/sh src/wsm-guest-agent/grants/wsm-sign-file.sh "$@" ;;
+        firstboot) script /bin/sh src/wsm-guest/firstboot/wsm-firstboot.sh "$@" ;;
+        stage-firstboot) script /bin/sh src/wsm-guest/firstboot/wsm-stage-firstboot.sh "$@" ;;
+        network-setup) script /bin/bash src/wsm-guest/provision/wsm-network-setup.sh "$@" ;;
+        notify|link)
+            rel=src/wsm-guest-agent/install-notify.sh
+            [ "$c" = link ] && rel=src/wsm-guest-agent/link_router/install-link-router.sh
+            pd=$(payload_dir)
+            if default_from "$@" && [ -d "$pd/build" ]; then set -- "$@" --from "$pd/build"; fi
+            script /bin/sh "$rel" "$@" ;;
+        # --- compiled helpers
+        pump|bridge|drain|cmd|route|emit-url|open-on-windows|launch-on-windows)
+            agent_run guest "$BIN/wsm-guest-agent" wsm-guest-agent "$c" "$@" ;;
+        agent) [ $# -gt 0 ] || { a=$(agent_bin) || die "wsm-agent is not installed (wsmg install, or wsmg doctor)" 127; exec "$a" help; }
+               m=$1; shift; a=$(agent_bin) || die "wsm-agent is not installed (wsmg install, or wsmg doctor)" 127
+               exec "$a" "$m" "$@" ;;
+        notify-tap) agent_run notify "$BIN/wsm_notify" wsm_notify "$@" ;;
+        winshot) agent_run winshot "$BIN/wsm_winshot" wsm_winshot "$@" ;;
+        netwatch)   # the Mac pushes its TCP listeners to the host; needs root, so sudo is here and not in the host's command
+            if a=$(agent_bin); then set -- "$a" netwatch "$@"
+            else h=$(helper "$BIN/wsm_netwatch" wsm_netwatch) || exit 127; set -- "$h" "$@"; fi
+            if [ "$(id -u)" = 0 ]; then exec "$@"; fi
+            exec sudo -n "$@" ;;
+        apps)
+            a=list
+            case "${1:-}" in --watch) a=watch; shift ;; --json) shift ;; esac
+            agent_run apps "$BIN/wsm_apps" wsm_apps "$a" "$@" ;;
+        menubar) agent_run apps "$BIN/wsm_apps" wsm_apps menubar "$@" ;;
+        ui) agent_run apps "$BIN/wsm_apps" wsm_apps ui "$@" ;;
+        apps-raw) agent_run apps "$BIN/wsm_apps" wsm_apps "$@" ;;
+        sim)   # a mode of wsm-agent (same executable and grants as the apps watcher whose ui spool it drives)
+            a=$(agent_bin) || die "wsm-agent is not installed (wsmg install, or wsmg doctor)" 127
+            "$a" modes 2>/dev/null | grep -qx sim ||
+                die "this wsm-agent has no sim mode: rebuild and republish it (docs/ios-simulator.md, Install)" 127
+            exec "$a" sim "$@" ;;
+        session) h=$(helper "$BIN/wsm_session" wsm_session) || exit 127; exec "$h" "$@" ;;
+        dropper) h=$(helper "$CACHES/wsm_dropper" wsm_dropper) || exit 127; exec "$h" "$@" ;;
+        companion)
+            app="$APPS_DIR/WSM Companion.app"
+            case "${1:-open}" in
+                open) [ -d "$app" ] || die "WSM Companion is not installed" 127; exec open "$app" ;;
+                quit) agent_run apps "$BIN/wsm_apps" wsm_apps quit com.wsm.companion ;;
+                status) if [ -d "$app" ]; then say "installed: $app"; else say "not installed"; fi
+                        if pgrep -f "WSM Companion.app/Contents/MacOS" >/dev/null 2>&1; then say running; else say "not running"; fi ;;
+                *) die "usage: wsmg companion [open|quit|status]" 2 ;;
+            esac ;;
+        dev) cmd_dev "$@" ;;
+        *) usage >&2; die "unknown command: $c" 2 ;;
+    esac
+}
+
+main "$@"

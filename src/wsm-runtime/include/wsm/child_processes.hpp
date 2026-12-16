@@ -1,6 +1,9 @@
 #pragma once
+#include <winsock2.h>
 #include <windows.h>
+#include <algorithm>
 #include <mutex>
+#include <vector>
 
 namespace wsm::runtime {
 // Explicitly enabled by wsmd. Children survive a daemon hot-swap; only the user's
@@ -30,6 +33,38 @@ inline BOOL create_owned_process_a(LPCSTR app, LPSTR line, LPSECURITY_ATTRIBUTES
     }
     if (!(flags & CREATE_SUSPENDED)) ResumeThread(process->hThread);
     return TRUE;
+}
+// Like create_owned_process_a, but the child inherits ONLY `handles` (PROC_THREAD_ATTRIBUTE_HANDLE_LIST),
+// never every inheritable handle of this process. A QEMU started through reims-ctl used to inherit
+// wsmd's WebDAV listen socket (port 17422) this way and kept it after wsmd was restarted, which broke
+// the Windows drives in macOS for 90 s per file. `handles` must contain the standard handles passed in
+// `startup` (they are made inheritable by the caller); duplicates are removed.
+inline BOOL create_owned_process_with_handles_a(LPCSTR app, LPSTR line, DWORD flags, LPVOID environment, LPCSTR directory,
+    LPSTARTUPINFOA startup, LPPROCESS_INFORMATION process, std::vector<HANDLE> handles) {
+    std::sort(handles.begin(), handles.end());
+    handles.erase(std::unique(handles.begin(), handles.end()), handles.end());
+    handles.erase(std::remove_if(handles.begin(), handles.end(), [](HANDLE h) { return !h || h == INVALID_HANDLE_VALUE; }), handles.end());
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    std::vector<char> storage(size);
+    auto* list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+    if (!InitializeProcThreadAttributeList(list, 1, 0, &size)) return FALSE;
+    BOOL ok = FALSE;
+    if (handles.empty() || UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.data(),
+                                                   handles.size() * sizeof(HANDLE), nullptr, nullptr)) {
+        STARTUPINFOEXA ex{};
+        ex.StartupInfo = *startup;
+        ex.StartupInfo.cb = sizeof(ex);
+        ex.lpAttributeList = handles.empty() ? nullptr : list;
+        ok = create_owned_process_a(app, line, nullptr, nullptr, TRUE, flags | EXTENDED_STARTUPINFO_PRESENT, environment, directory,
+                                    &ex.StartupInfo, process);
+    }
+    DeleteProcThreadAttributeList(list);
+    return ok;
+}
+// A listening/accepted socket that child processes never inherit.
+inline void make_noninheritable(SOCKET s) {
+    if (s != INVALID_SOCKET) SetHandleInformation(reinterpret_cast<HANDLE>(s), HANDLE_FLAG_INHERIT, 0);
 }
 inline void stop_child_processes() {
     std::lock_guard<std::mutex> lock(children_mutex);

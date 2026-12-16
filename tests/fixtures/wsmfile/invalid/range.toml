@@ -1,0 +1,6 @@
+# expect-error: 4:8 vm.cpus: must be between 2 and 64 (got 99)
+schema_version = 1
+[vm]
+cpus = 99
+memory_mib = 1024
+# expect-error: 5:14 vm.memory_mib: must be between 4096

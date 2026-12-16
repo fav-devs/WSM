@@ -1,0 +1,15 @@
+#!/bin/sh
+# Mock: `codesign -d -r- <file>` prints a designated requirement for files whose first line is
+# "signed:<identifier>"; unsigned files print the real tool's message. Signing calls are logged.
+if [ "$1" = -d ]; then
+    f=$3
+    id=$(sed -n '1s/^signed://p' "$f" 2>/dev/null)
+    if [ -n "$id" ]; then
+        echo "Executable=$f"
+        echo "designated => identifier \"$id\" and certificate leaf = H\"0123456789abcdef0123456789abcdef01234567\""
+        exit 0
+    fi
+    echo "$f: code object is not signed at all" >&2
+    exit 1
+fi
+echo "codesign $*" >> "${MOCK_LOG:-/dev/null}"

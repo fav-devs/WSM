@@ -1,0 +1,8 @@
+# expect-error: 6:1 apps.install[1]: "org.mozilla.firefox" is listed twice
+schema_version = 1
+[[apps.install]]
+id = "org.mozilla.firefox"
+source = "cask:firefox"
+[[apps.install]]
+id = "org.mozilla.firefox"
+source = "url:https://example.com/Firefox.dmg"

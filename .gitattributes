@@ -7,3 +7,9 @@ packaging/qemu/*.patch -text -whitespace
 LICENSES/third-party/** -whitespace
 
 packaging/patches/*.patch -text -whitespace
+
+# Extensionless POSIX scripts and mocks run on the Mac guest: never CRLF.
+src/wsm-guest/wsmg/wsmg text eol=lf
+tests/guest/mock/* text eol=lf
+tests/guest/mock-*/* text eol=lf
+tests/guest/stubs/* text eol=lf

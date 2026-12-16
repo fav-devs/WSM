@@ -1,0 +1,534 @@
+#!/bin/sh
+# wsmg (src/wsm-guest/wsmg/wsmg): payload check, atomic install, publish, LaunchAgents, idempotence,
+# upgrade, rollback (manual and after a failed self-check), dispatch, shims, agents, uninstall.
+# Mocks: clang (writes fake helpers), launchctl (state in files), zsh, sudo, codesign/plutil/WSMLinkRouter from mock/.
+# shellcheck disable=SC2016  # sh -c bodies take their values as "$1" on purpose
+# HOME contains a space on purpose (~/Library/Application Support has one on every Mac).
+#   sh test-wsmg.sh <repo root> <tmp dir>
+set -eu
+R=$1
+mkdir -p "$2"
+T=$(cd -P "$2" && pwd -P)/wsmg-test   # physical path: macOS /tmp is a symlink and wsmg reports resolved paths
+rm -rf "$T"; mkdir -p "$T/bin"
+cp "$R/tests/guest/mock-wsmg/clang" "$R/tests/guest/mock-wsmg/launchctl" "$R/tests/guest/mock-wsmg/zsh" "$R/tests/guest/mock-wsmg/sudo" \
+   "$R/tests/guest/mock-wsmg/ioreg" "$R/tests/guest/mock-wsmg/kmutil" \
+   "$R/tests/guest/mock/codesign" "$R/tests/guest/mock/plutil" "$T/bin/"
+chmod +x "$T/bin/"*
+H="$T/my home"
+mkdir -p "$H"
+export HOME="$H" PATH="$T/bin:$PATH" MOCK_LOG="$T/mock.log" MOCK_LAUNCHD="$T/launchd"
+unset WSMG_HOME WSMG_BIN WSM_SUPPORT_DIR 2>/dev/null || true
+# Every system folder wsmg touches stays under $T: a live Mac has the real ones (and a mocked sudo runs for real).
+export WSMG_SYSTEM_DIR="$T/sys/WSM" WSMG_SYSTEM_AGENTS="$T/sys/LaunchAgents" WSMG_REQUEST_DIR="$T/sys/Shared"
+export WSMG_SYSTEM_DAEMONS="$T/sys/LaunchDaemons" WSMG_SYSTEM_LOGS="$T/sys/Logs"
+export WSMFS_MOUNTPOINT="$T/sys/Windows" WSMG_MOUNT_WSMFS="$T/sys/no-mount_wsmfs"
+G="$H/Library/Application Support/WSM/guest"
+fail=0
+expect() { d=$1; shift; if "$@"; then echo "ok - $d"; else echo "not ok - $d"; fail=1; fi; }
+refuse() { d=$1; shift; if "$@" >/dev/null 2>&1; then echo "not ok - $d"; fail=1; else echo "ok - $d"; fi; }
+# shellcheck disable=SC2329  # called through expect
+contains() { printf '%s' "$1" | grep -qF -- "$2"; }
+# shellcheck disable=SC2329
+rc_is() { want=$1; shift; set +e; "$@" >/dev/null 2>&1; got=$?; set -e; [ "$got" = "$want" ]; }
+cur() { basename "$(cd -P "$G/current" && pwd -P)"; }
+prev() { basename "$(cd -P "$G/previous" && pwd -P)"; }
+stage() {   # <version> <dir>
+    python3 -I "$R/scripts/build-guest-bundle.py" --root "$R" --version "$1" --out "$T/out-$1" --stage "$2" >/dev/null
+}
+stage 0.3.0 "$T/s1"
+stage 0.3.1 "$T/s2"
+stage 0.3.2 "$T/s3"
+
+# A changed payload file is refused before anything is touched.
+cp -R "$T/s1" "$T/bad"
+echo "# tampered" >> "$T/bad/src/wsm-guest/agent/wsm-trim.sh"
+expect "tampered payload: exit 3" rc_is 3 sh "$T/bad/wsmg" install
+out=$(sh "$T/bad/wsmg" install 2>&1 || true)
+expect "tampered file named" contains "$out" "src/wsm-guest/agent/wsm-trim.sh"
+expect "nothing installed" [ ! -e "$G/current" ]
+sed 's/"version": "0.3.0"/"version": "0.3.0x"/' "$T/s1/guest-manifest.json" > "$T/bad/guest-manifest.json"
+expect "bad version refused" rc_is 3 sh "$T/bad/wsmg" install
+expect "host too old: exit 4" rc_is 4 sh "$T/s1/wsmg" install --host-version 0.2.5
+expect "wrong content id: exit 3" rc_is 3 sh "$T/s1/wsmg" install --expect-content-id 00
+MOCK_CLANG_FAIL=wsm-agent
+export MOCK_CLANG_FAIL
+expect "build failure: exit 6" rc_is 6 sh "$T/s1/wsmg" install
+unset MOCK_CLANG_FAIL
+expect "still nothing installed" [ ! -e "$G/current" ]
+
+# First install (one helper fails to build: the rest goes on).
+MOCK_CLANG_FAIL=wsm_dropper sh "$T/s1/wsmg" install --host-version 0.2.6 > "$T/i1.out" 2>&1
+expect "install 0.3.0" [ "$(cur)" = 0.3.0 ]
+expect "no previous yet" [ ! -e "$G/previous" ]
+expect "wsmg link" [ "$(readlink "$H/bin/wsmg")" = "$G/current/wsmg" ]
+for b in wsm-agent wsm-guest-agent wsm_notify wsm_winshot wsm_apps wsm_netwatch wsm-winbus; do
+    expect "$b published as a real file" sh -c '[ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ]' _ "$H/bin/$b"
+done
+expect "companion app published" [ -x "$H/Applications/WSM Companion.app/Contents/MacOS/WSMCompanion" ]
+expect "link router not installed (user never did)" [ ! -e "$H/Applications/WSM Link Router.app" ]
+expect "dropper failure reported" grep -q "wsm_dropper FAILED" "$T/i1.out"
+expect "apps agent plist runs wsm-agent itself (TCC does not follow a script)" grep -q "<string>$H/bin/wsm-agent</string>" "$H/Library/LaunchAgents/com.wsm.apps.plist"
+expect "apps agent plist selects the mode" sh -c 'grep -A1 "bin/wsm-agent" "$1" | grep -q "<string>apps</string>"' _ "$H/Library/LaunchAgents/com.wsm.apps.plist"
+expect "legacy names are forwarding scripts" sh -c 'for n in wsm_winshot wsm_apps wsm_notify wsm_netwatch wsm-winbus wsm-guest-agent wsm-watchdog; do head -n 1 "$1/bin/$n" | grep -q "^#!/bin/sh" && grep -q "wsm-agent" "$1/bin/$n" || exit 1; done' _ "$H"
+expect "wsm-agent is the only compiled program holding permissions" sh -c '! grep -q "wsm_winshot\|wsm_apps\|wsm_notify\|wsm-winbus\|wsm-guest-agent\|wsm-watchdog<" "$1"/Library/LaunchAgents/com.wsm.*.plist' _ "$H"
+expect "plist marked" grep -q "generated by wsmg" "$H/Library/LaunchAgents/com.wsm.apps.plist"
+expect "plist still valid" plutil -lint "$H/Library/LaunchAgents/com.wsm.apps.plist"
+expect "companion agent loaded" [ -f "$MOCK_LAUNCHD/com.wsm.companion" ]
+expect "winshot not enabled by default" [ ! -f "$H/Library/LaunchAgents/com.wsm.winshot.plist" ]
+expect "watchdog on by default" [ -f "$MOCK_LAUNCHD/com.wsm.watchdog" ]
+expect "watchdog plist runs wsm-agent watchdog run" sh -c 'grep -A2 "bin/wsm-agent" "$1" | tr -d " 
+" | grep -q "<string>watchdog</string><string>run</string>"' _ "$H/Library/LaunchAgents/com.wsm.watchdog.plist"
+expect "watchdog plist still valid" plutil -lint "$H/Library/LaunchAgents/com.wsm.watchdog.plist"
+expect "no watchdog program of its own: wsm-watchdog forwards to wsm-agent" sh -c 'head -n 1 "$1" | grep -q "^#!/bin/sh" && grep -q "wsm-agent\" watchdog" "$1"' _ "$H/bin/wsm-watchdog"
+expect "helpers signed" grep -q "codesign --force -s - -i com.wsm.agent" "$MOCK_LOG"
+refuse "no signing identity of the watchdog's own" grep -q "codesign.*com.wsm.watchdog" "$MOCK_LOG"
+out=$(sh "$H/bin/wsmg" status --json)
+expect "status json" sh -c 'printf "%s" "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"version\"]==\"0.3.0\" and d[\"installed\"] and d[\"previous\"] is None and d[\"built\"]"' _ "$out"
+expect "doctor ok" sh "$H/bin/wsmg" doctor
+out=$(sh "$H/bin/wsmg" doctor --json)
+expect "doctor json" sh -c 'printf "%s" "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"ok\"] is True"' _ "$out"
+expect "version" [ "$(sh "$H/bin/wsmg" version)" = 0.3.0 ]
+
+# Same payload again: nothing rebuilt, no agent restarted.
+: > "$MOCK_LOG"
+out=$(sh "$T/s1/wsmg" install 2>&1)
+expect "reinstall reuses" contains "$out" "already installed"
+refuse "no agent restarted" grep -q "launchctl bootstrap" "$MOCK_LOG"
+
+# Upgrade, rollback, roll forward.
+sh "$T/s2/wsmg" install > /dev/null 2>&1
+expect "upgrade to 0.3.1" [ "$(cur)" = 0.3.1 ]
+expect "previous 0.3.0" [ "$(prev)" = 0.3.0 ]
+sh "$H/bin/wsmg" rollback > /dev/null
+expect "rollback to 0.3.0" [ "$(cur)" = 0.3.0 ]
+expect "previous is 0.3.1" [ "$(prev)" = 0.3.1 ]
+sh "$H/bin/wsmg" rollback > /dev/null
+expect "roll forward" [ "$(cur)" = 0.3.1 ]
+
+# A version whose self-check fails is rolled back by itself.
+expect "broken version: exit 7" rc_is 7 env WSMG_TEST_BREAK_DOCTOR=0.3.2 sh "$T/s3/wsmg" install
+expect "back on 0.3.1" [ "$(cur)" = 0.3.1 ]
+sh "$T/s3/wsmg" install > /dev/null 2>&1
+expect "0.3.2 installs" [ "$(cur)" = 0.3.2 ]
+expect "old versions removed (keeps current + previous)" sh -c '[ ! -d "$1/0.3.0" ] && [ -d "$1/0.3.1" ]' _ "$G"
+expect "a changed published file is reported" sh -c 'echo x >> "$1/bin/wsm_apps"; ! sh "$1/bin/wsmg" doctor | grep -q "^ok.*published"; sh "$1/bin/wsmg" doctor | grep -q "differs"' _ "$H"
+sh "$T/s3/wsmg" install --force > /dev/null 2>&1
+expect "--force republishes" sh "$H/bin/wsmg" doctor
+
+# Dispatch.
+expect "trim -> zsh script of current" [ "$(sh "$H/bin/wsmg" trim a b)" = "zsh $G/0.3.2/src/wsm-guest/agent/wsm-trim.sh a b" ]
+expect "desktop" contains "$(sh "$H/bin/wsmg" desktop on)" "wsm-desktop.sh on"
+expect "pump -> wsm-agent guest pump" [ "$(sh "$H/bin/wsmg" pump)" = "wsm-agent guest pump" ]
+expect "apps -> wsm-agent apps list" [ "$(sh "$H/bin/wsmg" apps)" = "wsm-agent apps list" ]
+expect "apps --watch" [ "$(sh "$H/bin/wsmg" apps --watch)" = "wsm-agent apps watch" ]
+expect "menubar" [ "$(sh "$H/bin/wsmg" menubar)" = "wsm-agent apps menubar" ]
+expect "ui -> wsm-agent apps ui" [ "$(sh "$H/bin/wsmg" ui click --id 0.2)" = "wsm-agent apps ui click --id 0.2" ]
+expect "ui windows/drag go to the apps mode" [ "$(sh "$H/bin/wsmg" ui drag --at 1,2 --at 3,4)" = "wsm-agent apps ui drag --at 1,2 --at 3,4" ]
+expect "sim -> wsm-agent sim" [ "$(sh "$H/bin/wsmg" sim tap 120 300 --device 'iPhone 16 Pro')" = "wsm-agent sim tap 120 300 --device iPhone 16 Pro" ]
+expect "sim fps -> wsm-agent sim fps" [ "$(sh "$H/bin/wsmg" sim fps --scroll down --hz 120)" = "wsm-agent sim fps --scroll down --hz 120" ]
+expect "sim with a wsm-agent built before the sim mode: rebuild message" sh -c '
+    out=$(MOCK_AGENT_MODES="winshot apps" sh "$1/bin/wsmg" sim list 2>&1); rc=$?
+    [ $rc = 127 ] && case "$out" in *"no sim mode"*) exit 0 ;; esac; exit 1' _ "$H"
+expect "winshot -> wsm-agent winshot" [ "$(sh "$H/bin/wsmg" winshot check)" = "wsm-agent winshot check" ]
+expect "notify-tap -> wsm-agent notify" [ "$(sh "$H/bin/wsmg" notify-tap check)" = "wsm-agent notify check" ]
+expect "agent MODE ARGS" [ "$(sh "$H/bin/wsmg" agent winbus status)" = "wsm-agent winbus status" ]
+expect "agent without arguments shows the modes" [ "$(sh "$H/bin/wsmg" agent)" = "wsm-agent help" ]
+: > "$MOCK_LOG"
+expect "netwatch -> sudo wsm-agent netwatch" [ "$(sh "$H/bin/wsmg" netwatch)" = "wsm-agent netwatch" ]
+expect "netwatch runs the real wsm-agent under sudo" grep -q "^sudo -n $H/bin/wsm-agent netwatch\$" "$MOCK_LOG"
+expect "old wsm_winshot name forwards to the mode" [ "$("$H/bin/wsm_winshot" serve --port 1)" = "wsm-agent winshot serve --port 1" ]
+expect "old wsm-guest-agent name forwards to guest" [ "$("$H/bin/wsm-guest-agent" pump)" = "wsm-agent guest pump" ]
+expect "old wsm_netwatch name forwards" [ "$("$H/bin/wsm_netwatch")" = "wsm-agent netwatch" ]
+# a guest still on a payload from before wsm-agent: the separate helper is used
+mkdir -p "$T/oldguest"; mv "$H/bin/wsm-agent" "$T/oldguest/wsm-agent"; mv "$G/current/build/wsm-agent" "$T/oldguest/build-agent"
+printf '#!/bin/sh
+echo "old wsm_winshot $*"
+' > "$H/bin/wsm_winshot"; chmod 755 "$H/bin/wsm_winshot"
+expect "no wsm-agent: falls back to the old helper" [ "$(sh "$H/bin/wsmg" winshot check)" = "old wsm_winshot check" ]
+mv "$T/oldguest/wsm-agent" "$H/bin/wsm-agent"; mv "$T/oldguest/build-agent" "$G/current/build/wsm-agent"
+sh "$T/s3/wsmg" install --force > /dev/null 2>&1
+expect "ui is listed in commands" sh -c 'sh "$1/bin/wsmg" commands | grep -qx ui' _ "$H"
+expect "config -> wsm-guest-config.sh (empty input: nothing to do)" rc_is 0 sh -c 'sh "$1/bin/wsmg" config check </dev/null' _ "$H"
+expect "config passes its usage error on" rc_is 2 sh "$H/bin/wsmg" config frob
+for c in config lib-inspect lib-meta lib-pkg lib-update fs eas; do
+    expect "$c is listed in commands" sh -c 'sh "$1/bin/wsmg" commands | grep -qx "$2"' _ "$H" "$c"
+done
+if command -v node >/dev/null 2>&1; then
+    expect "eas runs the payload's wsm-eas.cjs" contains "$(sh "$H/bin/wsmg" eas help 2>&1)" "wsm-eas <command>"
+    expect "eas env names the payload's preload" contains "$(sh "$H/bin/wsmg" eas env)" "/src/wsm-guest/eas/wsm-eas-preload.cjs"
+fi
+expect "eas without node: exit 127" rc_is 127 env WSM_NODE=/nonexistent/node sh "$H/bin/wsmg" eas help
+expect "lib-update runs the payload's script" contains "$(sh "$H/bin/wsmg" lib-update 2>&1 || true)" "wsm-lib-update.sh"
+expect "fs status without the kext" contains "$(sh "$H/bin/wsmg" fs status)" "kext loaded:   no"
+expect "sip is listed in commands" sh -c 'sh "$1/bin/wsmg" commands | grep -qx sip' _ "$H"
+expect "sip: usage" rc_is 2 sh "$H/bin/wsmg" sip frob
+expect "sip status runs wsm-sip.sh (no OpenCore here: exit 8)" rc_is 8 sh "$H/bin/wsmg" sip status --json
+expect "sip status --json says opencore false" contains "$(sh "$H/bin/wsmg" sip status --json 2>/dev/null || true)" '"opencore":false'
+expect "glass is listed in commands" sh -c 'sh "$1/bin/wsmg" commands | grep -qx glass' _ "$H"
+expect "glass: usage" rc_is 2 sh "$H/bin/wsmg" glass frob
+expect "glass status --json runs wsm-glass.sh (as the user)" contains "$(sh "$H/bin/wsmg" glass status --json)" '{"setting":"full","macos":'
+expect "glass is in wsmg help" contains "$(sh "$H/bin/wsmg" help)" "glass [status [--json]|on|off]"
+expect "bluetooth is listed in commands" sh -c 'sh "$1/bin/wsmg" commands | grep -qx bluetooth' _ "$H"
+expect "bluetooth: usage" rc_is 2 sh "$H/bin/wsmg" bluetooth frob
+expect "bluetooth install: no shipped BlueToolFixup: exit 3" rc_is 3 sh "$H/bin/wsmg" bluetooth install
+expect "bluetooth install names the lock file" contains "$(sh "$H/bin/wsmg" bluetooth install --boardid 2>&1 || true)" "oc-kexts.lock"
+# status runs the payload's wsm-bt-opencore.sh (which then stops: not root, or no OpenCore EFI here)
+expect "bluetooth ports runs wsm-bt-usbmap.sh (no Mac here: no dongle)" contains "$(sh "$H/bin/wsmg" bluetooth ports 2>&1 || true)" "wsm-bt dongle: not attached"
+expect "bluetooth usbmap runs wsm-bt-opencore.sh" contains "$(sh "$H/bin/wsmg" bluetooth usbmap 2>&1 || true)" "wsm-bt-opencore:"
+expect "bluetooth status runs wsm-bt-opencore.sh" contains "$(sh "$H/bin/wsmg" bluetooth status 2>&1 || true)" "wsm-bt-opencore:"
+expect "fs status --json" contains "$(sh "$H/bin/wsmg" fs status --json)" '"mounted":false'
+expect "fs mount needs mount_wsmfs" rc_is 3 sh "$H/bin/wsmg" fs mount
+expect "wsmfs boot script is in the payload" [ -f "$G/current/packaging/qemu/virtio-fs-wsm/real-mac/wsmfs-mount.sh" ]
+expect "open-on-windows" [ "$(sh "$H/bin/wsmg" open-on-windows /x)" = "wsm-agent guest open-on-windows /x" ]
+expect "shim runs wsmg" [ "$(sh "$G/current/shims/wsm-trim.sh" z)" = "zsh $G/0.3.2/src/wsm-guest/agent/wsm-trim.sh z" ]
+expect "agent shim passes everything" [ "$(sh "$G/current/shims/wsm-guest-agent" drain)" = "wsm-agent guest drain" ]
+expect "unknown command: exit 2" rc_is 2 sh "$H/bin/wsmg" frobnicate
+expect "every shim maps to a command" sh -c 'for s in "$1"/current/shims/*; do c=$(sed -n "s/^exec .*wsmg\" \([a-z-]*\) .*/\1/p" "$s"); [ -z "$c" ] && continue; sh "$1/current/wsmg" help | grep -qw -- "$c" || [ "$c" = apps-raw ] || { echo "no $c"; exit 1; }; done' _ "$G"
+
+# Agents.
+sh "$H/bin/wsmg" agents disable apps > /dev/null
+expect "apps agent removed" [ ! -f "$H/Library/LaunchAgents/com.wsm.apps.plist" ]
+expect "apps agent unloaded" [ ! -f "$MOCK_LAUNCHD/com.wsm.apps" ]
+sh "$H/bin/wsmg" agents enable winshot > /dev/null
+expect "winshot enabled" [ -f "$MOCK_LAUNCHD/com.wsm.winshot" ]
+expect "winshot path rewritten" grep -q "<string>$H/bin/wsm-agent</string>" "$H/Library/LaunchAgents/com.wsm.winshot.plist"
+expect "winshot plist selects the mode" sh -c 'grep -A2 "bin/wsm-agent" "$1" | tr -d " 
+" | grep -q "<string>winshot</string><string>serve</string>"' _ "$H/Library/LaunchAgents/com.wsm.winshot.plist"
+sh "$H/bin/wsmg" agents enable notify > /dev/null; sh "$H/bin/wsmg" agents enable winbus > /dev/null
+for a in notify winbus; do
+    expect "$a plist runs wsm-agent $a" sh -c 'grep -A1 "bin/wsm-agent" "$1" | grep -q "<string>$2</string>"' _ "$H/Library/LaunchAgents/com.wsm.$a.plist" "$a"
+done
+expect "all four agent jobs run the same executable" sh -c '[ "$(grep -h "<string>.*bin/wsm-agent</string>" "$1"/Library/LaunchAgents/com.wsm.*.plist | sort -u | wc -l | tr -d " ")" = 1 ]' _ "$H"
+sh "$T/s3/wsmg" install > /dev/null 2>&1
+expect "choice kept across installs" sh -c '! grep -qx apps "$1/agents" && grep -qx winshot "$1/agents"' _ "$G"
+refuse "unknown agent" sh "$H/bin/wsmg" agents enable nope
+# The watchdog: dispatch, on by default also for older installs, and off stays off.
+expect "watchdog status -> wsm-agent watchdog" [ "$(sh "$H/bin/wsmg" watchdog status --json)" = "wsm-agent watchdog status --json" ]
+expect "watchdog defaults to status" [ "$(sh "$H/bin/wsmg" watchdog)" = "wsm-agent watchdog status" ]
+expect "watchdog history passes its options" [ "$(sh "$H/bin/wsmg" watchdog history -n 5)" = "wsm-agent watchdog history -n 5" ]
+expect "watchdog test-notify" [ "$(sh "$H/bin/wsmg" watchdog test-notify)" = "wsm-agent watchdog test-notify" ]
+expect "agent watchdog" [ "$(sh "$H/bin/wsmg" agent watchdog status)" = "wsm-agent watchdog status" ]
+expect "old wsm-watchdog name forwards to the mode" [ "$("$H/bin/wsm-watchdog" status)" = "wsm-agent watchdog status" ]
+expect "watchdog with a wsm-agent built before the watchdog mode: reinstall message" sh -c '
+    out=$(MOCK_AGENT_MODES="winshot apps" sh "$1/bin/wsmg" watchdog status 2>&1); rc=$?
+    [ $rc = 127 ] && case "$out" in *"no watchdog mode"*) exit 0 ;; esac; exit 1' _ "$H"
+expect "watchdog: bad subcommand" rc_is 2 sh "$H/bin/wsmg" watchdog frob
+grep -vx watchdog "$G/agents" > "$G/agents.old"; mv "$G/agents.old" "$G/agents"   # an install from before the watchdog
+sh "$T/s3/wsmg" install --force > /dev/null 2>&1
+expect "older install gets the watchdog" grep -qx watchdog "$G/agents"
+expect "older install: watchdog loaded" [ -f "$MOCK_LAUNCHD/com.wsm.watchdog" ]
+sh "$H/bin/wsmg" watchdog off > /dev/null
+expect "watchdog off: unloaded" [ ! -f "$MOCK_LAUNCHD/com.wsm.watchdog" ]
+expect "watchdog off: remembered" [ -f "$G/watchdog-off-by-user" ]
+sh "$T/s3/wsmg" install --force > /dev/null 2>&1
+expect "watchdog stays off across installs" sh -c '! grep -qx watchdog "$1/agents"' _ "$G"
+sh "$H/bin/wsmg" watchdog on > /dev/null
+expect "watchdog on again" [ -f "$MOCK_LAUNCHD/com.wsm.watchdog" ]
+expect "watchdog on: marker gone" [ ! -f "$G/watchdog-off-by-user" ]
+
+# Settings: the WSM menu (docs/wsm-menu.md).
+W="$H/bin/wsmg"
+SW="$H/Library/Application Support/WSM/notifications"
+export MOCK_LS="$T/ls" WSM_LSREGISTER=true
+cp "$R/tests/guest/mock/WSMLinkRouter" "$G/current/build/WSM Link Router.app/Contents/MacOS/WSMLinkRouter"
+out=$(sh "$W" settings)
+expect "settings: notifications off at first" contains "$out" "notifications   off"
+expect "settings: content defaults to full" contains "$out" "notify-content  full"
+expect "settings: apps follows the agent list (off above)" contains "$out" "apps            off"
+expect "settings: actions listed" contains "$out" "restart-helpers,doctor"
+js=$(sh "$W" settings --json)
+expect "settings --json parses" sh -c 'printf "%s" "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); assert [s[\"id\"] for s in d[\"settings\"]]==[\"notifications\",\"notify-content\",\"links\",\"apps\",\"companion\",\"memory-headroom\",\"memory-shrink\",\"watchdog\",\"watchdog-notify\"]; assert d[\"settings\"][1][\"choices\"]==[\"full\",\"title\",\"none\"]; assert [a[\"id\"] for a in d[\"actions\"]]==[\"restart-helpers\",\"doctor\"]"' _ "$js"
+sh "$W" settings set notifications on > /dev/null
+expect "notifications on: switch file" [ "$(sed -n 1p "$SW")" = on ]
+expect "notifications on: tap agent loaded" [ -f "$MOCK_LAUNCHD/com.wsm.notify" ]
+expect "notifications reads on" [ "$(sh "$W" settings get notifications)" = on ]
+sh "$W" settings set notify-content title > /dev/null
+expect "content written, switch kept on" sh -c '[ "$(sed -n 1p "$1")" = on ] && grep -qx "content=title" "$1"' _ "$SW"
+sh "$W" settings set notifications off > /dev/null
+sh "$W" settings set notify-content none > /dev/null
+expect "content change keeps it off" sh -c '[ "$(sed -n 1p "$1")" = off ] && grep -qx "content=none" "$1" && ! grep -qx "content=title" "$1"' _ "$SW"
+expect "bad value refused" rc_is 2 sh "$W" settings set apps maybe
+expect "unknown setting refused" rc_is 2 sh "$W" settings set frob on
+expect "unknown action refused" rc_is 2 sh "$W" settings run frob
+expect "same value: nothing to do" contains "$(sh "$W" settings set notifications off)" "already off"
+sh "$W" settings set apps on > /dev/null
+expect "apps on: agent back" [ -f "$MOCK_LAUNCHD/com.wsm.apps" ]
+expect "links off before" [ "$(sh "$W" settings get links)" = off ]
+sh "$W" settings set links on > /dev/null 2>&1
+expect "links on: router is the https default" [ "$(cat "$MOCK_LS/https")" = com.wsm.linkrouter ]
+expect "links reads on" [ "$(sh "$W" settings get links)" = on ]
+sh "$W" settings set links off > /dev/null 2>&1
+expect "links off: router no longer the default" [ "$(sh "$W" settings get links)" = off ]
+rm -f "$MOCK_LAUNCHD/kicks"
+sh "$W" settings run restart-helpers > /dev/null
+expect "restart-helpers kicks each enabled agent" sh -c 'for a in apps winshot companion notify; do grep -qx "kickstart com.wsm.$a" "$1" || exit 1; done' _ "$MOCK_LAUNCHD/kicks"
+# The numbered menu: 4 flips apps (off), 2 steps the content (none -> full), 99 is refused, then q.
+out=$(printf '4\n2\n99\nx\nq\n' | sh "$W" menu)
+expect "menu lists the items" contains "$out" "[on]         Mac apps on the Windows taskbar"
+expect "menu flipped apps" [ ! -f "$MOCK_LAUNCHD/com.wsm.apps" ]
+expect "menu stepped the content" grep -qx "content=full" "$SW"
+expect "menu: no such item" contains "$out" "No item 99."
+expect "menu: not a number" contains "$out" "Type a number or q."
+expect "menu ends at end of input" rc_is 0 sh -c 'printf "" | sh "$1" menu' _ "$W"
+sh "$W" settings set apps on > /dev/null
+
+# The full-session account's menu: WSM Companion in a system folder, a LaunchAgent for the other accounts.
+expect "session menu: not installed" [ "$(sh "$W" session-menu status)" = "not installed" ]
+sh "$W" session-menu install > /dev/null
+SP="$WSMG_SYSTEM_AGENTS/com.wsm.companion-session.plist"
+expect "session menu: app copied" [ -x "$WSMG_SYSTEM_DIR/WSM Companion.app/Contents/MacOS/WSMCompanion" ]
+expect "session menu: agent for other accounts" grep -q "<string>--rootless-user</string><string>$(id -un)</string>" "$SP"
+expect "session menu: Aqua only" grep -q "<key>LimitLoadToSessionType</key><string>Aqua</string>" "$SP"
+expect "session menu: request folder open to all, sticky" [ "$(stat -c %a "$WSMG_REQUEST_DIR" 2>/dev/null || stat -f %Mp%Lp "$WSMG_REQUEST_DIR")" = 1777 ]
+expect "session menu: status" [ "$(sh "$W" session-menu status)" = installed ]
+echo changed > "$WSMG_SYSTEM_DIR/WSM Companion.app/Contents/MacOS/WSMCompanion"
+sh "$T/s3/wsmg" install --force > /dev/null 2>&1
+expect "an install refreshes the system copy" cmp -s "$H/Applications/WSM Companion.app/Contents/MacOS/WSMCompanion" "$WSMG_SYSTEM_DIR/WSM Companion.app/Contents/MacOS/WSMCompanion"
+sh "$W" session-menu remove > /dev/null
+expect "session menu removed" sh -c '[ ! -e "$1" ] && [ ! -e "$2/WSM Companion.app" ]' _ "$SP" "$WSMG_SYSTEM_DIR"
+sh "$W" session-menu install > /dev/null
+
+# Adaptive memory: wsm-memd as a root LaunchDaemon (mocked sudo/launchctl), its settings and its status.
+expect "memory: off before enable" contains "$(sh "$W" memory status)" "adaptive memory: off"
+expect "memory: json before enable" [ "$(sh "$W" memory status --json)" = '{"running":false,"installed":false}' ]
+expect "memory: built by build-all" [ -x "$G/current/build/wsm-memd" ]
+sh "$W" memory enable > /dev/null
+MP="$WSMG_SYSTEM_DAEMONS/com.wsm.memd.plist"
+expect "memory: daemon copied" [ -x "$WSMG_SYSTEM_DIR/wsm-memd" ]
+expect "memory: daemon plist" grep -q "<string>$WSMG_SYSTEM_DIR/wsm-memd</string><string>run</string>" "$MP"
+expect "memory: plist keeps it alive" grep -q "<key>KeepAlive</key><true/>" "$MP"
+expect "memory: loaded" [ -f "$MOCK_LAUNCHD/com.wsm.memd" ]
+expect "memory: default settings" grep -qx "headroom_mib = 1024" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory: default hold is short" grep -qx "hold_s = 10" "$WSMG_SYSTEM_DIR/memory.conf"
+refuse "memory: no minute-long wait by default" grep -q "shrink_after_s" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory: the daemon runs at a higher priority" grep -q "<key>Nice</key><integer>-10</integer>" "$MP"
+expect "memory: and is not throttled like a background job" grep -q "<key>ProcessType</key><string>Interactive</string>" "$MP"
+expect "memory: not running yet" contains "$(sh "$W" memory status)" "installed, not running yet"
+: > "$MOCK_LAUNCHD/kicks"
+sh "$W" memory enable > /dev/null
+expect "memory: enable again changes nothing" [ ! -s "$MOCK_LAUNCHD/kicks" ]
+echo changed >> "$WSMG_SYSTEM_DIR/wsm-memd"
+sh "$W" memory enable > /dev/null
+expect "memory: a new binary restarts the daemon" grep -q "kickstart com.wsm.memd" "$MOCK_LAUNCHD/kicks"
+# an older install's memory.conf: the long waits go, everything else stays, the daemon restarts
+printf 'shrink_after_s = 60\ncooldown_s = 90\n' >> "$WSMG_SYSTEM_DIR/memory.conf"
+: > "$MOCK_LAUNCHD/kicks"
+sh "$W" memory enable > /dev/null
+refuse "memory: old waits taken out of memory.conf" grep -Eq "shrink_after_s|cooldown_s" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory: other settings kept on the migration" grep -qx "headroom_mib = 1024" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory: the migration restarts the daemon" grep -q "kickstart com.wsm.memd" "$MOCK_LAUNCHD/kicks"
+expect "memory: the binary replaced" cmp -s "$G/current/build/wsm-memd" "$WSMG_SYSTEM_DIR/wsm-memd"
+printf '%s\n' '{"enabled":true,"active":true,"balloon_mode":"discard","total_mib":8192,"used_mib":2048,"allowance_mib":3072,"target_mib":3072,"balloon_mib":5120,"released_mib":5120,"cache_mib":700,"compressed_mib":0,"free_mib":300,"headroom_mib":1024,"floor_mib":2048,"pressure":0,"action":"hold","reason":"steady","grows":3,"shrinks":20,"host_limit_mib":0,"host_low":false,"error":""}' > "$WSMG_SYSTEM_DIR/memory.json"
+out=$(sh "$W" memory status)
+expect "memory status: on" contains "$out" "adaptive memory: on (balloon: discard, Windows freed 5.0 GB)"
+expect "memory status: uses" contains "$out" "macOS uses:      2.0 GB"
+expect "memory status: may use" contains "$out" "macOS may use:   3.0 GB of 8.0 GB (headroom 1.0 GB, never below 2.0 GB)"
+expect "memory status: given back" contains "$out" "given back:      5.0 GB (Windows freed 5.0 GB)"
+expect "memory status: decision" contains "$out" "last decision:   hold: steady (3 grows, 20 shrinks)"
+refuse "memory status: no problem line" contains "$out" "problem:"
+refuse "memory status: no release hint while Windows releases" contains "$out" "wsm memory release trim"
+sed 's/"balloon_mode":"discard"/"balloon_mode":"off"/' "$WSMG_SYSTEM_DIR/memory.json" > "$WSMG_SYSTEM_DIR/memory.json.off"
+mv "$WSMG_SYSTEM_DIR/memory.json.off" "$WSMG_SYSTEM_DIR/memory.json"
+out=$(sh "$W" memory status)
+# an older wsm-memd said "off" in trim-reset: freed pages show it is not
+expect "memory status: off with pages freed is not off" contains "$out" "(balloon: releasing, Windows freed 5.0 GB; mode not reported)"
+refuse "memory status: no release hint when Windows freed pages" contains "$out" "wsm memory release trim"
+sed 's/"released_mib":5120/"released_mib":0/' "$WSMG_SYSTEM_DIR/memory.json" > "$WSMG_SYSTEM_DIR/memory.json.off"
+mv "$WSMG_SYSTEM_DIR/memory.json.off" "$WSMG_SYSTEM_DIR/memory.json"
+out=$(sh "$W" memory status)
+expect "memory status: really off" contains "$out" "adaptive memory: on (balloon: off)"
+expect "memory status: release off on Windows is pointed out" contains "$out" "on Windows run 'wsm memory release trim'"
+# the trim-reset status as the new wsm-memd writes it (mode from the device, QEMU's working set from Windows)
+printf '%s\n' '{"enabled":true,"active":true,"balloon_mode":"trim-reset","balloon_mode_from":"device","windows_mode":"trim-reset","total_mib":8192,"used_mib":2048,"allowance_mib":3072,"target_mib":3072,"balloon_mib":5120,"released_mib":2765,"cache_mib":700,"compressed_mib":0,"free_mib":300,"headroom_mib":1024,"floor_mib":2048,"pressure":0,"action":"hold","reason":"steady","grows":0,"shrinks":40,"host_limit_mib":0,"host_low":false,"qemu_ws_mib":3072,"self_holds":9,"error":"","need_mib":2048,"hint_total_mib":1536,"hints":true}' > "$WSMG_SYSTEM_DIR/memory.json"
+out=$(sh "$W" memory status)
+expect "memory status: trim-reset named" contains "$out" "adaptive memory: on (balloon: trim-reset, Windows freed 2.7 GB)"
+expect "memory status: QEMU's working set" contains "$out" "given back:      5.0 GB (Windows freed 2.7 GB; QEMU holds 3.0 GB on the PC)"
+expect "memory status: free-page hints" contains "$out" "free-page hints: 1.5 GB of free memory handed to Windows so far"
+sed 's/"balloon_mode_from":"device"/"balloon_mode_from":"windows"/' "$WSMG_SYSTEM_DIR/memory.json" > "$WSMG_SYSTEM_DIR/memory.json.w"
+mv "$WSMG_SYSTEM_DIR/memory.json.w" "$WSMG_SYSTEM_DIR/memory.json"
+expect "memory status: mode from Windows marked" contains "$(sh "$W" memory status)" "(balloon: trim-reset, Windows freed 2.7 GB (as Windows reports it))"
+sed 's/"balloon_mode":"off"/"balloon_mode":"discard"/' "$WSMG_SYSTEM_DIR/memory.json" > "$WSMG_SYSTEM_DIR/memory.json.d"
+mv "$WSMG_SYSTEM_DIR/memory.json.d" "$WSMG_SYSTEM_DIR/memory.json"
+expect "memory status --json is the daemon's file" [ "$(sh "$W" memory status --json)" = "$(cat "$WSMG_SYSTEM_DIR/memory.json")" ]
+sh "$W" memory set headroom_mib 1536 > /dev/null
+sh "$W" memory set headroom_mib 2048 > /dev/null
+expect "memory set: one line per key" [ "$(grep -c headroom_mib "$WSMG_SYSTEM_DIR/memory.conf")" = 1 ]
+expect "memory set: value" grep -qx "headroom_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory set: other keys kept" grep -qx "floor_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory set: the daemon reloads" grep -q "launchctl kill HUP system/com.wsm.memd" "$MOCK_LOG"
+expect "memory set: unknown key refused" rc_is 2 sh "$W" memory set bogus 1
+sh "$W" memory set hold_s 8 > /dev/null
+expect "memory set: the short hold is a setting" grep -qx "hold_s = 8" "$WSMG_SYSTEM_DIR/memory.conf"
+sh "$W" memory set hint_s 0 > /dev/null
+expect "memory set: free-page hints can be turned off" grep -qx "hint_s = 0" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory set: the old long waits are gone" rc_is 2 sh "$W" memory set cooldown_s 120
+sh "$W" memory set shrink_step_max_mib 2048 > /dev/null
+expect "memory set: the largest shrink step is a setting" grep -qx "shrink_step_max_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory set: bad value refused" rc_is 2 sh "$W" memory set floor_mib 2g
+expect "memory sample runs the daemon" [ "$(sh "$W" memory sample)" = "wsm-memd sample" ]
+sh "$W" memory disable > /dev/null
+expect "memory disable: unloaded" [ ! -e "$MOCK_LAUNCHD/com.wsm.memd" ]
+expect "memory disable: daemon removed" sh -c '[ ! -e "$1" ] && [ ! -e "$2/wsm-memd" ] && [ ! -e "$2/memory.json" ]' _ "$MP" "$WSMG_SYSTEM_DIR"
+expect "memory disable: settings kept" grep -qx "headroom_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory: usage on a bad subcommand" rc_is 2 sh "$W" memory frob
+
+# the Mac's settings list (Manager > Memory > Advanced): headroom and shrink speed write memory.conf
+expect "memory headroom: read from memory.conf (2048 set above)" [ "$(sh "$W" settings get memory-headroom)" = large ]
+expect "memory shrink: 2048 set above reads fast" [ "$(sh "$W" settings get memory-shrink)" = fast ]
+sh "$W" settings set memory-headroom small > /dev/null
+expect "memory headroom small: 512 MB" grep -qx "headroom_mib = 512" "$WSMG_SYSTEM_DIR/memory.conf"
+sh "$W" settings set memory-headroom large > /dev/null
+expect "memory headroom large: 2 GB in memory.conf" grep -qx "headroom_mib = 2048" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory headroom reads large" [ "$(sh "$W" settings get memory-headroom)" = large ]
+sh "$W" settings set memory-shrink slow > /dev/null
+expect "memory shrink slow: 256 MB steps" grep -qx "shrink_step_max_mib = 256" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "memory shrink reads slow" [ "$(sh "$W" settings get memory-shrink)" = slow ]
+expect "memory shrink: bad value refused" rc_is 2 sh "$W" settings set memory-shrink warp
+sh "$W" settings set memory-headroom normal > /dev/null; sh "$W" settings set memory-shrink normal > /dev/null
+# memory setup: every piece checked, enabled only when all are there, never left half on.
+expect "memory disable remembers the user's choice" [ -f "$G/memory-off-by-user" ]
+export WSMG_MEM_DRY_RUN_S=2 WSMG_MEM_WAIT_S=0
+set +e; out=$(sh "$W" memory setup 2>&1); rc=$?; set -e
+expect "setup: no kext, exit 1" [ "$rc" = 1 ]
+expect "setup: kext step fails" contains "$out" "FAIL kext      WsmBus.kext is not loaded"
+expect "setup: with a fix" contains "$out" "fix: this payload has no WsmBus.kext: put one in with inject-kext.sh"
+expect "setup: device step fails" contains "$out" "FAIL device    no wsm-bus-pci device in this Mac"
+expect "setup: balloon not checked without them" contains "$out" "SKIP balloon"
+expect "setup: says it did not enable" contains "$out" "adaptive memory not enabled"
+expect "setup: nothing installed on failure" sh -c '[ ! -e "$1" ] && [ ! -e "$2/com.wsm.memd" ]' _ "$MP" "$MOCK_LAUNCHD"
+out=$(sh "$W" memory setup --json 2>&1 || true)
+expect "setup --json" sh -c 'printf "%s" "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); s={x[\"step\"]:x for x in d[\"steps\"]}; assert d[\"ok\"] is False and d[\"enabled\"] is False and s[\"kext\"][\"result\"]==\"FAIL\" and s[\"kext\"][\"fix\"] and s[\"daemon\"][\"result\"]==\"OK\""' _ "$out"
+export MOCK_KEXT=1 MOCK_WSMBUS_DEVICE=1 MOCK_BAL_CAPS=$(( (5 << 32) | 3 ))
+out=$(MOCK_LAUNCHCTL_FAIL=bootstrap sh "$W" memory setup 2>&1 || true)
+expect "setup: a failed enable is reported" contains "$out" "FAIL enable    memory: launchctl bootstrap failed"
+expect "setup: a failed enable is taken back" sh -c '[ ! -e "$1" ] && [ ! -e "$2/wsm-memd" ]' _ "$MP" "$WSMG_SYSTEM_DIR"
+out=$(sh "$W" memory setup 2>&1)
+expect "setup: kext OK" contains "$out" "OK   kext      WsmBus.kext loaded"
+expect "setup: device OK" contains "$out" "OK   device    wsm-bus-pci present"
+expect "setup: balloon mode from BAL_CAPS" contains "$out" "OK   balloon   balloon=trim-reset (WsmBusBalloonCaps 21474836483)"
+expect "setup: dry run read macOS" contains "$out" "OK   dry-run   reads macOS: uses 2.0 GB of 8.0 GB, would allow 3.0 GB"
+expect "setup: enabled" contains "$out" "OK   enable    wsm-memd runs as com.wsm.memd"
+expect "setup: loaded" [ -f "$MOCK_LAUNCHD/com.wsm.memd" ]
+expect "setup: the user's off is forgotten" [ ! -e "$G/memory-off-by-user" ]
+expect "setup: the dry run is stopped" sh -c '! pgrep -f "^sleep 30\$" >/dev/null'
+: > "$MOCK_LAUNCHD/kicks"
+out=$(sh "$W" memory setup 2>&1)
+expect "setup again: idempotent" contains "$out" "(was already on)"
+expect "setup again: no restart" [ ! -s "$MOCK_LAUNCHD/kicks" ]
+printf '%s\n' '{"enabled":true,"active":false,"safe_mode":true,"safe_why":"memory pressure critical for 20 s","windows_mode":"trim-reset","total_mib":8192,"allowance_mib":8192,"error":"memory pressure critical for 20 s"}' > "$WSMG_SYSTEM_DIR/memory.json"
+expect "status: safety named" contains "$(sh "$W" memory status)" "adaptive memory: given back for safety (memory pressure critical for 20 s)"
+out=$(sh "$W" memory doctor 2>&1 || true)
+expect "memory doctor: safety is a warning" contains "$out" "WARN running   gave everything back for safety: memory pressure critical for 20 s"
+expect "memory doctor: Windows answered" contains "$out" "OK   windows   Windows started the device with balloon=trim-reset"
+expect "memory doctor: passes with warnings" sh "$W" memory doctor
+sh "$W" memory setup > /dev/null 2>&1
+expect "setup after a safety trip restarts wsm-memd" grep -q "kickstart com.wsm.memd" "$MOCK_LAUNCHD/kicks"
+out=$(MOCK_BAL_CAPS=3 sh "$W" memory doctor 2>&1 || true)
+expect "memory doctor: balloon=off on Windows is a warning with the fix" contains "$out" "WARN balloon   balloon=off"
+out=$(sh "$H/bin/wsmg" doctor 2>&1 || true)
+expect "doctor: memory lines" contains "$out" "memory kext"
+out=$(MOCK_KEXT=0 sh "$H/bin/wsmg" doctor --json)
+expect "doctor: a memory problem is a warning, not a failure" sh -c 'printf "%s" "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); m=[c for c in d[\"checks\"] if c[\"name\"]==\"memory kext\"]; assert d[\"ok\"] is True and m and m[0][\"level\"]==\"warn\""' _ "$out"
+# first boot's wishes: adaptive=no is respected (unless --force), limit_mib becomes the ceiling
+sh "$W" memory disable > /dev/null
+printf 'adaptive = no\nlimit_mib = 6144\n' > "$WSMG_SYSTEM_DIR/memory-setup.conf"
+out=$(sh "$W" memory setup 2>&1)
+expect "setup: opted out at install" contains "$out" "SKIP setup     adaptive memory was turned off at install"
+expect "setup: opt-out enables nothing" [ ! -e "$MP" ]
+grep -v ceiling_mib "$WSMG_SYSTEM_DIR/memory.conf" > "$T/mc" || true; cp "$T/mc" "$WSMG_SYSTEM_DIR/memory.conf"
+sh "$W" memory setup --force > /dev/null
+expect "setup --force overrides the opt-out" [ -f "$MP" ]
+expect "setup: first boot's limit is the ceiling" grep -qx "ceiling_mib = 6144" "$WSMG_SYSTEM_DIR/memory.conf"
+expect "setup: marks the wish done" grep -qx "done = 1" "$WSMG_SYSTEM_DIR/memory-setup.conf"
+rm -f "$WSMG_SYSTEM_DIR/memory-setup.conf"
+# an install sets it up by itself, unless the user turned it off
+sh "$W" memory disable > /dev/null
+sh "$T/s3/wsmg" install --force > "$T/i-mem.out" 2>&1
+expect "install: respects the user's off" [ ! -e "$MP" ]
+rm -f "$G/memory-off-by-user"
+sh "$T/s3/wsmg" install --force > "$T/i-mem.out" 2>&1
+expect "install: sets adaptive memory up by itself" [ -f "$MP" ]
+expect "install: says so" grep -q "adaptive memory on" "$T/i-mem.out"
+unset MOCK_KEXT MOCK_WSMBUS_DEVICE MOCK_BAL_CAPS
+sh "$W" memory enable > /dev/null
+
+# A payload with helpers prebuilt on a Mac: used as they are, app names with spaces restored.
+pb="$T/prebuilt"
+mkdir -p "$pb/WSM Companion.app/Contents/MacOS"
+for b in wsm-agent wsm-guest-agent wsm_notify wsm_winshot wsm_apps wsm_dropper "WSM Companion.app/Contents/MacOS/WSMCompanion"; do
+    printf '#!/bin/sh\necho "prebuilt %s $*"\n' "$(basename "$b")" > "$pb/$b"
+    chmod 755 "$pb/$b"
+done
+mkdir -p "$pb/WsmBus.kext/Contents"; printf '<plist/>\n' > "$pb/WsmBus.kext/Contents/Info.plist"   # built on a Mac
+python3 -I "$R/scripts/build-guest-bundle.py" --root "$R" --version 0.3.3 --prebuilt "$pb" --out "$T/out-pb" --stage "$T/s4" >/dev/null
+expect "prebuilt app name stored without spaces" [ -x "$T/s4/bin/WSM+Companion.app/Contents/MacOS/WSMCompanion" ]
+# a provisioned first install (first boot's wish) with no WsmBus.kext loaded: the shipped kext goes into OpenCore once
+printf '#!/bin/sh\necho "inject $*" >> "%s"\n' "$T/inject.log" > "$T/inject.sh"
+export WSMG_KEXT_INJECT="$T/inject.sh"
+sh "$W" memory disable > /dev/null; rm -f "$G/memory-off-by-user"
+printf 'adaptive = yes\n' > "$WSMG_SYSTEM_DIR/memory-setup.conf"
+sh "$T/s4/wsmg" install > "$T/i4.out" 2>&1
+expect "prebuilt install" [ "$(cur)" = 0.3.3 ]
+expect "install: the shipped kext is put into OpenCore" grep -q "^inject .*/bin/WsmBus.kext\$" "$T/inject.log"
+expect "install: says macOS must restart" grep -q "WsmBus.kext added to OpenCore; it is set up after the next restart" "$T/i4.out"
+expect "install: adaptive memory not half set up" [ ! -e "$MP" ]
+: > "$T/inject.log"
+sh "$T/s4/wsmg" install --force > /dev/null 2>&1
+expect "install again: the kext is not put in twice" [ ! -s "$T/inject.log" ]
+out=$(sh "$W" memory kext status)
+expect "kext status: shipped" contains "$out" "/bin/WsmBus.kext"
+expect "kext status: waits for a restart" contains "$out" "put into OpenCore:    yes (restart macOS to load it)"
+expect "kext status --json" sh -c 'printf "%s" "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d[\"loaded\"] is False and d[\"injected_by_wsmg\"] is True and d[\"shipped\"].endswith(\"/bin/WsmBus.kext\")"' _ "$(sh "$W" memory kext status --json)"
+out=$(sh "$W" memory setup 2>&1 || true)
+expect "setup: the kext fix names wsmg memory kext install" contains "$out" "fix: wsmg memory kext install, then restart macOS"
+out=$(sh "$W" memory kext install)
+expect "kext install: runs inject-kext.sh" grep -q "^inject .*/bin/WsmBus.kext\$" "$T/inject.log"
+expect "kext install: says restart" contains "$out" "restart macOS to load it"
+printf '#!/bin/sh\nexit 1\n' > "$T/inject.sh"
+expect "kext install: a failed inject is an error" rc_is 1 sh "$W" memory kext install
+expect "kext: usage" rc_is 2 sh "$W" memory kext frob
+unset WSMG_KEXT_INJECT
+rm -f "$WSMG_SYSTEM_DIR/memory-setup.conf" "$G/memory-kext-injected"
+expect "prebuilt helpers used (no compile)" grep -q "using prebuilt helpers" "$T/i4.out"
+expect "prebuilt agent published" [ "$(sh "$H/bin/wsmg" pump)" = "prebuilt wsm-agent guest pump" ]
+expect "prebuilt companion published" [ "$("$H/Applications/WSM Companion.app/Contents/MacOS/WSMCompanion")" = "prebuilt WSMCompanion " ]
+expect "no encoded name left" [ ! -e "$G/0.3.3/build/WSM+Companion.app" ]
+expect "prebuilt payload passes doctor" sh "$H/bin/wsmg" doctor
+mkdir -p "$T/pb-bad/a b"; echo x > "$T/pb-bad/a b/c d"
+refuse "prebuilt: spaces below the top level refused" python3 -I "$R/scripts/build-guest-bundle.py" --root "$R" --version 0.3.4 --prebuilt "$T/pb-bad" --out "$T/out-bad"
+
+# wsm dev's Mac helper (wsmg dev): in the payload, run with Node 22+ found on wsmg's own PATH (docs/wsm-dev.md).
+expect "dev helper in the payload" grep -q '"path": "src/wsm-guest/dev/wsm-dev.mjs"' "$T/s1/guest-manifest.json"
+expect "dev in wsmg commands" sh -c 'sh "$1" commands | grep -qx dev' _ "$T/s1/wsmg"
+expect "dev in wsmg help" sh -c 'sh "$1" help | grep -q "dev session|metro"' _ "$T/s1/wsmg"
+mkdir -p "$T/node22" "$T/node18" "$T/nonode"
+for v in 22 18; do
+    printf '#!/bin/sh\nif [ "$1" = -p ]; then echo %s; exit 0; fi\nif [ "$1" = -v ]; then echo v%s.0.0; exit 0; fi\necho "node $*"\n' "$v" "$v" > "$T/node$v/node"
+    chmod +x "$T/node$v/node"
+done
+out=$(WSMG_DEV_PATH="$T/node22" sh "$T/s1/wsmg" dev session --name app)
+expect "dev runs the payload's helper with node" [ "$out" = "node $T/s1/src/wsm-guest/dev/wsm-dev.mjs session --name app" ]
+expect "dev: node too old: exit 4" rc_is 4 env WSMG_DEV_PATH="$T/node18" sh "$T/s1/wsmg" dev version
+out=$(WSMG_DEV_PATH="$T/node18" sh "$T/s1/wsmg" dev version 2>&1 || true)
+expect "dev: says which node it found" contains "$out" "it has v18.0.0"
+if ! PATH="$T/bin:/usr/bin:/bin" command -v node >/dev/null 2>&1; then
+    expect "dev: no node: exit 3" rc_is 3 env WSMG_DEV_PATH="$T/nonode" PATH="$T/bin:/usr/bin:/bin" sh "$T/s1/wsmg" dev version
+fi
+if command -v node >/dev/null 2>&1 && node -e 'process.exit(+process.versions.node.split(".")[0] >= 22 ? 0 : 1)'; then
+    expect "dev version with the real node" [ "$(sh "$T/s1/wsmg" dev version)" = 2 ]
+fi
+cp "$T/s1/src/wsm-guest/dev/wsm-dev.mjs" "$T/dev.keep" && rm "$T/s1/src/wsm-guest/dev/wsm-dev.mjs"
+expect "dev: missing helper: exit 127" rc_is 127 env WSMG_DEV_PATH="$T/node22" sh "$T/s1/wsmg" dev version
+mv "$T/dev.keep" "$T/s1/src/wsm-guest/dev/wsm-dev.mjs"
+
+# Uninstall.
+sh "$H/bin/wsmg" uninstall > /dev/null
+expect "payload removed" [ ! -e "$G" ]
+expect "wsmg link removed" [ ! -e "$H/bin/wsmg" ] && [ ! -L "$H/bin/wsmg" ]
+expect "published helpers removed" [ ! -e "$H/bin/wsm_apps" ]
+expect "wsm-agent removed" [ ! -e "$H/bin/wsm-agent" ]
+expect "uninstall removes the session menu" [ ! -e "$WSMG_SYSTEM_AGENTS/com.wsm.companion-session.plist" ]
+expect "uninstall removes the memory daemon" [ ! -e "$WSMG_SYSTEM_DAEMONS/com.wsm.memd.plist" ]
+expect "agents removed" sh -c '! ls "$1"/Library/LaunchAgents/com.wsm.*.plist >/dev/null 2>&1' _ "$H"
+expect "status after uninstall" [ "$(sh "$T/s1/wsmg" status --json)" = '{"installed":false}' ]
+exit $fail

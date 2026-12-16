@@ -1,0 +1,5 @@
+{"bug_type":"210","timestamp":"2026-12-13 22:41:10.00 +0000","os_version":"macOS 26.1 (25B78)","roots_installed":0,"incident_id":"1E2D3C4B-0000-4F7B-9E3A-0C9D8E7F6A51"}
+{
+  "build": "macOS 26.1 (25B78)",
+  "panicString": "panic(cpu 0 caller 0xffffff800c3b5a10): \"pmap_page_protect: page 0x7f3a2 is not managed, pmap 0xffffff86a1234560\"@/AppleInternal/Library/BuildRoots/4~B5a1/Library/Caches/com.apple.xbs/Sources/xnu/osfmk/x86_64/pmap.c:2181\nDebugger message: panic\nMemory ID: 0x6\nOS release type: User\nPanicked task 0xffffff86a5c8a000: 1201 pages, 5 threads: pid 377: bluetoothd\nBacktrace (CPU 0), panicked thread: 0xffffff86a61f3540, Frame : Return Address\n0xffffffd0a3b8b710 : 0xffffff800c22f9fd \n0xffffffd0a3b8b760 : 0xffffff800c38a5f4 \n"
+}

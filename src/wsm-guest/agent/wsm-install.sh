@@ -77,7 +77,9 @@ install_app() {             # copy an .app bundle into /Applications
 
 install_pkg() {             # run Apple's installer on a package
     stage "Running installer for ${1:t:r}"
-    sudo installer -pkg "$1" -target / >&2 || fail "the package installer failed for ${1:t}"
+    # -n: a Mac without passwordless sudo fails here with a message instead of waiting for a password no one types.
+    sudo -n true 2>/dev/null || fail "installing a package needs passwordless sudo for the Mac user"
+    sudo -n installer -pkg "$1" -target / >&2 || fail "the package installer failed for ${1:t}"
     # Apps the package created or replaced.
     for a in /Applications/*.app /Applications/*/*.app; do
         [[ -n $(find "$a" -maxdepth 0 -cnewer "$marker" 2>/dev/null) ]] && installed+=("$a")
@@ -176,18 +178,20 @@ for a in ${runnable}; do
     [[ -n "$iconfile" && "$iconfile" != *.icns ]] && iconfile="$iconfile.icns"
     [[ -n "$iconfile" && -f "$a/Contents/Resources/$iconfile" ]] && \
         /usr/bin/sips -s format png "$a/Contents/Resources/$iconfile" --out "$png" >/dev/null 2>&1 || true
-    # Fall back to Finder's icon for apps using asset catalogs.
+    # sips keeps the .icns' largest representation (up to 1024 px: the host builds sharp
+    # 16-256 px Windows icons from it). Fall back to Finder's icon for apps using asset
+    # catalogs, rendered at 1024 as well.
     if [[ ! -s "$png" ]]; then
-    osascript -l JavaScript - "$a" "$png" >/dev/null 2>&1 <<'JXA' &
+    osascript -l JavaScript - "${a:A}" "$png" >/dev/null 2>&1 <<'JXA' &
 ObjC.import('AppKit');
 function run(argv) {
   var img = $.NSWorkspace.sharedWorkspace.iconForFile(argv[0]);
-  img.setSize($.NSMakeSize(256, 256));
+  img.setSize($.NSMakeSize(1024, 1024));
   var rep = $.NSBitmapImageRep.alloc.initWithBitmapDataPlanesPixelsWidePixelsHighBitsPerSampleSamplesPerPixelHasAlphaIsPlanarColorSpaceNameBytesPerRowBitsPerPixel(
-    null, 256, 256, 8, 4, true, false, "NSCalibratedRGBColorSpace", 0, 0);
+    null, 1024, 1024, 8, 4, true, false, "NSCalibratedRGBColorSpace", 0, 0);
   $.NSGraphicsContext.saveGraphicsState;
   $.NSGraphicsContext.setCurrentContext($.NSGraphicsContext.graphicsContextWithBitmapImageRep(rep));
-  img.drawInRectFromRectOperationFraction($.NSMakeRect(0, 0, 256, 256), $.NSZeroRect, 2, 1.0);
+  img.drawInRectFromRectOperationFraction($.NSMakeRect(0, 0, 1024, 1024), $.NSZeroRect, 2, 1.0);
   $.NSGraphicsContext.restoreGraphicsState;
   rep.representationUsingTypeProperties(4, $()).writeToFileAtomically(argv[1], true);
 }

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Mock ioreg for wsmg memory setup/doctor: MOCK_WSMBUS_DEVICE=1 lists the wsm-bus-pci PCI device, MOCK_BAL_CAPS=<n>
+# a WsmBusPCI with that WsmBusBalloonCaps. Every call is logged to $MOCK_LOG.
+echo "ioreg $*" >> "${MOCK_LOG:-/dev/null}"
+case "$*" in
+    *IOPCIDevice*) [ "${MOCK_WSMBUS_DEVICE:-0}" = 1 ] && echo '+-o pci1234,5748@4  <class IOPCIDevice, id 0x100000321, registered, matched, active>' ;;
+    *WsmBusPCI*) if [ -n "${MOCK_BAL_CAPS:-}" ]; then
+                     echo '+-o WsmBusPCI  <class WsmBusPCI, id 0x100000400, registered, matched, active>'
+                     echo '    {'
+                     echo "      \"WsmBusBalloonCaps\" = $MOCK_BAL_CAPS"
+                     echo '    }'
+                 fi ;;
+esac
+exit 0

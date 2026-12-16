@@ -13,6 +13,7 @@
 //   - Off: after a longer idle period, the runtime shuts down cleanly and its memory is freed.
 //     The next app start boots macOS (cold start).
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 
@@ -25,6 +26,8 @@ struct RtStatus {
     uint32_t pid = 0;
     uint64_t working_set_mb = 0;
     bool qmp_reachable = false;
+    std::string qmp_socket;     // the socket status() asked (qmp_locate.hpp)
+    std::string qmp_from;       // where it was found: own, vm.toml, vm dir, reims-ctl temp, expected
 };
 
 class RuntimeHost {
@@ -47,11 +50,39 @@ public:
     void confirm_disk_profile(bool came_up);
     bool qmp(const std::string& json, std::string& resp, uint32_t timeout_ms = 3000) const;
     std::string vm_dir() const { return vm_dir_; }
+    // QEMU's process id from qemu.pid, 0 when it is not this WSM's QEMU running (cheap: no QMP; for once-a-second use).
+    uint32_t qemu_pid() const { return pid(); }
+    // QEMU of this VM, else of the single other VM under vms\ that runs (a clone); 0 if none or several
+    // (bus::mem::choose_qemu_pid). For `wsm memory verify` on a clone.
+    uint32_t memory_qemu_pid() const;
+    // name= of the wsm-bus-pci device in the vm.toml of the VM whose QEMU runs (as memory_qemu_pid picks it), "" if none.
+    std::string bus_device_name() const;
     // Settings > Resources: CPU cores and memory for the runtime, from vm.toml.
     void resources(int& cpus, uint64_t& memory_mib) const;
     // Saves new values; they apply at the runtime's next start.
     bool set_resources(int cpus, uint64_t memory_mib, std::string& err);
-    std::string qmp_socket() const { return vm_dir_ + "\\qmp.sock"; }
+    // Graphics adapter (experimental): "" = Auto, else "vendor:device" (MESA_VK_DEVICE_SELECT in vm.toml's extra_env).
+    std::string gpu_select() const;
+    bool set_gpu_select(const std::string& setting, std::string& err);
+    // The QMP socket wsmd talks to (qmp_locate.hpp): WSM's own wsm-ctl.sock, else the one reims-ctl made.
+    std::string qmp_socket() const;
+    // Resource profiles: called right before every cold start (the runtime is off). Return true with the
+    // CPU/memory the runtime must start with; they are written to vm.toml when they differ.
+    using StartSizeProvider = std::function<bool(int& cpus, uint64_t& memory_mib)>;
+    void set_start_size_provider(StartSizeProvider f) { start_size_provider_ = std::move(f); }
+    // Called after a cold start succeeded with the CPU/memory vm.toml held at that moment.
+    using StartedCallback = std::function<void(int cpus, uint64_t memory_mib)>;
+    void set_started_callback(StartedCallback f) { started_cb_ = std::move(f); }
+    // Settings > Network: extra QEMU arguments for the LAN card (empty in NAT mode), asked at every cold start.
+    using NetArgsProvider = std::function<std::string()>;
+    void set_net_args_provider(NetArgsProvider f) { net_args_ = std::move(f); }
+    // Settings > Microphone (off by default): extra QEMU arguments for a second, duplex sound card; empty when off.
+    using AudioArgsProvider = std::function<std::string()>;
+    void set_audio_args_provider(AudioArgsProvider f) { audio_args_ = std::move(f); }
+    // Virtual devices (docs/virtual-devices.md): called once per cold start, just before QEMU starts.
+    void set_devices_args_provider(AudioArgsProvider f) { devices_args_ = std::move(f); }
+    // Called once QEMU is up (after a cold start), e.g. to start wsm-netbridge and replay port forwards.
+    void set_after_start_callback(std::function<void()> f) { after_start_ = std::move(f); }
 
 private:
     int reims(const std::string& args, std::string* out = nullptr) const;
@@ -60,10 +91,21 @@ private:
     void ensure_free_ssh_port();
     uint32_t pid() const;
 
+    bool set_resources_locked(int cpus, uint64_t memory_mib, std::string& err);
     std::string root_, vm_, vm_dir_, reims_ctl_;
     mutable std::mutex mu_;
+    StartSizeProvider start_size_provider_;
+    StartedCallback started_cb_;
+    NetArgsProvider net_args_;
+    AudioArgsProvider audio_args_;
+    AudioArgsProvider devices_args_;
+    std::function<void()> after_start_;
 };
 
 const char* rt_state_name(RtState s);
+
+// The QMP socket of the VM in `vm_dir` (qmp_locate.hpp; cached for 3 s). `from` says where it was found: "own",
+// "vm.toml", "vm dir", "reims-ctl temp" or "expected" (not there yet).
+std::string locate_qmp_socket(const std::string& vm_dir, std::string* from = nullptr);
 
 } // namespace wsm::runtime

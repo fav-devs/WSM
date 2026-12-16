@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Running Mac apps and menu bar -> Windows (docs/mac-apps-mirroring.md). `wsmg install` writes it to
+     ~/Library/LaunchAgents/com.wsm.apps.plist (paths rewritten to the user's home) and loads it.
+     It must run in the Aqua session: activate/hide/quit and the Accessibility grant (menu bar items)
+     only work for GUI-session processes, never for sshd children. It runs wsm-agent itself (one executable for every
+     macOS permission, docs/guest-bundle.md): TCC does not follow a script that execs it. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.wsm.apps</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/wsm/bin/wsm-agent</string>
+        <string>apps</string>
+        <string>watch</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <!-- Interactive, not Background: it posts the pointer gestures of `wsmg ui drag` and `wsmg sim` on a 120 Hz clock,
+         and a Background job's timers are coalesced (an 8 ms wait became 30-60 ms). Idle, it only reads a few files a
+         second. -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardOutPath</key>
+    <string>/tmp/wsm-apps.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/wsm-apps.log</string>
+</dict>
+</plist>

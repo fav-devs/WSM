@@ -1,0 +1,5 @@
+# expect-error: 5:21 devices.input.rules[0].match: "joystick" is not keyboard
+schema_version = 1
+[devices.input]
+enabled = true
+rules = [ { match = "joystick", forward = "always" } ]

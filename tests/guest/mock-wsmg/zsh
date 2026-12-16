@@ -1,0 +1,3 @@
+#!/bin/sh
+# Mock zsh: prints what it was asked to run.
+echo "zsh $*"

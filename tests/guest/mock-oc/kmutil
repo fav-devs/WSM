@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stand-in for kmutil: nothing loaded
+exit 0

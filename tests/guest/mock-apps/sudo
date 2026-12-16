@@ -1,0 +1,5 @@
+#!/bin/sh
+# Passwordless sudo stand-in: drops -n and runs the command (MOCK_NO_SUDO=1: sudo -n refuses).
+[ "$1" = -n ] && shift
+[ "${MOCK_NO_SUDO:-0}" = 1 ] && { echo "sudo: a password is required" >&2; exit 1; }
+exec "$@"

@@ -1,0 +1,4 @@
+# expect-error: 4:14 resources.host_usage: must be one of "balanced", "low", "unlimited" (got "lowest"); did you mean "low"?
+schema_version = 1
+[resources]
+host_usage = "lowest"

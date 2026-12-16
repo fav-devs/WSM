@@ -1,0 +1,4 @@
+# expect-error: 3:1 apps.install[0]: needs a source
+schema_version = 1
+[[apps.install]]
+id = "org.mozilla.firefox"

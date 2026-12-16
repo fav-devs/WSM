@@ -1,0 +1,24 @@
+{"bug_type":"298","timestamp":"2026-12-14 13:00:00.00 +0000","os_version":"macOS 26.1 (25B78)","incident_id":"0F0E0D0C-1111-2222-3333-444455556666"}
+{
+  "crashReporterKey": "x",
+  "kernel": "Darwin",
+  "product": "iMacPro1,1",
+  "incident": "0F0E0D0C-1111-2222-3333-444455556666",
+  "date": "2026-12-14 13:00:00.01 +0000",
+  "build": "macOS 26.1 (25B78)",
+  "timeDelta": 7,
+  "memoryStatus": {
+    "compressorSize": 120000,
+    "memoryPages": {
+      "free": 1200
+    }
+  },
+  "largestProcess": "Simulator",
+  "processes": [
+    {
+      "name": "Simulator",
+      "rpages": 512000,
+      "reason": "vm-pageshortage"
+    }
+  ]
+}

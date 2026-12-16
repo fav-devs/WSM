@@ -1,0 +1,7 @@
+    1   1:02.31 /sbin/launchd
+  102   0:12.50 /usr/sbin/mDNSResponder
+  355   0:30.00 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  611   0:05.00 /Library/Developer/PrivateFrameworks/CoreSimulator.framework/Versions/A/XPCServices/com.apple.CoreSimulator.CoreSimulatorService.xpc/Contents/MacOS/com.apple.CoreSimulator.CoreSimulatorService
+  800   2:00.00 /Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator
+  900 1:01:00.00 /Applications/Some App.app/Contents/MacOS/Some App
+  950   0:00.10 /usr/bin/tail

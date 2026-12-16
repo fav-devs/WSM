@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Stand-in for `dscl .` on a dslocal-style store: $MOCK_DSLOCAL/users/<name>.plist, attribute
+values as string lists under dslocal's key names (uid, gid, shell, home, realname, ...).
+  -read /Users/u [attr] | -create /Users/u [attr [value]] | -search /Users UniqueID n | -passwd /Users/u pw
+$MOCK_DSCL_FAIL=<attr>: -create of that attribute fails (to test resuming). Calls go to $MOCK_LOG
+(-passwd without the password)."""
+import os
+import plistlib
+import sys
+
+MAP = {"UniqueID": "uid", "PrimaryGroupID": "gid", "UserShell": "shell", "NFSHomeDirectory": "home",
+       "RealName": "realname", "AuthenticationAuthority": "authentication_authority"}
+
+
+def key(attr):
+    return attr.split(":", 1)[1] if attr.startswith("dsAttrTypeNative:") else MAP.get(attr, attr)
+
+
+def store():
+    return os.path.join(os.environ["MOCK_DSLOCAL"], "users")
+
+
+def load(name):
+    p = os.path.join(store(), name + ".plist")
+    if not os.path.exists(p):
+        return None, p
+    with open(p, "rb") as f:
+        return plistlib.load(f), p
+
+
+def save(rec, p):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "wb") as f:
+        plistlib.dump(rec, f, fmt=plistlib.FMT_BINARY)
+
+
+def main(a):
+    shown = a[:3] + (["<password>"] if len(a) > 1 and a[1] == "-passwd" else a[3:])
+    with open(os.environ.get("MOCK_LOG", os.devnull), "a") as log:
+        log.write("dscl " + " ".join(shown) + "\n")
+    if a[0] != ".":
+        return 2
+    op = a[1]
+    if op == "-search":
+        k, want = key(a[3]), a[4]
+        d = store()
+        for fn in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            with open(os.path.join(d, fn), "rb") as f:
+                rec = plistlib.load(f)
+            if want in rec.get(k, []):
+                print(f"{fn[:-6]}\t\t{a[3]} = (\n    {want}\n)")
+        return 0
+    name = a[2].split("/")[-1]
+    rec, p = load(name)
+    if op == "-read":
+        if rec is None:
+            print("DS Error: -14136 (eDSRecordNotFound)", file=sys.stderr); return 56
+        if len(a) > 3:
+            v = rec.get(key(a[3]))
+            if v is None:
+                print(f"No such key: {a[3]}", file=sys.stderr); return 181
+            print(f"{a[3]}: " + " ".join(x if isinstance(x, str) else x.hex() for x in v))
+        return 0
+    if op == "-create":
+        if len(a) > 3 and os.environ.get("MOCK_DSCL_FAIL") == a[3]:
+            print("DS Error: -14009 (eDSUnknownNodeName)", file=sys.stderr); return 1
+        rec = rec or {"name": [name]}
+        if len(a) > 3:
+            rec[key(a[3])] = a[4:] if len(a) > 4 else [""]
+        save(rec, p)
+        return 0
+    if op == "-passwd":
+        if rec is None:
+            return 56
+        rec["authentication_authority"] = [";ShadowHash;HASHLIST:<SALTED-SHA512-PBKDF2>"]
+        rec["mock_password_length"] = [str(len(a[3]))]
+        save(rec, p)
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

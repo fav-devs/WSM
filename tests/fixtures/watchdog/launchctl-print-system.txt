@@ -1,0 +1,51 @@
+system = {
+	type = system
+	handle = 0
+	active count = 571
+	service count = 410
+	active service count = 171
+	maximum allowed shutdown time = 65 s
+	service stats = 0
+	creator = launchd[1]
+	creator euid = 0
+	auxiliary bootstrapper = com.apple.xpc.smd (complete)
+	security context = {
+		uid unset
+		asid = 0
+	}
+
+	bringup time = 1010 ms
+	death port = 0x0
+
+	subdomains = {
+		pid/412
+		user/501
+	}
+
+	services = {
+		       0      78 	com.apple.ftp-proxy
+		     102       - 	com.apple.mDNSResponder
+		       0       1 	com.apple.bluetoothd
+		     355       0 	com.apple.coreservicesd
+		       0      -9 	com.apple.ReportCrash.Root
+		     611       - 	com.apple.CoreSimulator.CoreSimulatorService
+	}
+
+	unmanaged processes = {
+		com.apple.xpc.launchd.unmanaged.loginwindow.101 = {
+			active count = 3
+		}
+	}
+
+	endpoints = {
+		     0x2e103 	com.apple.bluetoothd	com.apple.server.bluetooth
+	}
+
+	task-special ports = {
+		0x1a03 4 bootstrap com.apple.xpc.launchd.domain.system
+	}
+
+	disabled services = {
+		"com.apple.ftp-proxy" => disabled
+	}
+}
