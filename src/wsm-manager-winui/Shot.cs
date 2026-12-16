@@ -6,8 +6,9 @@ using Windows.Storage.Streams;
 namespace WsmManager;
 
 // --screenshot <file.png>: waits until the page shown at startup has loaded its data, saves the window's content
-// as a PNG and exits. Used by scripts/smoke-winui.ps1 for a page-by-page check. Exit codes: 0 saved; 2 unknown
-// page; 3 the app failed (reason in <file.png>.error.txt); 4 the picture couldn't be made or saved.
+// as a PNG, writes what was shown to <file.png>.page.txt ("Setup", "Mac", "Mac/snapshots") and exits. Used by
+// scripts/smoke-winui.ps1 for a page-by-page check. Exit codes: 0 saved; 2 unknown page; 3 the app failed (reason in
+// <file.png>.error.txt); 4 the picture couldn't be made or saved.
 public static class Shot
 {
     public static async Task TakeAsync(MainWindow w, string path)
@@ -16,7 +17,8 @@ public static class Shot
         {
             if (App.Options.Page != null && StartOptions.PageTag(App.Options.Page) == null)
             {
-                Fail($"Unknown page \"{App.Options.Page}\". Pages: Setup, {string.Join(", ", MainWindow.PageList.Select(p => p.Tag))}.", 2);
+                Fail($"Unknown page \"{App.Options.Page}\". Pages: Setup, {string.Join(", ", MainWindow.PageList.Select(p => p.Tag))}; "
+                     + $"former pages: {string.Join(", ", NavMap.Moved.Select(m => m.OldTag))}; or Page/section, e.g. Mac/desktop.", 2);
                 return;
             }
             // Pages ask wsmd for their data when they are shown; the slowest calls (host, apps) answer within a few
@@ -41,7 +43,10 @@ public static class Shot
             }
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             await File.WriteAllBytesAsync(path, bytes);
-            File.WriteAllText(path + ".page.txt", App.Main?.CurrentTag is { Length: > 0 } t ? t : "Setup");
+            // What was shown: "Setup", a page tag, or "Tag/section" when a section was asked for ("Mac/snapshots").
+            File.WriteAllText(path + ".page.txt", App.Main?.CurrentTag is { Length: > 0 } t
+                ? (App.Main.CurrentPage as SectionPage)?.CurrentSection is { } sec ? $"{t}/{sec}" : t
+                : "Setup");
             Environment.Exit(0);
         }
         catch (Exception e) { Fail($"Screenshot failed: {e}", 4); }

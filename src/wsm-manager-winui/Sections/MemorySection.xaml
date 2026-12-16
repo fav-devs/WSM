@@ -74,7 +74,7 @@
         </StackPanel>
       </Border>
 
-      <TextBlock Text="Settings" Style="{StaticResource SectionHeader}"/>
+      <TextBlock Text="Memory settings" Style="{StaticResource SectionHeader}"/>
       <tk:SettingsCard x:Name="AdaptiveCard" Header="Adaptive memory"
                        Description="macOS gives memory it doesn't use back to Windows, and takes it again when it needs it. Applies at once.">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE964;"/></tk:SettingsCard.HeaderIcon>

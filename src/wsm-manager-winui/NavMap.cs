@@ -42,6 +42,12 @@ public static class NavMap
         ("Configuration", "Configuration", "Settings", "configuration"),
     };
 
+    // Sections that never were a page of their own (no old tag): page, section, label.
+    public static readonly (string Tag, string Section, string Label)[] Added =
+    {
+        ("Resources", "storage", "Disk space"),
+    };
+
     // A page tag or title, new or old, any case (also "Settings/mac" for a section): where to go. Null if unknown.
     // A new page's own tag or title wins over an old one ("Apps" is the Apps page; "Settings" the Settings page).
     public static Target? Resolve(string? name)
@@ -54,8 +60,9 @@ public static class NavMap
             var page = Resolve(name[..slash]);
             var sec = name[(slash + 1)..];
             if (page is not { } p) return null;
-            var known = Moved.Any(m => m.Tag == p.Tag && m.Section.Equals(sec, StringComparison.OrdinalIgnoreCase));
-            return new Target(p.Tag, known ? Moved.First(m => m.Tag == p.Tag && m.Section.Equals(sec, StringComparison.OrdinalIgnoreCase)).Section : p.Section);
+            var known = Moved.Select(m => (m.Tag, m.Section)).Concat(Added.Select(a => (a.Tag, a.Section)))
+                             .FirstOrDefault(m => m.Tag == p.Tag && m.Section.Equals(sec, StringComparison.OrdinalIgnoreCase));
+            return new Target(p.Tag, known.Section ?? p.Section);
         }
         foreach (var p in Pages)
             if (p.Tag.Equals(name, StringComparison.OrdinalIgnoreCase) || p.Title.Equals(name, StringComparison.OrdinalIgnoreCase))
