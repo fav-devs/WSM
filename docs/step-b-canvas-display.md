@@ -51,10 +51,10 @@ The sockets `wsm-in.sock`, `wsm-cap.sock`, `wsm-ctl.sock` are held by wsmd (QEMU
 socket and the `reims-ctl` CLI, which wsmd's install carries:
 
 ```
-set REIMS_CTL_CONFIG_DIR=C:\Users\itztr\AppData\Local\Programs\WSM\runtime\config\reims-ctl
-C:\Users\itztr\AppData\Local\Programs\WSM\cache\cargo\bin\reims-ctl.exe displays wsm-default                 # state, no change
-C:\Users\itztr\AppData\Local\Programs\WSM\cache\cargo\bin\reims-ctl.exe displays wsm-default --connect 1    # plug (took 141 ms to return)
-C:\Users\itztr\AppData\Local\Programs\WSM\cache\cargo\bin\reims-ctl.exe displays wsm-default --disconnect 1 # unplug
+set REIMS_CTL_CONFIG_DIR=C:\Users\user\AppData\Local\Programs\WSM\runtime\config\reims-ctl
+C:\Users\user\AppData\Local\Programs\WSM\cache\cargo\bin\reims-ctl.exe displays wsm-default                 # state, no change
+C:\Users\user\AppData\Local\Programs\WSM\cache\cargo\bin\reims-ctl.exe displays wsm-default --connect 1    # plug (took 141 ms to return)
+C:\Users\user\AppData\Local\Programs\WSM\cache\cargo\bin\reims-ctl.exe displays wsm-default --disconnect 1 # unplug
 ```
 
 (`REIMS_CTL_CONFIG_DIR` is what `wsmd.cpp:637` sets for an isolated install; without it `reims-ctl` says "no VM named wsm-default".)

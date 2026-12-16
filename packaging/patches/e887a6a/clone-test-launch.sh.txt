@@ -2,7 +2,7 @@
 # wsm-clone-amdtest: the QEMU command reims-ctl 2026-12-09.e32ef4a runs for this VM.
 # Its window opens under -display none; QMP is at the -qmp socket.
 mkdir -p "D:\\WSM\\vms\\wsm-clone-amdtest\\logs"
-mkdir -p -m 700 "C:\\Users\\itztr\\AppData\\Local\\Temp\\reims-ctl"
+mkdir -p -m 700 "C:\\Users\\user\\AppData\\Local\\Temp\\reims-ctl"
 export REIMS_VGPU_LOG='warn,reims_vgpu=info'
 export MESA_VK_DEVICE_SELECT=1002:731f
 export VK_LOADER_DEVICE_SELECT=0x1002:0x731f
@@ -26,7 +26,7 @@ exec "C:\\wsmq\\data\\reims-ctl\\qemu\\20261209-211602-e32ef4a27\\bin\\qemu-syst
   -device 'ich9-ahci,id=sata,addr=0x2' \
   -drive "id=opencore,if=none,format=qcow2,file=D:\\WSM\\vms\\wsm-clone-amdtest\\opencore.qcow2" \
   -device 'ide-hd,bus=sata.2,drive=opencore,bootindex=1' \
-  -device 'wsm-fs-pci,dll=C:/Users/itztr/AppData/Local/Programs/WSM/runtime/reims-ctl/qemu/current/bin/wsmfuse.dll,root=@C:/Users/itztr/AppData/Local/Programs/WSM/runtime/config/wsmfs.conf,attr-ms=5000,addr=0x9' \
+  -device 'wsm-fs-pci,dll=C:/Users/user/AppData/Local/Programs/WSM/runtime/reims-ctl/qemu/current/bin/wsmfuse.dll,root=@C:/Users/user/AppData/Local/Programs/WSM/runtime/config/wsmfs.conf,attr-ms=5000,addr=0x9' \
   -device 'wsm-bus-pci,name=amdtest,balloon=discard,addr=0xa' \
   -object 'iothread,id=io0' \
   -drive "id=disk,if=none,format=qcow2,file=D:\\WSM\\vms\\wsm-clone-amdtest\\disk.qcow2,l2-cache-size=32M,discard=unmap" \
@@ -47,7 +47,7 @@ exec "C:\\wsmq\\data\\reims-ctl\\qemu\\20261209-211602-e32ef4a27\\bin\\qemu-syst
   -serial "file:D:\\WSM\\vms\\wsm-clone-amdtest\\logs\\serial.log" \
   -msg 'timestamp=on' \
   -monitor none \
-  -qmp "unix:C:\\Users\\itztr\\AppData\\Local\\Temp\\reims-ctl\\8e2baed0d603397d.qmp,server=on,wait=off" \
+  -qmp "unix:C:\\Users\\user\\AppData\\Local\\Temp\\reims-ctl\\8e2baed0d603397d.qmp,server=on,wait=off" \
   -trace qemu_system_shutdown_request \
   -pidfile "D:\\WSM\\vms\\wsm-clone-amdtest\\qemu.pid" \
   -vnc '127.0.0.1:16,display=gfx' \

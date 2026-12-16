@@ -1,4 +1,4 @@
-mkdir: cannot change permissions of 'C:\\Users/itztr/AppData/Local/Temp/reims-ctl': Permission denied
+mkdir: cannot change permissions of 'C:\\Users/user/AppData/Local/Temp/reims-ctl': Permission denied
 2026-12-10T01:16:08.717578Z C:\wsmb\nightly\x\reims-vgpu-2026-12-09.e32ef4a-windows-x86_64\qemu\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
 2026-12-10T01:16:08.724621Z C:\wsmb\nightly\x\reims-vgpu-2026-12-09.e32ef4a-windows-x86_64\qemu\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
 2026-12-10T01:16:08.734292Z C:\wsmb\nightly\x\reims-vgpu-2026-12-09.e32ef4a-windows-x86_64\qemu\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]

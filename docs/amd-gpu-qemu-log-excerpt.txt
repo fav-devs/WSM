@@ -6,7 +6,7 @@ export REIMS_VGPU_LOG=debug
 export REIMS_VGPU_REFUSED_AIR_DIR=C:/Users/USER/AppData/Local/Temp/claude/b90571ecbf1ff273/5d928f18-3f8a-4acd-a948-4890a144501c/scratchpad/refused_live
 export REIMS_VGPU_TRACE=1
 export REIMS_VGPU_WINDOW=0
-exec "C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe" \
+exec "C:\\Users\\user\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe" \
   -name wsm-default \
   -machine 'q35,memory-backend=ram,max-ram-below-4g=1G' \
   -object 'memory-backend-ram,id=ram,size=10240M,share=on' \
@@ -18,19 +18,19 @@ exec "C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\qemu\
   -global 'ICH9-LPC.disable_s3=1' \
   -device 'pcie-root-port,bus=pcie.0,addr=0x1,slot=1,speed=16,width=32' \
   -device 'isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc' \
-  -drive "if=pflash,format=raw,readonly=on,file=C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\OVMF_CODE.fd" \
-  -drive "if=pflash,format=raw,file=C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\OVMF_VARS.fd" \
+  -drive "if=pflash,format=raw,readonly=on,file=C:\\Users\\user\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\OVMF_CODE.fd" \
+  -drive "if=pflash,format=raw,file=C:\\Users\\user\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\OVMF_VARS.fd" \
   -smbios 'type=2' \
   -smbios 'type=17,speed=2666,memory_type=26' \
   -device 'ich9-ahci,id=sata,addr=0x2' \
-  -drive "id=opencore,if=none,format=qcow2,file=C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\opencore.qcow2" \
+  -drive "id=opencore,if=none,format=qcow2,file=C:\\Users\\user\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\opencore.qcow2" \
   -device 'ide-hd,bus=sata.2,drive=opencore,bootindex=1' \
-  -drive "id=disk,if=none,format=qcow2,file=C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\disk.qcow2" \
+  -drive "id=disk,if=none,format=qcow2,file=C:\\Users\\user\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\disk.qcow2" \
   -device 'virtio-blk-pci,drive=disk,addr=0x6' \
   -netdev 'user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:2222-:22' \
   -device 'virtio-net-pci,netdev=net0,id=net0,mac=52:54:00:30:70:2c,addr=0x3' \
   -vga none \
-  -device "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile=C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\prebuilt\\ReimsGraphics-4da5fbb5f7090a4f.rom" \
+  -device "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile=C:\\Users\\user\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\prebuilt\\ReimsGraphics-4da5fbb5f7090a4f.rom" \
   -device 'qemu-xhci,id=xhci,addr=0x5,conditional-intr-mapping=on,p2=7,p3=7' \
   -device 'usb-kbd,id=kbd,bus=xhci.0' \
   -device 'usb-tablet,id=tablet,bus=xhci.0' \
@@ -42,24 +42,24 @@ exec "C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\qemu\
   -display none \
   -serial none \
   -monitor none \
-  -qmp "unix:C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\qmp.sock,server=on,wait=off" \
-  -pidfile "C:\\Users\\itztr\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\qemu.pid" \
+  -qmp "unix:C:\\Users\\user\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\qmp.sock,server=on,wait=off" \
+  -pidfile "C:\\Users\\user\\AppData\\Local\\Programs\\WSM\\runtime\\reims-ctl\\vms\\wsm-default\\qemu.pid" \
   -vnc '127.0.0.1:15,display=gfx' \
   -set 'drive.disk.detect-zeroes=on' \
   -set 'drive.disk.l2-cache-size=32M' \
   -qmp 'unix:C:/Users/USER/AppData/Local/Programs/WSM/runtime/reims-ctl/vms/wsm-default/wsm-in.sock,server=on,wait=off' \
   -qmp 'unix:C:/Users/USER/AppData/Local/Programs/WSM/runtime/reims-ctl/vms/wsm-default/wsm-cap.sock,server=on,wait=off'
 ----
-C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
-C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
-C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
-C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
-C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
-C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
-C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
-C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
-C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
-C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
+C:\Users\user\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
+C:\Users\user\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
+C:\Users\user\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
+C:\Users\user\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
+C:\Users\user\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
+C:\Users\user\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
+C:\Users\user\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
+C:\Users\user\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
+C:\Users\user\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=80000007h].EDX.invtsc [bit 8]
+C:\Users\user\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: host doesn't support requested feature: CPUID[eax=06h].EAX.arat [bit 2]
 reims-vgpu INFO reims_vgpu_vulkan::device_choice: Vulkan device 0: NVIDIA GeForce RTX 3060 (discrete, 10de:2503, Vulkan 1.4, driver 0x98960000, 11.83 GiB device-local)
 reims-vgpu INFO reims_vgpu_vulkan::device_choice: Vulkan device 1: AMD Radeon RX 5700 (discrete, 1002:731f, Vulkan 1.4, driver 0x800161, 7.73 GiB device-local)
 reims-vgpu INFO reims_vgpu_vulkan::device_choice: the library's GPU is Vulkan device 1, AMD Radeon RX 5700: MESA_VK_DEVICE_SELECT names it (1002:731f), as the host's user picked
@@ -71,7 +71,7 @@ reims-vgpu INFO reims_vgpu::graphics: IOSurface device caches: 4922 MiB at most,
 reims-vgpu INFO reims_vgpu::graphics::vaapi: hardware video: VA-API at the DXGI adapter of LUID 0xf5c7: no encoder answered: the platform reads no encoder's sources for it
 reims-vgpu INFO reims_vgpu::graphics::vaapi: hardware video: VA-API at the DXGI adapter of LUID 0xf5c7: Mesa Gallium driver 26.3.1 for D3D12 (AMD Radeon RX 5700), opened in 129.48 ms on thread "unnamed"; in place: NV12 Err("this host makes no dma-buf to import"), P010 Err("this host makes no dma-buf to import"), XYUV Err("this host makes no dma-buf to import")
 reims-vgpu INFO reims_vgpu::graphics::vaapi: hardware video: VA-API: no device cache is made a dma-buf for the video: this host makes no dma-buf
-C:\Users\itztr\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: Ignoring request for interrupt vector 0
+C:\Users\user\AppData\Local\Programs\WSM\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe: warning: Ignoring request for interrupt vector 0
 reims-vgpu INFO reims_vgpu::graphics: the device was reset: 0 objects of 0 contexts dropped
 reims-vgpu: rt-diag allocation sites, longest call first: texture 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, texture-block 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, ring-block 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, staging-region 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, staging-buffer 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, zero-source 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, shared-take 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes, private-take 0 calls 0 bytes longest 0.000 ms of 0 bytes, takes ahead 0 of 0 bytes
 reims-vgpu: rt-diag consumer allocations: 0 calls, 0.000 ms in all, longest 0.000 ms; block-maker waits 0, longest 0.000 ms
