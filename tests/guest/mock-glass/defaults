@@ -1,0 +1,30 @@
+#!/bin/sh
+# Mock defaults with state: one file per domain under $MOCK_DEFAULTS (a domain given as a path, like
+# .../Preferences/com.apple.Accessibility, gets its path with / turned into _), one "key=value" line per key;
+# -bool values are stored as 1/0, as `defaults read` prints them. Supports write DOMAIN KEY [-bool|-int|-string] V
+# and read DOMAIN KEY. MOCK_DEFAULTS_DENY=<domain> makes reads and writes of that domain fail (a protected domain).
+# MOCK_SPAWN=<udid> (set by the xcrun mock for `simctl spawn`) puts the domain inside that device: "sim-<udid>-DOMAIN".
+# Every call is logged to $MOCK_LOG.
+echo "defaults ${MOCK_SPAWN:+[spawn $MOCK_SPAWN] }$*" >> "${MOCK_LOG:-/dev/null}"
+d=${MOCK_DEFAULTS:?}
+verb=${1:-}; dom=${2:-}; key=${3:-}
+[ -n "${MOCK_DEFAULTS_DENY:-}" ] && [ "$dom" = "$MOCK_DEFAULTS_DENY" ] && { echo "defaults: mock: $dom is protected" >&2; exit 1; }
+f="$d/$( [ -n "${MOCK_SPAWN:-}" ] && printf 'sim-%s-' "$MOCK_SPAWN" )$(printf '%s' "$dom" | tr '/ ' '__')"
+mkdir -p "$d"
+case "$verb" in
+    write)
+        [ $# -ge 4 ] || { echo "defaults: mock: write needs a value" >&2; exit 1; }
+        if [ $# -ge 5 ]; then t=$4 v=$5; else t="" v=$4; fi
+        if [ "$t" = -bool ]; then
+            case "$v" in true|TRUE|yes|YES|1) v=1 ;; false|FALSE|no|NO|0) v=0 ;; *) echo "defaults: mock: bad bool $v" >&2; exit 1 ;; esac
+        fi
+        if [ -f "$f" ]; then grep -v "^$key=" "$f" > "$f.new" || true; else : > "$f.new"; fi
+        printf '%s=%s\n' "$key" "$v" >> "$f.new"
+        mv "$f.new" "$f" ;;
+    read)
+        [ -f "$f" ] || { echo "The domain/default pair of ($dom, $key) does not exist" >&2; exit 1; }
+        v=$(sed -n "s/^$key=//p" "$f" | head -n 1)
+        [ -n "$v" ] || { echo "The domain/default pair of ($dom, $key) does not exist" >&2; exit 1; }
+        printf '%s\n' "$v" ;;
+    *) exit 0 ;;
+esac

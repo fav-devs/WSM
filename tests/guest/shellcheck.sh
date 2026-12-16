@@ -28,6 +28,8 @@ files=$(cd "$R" && ls \
     src/wsm-guest/agent/wsm-guest-config.sh \
     src/wsm-guest/agent/wsm-bt-*.sh \
     src/wsm-guest/agent/wsm-lib-*.sh \
+    src/wsm-guest/agent/wsm-glass.sh \
+    tests/guest/mock-glass/* \
     tests/guest/mock-apps/* \
     tests/guest/mock/nvram \
     tests/run-host-model-tests.sh \
