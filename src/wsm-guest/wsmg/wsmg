@@ -488,11 +488,11 @@ cmd_doctor() {
             else check warn agent "$a not loaded"; fi
         done
         if [ "$quick" = 0 ] && command -v codesign >/dev/null 2>&1; then
-            for f in "$BIN"/wsm-agent; do
-                [ -e "$f" ] || continue
+            f="$BIN/wsm-agent"
+            if [ -e "$f" ]; then
                 if codesign -v "$f" >/dev/null 2>&1; then check ok signature "$(basename "$f")"
                 else check warn signature "$(basename "$f") is not validly signed (TCC grants will not stick)"; fi
-            done
+            fi
         fi
     fi
     if [ "$quick" = 0 ]; then
