@@ -11,7 +11,7 @@
 //   wsm-agent netwatch       TCP listeners pushed to the host, run as root (was wsm_netwatch)
 //   wsm-agent winbus ...     window pictures over the WSM bus (was wsm-winbus)
 //   wsm-agent guest ...      the legacy wsm-guest-agent verbs: pump bridge drain cmd route emit-url ... (was wsm-guest-agent)
-//   wsm-agent sim ...        the iOS Simulator for agents: list boot tap swipe scroll type home screenshot (docs/ios-simulator.md)
+//   wsm-agent sim ...        the iOS Simulator for agents: list boot tap swipe scroll type home screenshot geometry fps (docs/ios-simulator.md)
 //
 // The launch agents keep their separate jobs (isolation) and each runs `wsm-agent <mode> ...`. The old names
 // (~/bin/wsm_winshot and so on) are forwarding shell scripts for people and older callers; a LaunchAgent must run
@@ -62,7 +62,7 @@ static const Mode kModes[] = {
      "                | launch-on-windows app|window|file|folder|url TARGET | [PORT]   (legacy input/clipboard server)"},
     {"sim", "wsm_sim",
      "wsm-agent sim list | boot NAME|UDID | tap X Y | swipe X1 Y1 X2 Y2 | scroll up|down|left|right | type TEXT | home\n"
-     "              | screenshot [--out FILE] | geometry   [--device NAME|UDID]   (the iOS Simulator, docs/ios-simulator.md)"},
+     "              | screenshot [--out FILE] | geometry | fps [--scroll DIR]   [--device NAME|UDID]   (the iOS Simulator, docs/ios-simulator.md)"},
 };
 #define NMODES (sizeof kModes / sizeof kModes[0])
 
