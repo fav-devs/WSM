@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The page is built in code (FilesNetworkPage.xaml.cs, SectionPage.Build). This file must stay: Frame.Navigate creates a
+     page through the XAML type information, which lists only types that have XAML; a page without it crashes there. -->
+<local:SectionPage
+    x:Class="WsmManager.Pages.FilesNetworkPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:WsmManager"/>

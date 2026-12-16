@@ -9,7 +9,7 @@ using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
 namespace WsmManager.Sections;
 
-// Now the Apps section (tab) of the Apps page (Pages/AppsPage.cs): the shelf of Mac apps, installing (button and
+// Now the Apps section (tab) of the Apps page (Pages/AppsPage.xaml.cs): the shelf of Mac apps, installing (button and
 // drag and drop) and the Updates menu (LibrarySection.Updates.cs).
 public enum TileKind { App, Installing, Builtin, SystemFolder, Add }
 

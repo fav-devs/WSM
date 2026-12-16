@@ -95,4 +95,6 @@ status line (disabled item, e.g. "macOS running, 3.1 GB"); Pause or Resume; Open
 - Off Windows: compile the C# against the real WinUI assemblies with the XAML compiler stubbed
   (`tests/manager-winui/check.sh` on branches that have it; needs the .NET 8 SDK or later).
 - On Windows: `pwsh scripts\smoke-winui.ps1` (live wsmd) or `pwsh scripts\smoke-winui.ps1 -Mock ready`
-  (`tools/mock-wsmd`, no Mac needed) starts the app, checks it stays up, and saves a PNG of every page.
+  (`tools/mock-wsmd`, no Mac needed) starts the app, checks it stays up, and saves a PNG of every page. A page
+  that fails is then tried one section at a time (`--isolate`), and the table shows the step the app was on
+  (`<png>.progress.txt`) when it crashed without a reason.

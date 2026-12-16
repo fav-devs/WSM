@@ -5,7 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 namespace WsmManager.Sections;
 
-// A section of the Files & Network page (Pages/FilesNetworkPage.cs).
+// A section of the Files & Network page (Pages/FilesNetworkPage.xaml.cs).
 // GET/POST /api/settings/links: mac_to_windows, default ("windows" or "mac"), rules [{ match, target }].
 public sealed partial class LinksSection : UserControl, ISection
 {

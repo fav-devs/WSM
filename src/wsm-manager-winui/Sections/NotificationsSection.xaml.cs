@@ -4,7 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 namespace WsmManager.Sections;
 
-// A section of the Devices & Notifications page (Pages/DevicesNotificationsPage.cs).
+// A section of the Devices & Notifications page (Pages/DevicesNotificationsPage.xaml.cs).
 // GET/POST /api/settings/notifications (a POST carries only the keys that change), POST /api/notify/test.
 public sealed partial class NotificationsSection : UserControl, ISection
 {

@@ -105,8 +105,13 @@ public sealed partial class MainWindow : Window
         Profiles.Changed += RenderRuntime;
         Desk.Changed += RenderRuntime;
         Closed += (_, _) => { runtimeTimer.Stop(); hostTimer.Stop(); appsTimer.Stop(); Lifecycle.Events.Stop(); };
+        // A page that fails to load (its XAML, its constructor) is reported, not left as a blank frame.
+        PageFrame.NavigationFailed += (_, e) => { e.Handled = true; Diag.Error($"Couldn't show {e.SourcePageType?.Name}", e.Exception); };
 
         var tag = StartOptions.PageTag(startPage) ?? NavMap.Default;
+        // --isolate with --page Tag/section: that page makes only that section (SectionPage.Only).
+        if (App.Options.Isolate && NavMap.Resolve(startPage) is { Section: { } only } to && PageList.FirstOrDefault(p => p.Tag == to.Tag).Page is { } isolated)
+            SectionPage.Only = (isolated, only);
         if (openSetup || !WsmRoot.RuntimeReady) _ = StartAsync(tag, checkSetup: !openSetup);
         else ShowShell(tag);
     }
@@ -212,7 +217,7 @@ public sealed partial class MainWindow : Window
         if (CurrentTag == "Apps" && page?.CurrentSection != "developer") return;   // the apps grid follows Wsm's events
         // Rebuild the page (its sections load again), keeping the section it was on.
         var section = page?.CurrentSection;
-        if (PageFrame.CurrentSourcePageType is Type t) { PageFrame.Navigate(t); PageFrame.BackStack.Clear(); }
+        if (PageFrame.CurrentSourcePageType is Type t && Show(t, CurrentTag ?? t.Name)) PageFrame.BackStack.Clear();
         (PageFrame.Content as SectionPage)?.ShowSection(section);
     }
 
@@ -249,9 +254,27 @@ public sealed partial class MainWindow : Window
         var p = PageList.FirstOrDefault(x => x.Tag == tag);
         if (p.Page == null) return;
         CurrentTag = tag;
-        if (PageFrame.CurrentSourcePageType != p.Page) PageFrame.Navigate(p.Page);
+        if (PageFrame.CurrentSourcePageType != p.Page && !Show(p.Page, tag)) return;
         (PageFrame.Content as SectionPage)?.ShowSection(section);
         RenderRuntime();
+    }
+    // Frame.Navigate with a breadcrumb before it (a native crash in it leaves that as the last line, Diag) and its
+    // failures caught and named: an exception, or false (NavigationFailed has logged why).
+    bool Show(Type page, string tag)
+    {
+        Diag.Step($"navigate {tag} ({page.FullName})");
+        try
+        {
+            var before = Diag.Errors.Count;
+            if (!PageFrame.Navigate(page))
+            {
+                if (Diag.Errors.Count == before) Diag.Error($"Couldn't show {tag}: Frame.Navigate({page.Name}) returned false", null);
+                return false;
+            }
+        }
+        catch (Exception e) { Diag.Error($"Couldn't show {tag} ({page.FullName})", e); return false; }
+        Diag.Step($"navigated {tag}");
+        return true;
     }
     // Drag and drop install on every page and section. The Apps section draws its own drop target and marks its drops
     // handled, so they don't reach here; the Developer tab and every other page install through these.
