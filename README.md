@@ -35,7 +35,7 @@ nothing about you is sent anywhere.
 | **Mac apps as Windows windows** | Each Mac window is its own Windows window: taskbar button, icon, Alt+Tab, Snap and Maximize. Captured per window, so covered windows still draw correctly. | [per-window-capture](docs/per-window-capture.md), [window-resize](docs/window-resize.md) |
 | **The whole Mac when you want it** | *Desktop mode* puts the macOS desktop in one window or full screen (Ctrl+Alt+M). A *full session* signs in to a separate macOS account, full screen, like switching to another PC. | [desktop-mode](docs/desktop-mode.md), [multi-display](docs/multi-display.md), [full-session](docs/full-session.md) |
 | **App library** | Install from the Manager, from a `.dmg`/`.pkg`/`.app` in Explorer ("Add to WSM"), or with Homebrew. A **Mac Apps** folder in the Start menu stays in sync. Apps can update themselves on a schedule you set, with rollback. | [app-library](docs/app-library.md) |
-| **Native Manager** | A WinUI 3 app (.NET 9, Windows App SDK) for setup, apps, settings, snapshots, networking and devices. It does not need WebView2. | [ui-winui](docs/ui-winui.md) |
+| **Native Manager** | A WinUI 3 app (.NET 9, Windows App SDK) with six areas in the sidebar: Apps, Mac, Resources, Files & Network, Devices & Notifications, and Settings. It does not need WebView2. | [ui-winui](docs/ui-winui.md) |
 | **One config file** | `wsm.toml` describes the whole setup: VM size, apps, links, shortcuts, network, guest provisioning. `wsm config validate / diff / apply / export / rollback`. | [wsmfile](docs/wsmfile.md) |
 | **Files both ways** | Windows drives in the Mac under `~/Windows`. The Mac's home folder in Explorer as **WSM Mac**. An optional native shared folder through WSM's own kernel extension and a shared-memory device, without network sharing. | [mac-files](docs/mac-files.md), [native-storage](docs/native-storage.md) |
 | **Windows integration** | Tray menu, global hotkeys, live CPU caps for the VM, taskbar thumbnails, drag and drop, clipboard text, images and rich text, download progress and Dock badges on the taskbar. | [shell-integration](docs/shell-integration.md), [hotkeys](docs/hotkeys.md), [host-resources](docs/host-resources.md), [clipboard](docs/clipboard.md), [drag-out](docs/drag-out.md) |
@@ -43,6 +43,7 @@ nothing about you is sent anywhere.
 | **Snapshots and backups** | Restore points, clones for experiments, and verified export/import of a restore point to a USB drive or NAS. | [snapshots](docs/snapshots.md) |
 | **Resources** | Size the Mac at setup. Optional profiles start it lean for app windows and larger for the desktop. | [resource-profiles](docs/resource-profiles.md) |
 | **Networking** | NAT by default (nothing can reach the Mac), port forwards, or a real LAN address through a bridged adapter. | [networking](docs/networking.md) |
+| **macOS switches** | System Integrity Protection, Liquid Glass and virtual Bluetooth can be turned on or off, from the Manager or `wsm`. | [sip](docs/sip.md), [glass](docs/glass.md), [virtual-devices](docs/virtual-devices.md) |
 | **Command line and agents** | `wsm` gives a macOS shell in any terminal, like `wsl`. `wsm mcp` lets MCP-capable AI agents use the Mac, behind switches, with an activity log. | [mac-shell](docs/mac-shell.md), [agents](docs/agents.md), [ios-simulator](docs/ios-simulator.md) |
 | **React Native / Expo dev loop** | `wsm dev` hot-reloads your app in the iOS Simulator as you edit on Windows: Metro, a synced Mac copy, and a dev-client rebuild only when the native fingerprint changes. | [wsm-dev](docs/wsm-dev.md) |
 | **Inside the Mac** | One versioned guest payload (`wsmg`) that updates itself, a menu-bar Companion that shows Windows from the Mac, and running Mac apps mirrored in the tray. | [guest-bundle](docs/guest-bundle.md), [companion](docs/companion.md), [mac-apps-mirroring](docs/mac-apps-mirroring.md), [wsm-menu](docs/wsm-menu.md) |
@@ -56,7 +57,7 @@ nothing about you is sent anywhere.
 | ![GarageBand on the Windows desktop](docs/media/s3.png) | ![Mac App Store on the Windows desktop](assets/screenshots/s2.png) |
 | GarageBand next to Windows apps | The Mac App Store |
 | ![Safari on the Windows desktop](assets/screenshots/s1.png) | ![The WSM Manager, Apps page](docs/media/ui-winui/apps.png) |
-| Safari | The Manager (WinUI 3) |
+| Safari | The Manager (WinUI 3): installed Mac apps |
 
 Videos: [iOS Simulator](docs/media/ios.mp4) · [Xcode](docs/media/xcode.mp4) · [GarageBand](docs/media/garage.mp4) ·
 [Safari](assets/videos/safari.mp4) · [App library](assets/videos/library.mp4). A community screenshot of
