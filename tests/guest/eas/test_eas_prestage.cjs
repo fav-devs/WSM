@@ -42,6 +42,15 @@ const C = require(path.join(EAS, 'lib', 'common.cjs'));
 const CLI = require(path.join(EAS, 'wsm-eas.cjs'));
 const EAS_CLI = process.env.EAS_CLI_DIR ? path.resolve(process.env.EAS_CLI_DIR) : null;
 
+// GNU tar takes `C:\...` in -f for host:path (a remote archive) unless --force-local; bsdtar (macOS, Windows'
+// tar.exe) has no such option. Only matters on Windows, where these tests (of macOS guest code: symlinks,
+// executable bits) are not meant to run anyway: skipped there unless WSM_EAS_TEST_WIN32=1.
+if (process.platform === 'win32' && process.env.WSM_EAS_TEST_WIN32 !== '1') {
+  console.log('# SKIP EAS pre-stage tests on Windows (macOS guest code; run them on the Mac or Linux, or set WSM_EAS_TEST_WIN32=1)');
+  process.exit(0);
+}
+const GNU_TAR = /GNU tar/.test(spawnSync('tar', ['--version'], { encoding: 'utf8' }).stdout || '');
+
 let fails = 0;
 let count = 0;
 function check(cond, what, detail) {
@@ -54,10 +63,15 @@ function extract(tgz, dir) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
   // exactly what @expo/build-tools does (common/projectSources.js unpackTarGzAsync)
-  execFileSync('tar', ['-C', dir, '--strip-components', '1', '-zxf', tgz]);
-  execFileSync('chmod', ['-R', 'u+rwX', dir]);
+  execFileSync('tar', [...(GNU_TAR ? ['--force-local'] : []), '-C', dir, '--strip-components', '1', '-zxf', tgz]);
+  if (process.platform !== 'win32') execFileSync('chmod', ['-R', 'u+rwX', dir]);
   return dir;
 }
+
+// File names as NFC. macOS tar (libarchive) writes the names it extracts in NFD ("ü" as u + combining
+// diaeresis), also a symlink's target, while the fixture and git have them in NFC. APFS finds a file by either
+// form, but readdir/readlink return what is stored, so names are compared in one form.
+const nfc = s => s.normalize('NFC');
 
 // rel -> "type mode content" (mode: the executable bits only; build-tools normalises the rest)
 function tree(dir, { skipGit = true } = {}) {
@@ -67,10 +81,11 @@ function tree(dir, { skipGit = true } = {}) {
       const r = rel ? `${rel}/${n}` : n;
       if (skipGit && r === '.git') continue;
       const p = path.join(dir, r);
+      const k = nfc(r);
       const st = fs.lstatSync(p);
-      if (st.isDirectory()) { out.set(r, 'dir'); visit(r); }
-      else if (st.isSymbolicLink()) out.set(r, `link ${fs.readlinkSync(p)}`);
-      else out.set(r, `file ${(st.mode & 0o111).toString(8)} ${crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex').slice(0, 16)}`);
+      if (st.isDirectory()) { out.set(k, 'dir'); visit(r); }
+      else if (st.isSymbolicLink()) out.set(k, `link ${nfc(fs.readlinkSync(p))}`);
+      else out.set(k, `file ${(st.mode & 0o111).toString(8)} ${crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex').slice(0, 16)}`);
     }
   };
   visit('');
@@ -115,7 +130,7 @@ async function testTar() {
   fs.writeFileSync(whole, Buffer.concat([fs.readFileSync(g1), fs.readFileSync(g2), tar.endMember()]));
   const out = extract(whole, path.join(T, 'tar-x'));
   check(fs.readFileSync(path.join(out, 'x'.repeat(150), 'f.txt'), 'utf8') === 'abc', 'concatenated gzip members: first member read');
-  check(fs.readFileSync(path.join(out, 'ünï.txt'), 'utf8') === 'abc' && fs.readlinkSync(path.join(out, 'l')) === 'ünï.txt', 'second member: non-ASCII name and symlink');
+  check(fs.readFileSync(path.join(out, 'ünï.txt'), 'utf8') === 'abc' && nfc(fs.readlinkSync(path.join(out, 'l'))) === 'ünï.txt', 'second member: non-ASCII name and symlink');
   check((fs.statSync(path.join(out, 'x'.repeat(150), 'f.txt')).mode & 0o111) !== 0, 'executable bit kept');
   const z = require('zlib').gunzipSync(fs.readFileSync(whole));
   check(z.length % 512 === 0 && z.subarray(-1024).every(b => b === 0), "Node's gunzip reads every member; archive ends with two zero blocks");
@@ -134,8 +149,8 @@ async function testArchiveCache() {
   check(s1.archive === 'assembled' && s1.chunksBuilt === s1.chunks && s1.git && !s1.git.hit, 'cold: every chunk built, .git cloned', s1);
   const x1 = extract(out1, path.join(T, 'x1'));
   const facts = gitFacts(x1);
-  check(facts && facts.head === gitIn(fx, 'rev-parse', 'HEAD').trim() && facts.shallow && facts.url === `file://${fx}` && facts.fsck === 0,
-    'the archive holds a shallow clone of HEAD (as eas-cli\'s does)', facts);
+  check(facts && facts.head === gitIn(fx, 'rev-parse', 'HEAD').trim() && facts.shallow && facts.url === `file://${gitIn(fx, 'rev-parse', '--show-toplevel').trim()}` && facts.fsck === 0,
+    'the archive holds a shallow clone of HEAD, origin = git\'s top level (as eas-cli\'s does)', facts);
   check(fs.existsSync(path.join(x1, 'apps/mobile/src/untracked.ts')), 'untracked, not ignored file is in the archive (eas-cli copies the working tree)');
   // (eas-cli's matcher leaves an empty directory for a `dir/` rule; git's does not: only files are checked)
   check(!fs.existsSync(path.join(x1, 'debug.log')) && !fs.existsSync(path.join(x1, 'apps/mobile/.expo/state.json')), 'ignored files are not');
@@ -384,7 +399,8 @@ function testPreload() {
   fs.cpSync(EAS, spaced, { recursive: true });
   const envOut = spawnSync(process.execPath, [path.join(spaced, 'wsm-eas.cjs'), 'env'], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=4096' } }).stdout;
   const nodeOpts = (envOut.match(/^NODE_OPTIONS=(.*)$/m) || [])[1];
-  check(nodeOpts === `--max-old-space-size=4096 --require="${path.join(spaced, 'wsm-eas-preload.cjs')}"`, 'env: preload path quoted, other options kept', nodeOpts);
+  // (node runs wsm-eas.cjs from its real path: on macOS /var/folders/... is /private/var/folders/...)
+  check(nodeOpts === `--max-old-space-size=4096 --require="${path.join(fs.realpathSync(spaced), 'wsm-eas-preload.cjs')}"`, 'env: preload path quoted, other options kept', nodeOpts);
   const sp = spawnSync(process.execPath, ['-e', code], { encoding: 'utf8', env: { ...process.env, WSM_EAS_QUIET: '0', NODE_OPTIONS: nodeOpts, WSM_EAS_ARCHIVE_CACHE: '1' } });
   check(sp.status === 0 && /\[wsm-eas\] archive/.test(sp.stderr) && /"nodeOptions":"--max-old-space-size=4096"/.test(sp.stdout), 'preload from a path with a space: loads, hooks, removes itself', sp.stderr + sp.stdout);
   // (in a child: loading the preload here would hook this test process)
