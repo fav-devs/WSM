@@ -113,8 +113,10 @@ repair WSM. `--winui`, `--webview`, `WSM_MANAGER_UI` and `runtime\config\manager
   run Test connection or start the full session).
 - `NavMap.cs` (no WinUI, unit-tested): the six pages and where each former page now lives; `Resolve` turns a new or
   old tag or title, or `Page/section`, into a page and section for `--page`, the tray, search, Ctrl+K and `Navigate`.
-- `SectionPage.cs`, `SectionShell.cs`: the section framework. A page (`Pages/<Name>Page.cs`, code only) derives from
-  `SectionPage` and lists its sections: stacked in one scrolling column with "jump to" links (every section is shown,
+- `SectionPage.cs`, `SectionShell.cs`: the section framework. A page (`Pages/<Name>Page.xaml.cs`) derives from `SectionPage`
+  and lists its sections in code; its `.xaml` is only a `<local:SectionPage x:Class=...>` root, but it must exist:
+  `Frame.Navigate` creates pages through the XAML type information, which lists only types that appear in XAML, so a
+  code-only page crashes `Navigate` natively (0xC0000005; the unit tests check every host page has its XAML). Sections: stacked in one scrolling column with "jump to" links (every section is shown,
   and polls, while the page is), or as tabs (`Apps`: the apps grid scrolls by itself; only the picked tab is shown).
   `ShowSection(key)` brings a section into view or picks its tab. Each section (`Sections/<Name>Section.xaml(.cs)`) is
   a former page as a `UserControl` with `ISection.Shown()/Hidden()` in place of `OnNavigatedTo/From`, inside a

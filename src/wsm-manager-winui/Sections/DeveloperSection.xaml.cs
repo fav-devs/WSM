@@ -4,7 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 namespace WsmManager.Sections;
 
-// Now a section (tab) of the Apps page (Pages/AppsPage.cs).
+// Now a section (tab) of the Apps page (Pages/AppsPage.xaml.cs).
 // GET /api/dev/status {mac:"running"|"off", refreshing, checked_ms_ago, report:{xcode,clt,simulators,identities}}.
 // With macOS off the last report stays visible and the badge says how old it is.
 public sealed partial class DeveloperSection : UserControl, ISection

@@ -4,7 +4,7 @@ using Microsoft.UI.Xaml.Controls;
 using Windows.Foundation;
 namespace WsmManager.Sections;
 
-// Resources > Performance: now a section of the Resources page (Pages/ResourcesPage.cs). Live usage tiles, memory and
+// Resources > Performance: now a section of the Resources page (Pages/ResourcesPage.xaml.cs). Live usage tiles, memory and
 // CPU cores, share of this PC, sleep when idle, and resource profiles.
 public sealed partial class PerformanceSection : UserControl, ISection
 {

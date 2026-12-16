@@ -8,7 +8,7 @@ using Windows.System;
 using Windows.UI.Core;
 namespace WsmManager.Sections;
 
-// The Desktop section of the Mac page (Pages/MacPage.cs).
+// The Desktop section of the Mac page (Pages/MacPage.xaml.cs).
 // Mac desktop settings. Every change goes through Desk.ChooseAsync, which keeps the whole configuration and sends all of it:
 // wsmd resets any field a POST /api/desktop leaves out.
 public sealed partial class DesktopSection : UserControl, ISection

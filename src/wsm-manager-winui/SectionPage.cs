@@ -19,7 +19,10 @@ public interface ISection
 // - tabs: a SelectorBar picks one section at a time (the Apps grid scrolls by itself and needs the whole height);
 //   only the picked section is Shown.
 // ShowSection(key) is how deep links (old page tags, --page, search) land on the right part.
-public abstract class SectionPage : Page
+// Each host page (Pages/<Tag>Page.xaml) has a XAML file with this class as its root, though the page is built in
+// code: Frame.Navigate creates pages through the XAML type information, which knows only types that appear in XAML,
+// so a code-only page (and a base it cannot create) crashes Navigate natively. Hence also not abstract.
+public class SectionPage : Page
 {
     public sealed record Section(string Key, string Label, FrameworkElement View);
 
@@ -33,7 +36,7 @@ public abstract class SectionPage : Page
     string? pendingKey;
     AutoSuggestBox? search;
 
-    protected SectionPage() => Content = shell;
+    public SectionPage() { }
 
     public string Title => shell.Title;
     public IReadOnlyList<Section> Sections => sections;
@@ -42,6 +45,7 @@ public abstract class SectionPage : Page
     // Called once from the subclass constructor.
     protected void Build(string title, bool useTabs, bool searchable, params Section[] list)
     {
+        Content = shell;
         shell.Title = title;
         tabs = useTabs;
         sections.AddRange(list);

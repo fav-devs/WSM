@@ -4,7 +4,7 @@ using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 namespace WsmManager.Sections;
 
-// Resources > Memory: now a section of the Resources page (Pages/ResourcesPage.cs).
+// Resources > Memory: now a section of the Resources page (Pages/ResourcesPage.xaml.cs).
 // Adaptive memory (Memory.cs). The settings come from wsmd (memory.json); the live numbers come with
 // /api/vm/status every 2.5 s and feed the 10-minute chart. Advanced settings live in macOS (wsmg settings).
 public sealed partial class MemorySection : UserControl, ISection

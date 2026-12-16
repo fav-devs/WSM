@@ -4,7 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 namespace WsmManager.Sections;
 
-// A section of the Devices & Notifications page (Pages/DevicesNotificationsPage.cs).
+// A section of the Devices & Notifications page (Pages/DevicesNotificationsPage.xaml.cs).
 // GET/POST /api/settings/second-display, /api/settings/canvas-display; GET /api/usb/devices, POST /api/usb/attach and /api/usb/detach ("bus address product vendor").
 public sealed partial class DevicesSection : UserControl, ISection
 {

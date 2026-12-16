@@ -2,7 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 namespace WsmManager.Sections;
 
-// A section of the Files & Network page (Pages/FilesNetworkPage.cs).
+// A section of the Files & Network page (Pages/FilesNetworkPage.xaml.cs).
 public sealed partial class FilesSection : UserControl, ISection
 {
     bool rendering;

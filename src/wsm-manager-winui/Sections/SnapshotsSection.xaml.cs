@@ -4,7 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 namespace WsmManager.Sections;
 
-// The Snapshots section of the Mac page (Pages/MacPage.cs).
+// The Snapshots section of the Mac page (Pages/MacPage.xaml.cs).
 // Restore points, clones and which Mac is active, like the web Manager's Snapshots view.
 // GET /api/snapshots, /api/snapshots/space, /api/vms; POST /api/snapshots { action: create|restore|delete|export|import|settings },
 // /api/vm/clone, /api/vm/activate. One background job at a time, polled every second while it runs.

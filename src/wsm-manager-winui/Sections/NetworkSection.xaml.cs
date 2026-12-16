@@ -4,7 +4,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 namespace WsmManager.Sections;
 
-// A section of the Files & Network page (Pages/FilesNetworkPage.cs).
+// A section of the Files & Network page (Pages/FilesNetworkPage.xaml.cs).
 // GET /api/net/status; POST /api/net/mode { mode, adapter }, /api/net/forward { host, guest, proto, bind, label },
 // /api/net/forward/remove { proto, host }, /api/net/test. A daemon without them shows "Not available".
 public sealed partial class NetworkSection : UserControl, ISection

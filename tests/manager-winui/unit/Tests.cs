@@ -668,7 +668,9 @@ static partial class Tests
         Eq(Show(null), null);
         Eq(Show("Setup"), null);                                  // the wizard is a switch of its own (StartOptions)
 
-        // the host pages (Pages/<Tag>Page.cs) list exactly the sections NavMap names, with the same title
+        // the host pages (Pages/<Tag>Page.xaml + .xaml.cs) list exactly the sections NavMap names, with the same title.
+        // Each needs its XAML file: Frame.Navigate creates a page through the XAML type information, and a page that
+        // has no XAML is missing there, so navigating to it crashes natively (0xC0000005 in Frame.Navigate).
         var src = typeof(Tests).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
             .OfType<System.Reflection.AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "WinUiSrc")?.Value;
         Check(src != null && Directory.Exists(src), $"WinUiSrc {src}");
@@ -677,10 +679,20 @@ static partial class Tests
         Eq(known.Distinct().Count(), known.Count);
         foreach (var p in NavMap.Pages)
         {
-            var file = Path.Combine(src, "Pages", p.Tag + "Page.cs");
+            var xaml = Path.Combine(src, "Pages", p.Tag + "Page.xaml");
+            Check(File.Exists(xaml), xaml);
+            if (File.Exists(xaml))
+            {
+                var x = File.ReadAllText(xaml);
+                Check(x.Contains($"x:Class=\"WsmManager.Pages.{p.Tag}Page\"") && x.Contains("<local:SectionPage") && x.Contains("xmlns:local=\"using:WsmManager\""),
+                    $"{p.Tag}Page.xaml is a local:SectionPage with x:Class WsmManager.Pages.{p.Tag}Page");
+            }
+            var file = xaml + ".cs";
             Check(File.Exists(file), file);
             if (!File.Exists(file)) continue;
             var code = File.ReadAllText(file);
+            Check(code.Contains($"partial class {p.Tag}Page : SectionPage") && code.Contains("InitializeComponent();"),
+                $"{p.Tag}Page is partial and calls InitializeComponent");
             Check(code.Contains($"Build(\"{p.Title}\""), $"{p.Tag}Page is titled {p.Title}");
             var keys = System.Text.RegularExpressions.Regex.Matches(code, @"new\(""([a-z]+)"",").Select(x => x.Groups[1].Value).ToList();
             var want = known.Where(k => k.Tag == p.Tag).Select(k => k.Section).ToList();

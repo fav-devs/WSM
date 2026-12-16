@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 namespace WsmManager.Sections;
 
-// The Running section of the Mac page (Pages/MacPage.cs).
+// The Running section of the Mac page (Pages/MacPage.xaml.cs).
 // GET /api/mac/apps every 3 s while shown; POST /api/mac/apps/{activate,hide,quit} {"bundle"} and /api/mac/apps/sync.
 // GET /api/companion/log and POST /api/companion/push. What to show comes from MacApps (tested on Linux).
 // The cards are rebuilt only when the answer changed, so a poll never takes the keyboard focus away.
