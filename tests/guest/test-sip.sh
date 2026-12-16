@@ -52,7 +52,7 @@ refuse "missing config refused" sh "$S" --relax --config "$T/nope.plist"
 sip() { sh "$S" "$@" --config "$T/config.plist"; }
 st() { sip status --json; }
 nbak() { find "$T/backups" -type f | wc -l | tr -d ' '; }
-# shellcheck disable=SC2317  # called through expect
+# shellcheck disable=SC2317,SC2329  # called through expect
 has() { case "$1" in *"$2"*) return 0 ;; esac; echo "  got: $1"; return 1; }
 rm -rf "$T/state" "$T/backups"; cp "$T/pristine.plist" "$T/config.plist"
 expect "status --json: on, no restart" has "$(st)" '"configured":"on","configured_value":"0x00000000","running":"on","running_value":"0x00000000","restart_needed":false'

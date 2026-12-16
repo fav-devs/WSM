@@ -104,7 +104,8 @@ int main() {
         CHECK(!merge_json(b, R"({"bluetooth":{"identity":"csr"}})").empty());
         // identities and layouts to try when macOS does not take the dongle (docs/virtual-devices.md)
         for (const char* id : {"apple", "intel", "bcm20702"}) {
-            CHECK(merge_json(b, std::string(R"({"bluetooth":{"identity":")") + id + "\"}}").empty());
+            const std::string set_id = std::string(R"({"bluetooth":{"identity":")") + id + "\"}}";   // outside CHECK: MSVC cannot stringize it
+            CHECK(merge_json(b, set_id).empty());
             CHECK(qemu_args(b, "wsm-default", help_bt, false, nullptr, "off", true) ==
                   std::string("-device wsm-bt,bus=xhci.0,name=wsm-default,identity=") + id);
         }

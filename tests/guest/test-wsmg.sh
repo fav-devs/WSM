@@ -237,7 +237,7 @@ expect "settings: content defaults to full" contains "$out" "notify-content  ful
 expect "settings: apps follows the agent list (off above)" contains "$out" "apps            off"
 expect "settings: actions listed" contains "$out" "restart-helpers,doctor"
 js=$(sh "$W" settings --json)
-expect "settings --json parses" sh -c 'printf "%s" "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); assert [s[\"id\"] for s in d[\"settings\"]]==[\"notifications\",\"notify-content\",\"links\",\"apps\",\"companion\",\"memory-headroom\",\"memory-shrink\",\"watchdog\"]; assert d[\"settings\"][1][\"choices\"]==[\"full\",\"title\",\"none\"]; assert [a[\"id\"] for a in d[\"actions\"]]==[\"restart-helpers\",\"doctor\"]"' _ "$js"
+expect "settings --json parses" sh -c 'printf "%s" "$1" | python3 -c "import json,sys; d=json.load(sys.stdin); assert [s[\"id\"] for s in d[\"settings\"]]==[\"notifications\",\"notify-content\",\"links\",\"apps\",\"companion\",\"memory-headroom\",\"memory-shrink\",\"watchdog\",\"watchdog-notify\"]; assert d[\"settings\"][1][\"choices\"]==[\"full\",\"title\",\"none\"]; assert [a[\"id\"] for a in d[\"actions\"]]==[\"restart-helpers\",\"doctor\"]"' _ "$js"
 sh "$W" settings set notifications on > /dev/null
 expect "notifications on: switch file" [ "$(sed -n 1p "$SW")" = on ]
 expect "notifications on: tap agent loaded" [ -f "$MOCK_LAUNCHD/com.wsm.notify" ]

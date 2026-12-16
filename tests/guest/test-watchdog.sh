@@ -44,6 +44,7 @@ expect "scan: not a report: exit 1" rc_is 1 "$W" scan "$F/ps-1.txt"
 expect "set: bad key" rc_is 2 "$W" set frob 1
 expect "set: bad value" rc_is 2 "$W" set loop_runs 1
 "$W" set loop_runs 8 > /dev/null
+"$W" set notify on > /dev/null   # opt-in; the checks below are about notifications
 expect "config shows the change" contains "$("$W" config)" "loop_runs = 8"
 expect "config file written" grep -qx "loop_runs = 8" "$T/support/watchdog/watchdog.conf"
 
