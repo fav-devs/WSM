@@ -703,8 +703,8 @@ static std::string read_stdin_all(size_t max) {
     return s;
 }
 
-// fps: frames_rendered of the desktop mirror, sampled every interval for N seconds (optionally while the
-// simulator scrolls).
+// fps --method mirror: frames_rendered of the desktop mirror, sampled every interval for N seconds (optionally while the
+// simulator scrolls). The default, --method window, is `wsmg sim fps` on the Mac and goes the Remote way in cmd_sim.
 static int sim_fps(const Ctx& c, const sc::Plan& p) {
     auto sample = [&](sc::Sample& s, bool& active, std::string& why) {
         std::string body;
