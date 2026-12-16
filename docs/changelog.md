@@ -94,9 +94,11 @@ Most of this work is **not yet released** and much of it has not run on a real W
 - Keep-awake leases (`/api/vm/busy`): `wsm build` and `wsm exec` keep macOS from being paused as idle while they run.
 - `wsm sim`: the iOS Simulator for agents. Tap, swipe, scroll and type in device points (the window and title
   bar are found and measured), boot and list devices, take device screenshots, and measure the frame rate of the
-  Simulator window itself (ScreenCaptureKit on the Mac, falling back to CGDisplayStream or polled window pictures;
-  it flings back and forth for the whole count; `--method mirror` measures WSM's desktop mirror on Windows
-  instead). Swipes and scrolls are sent at a steady 120 Hz (`--hz`) along an ease curve (scrolls fling with
+  Simulator window itself (ScreenCaptureKit on the Mac, falling back to CGDisplayStream, the window server's own
+  picture of the window, or CGWindowListCreateImage; it says which process captured and whether that process is in
+  the GUI session; it flings back and forth for the whole count, many flings per request, and reports the time the
+  window was moving; `--method mirror` measures WSM's desktop mirror on Windows instead, from the moment the
+  scrolling begins). Swipes and scrolls are sent at a steady 120 Hz (`--hz`) along an ease curve (scrolls fling with
   decelerating speed); taps hover for 30 ms and hold 100 ms after checking the Simulator window is key, with an
   optional `--retry`; a Simulator window left off every display is moved onto the main one
   ([ios-simulator.md](ios-simulator.md)).

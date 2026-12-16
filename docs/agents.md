@@ -136,12 +136,19 @@ Screen points are the Mac's (top-left origin), the same in the tree, the screens
   `fling` (a flick that slows down and lifts while still moving). With `--window`, it first checks that the app
   is active and the window is key and in front at the first point, and reports `"frontmost"`. `--retry` (a tap
   in a window, needs Screen Recording) taps once more when the window drew nothing within 0.7 s.
+  `--for MS [--bounce] [--pause MS]` (two or more points, `--ms` per stroke) makes the stroke again and again until
+  MS (up to 10000) has passed, `--pause` (0..2000 ms) apart, every other one backwards with `--bounce`, in one
+  request; the answer says how many `"strokes"` it made.
 - `move --app B --window N --to X,Y` moves a window (Accessibility) and answers its new bounds.
-- `fps --app B --window N [--ms N] [--capture auto|sck|display-stream|window-poll]` counts the window's frames for
-  N ms (500..25000, default 5000; needs Screen Recording) and answers `method`, `fps`, `frames`, frame-interval
-  `p50_ms`, `p95_ms`, `max_ms`, `display_hz`, and `start_ms`, `fallback_from`, `polls`/`poll_hz` when they apply.
-  `auto` tries ScreenCaptureKit (30 s to start), then a CGDisplayStream of the window's display, then polling the
-  window's picture ([ios-simulator.md](ios-simulator.md#wsm-sim-fps)). The agent keeps serving other requests
+- `fps --app B --window N [--ms N] [--capture auto|sck|display-stream|window-server|window-poll]` counts the window's
+  frames for N ms (500..25000, default 5000; needs Screen Recording) and answers `method`, `fps`, `frames`,
+  frame-interval `p50_ms`, `p95_ms`, `max_ms`, `display_hz`, `moving_s`, `moving_fps`, and `start_ms`,
+  `fallback_from`, `polls`/`poll_hz` when they apply, plus `capture_process` (pid, launchd job, whether it is the
+  one in `gui/<uid>`, audit session flags, GUI session, Screen Recording) and `capture_process_text`. Errors name the
+  capturing process too; one that is not in the GUI session refuses at once. `auto` tries ScreenCaptureKit (30 s to
+  start), then a CGDisplayStream of the window's display, then the window server's picture of the window
+  (CGSHWCaptureWindowList, not through replayd), then CGWindowListCreateImage, and skips the first two for 10 min
+  after they failed ([ios-simulator.md](ios-simulator.md#wsm-sim-fps)). The agent keeps serving other requests
   while it counts, and creates `<id>.started` in the spool when counting begins.
 
 `--window N` (click, drag, type, key) raises that window of the app first; `type --keycodes` sends ASCII as US key codes.
