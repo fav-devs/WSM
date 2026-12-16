@@ -50,6 +50,9 @@ foreach ($exe in 'wsm.exe', 'wsmd.exe', 'WsmManager.exe', 'wsmlaunch.exe', 'wsm-
     if (-not (Test-Path $p)) { throw "missing $exe - build first (cmake --build build\native)" }
     Copy-Item $p "$stage\bin\" -Force
 }
+# The virtio-fs device process for the native shared folder (docs/native-storage.md), when the build has it.
+$vfs = Join-Path $BinDir 'wsm-virtiofsd.exe'
+if (Test-Path $vfs) { Copy-Item $vfs "$stage\bin\" -Force }
 # The Manager: WsmManager.exe starts bin\winui\WsmManagerWinUI.exe, which needs wsm_manager_bridge.dll for the passwords.
 # Built by "cmake --build build\native" (WSM_BUILD_WINUI_MANAGER is on by default) or scripts\build-manager-winui.ps1.
 # hostfxr/coreclr and Microsoft.WindowsAppRuntime.dll prove the publish is self-contained (no runtime to install).
@@ -72,7 +75,7 @@ foreach ($d in 'agent', 'provision') {
 }
 # The guest payload (docs/guest-bundle.md). Without it WSM still works; the Mac keeps what it has and
 # GET /api/guest/status reports "bundle": null.
-$py = Get-Command python3, python, py -ErrorAction SilentlyContinue | Select-Object -First 1
+$py = Get-Command python3, python, py -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike "*WindowsApps*" } | Select-Object -First 1
 if ($py) {
     $gargs = @((Join-Path $root 'scripts\build-guest-bundle.py'), '--out', "$stage\guest")
     if ($GuestPrebuilt) { $gargs += @('--prebuilt', $GuestPrebuilt) }
@@ -108,8 +111,9 @@ foreach ($asset in 'share\kvmvapic.bin', 'share\efi-virtio.rom') {
 # "WHPX: Failed to create a virtual processor" on some PCs (issue #138).
 $qexe = [System.IO.File]::ReadAllBytes("$stage\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe")
 $qtext = [System.Text.Encoding]::ASCII.GetString($qexe)
-foreach ($marker in 'whpx_forward_startup_ipis', 'continuing without nested virt') {
-    if (-not $qtext.Contains($marker)) { throw "bundled QEMU lacks the WHPX fix '$marker': build from the fixed QEMU (-QemuDir)" }
+# The nested-virtualization fallback is worded one of two ways, by the QEMU tree it came from.
+foreach ($markers in @('whpx_forward_startup_ipis'), @('continuing without nested virt', 'going on without it')) {
+    if (-not ($markers | Where-Object { $qtext.Contains($_) })) { throw "bundled QEMU lacks the WHPX fix '$($markers[0])': build from the fixed QEMU (-QemuDir)" }
 }
 if (Test-Path $strip) {
     Get-ChildItem "$stage\runtime\reims-ctl\qemu\current\bin\*.exe" | ForEach-Object { & $strip --strip-debug $_.FullName }
