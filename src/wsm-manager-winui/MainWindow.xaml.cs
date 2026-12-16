@@ -397,7 +397,8 @@ public sealed partial class MainWindow : Window
             Banner.IsOpen = true;
         }
         else { Banner.IsOpen = false; Banner.ActionButton = null; bannerKey = null; }
-        BannerHost.Visibility = Banner.IsOpen ? Visibility.Visible : Visibility.Collapsed;
+        // The top chip and the runtime panel already say what state macOS is in: the sidebar banner shows only a failure.
+        BannerHost.Visibility = Banner.IsOpen && Banner.Severity == InfoBarSeverity.Error ? Visibility.Visible : Visibility.Collapsed;
     }
 
     async void RtToggle_Click(object s, RoutedEventArgs e) { RtToggle.IsEnabled = false; await Wsm.ToggleSleepAsync(); }
