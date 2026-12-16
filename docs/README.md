@@ -53,6 +53,7 @@ answer most questions. Each feature page says what was tested and what was not.
 | [Contributing](../CONTRIBUTING.md) | Building, tests, branch model |
 | [Guest-host protocol](guest-host-protocol.md) | The line protocol between guest helpers and `wsmd` |
 | [Guest payload `wsmg`](guest-bundle.md) | The versioned guest bundle and its updater |
+| [Faster local EAS builds](eas-prestage.md) | `wsmg eas`: archive and runtime-version caches for `eas build --local`, `.easignore` generator |
 | [WSM bus](wsm-bus.md) | The shared-memory transport |
 | [Per-window capture](per-window-capture.md) | `wsm_winshot` design and measurements |
 | [Window resize](window-resize.md) | Snap/Maximize sync and Accessibility placement |

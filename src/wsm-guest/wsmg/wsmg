@@ -1380,6 +1380,7 @@ helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | s
            app-check APP | install-app FILE ICONDIR | shrink [--leftovers-only] | sim-tune
            fullsession-account | config check|apply (< ops) | lib-inspect|lib-meta|lib-pkg|lib-update ARGS
            fs [status|mount|unmount]   (the native Windows folder, wsmfs)
+           eas env|easignore|archive|bench|rv-inputs|timings|cache ARGS   (local EAS builds; needs node)
            memory [status [--json]|setup [--json] [--force]|doctor [--json]|kext [status|install]|enable|disable|set KEY VALUE|config|sample|dry-run]
                                                       (adaptive memory; setup checks every piece, then enables)
            bluetooth [status|diag [MINUTES]|ports|nvram|install [DIR] [--boardid]|usbmap|remove]
@@ -1445,6 +1446,9 @@ main() {
         fs) cmd_fs "$@" ;;
         memory) cmd_memory "$@" ;;
         bluetooth) cmd_bluetooth "$@" ;;
+        # --- local EAS builds: archive / runtime-version caches, .easignore (docs/eas-prestage.md)
+        eas) command -v "${WSM_NODE:-node}" >/dev/null 2>&1 || die "eas: node not found (set WSM_NODE)" 127
+             script "${WSM_NODE:-node}" src/wsm-guest/eas/wsm-eas.cjs "$@" ;;
         settings) cmd_settings "$@" ;;
         menu) cmd_menu "$@" ;;
         session-menu) cmd_session_menu "$@" ;;

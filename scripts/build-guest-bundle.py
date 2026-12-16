@@ -51,6 +51,8 @@ SOURCES = [
     ("src/wsm-guest/firstboot", r".*\.(sh|plist|conf)$"),
     ("src/wsm-guest/provision", r"^wsm-network-setup\.sh$"),
     ("src/wsm-guest/wsmg", r"^(VERSION|MIN_HOST_VERSION)$"),
+    ("src/wsm-guest/eas", r".*\.cjs$"),       # local EAS build caches (docs/eas-prestage.md), run with node
+    ("src/wsm-guest/eas/lib", r".*\.cjs$"),
     ("src/wsm-guest-agent", r".*\.(c|h|m|sh|plist)$|^Makefile$"),
     ("src/wsm-guest-agent/common", r".*\.(c|h)$"),
     ("src/wsm-guest-agent/grants", r".*\.(sh|conf)$"),
@@ -67,7 +69,7 @@ SOURCES = [
     ("packaging/qemu/virtio-fs-wsm", r"^inject-kext\.sh$"),   # puts WsmBus.kext into OpenCore (wsmg memory kext install)
     ("src/wsm-guest/dev", r"^wsm-dev\.mjs$"),   # wsm dev's Mac helper (wsmg dev; docs/wsm-dev.md)
 ]
-TEXT_EXT = (".sh", ".c", ".h", ".m", ".mjs", ".plist", ".json", ".conf", ".txt")
+TEXT_EXT = (".sh", ".c", ".h", ".m", ".mjs", ".plist", ".json", ".conf", ".txt", ".cjs")
 
 # Old file name -> wsmg subcommand. shims/<old name> runs `wsmg <subcommand> "$@"`.
 LEGACY = {

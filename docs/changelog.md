@@ -100,6 +100,9 @@ Most of this work is **not yet released** and much of it has not run on a real W
   The default is now full: WSM no longer forces Reduce Transparency on in macOS and in simulated iOS devices, so
   macOS 26 and iOS 26 apps show Liquid Glass. The trim, the first-boot setup and the simulator tune follow the
   setting; simulated devices pick a change up when the app is relaunched ([glass.md](glass.md)).
+- **`wsmg eas`** for local EAS builds in the guest: an incremental, cached project archive and a cached
+  `runtimeversion:resolve`, loaded into an unmodified eas-cli by a preload; a `.easignore` generator driven by the
+  workspace graph, with a dry run and checks ([eas-prestage.md](eas-prestage.md)).
 
 ### Devices
 
