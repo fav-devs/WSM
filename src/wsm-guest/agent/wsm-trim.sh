@@ -112,6 +112,15 @@ else
     SIP=on
     for p in corespotlightd spotlightknowledged; do sudo -n pkill -STOP -f "(^|/)$p" 2>/dev/null; done
 fi
+# Visual effects (Liquid Glass and transparency): macOS follows the user's setting (wsmg glass; the file
+# ~/Library/Application Support/WSM/transparency says "reduced", otherwise full, the default). Here, before the
+# up-to-date check, so a runtime trimmed when WSM still forced Reduce Transparency on gets the setting at its next
+# connect. Best effort: macOS may protect com.apple.universalaccess (then System Settings > Accessibility > Display).
+RT=false RT_NUM=0
+[[ "$(sed -n '1{s/[[:space:]]//g;p;}' "$HOME/Library/Application Support/WSM/transparency" 2>/dev/null)" == reduced ]] &&
+    { RT=true; RT_NUM=1; }
+[[ "$(defaults read com.apple.universalaccess reduceTransparency 2>/dev/null)" == "$RT_NUM" ]] ||
+    defaults write com.apple.universalaccess reduceTransparency -bool $RT 2>/dev/null
 # The stamp alone isn't proof: launchd writes its override database lazily, so a runtime that
 # was powered off right after trimming kept the stamp but lost the disables (seen: 10 of ~140).
 # Re-apply whenever a sentinel job is no longer disabled.
@@ -211,15 +220,14 @@ sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate ConfigDataInst
 sudo defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false
 sudo defaults write /Library/Preferences/com.apple.TimeMachine DoNotOfferNewDisksForBackup -bool true 2>/dev/null
 # No window open/close zoom (WSM crops each window into its own Windows window, where the zoom
-# looks broken), no transparency, no sleep of the display. In-app motion stays on: the stream
+# looks broken), no sleep of the display. In-app motion stays on: the stream
 # runs at ~60 fps, so sheets, popovers, scrolling and web page animations look fluid, and with
 # Reduce Motion on, sites that honour prefers-reduced-motion turned their animations off.
-# (macOS protects com.apple.universalaccess: over SSH this write fails and only the offline
-# setup can set it, so it is best effort here.)
+# (macOS may protect com.apple.universalaccess: this write is best effort; the offline setup writes it at first boot.)
+# Transparency is no longer reduced here: it follows the user's setting (above, before the up-to-date check).
 defaults write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false
 defaults write NSGlobalDomain NSWindowResizeTime -float 0.001
 defaults write com.apple.universalaccess reduceMotion -bool false 2>/dev/null
-defaults write com.apple.universalaccess reduceTransparency -bool true 2>/dev/null
 if [[ ! -e "$DESKTOP_MARKER" ]]; then
     defaults write com.apple.dock autohide -bool true
     defaults write com.apple.dock autohide-delay -float 86400

@@ -81,13 +81,15 @@ every simulated device, Reduce Transparency on in macOS.
 ## Test steps
 
 1. Update the host (wsmd, wsm, Manager) and the guest payload (`wsm guest update`, or `wsmg install`).
-2. `wsm glass` must say `full` and, after the next connect, macOS `full`. On the Mac:
+2. `wsm glass` must say `full` and, after the next connect, macOS `full` (`unknown` until the trim has written the
+   key once on a fresh Mac). On the Mac:
    `defaults read com.apple.universalaccess reduceTransparency` prints `0`.
 3. Open Finder or System Settings (reopen it if it was open): the sidebar and toolbar are translucent glass.
 4. iOS Simulator: boot a device, open its Settings app (relaunch it if it was open): the search bar is glass.
    `xcrun simctl spawn booted defaults read com.apple.Accessibility ReduceTransparencyEnabled` prints `0`.
 5. `wsm glass off`, reopen Settings in macOS and in the simulator: no glass (solid bars).
-   `wsm glass status --json` shows `"macos":"reduced"` and `simulators_reduced` equal to `simulators`.
+   `wsm glass status --json` shows `"macos":"reduced"` and `simulators_reduced` equal to `simulators` (less a
+   device that was created but never booted: it has no preferences yet and gets the setting when it first boots).
 6. A device that was shut down while you switched: boot it, open Settings: it follows the setting.
 7. In the Manager, flip the toggle: the dialog lists the pros and cons; Cancel puts the toggle back and changes
    nothing; confirming changes it and the note under the toggle updates.
