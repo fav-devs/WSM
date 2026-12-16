@@ -7,7 +7,7 @@
 # Kept on purpose, because apps rely on them: accountsd, cloudd (CloudKit), contactsd, quicklook,
 # talagent (window restoration), usernoted, coreaudiod, networking, mobileassetd (fonts),
 # keychain/security, WindowServer/Dock/Finder (the session), wallpaper (WSM's flat backdrop).
-VERSION=11
+VERSION=12
 STAMP=/Library/WSM/trim-version
 SIP_STAMP=/Library/WSM/trim-sip   # the SIP state the last full trim ran under (on | off)
 U=$(id -u)
@@ -142,9 +142,9 @@ user_jobs=(
   # Spotlight UI and indexing helpers
   com.apple.Spotlight com.apple.corespotlightd com.apple.managedcorespotlightd com.apple.metadata.mdbulkimport com.apple.helpd
   # Messages, FaceTime, calls, continuity, sharing
-  com.apple.imagent com.apple.imcore.imtransferagent com.apple.imdpersistence.IMDPersistenceAgent
-  com.apple.telephonyutilities.callservicesd com.apple.callhistoryd com.apple.CallHistoryPluginHelper com.apple.CallHistorySyncHelper
-  com.apple.callintelligenced com.apple.sharingd com.apple.rapportd com.apple.RapportUIAgent com.apple.StatusKitAgent
+  # (Messages itself stays on: see messages_user below)
+  com.apple.callhistoryd com.apple.CallHistoryPluginHelper com.apple.CallHistorySyncHelper
+  com.apple.callintelligenced com.apple.sharingd com.apple.rapportd com.apple.RapportUIAgent
   com.apple.sociallayerd com.apple.liveactivitiesd
   # Find My, family, Screen Time, device management
   com.apple.findmy.findmylocateagent com.apple.findmymacmessenger com.apple.icloud.findmydeviced.findmydevice-user-agent
@@ -183,6 +183,10 @@ system_jobs=(
 # runtimes trimmed before v8, which had them off.
 store_user=(com.apple.appstoreagent com.apple.appstorecomponentsd com.apple.commerce com.apple.amsaccountsd
             com.apple.amsengagementd com.apple.identityservicesd com.apple.followupd com.apple.FollowUpUI)
+# Messages (iMessage and text forwarding): kept on, and switched back on for runtimes trimmed before v12, which had them off.
+messages_user=(com.apple.imagent com.apple.imcore.imtransferagent com.apple.imdpersistence.IMDPersistenceAgent
+               com.apple.telephonyutilities.callservicesd com.apple.StatusKitAgent)
+for j in $messages_user; do launchctl enable gui/$U/$j 2>/dev/null; sudo launchctl enable user/$U/$j 2>/dev/null; done
 for j in $store_user; do launchctl enable gui/$U/$j 2>/dev/null; sudo launchctl enable user/$U/$j 2>/dev/null; done
 sudo launchctl enable system/com.apple.appstored 2>/dev/null
 
