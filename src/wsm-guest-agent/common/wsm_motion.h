@@ -67,6 +67,15 @@ typedef struct {
 // 0, or -1 when to <= from.
 int wsm_frame_stats_of(const uint64_t *t_ns, int n, uint64_t from_ns, uint64_t to_ns, wsm_frame_stats *out);
 
+// How a window's frames are counted (wsm-agent apps, `ui fps --capture`). auto = screencapturekit, else
+// display-stream, else window-poll. screencapturekit: an SCStream of the window, a frame when its content changed.
+// display-stream: a CGDisplayStream of the window's display, a frame when its update touches the window.
+// window-poll: CGWindowListCreateImage as fast as it goes, a frame when the picture differs from the last (a lower
+// bound: it can't count more frames than it polls).
+typedef enum { WSM_CAPTURE_AUTO, WSM_CAPTURE_SCK, WSM_CAPTURE_DISPLAY, WSM_CAPTURE_POLL, WSM_CAPTURE_N } wsm_capture;
+const char *wsm_capture_name(int c);          // "auto", "screencapturekit", "display-stream", "window-poll"
+int wsm_capture_from_name(const char *name);  // -1 when unknown ("sck" is short for screencapturekit)
+
 #ifdef __cplusplus
 }
 #endif

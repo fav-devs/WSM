@@ -127,7 +127,10 @@ typedef struct {
     int hz;                 // swipe, scroll, fps --scroll: events a second, 10..480 or WSM_MOTION_HZ_DISPLAY (-1); 0 = 120
     int ease;               // swipe (default in-out), scroll and fps --scroll (default fling): a wsm_ease
     int retry;              // tap --retry: once more when the window drew nothing
-    int seconds;            // fps: 1..WSM_SIM_FPS_MAX_S (5)
+    int seconds;            // fps: 1..WSM_SIM_FPS_MAX_S (5); scroll --seconds: fling for this long (0 = --repeat)
+    int bounce;             // scroll --bounce, fps --scroll (unless --one-way): every other fling the other way, so
+                            // the content keeps moving instead of stopping at the end of the list
+    int capture;            // fps --capture: a wsm_capture (0 = auto)
     int no_move;            // --no-move: leave an off-screen window where it is
     double distance;        // scroll: 0.1..0.9 (0.5)
     const char *text;       // type: points into argv

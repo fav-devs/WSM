@@ -10,13 +10,16 @@
 //   wsm-agent sim boot NAME|UDID [--no-open]            boot (waits for it) and open its Simulator window
 //   wsm-agent sim tap X Y [--ms HOLD] [--retry]         device points, top-left of the visible screen
 //   wsm-agent sim swipe X1 Y1 X2 Y2 [--ms N] [--hz N|display] [--ease E]
-//   wsm-agent sim scroll up|down|left|right [--repeat N] [--ms N] [--distance F] [--pause MS] [--hz N|display] [--ease E]
+//   wsm-agent sim scroll up|down|left|right [--repeat N | --seconds N] [--bounce] [--ms N] [--distance F] [--pause MS]
+//                                                       [--hz N|display] [--ease E]
 //   wsm-agent sim type TEXT | type --stdin              the device's hardware keyboard (US key codes)
 //   wsm-agent sim home                                  Device > Home (cmd+shift+h)
 //   wsm-agent sim screenshot [--out FILE.png | --base64]  the device's own framebuffer (simctl io)
 //   wsm-agent sim geometry [--json]                     where the screen is: window, title bar, scale
-//   wsm-agent sim fps [--seconds N] [--scroll DIR [--hz N] [--ms N] [--pause MS] [--distance F] [--ease E]] [--json]
-//                                                       frames a second of the device's Simulator window (ScreenCaptureKit)
+//   wsm-agent sim fps [--seconds N] [--scroll DIR [--one-way] [--hz N] [--ms N] [--pause MS] [--distance F] [--ease E]]
+//                     [--capture auto|sck|display-stream|window-poll] [--json]
+//                                                       frames a second of the device's Simulator window (ScreenCaptureKit,
+//                                                       else CGDisplayStream, else polled window pictures)
 // Every command takes --device NAME|UDID (needed when more than one simulator is booted); the pointer
 // commands take --title-bar N (points) to override the measured title bar, and --no-move.
 //
@@ -530,13 +533,22 @@ static int cmdPointer(const wsm_sim_args *a) {
     } else {
         double p[2][2];
         wsm_sim_scroll_path(t.g.dev_w, t.g.dev_h, a->dir, a->distance, p[0], p[1]);
-        for (int i = 0; i < a->repeat && !rc; i++) {
+        const double back[2][2] = {{p[1][0], p[1][1]}, {p[0][0], p[0][1]}};   // --bounce: every other fling
+        // --seconds: fling until then (the last one may end a little after); else --repeat times.
+        const int64_t until = a->seconds > 0 ? wsm_now_ms() + a->seconds * 1000LL : 0;
+        int flings = 0;
+        for (int i = 0; !rc && (until ? wsm_now_ms() < until : i < a->repeat); i++) {
             if (i && a->pause_ms) usleep((useconds_t)a->pause_ms * 1000u);
-            rc = gesture(&t, (const double (*)[2])p, 2, &m, i == a->repeat - 1 ? &b : NULL, NULL);
+            if (until && i && wsm_now_ms() >= until) break;
+            wsm_buf *out = (until ? i == 0 : i == a->repeat - 1) ? &b : NULL;
+            rc = gesture(&t, a->bounce && i % 2 ? back : (const double (*)[2])p, 2, &m, out, NULL);
+            flings++;
         }
-        char tx[80];
-        snprintf(tx, sizeof tx, ",\"repeat\":%d", a->repeat);
+        char tx[120];
+        if (until) snprintf(tx, sizeof tx, ",\"seconds\":%d,\"flings\":%d", a->seconds, flings);
+        else snprintf(tx, sizeof tx, ",\"repeat\":%d", a->repeat);
         wsm_buf_puts(&b, tx);
+        if (a->bounce) wsm_buf_puts(&b, ",\"bounce\":true");
     }
     if (rc) { wsm_buf_free(&b); return rc; }
     return printOk(&b);
@@ -676,24 +688,48 @@ static int cmdFps(const wsm_sim_args *a) {
     snprintf(r.app, sizeof r.app, "%s", WSM_SIM_BUNDLE);
     r.window = t.win.id;
     r.ms = a->seconds * 1000;
+    r.capture = a->capture;
     char err[300];
     if ((rc = wsm_ui_start(gSupport, &r, err, sizeof err))) return fail(rc, @(err));
-    // The agent counts on a queue of its own and answers when done; meanwhile, scroll.
+    // The agent starts a capture (ScreenCaptureKit can take a while), marks the request as counting, counts on a queue
+    // of its own and answers when done. From the mark until the answer, fling: back and forth (--one-way: always
+    // a->dir), so the content moves for the whole count instead of stopping at the end of the list.
     double p[2][2];
     if (a->dir[0]) wsm_sim_scroll_path(t.g.dev_w, t.g.dev_h, a->dir, a->distance, p[0], p[1]);
+    const double back[2][2] = {{p[1][0], p[1][1]}, {p[0][0], p[0][1]}};
     const Motion m = {a->ms, a->hz, a->ease, 0};
-    const int64_t give_up = wsm_now_ms() + r.ms + 15000;
+    // Two limits: for the capture to start (ScreenCaptureKit 30 s and its first frame, then each fallback's few
+    // seconds), and, once it counts, for the count and the answer.
+    const int64_t t0 = wsm_now_ms(), start_by = t0 + WSM_UI_FPS_START_MS + 20000;
+    int64_t done_by = 0;
     int flings = 0, hz = 0, got;
+    BOOL counting = NO, told = NO;
     char *resp = NULL;
     size_t len = 0;
     while ((got = wsm_ui_poll(gSupport, r.id, &resp, &len)) == 0) {
-        if (wsm_now_ms() > give_up) {
+        const int64_t now = wsm_now_ms();
+        if (!counting && now > start_by) {
             wsm_ui_cancel(gSupport, r.id);
-            return fail(WSM_UI_EXIT_NOAGENT, @"WSM's helper did not answer the frame count (is `wsm-agent apps watch` running? "
-                                             @"`wsmg agents enable apps`)");
+            return fail(WSM_UI_EXIT_NOAGENT, [NSString stringWithFormat:@"the window capture did not start within %lld s, and WSM's helper "
+                                                                       @"gave no reason (is `wsm-agent apps watch` running? `wsmg agents "
+                                                                       @"enable apps`)", (long long)(start_by - t0) / 1000]);
+        }
+        if (counting && now > done_by) {
+            wsm_ui_cancel(gSupport, r.id);
+            return fail(WSM_UI_EXIT_NOAGENT, @"WSM's helper started counting but did not answer");
+        }
+        if (!counting && (counting = wsm_ui_started(gSupport, r.id))) done_by = now + r.ms + 15000;
+        if (!counting) {
+            if (!told && wsm_now_ms() - t0 > 3000) {
+                fprintf(stderr, "wsm sim: waiting for the window capture to start (ScreenCaptureKit gets up to %d s, then a fallback)\n",
+                        WSM_UI_FPS_START_MS / 1000);
+                told = YES;
+            }
+            usleep(20000);
+            continue;
         }
         if (!a->dir[0]) { usleep(50000); continue; }
-        if ((rc = gesture(&t, (const double (*)[2])p, 2, &m, NULL, &hz))) {
+        if ((rc = gesture(&t, a->bounce && flings % 2 ? back : (const double (*)[2])p, 2, &m, NULL, &hz))) {
             wsm_ui_cancel(gSupport, r.id);
             return rc;
         }
@@ -703,10 +739,15 @@ static int cmdFps(const wsm_sim_args *a) {
     if (got < 0) return fail(WSM_SIM_EXIT_FAIL, @"WSM's helper gave an unreadable answer");
     wj *v = NULL;
     if ((rc = uiAnswer(resp, len, &v, NULL, NULL))) return rc;
+    if (a->dir[0] && !counting)
+        fprintf(stderr, "wsm sim: warning: WSM's helper did not say when it began counting, so nothing was scrolled (a helper from "
+                        "before this version? `wsmg agents disable apps; wsmg agents enable apps`)\n");
     const double fps = numOr(v, "fps", 0), secs = numOr(v, "seconds", 0), p50 = numOr(v, "p50_ms", 0), p95 = numOr(v, "p95_ms", 0),
                  mx = numOr(v, "max_ms", 0), dhz = numOr(v, "display_hz", 0);
     const int frames = (int)numOr(v, "frames", 0);
-    const char *method = wj_str(wj_get(v, "method")) ?: "screencapturekit", *warn = wj_str(wj_get(v, "warning"));
+    const char *method = wj_str(wj_get(v, "method")) ?: "screencapturekit", *warn = wj_str(wj_get(v, "warning")),
+               *fellBack = wj_str(wj_get(v, "fallback_from"));
+    const double startMs = numOr(v, "start_ms", -1), polls = numOr(v, "polls", -1), pollHz = numOr(v, "poll_hz", 0);
     const char *state = fps >= 8 ? "moving" : "idle";   // the same line as Windows' mirror measurement (kMovingFps)
     if (warn && *warn) fprintf(stderr, "wsm sim: warning: %s\n", warn);
     if (a->json) {
@@ -716,7 +757,10 @@ static int cmdFps(const wsm_sim_args *a) {
         putMoved(&b, &t);
         wsm_buf_json_kv(&b, 1, "method", method);
         wsm_buf_json_kv(&b, 1, "measured", "simulator-window");
+        if (fellBack && *fellBack) wsm_buf_json_kv(&b, 1, "fallback_from", fellBack);
         char tx[400];
+        if (startMs >= 0) { snprintf(tx, sizeof tx, ",\"start_ms\":%.0f", startMs); wsm_buf_puts(&b, tx); }
+        if (polls >= 0) { snprintf(tx, sizeof tx, ",\"polls\":%.0f,\"poll_hz\":%.1f", polls, pollHz); wsm_buf_puts(&b, tx); }
         snprintf(tx, sizeof tx, ",\"window_id\":%ld,\"seconds\":%.3f,\"frames\":%d,\"fps\":%.2f,\"p50_ms\":%.2f,\"p95_ms\":%.2f,"
                  "\"max_ms\":%.1f,\"display_hz\":%.0f", t.win.id, secs, frames, fps, p50, p95, mx, dhz);
         wsm_buf_puts(&b, tx);
@@ -724,8 +768,8 @@ static int cmdFps(const wsm_sim_args *a) {
         if (a->dir[0]) {
             wsm_buf_puts(&b, ",\"scroll\":{");
             wsm_buf_json_kv(&b, 0, "direction", a->dir);
-            snprintf(tx, sizeof tx, ",\"flings\":%d,\"hz\":%d,\"ms\":%d,\"pause_ms\":%d,\"distance\":%.3g", flings, hz, a->ms, a->pause_ms,
-                     a->distance);
+            snprintf(tx, sizeof tx, ",\"flings\":%d,\"bounce\":%s,\"hz\":%d,\"ms\":%d,\"pause_ms\":%d,\"distance\":%.3g", flings,
+                     a->bounce ? "true" : "false", hz, a->ms, a->pause_ms, a->distance);
             wsm_buf_puts(&b, tx);
             wsm_buf_json_kv(&b, 1, "ease", wsm_ease_name(a->ease));
             wsm_buf_puts(&b, "}");
@@ -736,13 +780,26 @@ static int cmdFps(const wsm_sim_args *a) {
         wj_free(v);
         return printOk(&b);
     }
-    printf("method: %s: frames of %s's Simulator window (window %ld) on the Mac, counted when its content changes "
-           "(not WSM's mirror on Windows)\n", !strcmp(method, "screencapturekit") ? "ScreenCaptureKit" : method, d->name, t.win.id);
+    char how[200];
+    if (!strcmp(method, "screencapturekit"))
+        snprintf(how, sizeof how, "ScreenCaptureKit (a stream of the window: a frame each time its content changed)");
+    else if (!strcmp(method, "display-stream"))
+        snprintf(how, sizeof how, "CGDisplayStream of the window's display (a frame each time an update touched the window)");
+    else if (!strcmp(method, "window-poll"))
+        snprintf(how, sizeof how, "CGWindowListCreateImage of the window %.0f times a second (a frame each time the picture changed; "
+                                  "a lower bound)", pollHz);
+    else
+        snprintf(how, sizeof how, "%s", method);
+    printf("method: %s, on %s's Simulator window (window %ld) on the Mac, not WSM's mirror on Windows", how, d->name, t.win.id);
+    if (startMs >= 0) printf("; started in %.1f s", startMs / 1000);
+    printf("\n");
+    if (fellBack && *fellBack) printf("fell back from: %s\n", fellBack);
     printf("fps: %.1f over %.2f s (%d frames); frame interval p50 %.1f ms, p95 %.1f ms, max %.1f ms", fps, secs, frames, p50, p95, mx);
     if (dhz > 0) printf("; display %.0f Hz", dhz);
     printf("\n");
     if (a->dir[0])
-        printf("input: %d %s scrolls %s at %d Hz (%d ms each, %d ms apart)\n", flings, wsm_ease_name(a->ease), a->dir, hz, a->ms, a->pause_ms);
+        printf("input: %d %s scrolls %s%s at %d Hz (%d ms each, %d ms apart) for the whole count\n", flings, wsm_ease_name(a->ease), a->dir,
+               a->bounce ? " and back" : "", hz, a->ms, a->pause_ms);
     else
         printf("input: none (an idle screen draws few frames; --scroll down measures scrolling)\n");
     printf("state: %s\n", state);
@@ -760,9 +817,11 @@ int sim_main(int argc, const char **argv) {
             fprintf(argc < 2 ? stderr : stdout,
                     "usage: wsm-agent sim list [--json] | boot NAME|UDID [--no-open] | tap X Y [--ms HOLD] [--retry]\n"
                     "                         | swipe X1 Y1 X2 Y2 [--ms N] [--hz N|display] [--ease E]\n"
-                    "                         | scroll up|down|left|right [--repeat N] [--ms N] [--distance F] [--pause MS] [--hz N|display] [--ease E]\n"
+                    "                         | scroll up|down|left|right [--repeat N | --seconds N] [--bounce] [--ms N] [--distance F] [--pause MS]\n"
+                    "                                  [--hz N|display] [--ease E]\n"
                     "                         | type TEXT | type --stdin | home | screenshot [--out FILE.png|--base64] | geometry [--json]\n"
-                    "                         | fps [--seconds N] [--scroll up|down|left|right [--hz N] [--ms N] [--pause MS] [--distance F]] [--json]\n"
+                    "                         | fps [--seconds N] [--scroll up|down|left|right [--one-way] [--hz N] [--ms N] [--pause MS] [--distance F]]\n"
+                    "                               [--capture auto|sck|display-stream|window-poll] [--json]\n"
                     "       every command: --device NAME|UDID; pointer commands: --title-bar N, --no-move. Coordinates: device points.\n"
                     "       --hz: events a second (10..480, display; default 120). --ease: linear, in-out (swipe), out, fling (scroll).\n"
                     "       docs/ios-simulator.md\n");

@@ -157,3 +157,13 @@ int wsm_frame_stats_of(const uint64_t *t_ns, int n, uint64_t from_ns, uint64_t t
     free(gaps);
     return 0;
 }
+
+static const char *const kCaptures[WSM_CAPTURE_N] = {"auto", "screencapturekit", "display-stream", "window-poll"};
+const char *wsm_capture_name(int c) { return c >= 0 && c < WSM_CAPTURE_N ? kCaptures[c] : NULL; }
+int wsm_capture_from_name(const char *name) {
+    if (!name) return -1;
+    if (!strcmp(name, "sck")) return WSM_CAPTURE_SCK;
+    for (int i = 0; i < WSM_CAPTURE_N; i++)
+        if (!strcmp(name, kCaptures[i])) return i;
+    return -1;
+}

@@ -181,11 +181,21 @@ static void test_frames(void) {
     CHECK(s.frames == 1 && near(s.max_ms, 900, 1e-6));
 }
 
+static void test_capture_names(void) {
+    CHECK_STR(wsm_capture_name(WSM_CAPTURE_AUTO), "auto");
+    CHECK_STR(wsm_capture_name(WSM_CAPTURE_DISPLAY), "display-stream");
+    CHECK(wsm_capture_name(WSM_CAPTURE_N) == NULL && wsm_capture_name(-1) == NULL);
+    CHECK(wsm_capture_from_name("sck") == WSM_CAPTURE_SCK && wsm_capture_from_name("screencapturekit") == WSM_CAPTURE_SCK);
+    CHECK(wsm_capture_from_name("window-poll") == WSM_CAPTURE_POLL && wsm_capture_from_name("auto") == WSM_CAPTURE_AUTO);
+    CHECK(wsm_capture_from_name("vnc") == -1 && wsm_capture_from_name(NULL) == -1 && wsm_capture_from_name("") == -1);
+}
+
 int main(void) {
     test_ease();
     test_path();
     test_clock();
     test_plan();
     test_frames();
+    test_capture_names();
     return test_summary("test_motion");
 }

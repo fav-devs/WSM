@@ -43,6 +43,7 @@
 #include "common/wsm_ui.h"
 #include "common/wsm_b64.h"
 #include "common/wsm_json.h"
+#include <dlfcn.h>
 #include <mach/mach_time.h>
 #include <math.h>
 #include <pthread.h>
@@ -1017,21 +1018,95 @@ static BOOL ensureFront(NSRunningApplication *a, long wid, CGPoint p0) {
 
 // ---------------------------------------------------------------- frames of one window (ScreenCaptureKit)
 
-// Counts the frames a window shows: ScreenCaptureKit delivers a "complete" frame only when the window's content
-// changed, so their times are the window's own frame times (as delivered, at most at the display's rate). Small
-// frames: only their timing matters. Needs Screen Recording and macOS 12.3.
-API_AVAILABLE(macos(12.3))
-@interface WsmFrames : NSObject <SCStreamOutput, SCStreamDelegate>
+// "<description> (<domain> <code>)": the code is what Apple's documentation and the logs go by.
+static NSString *errText(NSError *e) {
+    if (!e) return @"no error given";
+    return [NSString stringWithFormat:@"%@ (%@ %ld)", e.localizedDescription ?: @"?", e.domain ?: @"?", (long)e.code];
+}
+
+// CGDisplayStream and CGWindowListCreateImage are deprecated (macOS 14) or marked obsolete (macOS 15 SDK) in favour
+// of ScreenCaptureKit, but still work and are what is left when ScreenCaptureKit won't start. They are looked up at
+// run time, as wsm_winshot.m does, so the build does not depend on the SDK still declaring them.
+typedef void (^WsmDSHandler)(int32_t status, uint64_t displayTime, void *surface, const void *update);
+typedef void *(*WsmDSCreateFn)(uint32_t display, size_t w, size_t h, int32_t pixelFormat, CFDictionaryRef props, dispatch_queue_t q,
+                               WsmDSHandler handler);
+typedef int32_t (*WsmDSStartStopFn)(void *stream);
+typedef const CGRect *(*WsmDSRectsFn)(const void *update, int32_t rectType, size_t *count);
+typedef CGImageRef (*WsmWinImageFn)(CGRect, CGWindowListOption, CGWindowID, CGWindowImageOption);
+enum { kWsmDSFrameComplete = 0, kWsmDSStopped = 3, kWsmDSDirtyRects = 2 };
+
+// The display that shows most of rect (screen points, top-left origin), or 0.
+static CGDirectDisplayID displayOf(CGRect rect, CGRect *bounds) {
+    CGDirectDisplayID ids[16];
+    uint32_t n = 0, best = 0;
+    double most = 0;
+    if (CGGetActiveDisplayList(16, ids, &n) != 0) return 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const CGRect b = CGDisplayBounds(ids[i]), x = CGRectIntersection(b, rect);
+        const double area = CGRectIsNull(x) ? 0 : x.size.width * x.size.height;
+        if (area > most) { most = area; best = ids[i]; *bounds = b; }
+    }
+    return best;
+}
+
+// Counts the frames a window shows, three ways (wsm_capture):
+//  - screencapturekit: an SCStream of the window delivers a "complete" frame only when the window's content
+//    changed, so their times are the window's own frame times (at most at the display's rate). macOS 12.3.
+//  - display-stream: a CGDisplayStream of the window's display; a frame counts when its dirty rectangles touch the
+//    window. Other windows' updates there do not count; a window covering it would.
+//  - window-poll: CGWindowListCreateImage of the window as fast as it goes (up to 240 a second); a frame counts when
+//    the picture differs from the previous one. A lower bound: it can't count more frames than it took pictures.
+// All need Screen Recording. Small frames: only their timing matters.
+@interface WsmFrames : NSObject
 @property(copy) NSString *error;
-@property(atomic) BOOL abandoned;      // start timed out: stop the stream if it starts after all
-- (BOOL)startWindow:(CGWindowID)wid;   // blocks until the stream runs (up to 5 s)
+@property(copy) NSString *method;      // the wsm_capture name in use
+@property(atomic) BOOL abandoned;      // a start timed out: stop the stream if it starts after all
+@property(atomic) int polls;           // window-poll: pictures taken
+@property(atomic) int callbacks;       // display-stream: calls of its handler (a sign of life)
+@property(atomic) BOOL stopping;       // stop was called: a stream that stops is not news
+@property double startMs;              // how long ScreenCaptureKit took to start
+- (BOOL)startWindow:(CGWindowID)wid timeoutMs:(int)ms API_AVAILABLE(macos(12.3));   // ScreenCaptureKit; blocks until it runs
+- (BOOL)waitFirstFrameMs:(int)ms;      // ScreenCaptureKit sends the whole window first: NO when even that never came
+- (BOOL)startDisplayStreamForWindow:(CGRect)bounds;
+- (BOOL)startPollWindow:(CGWindowID)wid;
 - (void)stop;                          // blocks until it stopped (up to 2 s)
+- (void)addFrameAt:(uint64_t)t;
 - (int)copyTimes:(uint64_t *)out max:(int)max;
 - (int)countFrom:(uint64_t)t;          // frames at or after t
 @end
 
+API_AVAILABLE(macos(12.3))
+@interface WsmSCKOutput : NSObject <SCStreamOutput, SCStreamDelegate>
+@property(weak) WsmFrames *frames;
+@end
+@implementation WsmSCKOutput
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sb ofType:(SCStreamOutputType)type {
+    (void)stream;
+    if (type != SCStreamOutputTypeScreen) return;
+    const uint64_t now = monoNs();
+    CFArrayRef atts = CMSampleBufferGetSampleAttachmentsArray(sb, false);
+    if (!atts || CFArrayGetCount(atts) < 1) return;
+    NSDictionary *d = (__bridge NSDictionary *)CFArrayGetValueAtIndex(atts, 0);
+    NSNumber *st = d[SCStreamFrameInfoStatus];
+    if (!st || st.integerValue != SCFrameStatusComplete) return;   // idle: nothing changed
+    [self.frames addFrameAt:now];
+}
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    (void)stream;
+    self.frames.error = [@"ScreenCaptureKit stopped: " stringByAppendingString:errText(error)];
+}
+@end
+
 @implementation WsmFrames {
-    SCStream *_stream;
+    id _stream;              // SCStream
+    id _output;              // WsmSCKOutput (the stream holds its output weakly)
+    void *_ds;               // CGDisplayStreamRef
+    WsmDSStartStopFn _dsStop;
+    dispatch_semaphore_t _dsStopped;
+    pthread_t _poller;
+    BOOL _polling;
+    volatile int _stopPoll;
+    CGWindowID _pollWid;
     dispatch_queue_t _q;
     NSLock *_lock;
     uint64_t *_t;
@@ -1045,67 +1120,7 @@ API_AVAILABLE(macos(12.3))
     return self;
 }
 - (void)dealloc { free(_t); }
-- (BOOL)startWindow:(CGWindowID)wid {
-    __block SCWindow *found = nil;
-    __block NSString *e = nil;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO
-                                                 completionHandler:^(SCShareableContent *c, NSError *err) {
-        if (err) e = err.localizedDescription;
-        for (SCWindow *w in c.windows) if (w.windowID == wid) { found = w; break; }
-        dispatch_semaphore_signal(sem);
-    }];
-    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) { self.error = @"ScreenCaptureKit did not answer"; return NO; }
-    if (!found) { self.error = e ? [@"ScreenCaptureKit: " stringByAppendingString:e] : @"ScreenCaptureKit does not see that window"; return NO; }
-    SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:found];
-    SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
-    cfg.width = (size_t)MAX(64.0, found.frame.size.width / 2);
-    cfg.height = (size_t)MAX(64.0, found.frame.size.height / 2);
-    cfg.minimumFrameInterval = CMTimeMake(1, 240);   // the default is 1/60: it would cap the count at 60
-    cfg.queueDepth = 6;
-    cfg.showsCursor = NO;
-    cfg.pixelFormat = kCVPixelFormatType_32BGRA;
-    _stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
-    NSError *err = nil;
-    if (![_stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:_q error:&err]) {
-        self.error = [@"ScreenCaptureKit: " stringByAppendingString:err.localizedDescription ?: @"no stream"];
-        return NO;
-    }
-    __block NSString *se = nil;
-    SCStream *s = _stream;
-    __weak WsmFrames *weakSelf = self;
-    [_stream startCaptureWithCompletionHandler:^(NSError *e2) {
-        if (e2) se = e2.localizedDescription ?: @"start failed";
-        else if (weakSelf == nil || weakSelf.abandoned) [s stopCaptureWithCompletionHandler:^(NSError *e3) { (void)e3; }];
-        dispatch_semaphore_signal(sem);
-    }];
-    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) {
-        // It may still start: the handler above stops it then; stopping now covers a start that just finished.
-        self.abandoned = YES;
-        [s stopCaptureWithCompletionHandler:^(NSError *e3) { (void)e3; }];
-        _stream = nil;
-        self.error = @"ScreenCaptureKit did not start";
-        return NO;
-    }
-    if (se) { self.error = [@"ScreenCaptureKit: " stringByAppendingString:se]; _stream = nil; return NO; }
-    return YES;
-}
-- (void)stop {
-    if (!_stream) return;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-    [_stream stopCaptureWithCompletionHandler:^(NSError *e) { (void)e; dispatch_semaphore_signal(sem); }];
-    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
-    _stream = nil;
-}
-- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sb ofType:(SCStreamOutputType)type {
-    (void)stream;
-    if (type != SCStreamOutputTypeScreen) return;
-    const uint64_t now = monoNs();
-    CFArrayRef atts = CMSampleBufferGetSampleAttachmentsArray(sb, false);
-    if (!atts || CFArrayGetCount(atts) < 1) return;
-    NSDictionary *d = (__bridge NSDictionary *)CFArrayGetValueAtIndex(atts, 0);
-    NSNumber *st = d[SCStreamFrameInfoStatus];
-    if (!st || st.integerValue != SCFrameStatusComplete) return;   // idle: nothing changed
+- (void)addFrameAt:(uint64_t)now {
     [_lock lock];
     if (_n == _cap) {
         int cap = _cap ? _cap * 2 : 1024;
@@ -1115,9 +1130,282 @@ API_AVAILABLE(macos(12.3))
     if (_n < _cap) _t[_n++] = now;
     [_lock unlock];
 }
-- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
-    (void)stream;
-    self.error = [@"ScreenCaptureKit stopped: " stringByAppendingString:error.localizedDescription ?: @"?"];
+
+// ---- ScreenCaptureKit
+- (BOOL)startWindow:(CGWindowID)wid timeoutMs:(int)ms {
+    self.method = @"screencapturekit";
+    __block SCWindow *found = nil;
+    __block NSString *e = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    const uint64_t t0 = monoNs(), deadline = t0 + (uint64_t)ms * 1000000ull;   // one limit for listing and starting
+    dispatch_time_t (^left)(void) = ^dispatch_time_t {
+        const uint64_t now = monoNs();
+        return dispatch_time(DISPATCH_TIME_NOW, now < deadline ? (int64_t)(deadline - now) : 0);
+    };
+    [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO
+                                                 completionHandler:^(SCShareableContent *c, NSError *err) {
+        if (err) e = errText(err);
+        for (SCWindow *w in c.windows) if (w.windowID == wid) { found = w; break; }
+        dispatch_semaphore_signal(sem);
+    }];
+    if (dispatch_semaphore_wait(sem, left())) {
+        self.error = [NSString stringWithFormat:@"ScreenCaptureKit did not list the windows within %d s", ms / 1000];
+        return NO;
+    }
+    if (!found) { self.error = e ? [@"ScreenCaptureKit: " stringByAppendingString:e] : @"ScreenCaptureKit does not see that window"; return NO; }
+    SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:found];
+    SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+    cfg.width = (size_t)MAX(64.0, found.frame.size.width / 2);
+    cfg.height = (size_t)MAX(64.0, found.frame.size.height / 2);
+    cfg.minimumFrameInterval = kCMTimeZero;   // as fast as the window changes (the default 1/60 would cap the count at 60)
+    cfg.queueDepth = 6;
+    cfg.showsCursor = NO;
+    cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+    WsmSCKOutput *out = [[WsmSCKOutput alloc] init];
+    out.frames = self;
+    _output = out;
+    SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:out];
+    _stream = stream;
+    NSError *err = nil;
+    if (![stream addStreamOutput:out type:SCStreamOutputTypeScreen sampleHandlerQueue:_q error:&err]) {
+        self.error = [@"ScreenCaptureKit: " stringByAppendingString:errText(err)];
+        _stream = nil;
+        return NO;
+    }
+    __block NSError *se = nil;
+    __weak WsmFrames *weakSelf = self;
+    [stream startCaptureWithCompletionHandler:^(NSError *e2) {
+        se = e2;
+        if (!e2 && (weakSelf == nil || weakSelf.abandoned)) [stream stopCaptureWithCompletionHandler:^(NSError *e3) { (void)e3; }];
+        dispatch_semaphore_signal(sem);
+    }];
+    if (dispatch_semaphore_wait(sem, left())) {
+        // It may still start: the handler above stops it then; stopping now covers a start that just finished.
+        self.abandoned = YES;
+        [stream stopCaptureWithCompletionHandler:^(NSError *e3) { (void)e3; }];
+        _stream = nil;
+        self.error = [NSString stringWithFormat:@"ScreenCaptureKit did not start within %d s (no answer from replayd; is a "
+                                                @"permission prompt open on one of the displays?)", ms / 1000];
+        return NO;
+    }
+    if (se) { self.error = [@"ScreenCaptureKit did not start: " stringByAppendingString:errText(se)]; _stream = nil; return NO; }
+    self.startMs = (double)(monoNs() - t0) / 1e6;
+    return YES;
+}
+- (BOOL)waitFirstFrameMs:(int)ms {
+    const uint64_t end = monoNs() + (uint64_t)ms * 1000000ull;
+    while (monoNs() < end) {
+        [_lock lock];
+        const int n = _n;
+        [_lock unlock];
+        if (n) return YES;
+        usleep(20000);
+    }
+    return NO;
+}
+
+// ---- CGDisplayStream
+- (BOOL)startDisplayStreamForWindow:(CGRect)win {
+    self.method = @"display-stream";
+    static WsmDSCreateFn create;
+    static WsmDSStartStopFn start, stop;
+    static WsmDSRectsFn rects;
+    static CFStringRef *showCursor, *minFrame;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        create = (WsmDSCreateFn)dlsym(RTLD_DEFAULT, "CGDisplayStreamCreateWithDispatchQueue");
+        start = (WsmDSStartStopFn)dlsym(RTLD_DEFAULT, "CGDisplayStreamStart");
+        stop = (WsmDSStartStopFn)dlsym(RTLD_DEFAULT, "CGDisplayStreamStop");
+        rects = (WsmDSRectsFn)dlsym(RTLD_DEFAULT, "CGDisplayStreamUpdateGetRects");
+        showCursor = (CFStringRef *)dlsym(RTLD_DEFAULT, "kCGDisplayStreamShowCursor");
+        minFrame = (CFStringRef *)dlsym(RTLD_DEFAULT, "kCGDisplayStreamMinimumFrameTime");
+    });
+    if (!create || !start || !stop || !rects) { self.error = @"CGDisplayStream is not in this macOS"; return NO; }
+    CGRect db = CGRectZero;
+    const CGDirectDisplayID did = displayOf(win, &db);
+    if (!did) { self.error = @"the window is on no display"; return NO; }
+    // The stream is made at the display's pixel size, and the window is put in the same pixels, so the dirty
+    // rectangles and the window are compared in one coordinate space whatever the display's scale.
+    size_t ow = (size_t)db.size.width, oh = (size_t)db.size.height;
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
+    if (mode) {
+        if (CGDisplayModeGetPixelWidth(mode) > 0 && CGDisplayModeGetPixelHeight(mode) > 0) {
+            ow = CGDisplayModeGetPixelWidth(mode);
+            oh = CGDisplayModeGetPixelHeight(mode);
+        }
+        CGDisplayModeRelease(mode);
+    }
+    const double sx = db.size.width > 0 ? ow / db.size.width : 1, sy = db.size.height > 0 ? oh / db.size.height : 1;
+    const CGRect local = CGRectMake((win.origin.x - db.origin.x) * sx, (win.origin.y - db.origin.y) * sy, win.size.width * sx,
+                                    win.size.height * sy);
+    NSMutableDictionary *props = [NSMutableDictionary dictionary];
+    if (showCursor) props[(__bridge NSString *)*showCursor] = @NO;
+    if (minFrame) props[(__bridge NSString *)*minFrame] = @0.0;
+    __weak WsmFrames *weakSelf = self;
+    dispatch_semaphore_t stopped = dispatch_semaphore_create(0);
+    WsmDSRectsFn getRects = rects;
+    WsmDSHandler handler = ^(int32_t status, uint64_t displayTime, void *surface, const void *update) {
+        (void)displayTime;
+        (void)surface;
+        WsmFrames *me = weakSelf;
+        if (status == kWsmDSStopped) {
+            if (me && !me.stopping) me.error = @"CGDisplayStream stopped by itself during the count";
+            dispatch_semaphore_signal(stopped);
+            return;
+        }
+        me.callbacks = me.callbacks + 1;   // any sign of life, idle frames too
+        if (status != kWsmDSFrameComplete || !update) return;
+        const uint64_t now = monoNs();
+        size_t n = 0;
+        const CGRect *r = getRects(update, kWsmDSDirtyRects, &n);
+        for (size_t i = 0; i < n; i++)
+            if (CGRectIntersectsRect(r[i], local)) { [me addFrameAt:now]; break; }
+    };
+    // Creating and starting a display stream are synchronous calls with no time limit of their own: they run on
+    // another queue, given 5 s. A stream that turns up later is stopped and let go there.
+    __block void *made = NULL;
+    __block int32_t startErr = -1;
+    __block BOOL ready = NO, gaveUp = NO;
+    NSObject *gate = [[NSObject alloc] init];
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_queue_t q = _q;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        void *s2 = create(did, ow, oh, (int32_t)'BGRA', (__bridge CFDictionaryRef)props, q, handler);
+        const int32_t e = s2 ? start(s2) : -1;
+        BOOL drop;
+        @synchronized(gate) {
+            drop = gaveUp;
+            if (!drop) { made = s2; startErr = e; ready = YES; }
+        }
+        if (drop && s2) {
+            if (!e) stop(s2);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                CFRelease((CFTypeRef)s2);
+            });
+        }
+        dispatch_semaphore_signal(done);
+    });
+    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    @synchronized(gate) {
+        if (!ready) gaveUp = YES;
+    }
+    if (!ready) { self.error = @"CGDisplayStream did not start within 5 s"; return NO; }
+    if (!made) { self.error = @"CGDisplayStream could not be created"; return NO; }
+    if (startErr != 0) {
+        CFRelease((CFTypeRef)made);
+        self.error = [NSString stringWithFormat:@"CGDisplayStream did not start (CGError %d)", startErr];
+        return NO;
+    }
+    _ds = made;
+    _dsStop = stop;
+    _dsStopped = stopped;
+    // A display stream sends the whole display first: nothing within 2 s means it is not running.
+    for (int i = 0; i < 100 && self.callbacks == 0; i++) usleep(20000);
+    if (self.callbacks == 0) {
+        [self stop];
+        self.error = @"CGDisplayStream started but sent nothing in 2 s";
+        return NO;
+    }
+    return YES;
+}
+
+// ---- polled CGWindowListCreateImage
+static uint64_t imageHash(CGImageRef img) {
+    CFDataRef d = img ? CGDataProviderCopyData(CGImageGetDataProvider(img)) : NULL;
+    if (!d) return 0;
+    const uint8_t *p = CFDataGetBytePtr(d);
+    const size_t n = (size_t)CFDataGetLength(d);
+    uint64_t h = 1469598103934665603ull;   // FNV-1a over whole 32-bit pixels
+    uint32_t w;
+    for (size_t i = 0; i + 4 <= n; i += 4) {
+        memcpy(&w, p + i, 4);
+        h = (h ^ w) * 1099511628211ull;
+    }
+    CFRelease(d);
+    return h;
+}
+static void *pollMain(void *arg) {
+    @autoreleasepool {
+        WsmFrames *f = (__bridge WsmFrames *)arg;
+        [f pollLoop];
+    }
+    CFBridgingRelease(arg);   // the reference startPollWindow gave this thread
+    return NULL;
+}
+- (void)pollLoop {
+    static WsmWinImageFn shot;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ shot = (WsmWinImageFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage"); });
+    const uint64_t period = 1000000000ull / 240;
+    uint64_t next = monoNs(), last = 0;
+    BOOL have = NO;
+    while (!_stopPoll) {
+        @autoreleasepool {
+            CGImageRef img = shot(CGRectNull, kCGWindowListOptionIncludingWindow, _pollWid,
+                                  kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution);
+            const uint64_t now = monoNs(), h = imageHash(img);
+            if (img) CGImageRelease(img);
+            if (h) self.polls = self.polls + 1;   // pictures actually taken
+            if (h && have && h != last) [self addFrameAt:now];
+            if (h) { last = h; have = YES; }
+        }
+        next += period;
+        const uint64_t now = monoNs();
+        if (next < now) next = now;   // slower than 240 a second: as fast as it goes
+        else sleepUntilNs(next);
+    }
+    return;
+}
+- (BOOL)startPollWindow:(CGWindowID)wid {
+    self.method = @"window-poll";
+    WsmWinImageFn shot = (WsmWinImageFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    if (!shot) { self.error = @"CGWindowListCreateImage is not in this macOS"; return NO; }
+    _pollWid = wid;
+    _stopPoll = 0;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_set_qos_class_np(&at, QOS_CLASS_USER_INTERACTIVE, 0);
+    const int rc = pthread_create(&_poller, &at, pollMain, (__bridge_retained void *)self);
+    pthread_attr_destroy(&at);
+    if (rc) {
+        CFBridgingRelease((__bridge void *)self);   // take back the reference the thread did not get
+        self.error = @"could not start the polling thread";
+        return NO;
+    }
+    // The first picture, within 3 s (the call has no time limit of its own): else the thread is let go, to end
+    // when its call returns.
+    for (int i = 0; i < 150 && self.polls == 0; i++) usleep(20000);
+    if (self.polls == 0) {
+        _stopPoll = 1;
+        pthread_detach(_poller);
+        self.error = @"CGWindowListCreateImage gave no picture of the window in 3 s";
+        return NO;
+    }
+    _polling = YES;
+    return YES;
+}
+
+- (void)stop {
+    self.stopping = YES;
+    if (_stream) {
+        if (@available(macOS 12.3, *)) {
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            [(SCStream *)_stream stopCaptureWithCompletionHandler:^(NSError *e) { (void)e; dispatch_semaphore_signal(sem); }];
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+        }
+        _stream = nil;
+    }
+    if (_ds) {
+        _dsStop(_ds);
+        dispatch_semaphore_wait(_dsStopped, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+        CFRelease((CFTypeRef)_ds);
+        _ds = NULL;
+    }
+    if (_polling) {
+        _stopPoll = 1;
+        pthread_join(_poller, NULL);   // it lets go of its own reference
+        _polling = NO;
+    }
 }
 - (int)copyTimes:(uint64_t *)out max:(int)max {
     [_lock lock];
@@ -1136,21 +1424,54 @@ API_AVAILABLE(macos(12.3))
 @end
 
 static NSString *framesUnavailable(void) {
-    if (@available(macOS 12.3, *)) {
-        if (!CGPreflightScreenCaptureAccess())
-            return @"WSM's Mac helper (wsm-agent) has no Screen Recording permission (wsmg grants, or System Settings > Privacy & Security)";
-        return nil;
+    if (!CGPreflightScreenCaptureAccess())
+        return @"WSM's Mac helper (wsm-agent) has no Screen Recording permission (wsmg grants, or System Settings > Privacy & Security)";
+    return nil;
+}
+
+// Starts counting window wid with `capture` (auto: each in turn until one works). The counter, or nil with *why
+// listing what failed ("screencapturekit: ...; display-stream: ...").
+static WsmFrames *startFrames(long wid, CGRect bounds, int capture, int sckTimeoutMs, NSString **why) {
+    NSMutableArray<NSString *> *failed = [NSMutableArray array];
+    for (int m = WSM_CAPTURE_SCK; m < WSM_CAPTURE_N; m++) {
+        if (capture != WSM_CAPTURE_AUTO && capture != m) continue;
+        WsmFrames *f = [[WsmFrames alloc] init];
+        BOOL ok = NO;
+        if (m == WSM_CAPTURE_SCK) {
+            if (@available(macOS 12.3, *)) {
+                ok = [f startWindow:(CGWindowID)wid timeoutMs:sckTimeoutMs];
+                // A stream that runs sends the whole window at once; one that sends nothing at all counts nothing.
+                if (ok && ![f waitFirstFrameMs:2000]) {
+                    [f stop];
+                    f.error = @"ScreenCaptureKit started but sent no frame in 2 s";
+                    ok = NO;
+                }
+            } else {
+                f.error = @"ScreenCaptureKit needs macOS 12.3";
+            }
+        } else if (m == WSM_CAPTURE_DISPLAY) {
+            ok = [f startDisplayStreamForWindow:bounds];
+        } else {
+            ok = [f startPollWindow:(CGWindowID)wid];
+        }
+        if (ok) {
+            if (failed.count) f.error = [failed componentsJoinedByString:@"; "];   // what it fell back from
+            return f;
+        }
+        [failed addObject:[NSString stringWithFormat:@"%s: %@", wsm_capture_name(m), f.error ?: @"failed"]];
     }
-    return @"counting a window's frames needs macOS 12.3 or newer (ScreenCaptureKit)";
+    *why = [failed componentsJoinedByString:@"; "];
+    return nil;
 }
 
 // fps: counts window r->window's frames for r->ms on a queue of its own and answers then; the agent goes on with
-// other requests meanwhile (a client scrolls while it counts). {"ok":true,"method":"screencapturekit","window":N,
-// "seconds","frames","fps","p50_ms","p95_ms","max_ms","display_hz"}.
+// other requests meanwhile (a client scrolls while it counts, from when <id>.started appears).
+// {"ok":true,"method":"screencapturekit"|"display-stream"|"window-poll","window":N,"seconds","frames","fps",
+// "p50_ms","p95_ms","max_ms","display_hz"[,"fallback_from"][,"polls","poll_hz"][,"warning"]}.
 static void uiFps(const wsm_ui_req *r, NSRunningApplication *a) {
     NSString *why = framesUnavailable();
     if (why) {
-        wsm_ui_respond_error(gSupport, r->id, CGPreflightScreenCaptureAccess() ? WSM_UI_EXIT_FAIL : WSM_UI_EXIT_NOGRANT, why.UTF8String);
+        wsm_ui_respond_error(gSupport, r->id, WSM_UI_EXIT_NOGRANT, why.UTF8String);
         return;
     }
     CGRect wr;
@@ -1161,64 +1482,82 @@ static void uiFps(const wsm_ui_req *r, NSRunningApplication *a) {
     const double dhz = displayHzAt(CGPointMake(CGRectGetMidX(wr), CGRectGetMidY(wr)));
     NSString *ident = @(r->id);
     const long wid = r->window;
-    const int ms = r->ms;
+    const int ms = r->ms, capture = r->capture;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        if (@available(macOS 12.3, *)) {
-            WsmFrames *f = [[WsmFrames alloc] init];
-            if (![f startWindow:(CGWindowID)wid]) {
-                wsm_ui_respond_error(gSupport, ident.UTF8String, WSM_UI_EXIT_FAIL, f.error.UTF8String ?: "ScreenCaptureKit failed");
-                return;
-            }
-            const uint64_t from = monoNs() + 250000000ull;   // the stream's first (whole-window) frame is not a frame the app drew
-            sleepUntilNs(from + (uint64_t)ms * 1000000ull);
-            const uint64_t to = monoNs();
-            [f stop];
-            const int cap = 200000;
-            uint64_t *t = malloc(sizeof(uint64_t) * cap);
-            const int n = t ? [f copyTimes:t max:cap] : 0;
-            wsm_frame_stats st;
-            wsm_frame_stats_of(t, n, from, to, &st);
-            free(t);
-            char tx[600];
-            snprintf(tx, sizeof tx,
-                     ",\"method\":\"screencapturekit\",\"window\":%ld,\"seconds\":%.3f,\"frames\":%d,\"fps\":%.2f,\"p50_ms\":%.2f,"
-                     "\"p95_ms\":%.2f,\"max_ms\":%.1f,\"display_hz\":%.0f",
-                     wid, st.seconds, st.frames, st.fps, st.p50_ms, st.p95_ms, st.max_ms, dhz);
-            wsm_buf b;
-            wsm_buf_init(&b);
-            wsm_buf_puts(&b, tx);
-            if (f.error) wsm_buf_json_kv(&b, 1, "warning", f.error.UTF8String);
-            uiOk(ident.UTF8String, &b);
-            wsm_buf_free(&b);
+        NSString *failed = nil;
+        WsmFrames *f = startFrames(wid, wr, capture, WSM_UI_FPS_START_MS, &failed);
+        if (!f) {
+            wsm_ui_respond_error(gSupport, ident.UTF8String, WSM_UI_EXIT_FAIL,
+                                 [@"could not count the window's frames: " stringByAppendingString:failed ?: @"?"].UTF8String);
+            return;
         }
+        NSString *fellBack = f.error;
+        f.error = nil;
+        // Tell a scrolling client to begin now: its first fling is under way when the count starts. ScreenCaptureKit's
+        // first frame is the whole window, not one the app drew; the others need a moment too.
+        wsm_ui_mark_started(gSupport, ident.UTF8String);
+        usleep(250000);
+        const uint64_t from = monoNs();
+        const int polls0 = f.polls;
+        sleepUntilNs(from + (uint64_t)ms * 1000000ull);
+        const uint64_t to = monoNs();
+        const int polls = f.polls - polls0;
+        [f stop];
+        const int cap = 200000;
+        uint64_t *t = malloc(sizeof(uint64_t) * cap);
+        const int n = t ? [f copyTimes:t max:cap] : 0;
+        wsm_frame_stats st;
+        wsm_frame_stats_of(t, n, from, to, &st);
+        free(t);
+        char tx[600];
+        snprintf(tx, sizeof tx,
+                 ",\"window\":%ld,\"seconds\":%.3f,\"frames\":%d,\"fps\":%.2f,\"p50_ms\":%.2f,\"p95_ms\":%.2f,\"max_ms\":%.1f,\"display_hz\":%.0f",
+                 wid, st.seconds, st.frames, st.fps, st.p50_ms, st.p95_ms, st.max_ms, dhz);
+        wsm_buf b;
+        wsm_buf_init(&b);
+        wsm_buf_json_kv(&b, 1, "method", f.method.UTF8String);
+        wsm_buf_puts(&b, tx);
+        if ([f.method isEqualToString:@"window-poll"]) {
+            snprintf(tx, sizeof tx, ",\"polls\":%d,\"poll_hz\":%.1f", polls, st.seconds > 0 ? polls / st.seconds : 0.0);
+            wsm_buf_puts(&b, tx);
+        }
+        if (f.startMs > 0) {
+            snprintf(tx, sizeof tx, ",\"start_ms\":%.0f", f.startMs);
+            wsm_buf_puts(&b, tx);
+        }
+        if (fellBack.length) wsm_buf_json_kv(&b, 1, "fallback_from", fellBack.UTF8String);
+        if (f.error.length) wsm_buf_json_kv(&b, 1, "warning", f.error.UTF8String);
+        uiOk(ident.UTF8String, &b);
+        wsm_buf_free(&b);
     });
 }
 
 // A tap, and (retry) once more when the window drew nothing within 0.7 s of it. Writes "reacted" and "retried".
-static void tapWithRetry(const wsm_ui_req *r, int hz, GestureInfo *gi, wsm_buf *b) {
+static void tapWithRetry(const wsm_ui_req *r, NSRunningApplication *a, int hz, GestureInfo *gi, wsm_buf *b) {
     NSString *why = framesUnavailable();
+    CGRect wr;
+    if (!why && !cgWindowBounds(r->window, a.processIdentifier, &wr)) why = @"the window is gone";
     if (!why) {
-        if (@available(macOS 12.3, *)) {
-            WsmFrames *f = [[WsmFrames alloc] init];
-            if ([f startWindow:(CGWindowID)r->window]) {
-                usleep(300000);   // let the stream's first frames pass
-                uint64_t t0 = monoNs();
+        // Any way of watching the window will do; ScreenCaptureKit gets 5 s here, not 30: this blocks the agent.
+        WsmFrames *f = startFrames(r->window, wr, WSM_CAPTURE_AUTO, 5000, &why);
+        if (f) {
+            usleep(300000);   // let the first frames pass
+            uint64_t t0 = monoNs();
+            postGesture(r, hz, gi);
+            sleepUntilNs(t0 + 700000000ull + (uint64_t)gi->took_ms * 1000000ull);
+            BOOL reacted = [f countFrom:t0] > 0, retried = NO;
+            if (!reacted) {
+                retried = YES;
+                t0 = monoNs();
                 postGesture(r, hz, gi);
                 sleepUntilNs(t0 + 700000000ull + (uint64_t)gi->took_ms * 1000000ull);
-                BOOL reacted = [f countFrom:t0] > 0, retried = NO;
-                if (!reacted) {
-                    retried = YES;
-                    t0 = monoNs();
-                    postGesture(r, hz, gi);
-                    sleepUntilNs(t0 + 700000000ull + (uint64_t)gi->took_ms * 1000000ull);
-                    reacted = [f countFrom:t0] > 0;
-                }
-                [f stop];
-                wsm_buf_puts(b, reacted ? ",\"reacted\":true" : ",\"reacted\":false");
-                wsm_buf_puts(b, retried ? ",\"retried\":true" : ",\"retried\":false");
-                return;
+                reacted = [f countFrom:t0] > 0;
             }
-            why = f.error;
+            [f stop];
+            wsm_buf_puts(b, reacted ? ",\"reacted\":true" : ",\"reacted\":false");
+            wsm_buf_puts(b, retried ? ",\"retried\":true" : ",\"retried\":false");
+            wsm_buf_json_kv(b, 1, "watched_with", f.method.UTF8String);
+            return;
         }
     }
     postGesture(r, hz, gi);
@@ -1406,7 +1745,7 @@ static void uiHandle(const wsm_ui_req *r) {
         }
         const int hz = wsm_motion_hz_resolve(r->hz, r->hz == WSM_MOTION_HZ_DISPLAY ? displayHzAt(p0) : 0);
         GestureInfo gi;
-        if (r->retry) tapWithRetry(r, hz, &gi, &b);
+        if (r->retry) tapWithRetry(r, a, hz, &gi, &b);
         else postGesture(r, hz, &gi);
         char t[300];
         snprintf(t, sizeof t, ",\"points\":%d,\"ms\":%d,\"hz\":%d,\"events\":%d,\"late_ms\":%.2f,\"took_ms\":%.1f,\"ease\":\"%s\"",

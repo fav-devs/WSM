@@ -137,9 +137,12 @@ Screen points are the Mac's (top-left origin), the same in the tree, the screens
   is active and the window is key and in front at the first point, and reports `"frontmost"`. `--retry` (a tap
   in a window, needs Screen Recording) taps once more when the window drew nothing within 0.7 s.
 - `move --app B --window N --to X,Y` moves a window (Accessibility) and answers its new bounds.
-- `fps --app B --window N [--ms N]` counts the window's frames with ScreenCaptureKit for N ms (500..25000,
-  default 5000; needs Screen Recording and macOS 12.3) and answers `fps`, `frames`, frame-interval `p50_ms`,
-  `p95_ms`, `max_ms` and `display_hz`. The agent keeps serving other requests while it counts.
+- `fps --app B --window N [--ms N] [--capture auto|sck|display-stream|window-poll]` counts the window's frames for
+  N ms (500..25000, default 5000; needs Screen Recording) and answers `method`, `fps`, `frames`, frame-interval
+  `p50_ms`, `p95_ms`, `max_ms`, `display_hz`, and `start_ms`, `fallback_from`, `polls`/`poll_hz` when they apply.
+  `auto` tries ScreenCaptureKit (30 s to start), then a CGDisplayStream of the window's display, then polling the
+  window's picture ([ios-simulator.md](ios-simulator.md#wsm-sim-fps)). The agent keeps serving other requests
+  while it counts, and creates `<id>.started` in the spool when counting begins.
 
 `--window N` (click, drag, type, key) raises that window of the app first; `type --keycodes` sends ASCII as US key codes.
 

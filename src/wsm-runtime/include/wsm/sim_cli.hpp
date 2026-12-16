@@ -49,8 +49,9 @@ inline const char* usage() {
            "       wsm sim home\n"
            "       wsm sim screenshot [--out FILE.png]\n"
            "       wsm sim geometry [--json]\n"
-           "       wsm sim fps [--seconds N] [--scroll up|down|left|right] [--hz N] [--json]\n"
-           "                                    (the Simulator window's frames on the Mac; --seconds 1..25)\n"
+           "       wsm sim fps [--seconds N] [--scroll up|down|left|right [--one-way]] [--hz N] [--capture C] [--json]\n"
+           "                                    (the Simulator window's frames on the Mac; --seconds 1..25; it flings back and\n"
+           "                                    forth for the whole count; --capture auto|sck|display-stream|window-poll)\n"
            "       wsm sim fps --method mirror [--seconds N] [--interval MS] [--scroll up|down] [--json]\n"
            "                                    (the frames of WSM's desktop mirror on Windows; needs `wsm desktop`)\n"
            "       every command: --device NAME|UDID (needed when several simulators are booted)\n"
@@ -88,7 +89,7 @@ inline bool parse(const std::vector<std::string>& a, bool stdin_is_pipe, Plan& p
     auto takes_value = [&](const std::string& o) {
         return o == "--device" || o == "-d" || o == "--ms" || o == "--repeat" || o == "--pause" || o == "--distance" ||
                o == "--title-bar" || o == "--out" || o == "-o" || o == "--seconds" || o == "--interval" || o == "--scroll" ||
-               o == "--hz" || o == "--ease" || o == "--method";
+               o == "--hz" || o == "--ease" || o == "--method" || o == "--capture";
     };
     std::vector<std::string> pos;
     std::string device;
@@ -227,12 +228,13 @@ inline std::string remote_command(const std::vector<std::string>& args) {
     return "\"$HOME/bin/wsmg\" sim " + macshell::join_args(args);
 }
 
-// fps --scroll: sampling starts kScrollLeadMs after the swipes are sent (ssh and finding the window take a
-// moment), and they go on a second past the end: one swipe + pause is about 450 ms.
+// fps --method mirror --scroll: sampling starts kScrollLeadMs after the scrolling is sent (ssh and finding the
+// window take a moment), and it goes on a second past the end. It flings back and forth (--bounce) for that whole
+// time, so the list never runs out: one way only, a short list stops moving after a few flings.
 constexpr int kScrollLeadMs = 1000;
 inline std::vector<std::string> scroll_args(const Plan& p) {
-    const int repeat = std::max(1, std::min(100, (p.seconds * 1000 + kScrollLeadMs + 1000 + 449) / 450));
-    std::vector<std::string> v{"scroll", p.scroll, "--repeat", std::to_string(repeat), "--ms", "250", "--pause", "200"};
+    const int secs = std::min(300, p.seconds + (kScrollLeadMs + 999) / 1000 + 1);
+    std::vector<std::string> v{"scroll", p.scroll, "--seconds", std::to_string(secs), "--bounce", "--ms", "250", "--pause", "100"};
     if (!p.device.empty()) { v.push_back("--device"); v.push_back(p.device); }
     return v;
 }

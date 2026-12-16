@@ -220,6 +220,16 @@ static void test_spool(void) {
     CHECK(wsm_ui_respond(sup, "../escape", "{}", 2) == -1);
     CHECK(wsm_ui_poll(sup, "../escape", &out, &len) == -1);
 
+    // fps: "counting has started", for a client that scrolls meanwhile; the answer takes the mark away.
+    CHECK(!wsm_ui_started(sup, "f-1"));
+    CHECK(wsm_ui_mark_started(sup, "f-1") == 0 && wsm_ui_started(sup, "f-1"));
+    CHECK(wsm_ui_mark_started(sup, "../escape") == -1 && !wsm_ui_started(sup, "../escape"));
+    CHECK(wsm_ui_respond(sup, "f-1", "{}", 2) == 0 && wsm_ui_poll(sup, "f-1", &out, &len) == 1 && !wsm_ui_started(sup, "f-1"));
+    free(out);
+    CHECK(wsm_ui_mark_started(sup, "f-2") == 0);
+    wsm_ui_cancel(sup, "f-2");
+    CHECK(!wsm_ui_started(sup, "f-2"));
+
     // Cancel and prune.
     snprintf(r.id, sizeof r.id, "%s", "c");
     CHECK(wsm_ui_put(sup, &r) == 0);
@@ -534,6 +544,41 @@ static void test_motion_ops(void) {
     CHECK(argsn(&r, a10) == -1);
     const char *a11[] = {"drag", "--at", "1,2", "--ms", "10001", NULL};
     CHECK(argsn(&r, a11) == -1);
+    const char *c1[] = {"fps", "--app", "a.b", "--window", "3", "--capture", "sck", NULL};
+    CHECK(argsn(&r, c1) == 0 && r.capture == WSM_CAPTURE_SCK);
+    const char *c2[] = {"fps", "--app", "a.b", "--window", "3", "--capture", "window-poll", NULL};
+    CHECK(argsn(&r, c2) == 0 && r.capture == WSM_CAPTURE_POLL);
+    const char *c3[] = {"fps", "--app", "a.b", "--window", "3", "--capture", "x", NULL};
+    CHECK(argsn(&r, c3) == -1);
+    const char *c4[] = {"drag", "--at", "1,2", "--capture", "sck", NULL};
+    CHECK(argsn(&r, c4) == -1);
+    {
+        wsm_ui_req q, back;
+        wsm_ui_req_init(&q);
+        snprintf(q.id, sizeof q.id, "%s", "c9");
+        q.op = WSM_UI_FPS;
+        snprintf(q.app, sizeof q.app, "%s", "a.b");
+        q.window = 5;
+        q.ms = 3000;
+        q.capture = WSM_CAPTURE_DISPLAY;
+        char *j = wsm_ui_req_json(&q);
+        CHECK(j && strstr(j, "\"capture\":\"display-stream\"") && wsm_ui_req_parse(j, strlen(j), &back) == 0 &&
+              back.capture == WSM_CAPTURE_DISPLAY && back.ms == 3000);
+        if (j) wsm_ui_req_free(&back);
+        free(j);
+        q.capture = WSM_CAPTURE_AUTO;
+        j = wsm_ui_req_json(&q);
+        CHECK(j && !strstr(j, "capture"));
+        free(j);
+        q.op = WSM_UI_MOVE;
+        q.capture = WSM_CAPTURE_SCK;
+        q.has_xy = 1;
+        CHECK(wsm_ui_req_json(&q) == NULL);   // capture is for fps only
+        const char *bad = "{\"v\":1,\"id\":\"c8\",\"op\":\"fps\",\"app\":\"a.b\",\"window\":5,\"ms\":3000,\"capture\":\"vnc\"}";
+        CHECK(wsm_ui_req_parse(bad, strlen(bad), &back) != 0);
+    }
+    CHECK_STR(wsm_capture_name(WSM_CAPTURE_POLL), "window-poll");
+    CHECK(wsm_capture_name(WSM_CAPTURE_N) == NULL);
     CHECK_STR(wsm_ui_op_name(WSM_UI_MOVE), "move");
     CHECK_INT(wsm_ui_op_from_name("fps"), WSM_UI_FPS);
 }

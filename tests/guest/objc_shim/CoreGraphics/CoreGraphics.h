@@ -117,7 +117,7 @@ CGDisplayModeRef CGDisplayCopyDisplayMode(CGDirectDisplayID);
 double CGDisplayModeGetRefreshRate(CGDisplayModeRef);
 void CGDisplayModeRelease(CGDisplayModeRef);
 double CGRectGetMidX(CGRect); double CGRectGetMidY(CGRect);
-typedef enum { QOS_CLASS_USER_INTERACTIVE = 0x21, QOS_CLASS_USER_INITIATED = 0x19, QOS_CLASS_DEFAULT = 0x15 } qos_class_t;
+typedef enum { QOS_CLASS_USER_INTERACTIVE = 0x21, QOS_CLASS_USER_INITIATED = 0x19, QOS_CLASS_DEFAULT = 0x15, QOS_CLASS_UTILITY = 0x11 } qos_class_t;
 #include <pthread.h>
 int pthread_attr_set_qos_class_np(pthread_attr_t *, qos_class_t, int);
 typedef enum { CLOCK_UPTIME_RAW_SHIM = 8 } wsm_shim_clock;
@@ -129,6 +129,21 @@ typedef long dispatch_once_t;
 void dispatch_once(dispatch_once_t *, void (^)(void));
 #define DISPATCH_TIME_NOW 0ull
 #define NSEC_PER_SEC 1000000000ull
+#define NSEC_PER_MSEC 1000000ull
+typedef const struct __CFData *CFDataRef;
+const uint8_t *CFDataGetBytePtr(CFDataRef); CFIndex CFDataGetLength(CFDataRef);
+typedef struct CGDataProvider *CGDataProviderRef;
+CGDataProviderRef CGImageGetDataProvider(CGImageRef); CFDataRef CGDataProviderCopyData(CGDataProviderRef);
+void CGImageRelease(CGImageRef);
+id CFBridgingRelease(CFTypeRef);
+typedef uint32_t CGWindowListOption; typedef uint32_t CGWindowImageOption;
+enum { kCGWindowImageBoundsIgnoreFraming = 1, kCGWindowImageNominalResolution = 16 };
+extern const CGRect CGRectNull; extern const CGRect CGRectZero;
+CGRect CGRectIntersection(CGRect, CGRect); bool CGRectIsNull(CGRect); CGRect CGRectOffset(CGRect, double, double);
+double CGRectGetMaxX(CGRect); bool CGRectIntersectsRect(CGRect, CGRect);
+size_t CGDisplayModeGetPixelWidth(CGDisplayModeRef);
+size_t CGDisplayModeGetPixelHeight(CGDisplayModeRef);
+int pthread_detach(pthread_t);
 #define DISPATCH_QUEUE_SERIAL ((void *)0)
 dispatch_semaphore_t dispatch_semaphore_create(long);
 long dispatch_semaphore_wait(dispatch_semaphore_t, dispatch_time_t);
@@ -137,6 +152,7 @@ dispatch_time_t dispatch_time(dispatch_time_t, int64_t);
 typedef void *dispatch_queue_t;
 dispatch_queue_t dispatch_get_main_queue(void);
 void dispatch_async(dispatch_queue_t, void (^)(void));
+void dispatch_after(dispatch_time_t, dispatch_queue_t, void (^)(void));
 dispatch_queue_t dispatch_queue_create(const char *, void *);
 dispatch_queue_t dispatch_get_global_queue(long, unsigned long);
 // AppKit/Foundation API newer than GNUstep's headers.

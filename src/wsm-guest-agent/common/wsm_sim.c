@@ -448,7 +448,7 @@ int wsm_sim_parse_args(int argc, const char *const *argv, wsm_sim_args *a, char 
     a->distance = 0.5;
     a->title_bar = -1;
     a->ease = -1;
-    a->seconds = 5;
+    a->seconds = -1;
     a->pause_ms = -1;
     if (argc < 1 || !argv[0]) return set_err(err, errlen, "usage: wsmg sim list|boot|tap|swipe|scroll|type|home|screenshot|geometry|fps ...");
     for (int i = 0; i < WSM_SIM_NCMDS; i++) if (!strcmp(argv[0], kCmds[i])) a->cmd = i;
@@ -489,6 +489,17 @@ int wsm_sim_parse_args(int argc, const char *const *argv, wsm_sim_args *a, char 
         } else if (!strcmp(x, "--seconds") && next && c == WSM_SIM_FPS) {
             if (inum(next, 1, WSM_SIM_FPS_MAX_S, &a->seconds)) return set_err(err, errlen, "--seconds is 1..25");
             i++;
+        } else if (!strcmp(x, "--seconds") && next && c == WSM_SIM_SCROLL) {
+            if (inum(next, 1, 300, &a->seconds)) return set_err(err, errlen, "scroll --seconds is 1..300");
+            i++;
+        } else if (!strcmp(x, "--bounce") && c == WSM_SIM_SCROLL) {
+            a->bounce = 1;
+        } else if (!strcmp(x, "--one-way") && c == WSM_SIM_FPS) {
+            a->bounce = -1;
+        } else if (!strcmp(x, "--capture") && next && c == WSM_SIM_FPS) {
+            if ((a->capture = wsm_capture_from_name(next)) < 0)
+                return set_err(err, errlen, "--capture is auto, screencapturekit (sck), display-stream or window-poll");
+            i++;
         } else if (!strcmp(x, "--scroll") && next && c == WSM_SIM_FPS) {
             if (strcmp(next, "up") && strcmp(next, "down") && strcmp(next, "left") && strcmp(next, "right"))
                 return set_err(err, errlen, "--scroll is up, down, left or right");
@@ -528,8 +539,10 @@ int wsm_sim_parse_args(int argc, const char *const *argv, wsm_sim_args *a, char 
             break;
         case WSM_SIM_FPS:
             if (npos) return set_err(err, errlen, "usage: fps [--seconds N] [--scroll up|down|left|right] [--hz N] [--json]");
-            if (!a->dir[0] && (a->ms >= 0 || a->pause_ms >= 0 || a->hz || a->ease >= 0 || a->distance != 0.5))
-                return set_err(err, errlen, "--ms, --pause, --hz, --ease and --distance go with --scroll");
+            if (!a->dir[0] && (a->ms >= 0 || a->pause_ms >= 0 || a->hz || a->ease >= 0 || a->distance != 0.5 || a->bounce))
+                return set_err(err, errlen, "--ms, --pause, --hz, --ease, --distance and --one-way go with --scroll");
+            if (a->seconds < 0) a->seconds = 5;
+            a->bounce = a->dir[0] && a->bounce == 0;   // down, up, down, ...: the list never runs out
             if (a->ms < 0) a->ms = WSM_SIM_SCROLL_MS;
             if (a->pause_ms < 0) a->pause_ms = 100;   // flings back to back: iOS's momentum carries over the gap
             if (a->ease < 0) a->ease = WSM_EASE_FLING;
@@ -561,6 +574,8 @@ int wsm_sim_parse_args(int argc, const char *const *argv, wsm_sim_args *a, char 
             copy_to(a->dir, sizeof a->dir, pos[0]);
             if (a->ms < 0) a->ms = WSM_SIM_SCROLL_MS;
             if (a->ease < 0) a->ease = WSM_EASE_FLING;   // a flick: iOS scrolls on with its own momentum
+            if (a->seconds > 0 && a->repeat != 1) return set_err(err, errlen, "scroll takes --repeat or --seconds, not both");
+            if (a->seconds < 0) a->seconds = 0;
             break;
         case WSM_SIM_TYPE:
             if ((npos == 1) == a->text_stdin || npos > 1) return set_err(err, errlen, "usage: type TEXT | type --stdin");
