@@ -137,12 +137,12 @@ answer) to get the point coordinates `tap` takes.
 | `boot NAME\|UDID [--no-open]` | `simctl boot`, then `simctl bootstatus -b` (waits up to 10 min), turns the bezel off, `open -a Simulator --args -CurrentDeviceUDID UDID`, and waits up to 30 s for the window. A name shared by several devices boots the newest runtime | |
 | `tap X Y [--ms HOLD] [--retry]` | Hover 30 ms at (X,Y), press, hold, release | 100 ms |
 | `swipe X1 Y1 X2 Y2 [--ms N] [--hz N\|display] [--ease E]` | Press, move along the ease curve, release | 300 ms, 120 Hz, `in-out` |
-| `scroll up\|down\|left\|right [--repeat N] [--ms N] [--distance F] [--pause MS] [--hz N\|display] [--ease E]` | A centred flick over F of the screen. `down` shows what is below, so the finger moves up. It never starts at an edge, because edge swipes are system gestures | 1, 250 ms, 0.5, 200 ms, 120 Hz, `fling` |
+| `scroll up\|down\|left\|right [--repeat N \| --seconds N] [--bounce] [--ms N] [--distance F] [--pause MS] [--hz N\|display] [--ease E]` | A centred flick over F of the screen. `down` shows what is below, so the finger moves up. It never starts at an edge, because edge swipes are system gestures. `--seconds N` flings for N seconds instead of N times; `--bounce` makes every other fling go the other way | 1, 250 ms, 0.5, 200 ms, 120 Hz, `fling` |
 | `type TEXT` / `type --stdin` | Raises the device's window and types on its hardware keyboard: ASCII as US key codes (with a real Shift key), other characters as Unicode key events. Up to 20000 bytes | |
 | `home` | Device > Home (`cmd+shift+h`) in that device's window | |
 | `screenshot [--out FILE] [--base64]` | `simctl io UDID screenshot`. On Windows, `--out` is a Windows path (default `sim-screenshot-<time>.png` in the current folder). On the Mac without `--out`, the file goes to `~/Library/Caches/WSM/sim/` | |
 | `geometry [--json]` | The window, title bar, screen rectangle, orientation and scale | |
-| `fps [--seconds N] [--scroll DIR [--hz N] [--ms N] [--pause MS] [--distance F] [--ease E]] [--json]` | Frames per second of the Simulator window, see below | 5 s (1..25); scrolling: 120 Hz, 250 ms, 100 ms, 0.5, `fling` |
+| `fps [--seconds N] [--scroll DIR [--one-way] [--hz N] [--ms N] [--pause MS] [--distance F] [--ease E]] [--capture C] [--json]` | Frames per second of the Simulator window, see below | 5 s (1..25); scrolling: back and forth, 120 Hz, 250 ms, 100 ms, 0.5, `fling`; capture `auto` |
 | `fps --method mirror [--seconds N] [--interval MS] [--scroll up\|down] [--json]` | Windows only: the desktop mirror's frames, see below | 5 s, 250 ms |
 
 The pointer commands (`tap`, `swipe`, `scroll`, `type`, `home`, `geometry`, `fps`) take `--title-bar N` and
@@ -204,26 +204,40 @@ is the authoritative one.
 
 ## `wsm sim fps`
 
-`fps` counts the frames of the **Simulator window on the Mac**: the agent opens a ScreenCaptureKit stream of that
-one window (at up to 240 frames a second, so a 120 Hz display is not capped at 60) and counts the frames whose
-content changed. That is the rate at which Simulator draws the device, independent of the VNC link and of
-Windows. It needs Screen Recording for wsm-agent and macOS 12.3 or newer. Without them it fails with exit 6 or 1
-and says why.
+`fps` counts the frames of the **Simulator window on the Mac**. That is the rate at which Simulator draws the
+device, independent of the VNC link and of Windows. The counting is done by `wsm-agent apps watch`, the LaunchAgent
+in the logged-in user's session (like every other capture; an ssh session's process can't capture the screen), on
+a queue of its own while it keeps taking gestures. It needs Screen Recording for wsm-agent (exit 6 without it).
 
-- `--scroll DIR` flings the screen back to back (the `scroll` gesture, 100 ms apart, so iOS's momentum carries
-  across the gaps) for as long as the count runs. Without it nothing is sent, and an idle screen draws next to
-  no frames.
-- The first 250 ms of the stream are not counted (the stream's first frame is the whole window).
-- The output says which method was used, then fps, frames, frame-interval p50/p95/max, the display's refresh
-  rate, what was sent and a state (`moving` at 8 fps or more, else `idle`). `--json` prints the same as one
-  object with `"method":"screencapturekit","measured":"simulator-window"`.
-- `--seconds` is 1..25 (one spool request; the agent drops requests after 30 s).
+How it counts (`--capture`, default `auto`: each in turn until one starts):
+
+| Capture | How | Notes |
+|---|---|---|
+| `screencapturekit` (`sck`) | A ScreenCaptureKit stream of the window. A frame counts when the window's content changed | macOS 12.3. Up to 240 frames a second, so a 120 Hz display is not capped at 60. It gets 30 s to start (the first start after login can be slow while `replayd` is busy) and must deliver the window's first frame within 2 s more |
+| `display-stream` | A CGDisplayStream of the display the window is on. A frame counts when its updated rectangles touch the window | Deprecated since macOS 14, but works where ScreenCaptureKit does not start. A window in front of the Simulator window, updating, would count too |
+| `window-poll` | `CGWindowListCreateImage` of the window, up to 240 times a second. A frame counts when the picture changed | A lower bound: it can't count more frames than it takes pictures, and the output says how many it took a second |
+
+When ScreenCaptureKit fails, the reason is given with its error domain and code (for example
+`... (com.apple.ScreenCaptureKit.SCStreamErrorDomain -3801)`), and the output says what it fell back from. If it
+does not start at all, look on every display for a permission prompt from macOS (macOS 15 asks again now and then
+whether wsm-agent may keep recording the screen).
+
+- `--scroll DIR` flings the screen from the moment the count starts until it ends: the `scroll` gesture, 100 ms
+  apart, so iOS's momentum carries across the gaps, and every other fling the other way, so a short list (Settings
+  is two screens long) never runs out and stops moving. `--one-way` flings in DIR only. Without `--scroll`
+  nothing is sent, and an idle screen draws next to no frames.
+- The first 250 ms after the capture started are not counted (ScreenCaptureKit's first frame is the whole window).
+- The output says which capture was used, how long it took to start and what it fell back from, then fps, frames,
+  frame-interval p50/p95/max, the display's refresh rate, what was sent and a state (`moving` at 8 fps or more,
+  else `idle`). `--json` prints the same as one object (`"method"`, `"start_ms"`, `"fallback_from"`, `"polls"` and
+  `"poll_hz"` for `window-poll`, `"measured":"simulator-window"`).
+- `--seconds` is 1..25.
 
 ```
 > wsm sim fps --seconds 5 --scroll down
-method: ScreenCaptureKit: frames of iPhone 16 Pro's Simulator window (window 4711) on the Mac, counted when its content changes (not WSM's mirror on Windows)
+method: ScreenCaptureKit (a stream of the window: a frame each time its content changed), on iPhone 16 Pro's Simulator window (window 4711) on the Mac, not WSM's mirror on Windows; started in 0.4 s
 fps: 59.6 over 5.00 s (298 frames); frame interval p50 16.7 ms, p95 17.9 ms, max 33.4 ms; display 120 Hz
-input: 14 fling scrolls down at 120 Hz (250 ms each, 100 ms apart)
+input: 14 fling scrolls down and back at 120 Hz (250 ms each, 100 ms apart) for the whole count
 state: moving
 ```
 
@@ -243,8 +257,9 @@ on the Mac screen counts too.
 - Output: fps over the whole run, fps while moving (with its minimum and maximum interval), idle time and
   fraction, uploads per second, and a state: `idle` (nothing moved), `moving` (80% or more of the time) or
   `mixed`. `--json` prints the same as one object.
-- `--scroll down|up` scrolls the simulator (`wsm sim scroll ... --repeat`) on its own ssh session while
-  sampling. Sampling starts 1 s after the swipes are sent, so ssh and the window lookup are not counted as idle.
+- `--scroll down|up` scrolls the simulator (`wsmg sim scroll DIR --seconds N --bounce`: flings back and forth,
+  100 ms apart) on its own ssh session for the whole sampling time and a second past it. Sampling starts 1 s after
+  the scrolling is sent, so ssh and the window lookup are not counted as idle.
 
 ```
 > wsm sim fps --method mirror --seconds 5 --scroll down
