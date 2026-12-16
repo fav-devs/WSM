@@ -110,6 +110,10 @@ void wsm_ui_cancel(const char *support, const char *id);
 // timeout_ms for the answer. 0 and *out (malloc'ed) = the answer document (it may still say "ok":false);
 // otherwise WSM_UI_EXIT_NOAGENT (agent not running or no answer) or WSM_UI_EXIT_FAIL, with err set.
 int wsm_ui_call(const char *support, wsm_ui_req *r, int timeout_ms, char **out, size_t *len, char *err, size_t errlen);
+// The first half of wsm_ui_call, for a client that does other things while the agent works (poll with wsm_ui_poll,
+// give up with wsm_ui_cancel): checks the agent, gives r a fresh id, writes it. 0, or WSM_UI_EXIT_NOAGENT /
+// WSM_UI_EXIT_FAIL with err set.
+int wsm_ui_start(const char *support, wsm_ui_req *r, char *err, size_t errlen);
 // "<now>-<pid>-<n>": unique per process and call.
 void wsm_ui_new_id(char *out, size_t n, int64_t now_ms);
 // Removes pictures in <support>/ui older than max_age_ms (the agent, now and then). Returns how many.

@@ -555,9 +555,7 @@ void wsm_ui_new_id(char *out, size_t n, int64_t now_ms) {
     snprintf(out, n, "%lld-%ld-%u", (long long)now_ms, (long)getpid(), (unsigned)(++seq * 7919u + (unsigned)(now_ms % 1000)) % 100000u);
 }
 
-int wsm_ui_call(const char *support, wsm_ui_req *r, int timeout_ms, char **out, size_t *len, char *err, size_t errlen) {
-    *out = NULL;
-    *len = 0;
+int wsm_ui_start(const char *support, wsm_ui_req *r, char *err, size_t errlen) {
     int64_t now = wsm_now_ms(), age = wsm_apps_agent_age_ms(support, now);
     if (age < 0 || age > 15000) {
         set_err(err, errlen, "WSM's helper is not running in the Mac session (is someone logged in? `wsmg agents enable apps`)");
@@ -565,6 +563,14 @@ int wsm_ui_call(const char *support, wsm_ui_req *r, int timeout_ms, char **out, 
     }
     wsm_ui_new_id(r->id, sizeof r->id, now);
     if (wsm_ui_put(support, r)) { set_err(err, errlen, "could not write the request"); return WSM_UI_EXIT_FAIL; }
+    return 0;
+}
+
+int wsm_ui_call(const char *support, wsm_ui_req *r, int timeout_ms, char **out, size_t *len, char *err, size_t errlen) {
+    *out = NULL;
+    *len = 0;
+    int rc = wsm_ui_start(support, r, err, errlen);
+    if (rc) return rc;
     // The agent drops requests after WSM_UI_TTL_MS: waiting longer is pointless.
     if (timeout_ms <= 0 || timeout_ms > WSM_UI_TTL_MS) timeout_ms = (int)WSM_UI_TTL_MS;
     for (int waited = 0; waited <= timeout_ms; waited += 50) {

@@ -57,7 +57,7 @@ run $CC $CFLAGS -o "$TMP/test_motion" "$HERE/test_motion.c" "$SRC/common/wsm_mot
 run "$TMP/test_motion"
 
 # shellcheck disable=SC2086
-run $CC $CFLAGS -o "$TMP/test_sim" "$HERE/test_sim.c" "$SRC/common/wsm_sim.c" "$SRC/common/wsm_json.c" -lm
+run $CC $CFLAGS -o "$TMP/test_sim" "$HERE/test_sim.c" "$SRC/common/wsm_sim.c" "$SRC/common/wsm_motion.c" "$SRC/common/wsm_json.c" -lm
 run "$TMP/test_sim"
 
 # shellcheck disable=SC2086

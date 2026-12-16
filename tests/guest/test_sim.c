@@ -5,6 +5,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wsm_test.h"
 #include "../../src/wsm-guest-agent/common/wsm_sim.h"
+#include "../../src/wsm-guest-agent/common/wsm_motion.h"
 #include <math.h>
 #include <stdlib.h>
 
@@ -266,7 +267,7 @@ static void test_args(void) {
     CHECK(parse(&a, "boot", "A", "B", NULL, NULL, NULL, NULL, err) == -1);
     CHECK(parse(&a, "boot", "A", "-d", "B", NULL, NULL, NULL, err) == -1);
     CHECK(parse(&a, "tap", "120", "300.5", NULL, NULL, NULL, NULL, err) == 0 && a.cmd == WSM_SIM_TAP && near(a.v[0], 120) && near(a.v[1], 300.5) &&
-          a.ms == 60 && a.title_bar < 0);
+          a.ms == 100 && a.title_bar < 0 && !a.retry && !a.no_move);
     CHECK(parse(&a, "tap", "120", "300", "--ms", "800", "--device", "iPhone 15", err) == 0 && a.ms == 800 && !strcmp(a.device, "iPhone 15"));
     CHECK(parse(&a, "tap", "120", "300", "--title-bar", "52", NULL, NULL, err) == 0 && near(a.title_bar, 52));
     CHECK(parse(&a, "tap", "120", NULL, NULL, NULL, NULL, NULL, err) == -1 && strstr(err, "usage: tap"));
@@ -305,6 +306,85 @@ static void test_args(void) {
     CHECK(wsm_sim_cmd_name(WSM_SIM_NCMDS) == NULL);
 }
 
+// The motion and fps options (findings from the real Mac: coarse scroll input, a missed first tap, fps of the mirror).
+static void test_motion_args(void) {
+    wsm_sim_args a;
+    char err[300];
+    CHECK(parse(&a, "tap", "1", "2", "--retry", NULL, NULL, NULL, err) == 0 && a.retry && a.ms == WSM_SIM_TAP_MS);
+    CHECK(parse(&a, "tap", "1", "2", "--hz", "60", NULL, NULL, err) == -1);   // a tap has no motion
+    CHECK(parse(&a, "swipe", "1", "2", "3", "4", "--retry", NULL, err) == -1);
+    CHECK(parse(&a, "swipe", "1", "2", "3", "4", NULL, NULL, err) == 0 && a.hz == 0 && a.ease == WSM_EASE_INOUT);
+    CHECK(parse(&a, "swipe", "1", "2", "3", "4", "--hz", "240", err) == 0 && a.hz == 240);
+    CHECK(parse(&a, "swipe", "1", "2", "3", "4", "--hz", "display", err) == 0 && a.hz == WSM_MOTION_HZ_DISPLAY);
+    CHECK(parse(&a, "swipe", "1", "2", "3", "4", "--hz", "9", err) == -1 && strstr(err, "--hz"));
+    CHECK(parse(&a, "swipe", "1", "2", "3", "4", "--hz", "481", err) == -1);
+    CHECK(parse(&a, "swipe", "1", "2", "3", "4", "--ease", "linear", err) == 0 && a.ease == WSM_EASE_LINEAR);
+    CHECK(parse(&a, "swipe", "1", "2", "3", "4", "--ease", "bouncy", err) == -1 && strstr(err, "--ease"));
+    CHECK(parse(&a, "scroll", "down", NULL, NULL, NULL, NULL, NULL, err) == 0 && a.ease == WSM_EASE_FLING && a.hz == 0 && a.ms == WSM_SIM_SCROLL_MS);
+    CHECK(parse(&a, "scroll", "down", "--ease", "out", "--hz", "120", NULL, err) == 0 && a.ease == WSM_EASE_OUT && a.hz == 120);
+    CHECK(parse(&a, "scroll", "down", "--no-move", NULL, NULL, NULL, NULL, err) == 0 && a.no_move);
+    CHECK(parse(&a, "geometry", "--no-move", NULL, NULL, NULL, NULL, NULL, err) == 0 && a.no_move);
+    CHECK(parse(&a, "list", "--no-move", NULL, NULL, NULL, NULL, NULL, err) == -1);
+    // fps: the Simulator window's frames, optionally while scrolling.
+    CHECK(parse(&a, "fps", NULL, NULL, NULL, NULL, NULL, NULL, err) == 0 && a.cmd == WSM_SIM_FPS && a.seconds == 5 && !a.dir[0] && !a.json);
+    CHECK_STR(wsm_sim_cmd_name(WSM_SIM_FPS), "fps");
+    CHECK(parse(&a, "fps", "--seconds", "10", "--scroll", "down", "--json", NULL, err) == 0 && a.seconds == 10 && !strcmp(a.dir, "down") &&
+          a.json && a.ease == WSM_EASE_FLING && a.pause_ms == 100 && a.ms == WSM_SIM_SCROLL_MS && near(a.distance, 0.5));
+    CHECK(parse(&a, "fps", "--scroll", "up", "--hz", "display", "--pause", "0", err) == 0 && a.hz == WSM_MOTION_HZ_DISPLAY &&
+          a.pause_ms == 0);
+    CHECK(parse(&a, "fps", "--scroll", "left", "--distance", "0.8", "--ms", "400", err) == 0 && near(a.distance, 0.8) && a.ms == 400);
+    CHECK(parse(&a, "fps", "--seconds", "26", NULL, NULL, NULL, NULL, err) == -1 && strstr(err, "--seconds"));
+    CHECK(parse(&a, "fps", "--seconds", "0", NULL, NULL, NULL, NULL, err) == -1);
+    CHECK(parse(&a, "fps", "--scroll", "sideways", NULL, NULL, NULL, NULL, err) == -1 && strstr(err, "--scroll"));
+    CHECK(parse(&a, "fps", "--hz", "60", NULL, NULL, NULL, NULL, err) == -1 && strstr(err, "go with --scroll"));
+    CHECK(parse(&a, "fps", "--pause", "50", NULL, NULL, NULL, NULL, err) == -1);
+    CHECK(parse(&a, "fps", "extra", NULL, NULL, NULL, NULL, NULL, err) == -1 && strstr(err, "usage: fps"));
+    CHECK(parse(&a, "fps", "--retry", NULL, NULL, NULL, NULL, NULL, err) == -1);
+}
+
+// A 2560x1440 main display (menu bar 25 pt, Dock at the bottom) and a 1920x1080 one to its left.
+static const char *kDisplays =
+    "{\"ok\":true,\"windows\":[],\"displays\":["
+    "{\"x\":0,\"y\":0,\"width\":2560,\"height\":1440,\"main\":true,\"visible\":[0,25,2560,1345],\"hz\":120},"
+    "{\"x\":-1920,\"y\":0,\"width\":1920,\"height\":1080,\"main\":false,\"visible\":[-1920,0,1920,1080]},"
+    "{\"x\":\"bad\"},{\"x\":0,\"y\":0,\"width\":0,\"height\":10}]}";
+
+static void test_displays(void) {
+    wsm_sim_display d[4];
+    int n = wsm_sim_parse_displays(kDisplays, strlen(kDisplays), d, 4);
+    CHECK(n == 2);
+    CHECK(d[0].main && near(d[0].r.w, 2560) && near(d[0].visible.y, 25) && near(d[0].visible.h, 1345) && near(d[0].hz, 120));
+    CHECK(!d[1].main && near(d[1].r.x, -1920) && near(d[1].hz, 0));
+    CHECK(wsm_sim_parse_displays(kDisplays, strlen(kDisplays), d, 1) == 1);
+    const char *none = "{\"ok\":true,\"windows\":[]}", *bad = "{\"displays\":3}";
+    CHECK(wsm_sim_parse_displays(none, strlen(none), d, 4) == 0);   // an older agent: nothing to go by
+    CHECK(wsm_sim_parse_displays(bad, strlen(bad), d, 4) == -1);
+    CHECK(wsm_sim_parse_displays("{", 1, d, 4) == -1);
+    // no "visible": the whole display
+    const char *bare = "{\"displays\":[{\"x\":0,\"y\":0,\"width\":1440,\"height\":900}]}";
+    CHECK(wsm_sim_parse_displays(bare, strlen(bare), d, 4) == 1 && near(d[0].visible.w, 1440) && !d[0].main);
+
+    n = wsm_sim_parse_displays(kDisplays, strlen(kDisplays), d, 4);
+    double x = -1, y = -1;
+    // On the main display, on the left one, and across both: left alone.
+    CHECK(wsm_sim_place((wsm_sim_rect){100, 100, 456, 972}, d, n, &x, &y) == 0 && near(x, -1));
+    CHECK(wsm_sim_place((wsm_sim_rect){-1800, 50, 456, 972}, d, n, &x, &y) == 0);
+    CHECK(wsm_sim_place((wsm_sim_rect){-200, 50, 456, 972}, d, n, &x, &y) == 0);
+    // What the Mac showed: x = 2560, just past the main display's right edge.
+    CHECK(wsm_sim_place((wsm_sim_rect){2560, 100, 456, 972}, d, n, &x, &y) == 1 && near(x, 1052) && near(y, 25));
+    // Half off the bottom, and below the shorter left display.
+    CHECK(wsm_sim_place((wsm_sim_rect){500, 1000, 456, 972}, d, n, &x, &y) == 1);
+    CHECK(wsm_sim_place((wsm_sim_rect){-1000, 1100, 456, 300}, d, n, &x, &y) == 1);
+    // Taller than the visible area: moved to the top, and the caller is told it still won't all show.
+    CHECK(wsm_sim_place((wsm_sim_rect){3000, 0, 600, 1400}, d, n, &x, &y) == 2 && near(x, 980) && near(y, 25));
+    CHECK(wsm_sim_place((wsm_sim_rect){3000, 0, 3000, 400}, d, n, &x, &y) == 2 && near(x, 0));
+    // No main display flagged: the first one.
+    d[0].main = 0;
+    CHECK(wsm_sim_place((wsm_sim_rect){5000, 0, 460, 400}, d, n, &x, &y) == 1 && near(x, 1050));
+    CHECK(wsm_sim_place((wsm_sim_rect){5000, 0, 460, 400}, d, 0, &x, &y) == -1);
+    CHECK(wsm_sim_place((wsm_sim_rect){5000, 0, 0, 400}, d, n, &x, &y) == -1);
+}
+
 int main(void) {
     test_simctl();
     test_pick();
@@ -312,5 +392,7 @@ int main(void) {
     test_geometry();
     test_scroll();
     test_args();
+    test_motion_args();
+    test_displays();
     return test_summary("test_sim");
 }

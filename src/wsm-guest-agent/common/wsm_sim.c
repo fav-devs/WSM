@@ -3,6 +3,7 @@
 #define _DARWIN_C_SOURCE
 #include "wsm_sim.h"
 #include "wsm_json.h"
+#include "wsm_motion.h"
 #include <ctype.h>
 #include <math.h>   // isfinite, fabs, fmin (libSystem on macOS; -lm for the Linux tests)
 #include <stdio.h>
@@ -366,9 +367,59 @@ int wsm_sim_scroll_path(double dev_w, double dev_h, const char *dir, double dist
     return 0;
 }
 
+// ------------------------------------------------------------------ displays
+
+static int rect_of(const wj *x, const wj *y, const wj *w, const wj *h, wsm_sim_rect *r) {
+    if (!x || !y || !w || !h || x->t != WJ_NUM || y->t != WJ_NUM || w->t != WJ_NUM || h->t != WJ_NUM) return -1;
+    if (!(w->n > 0 && h->n > 0)) return -1;
+    r->x = x->n; r->y = y->n; r->w = w->n; r->h = h->n;
+    return 0;
+}
+
+int wsm_sim_parse_displays(const char *json, size_t len, wsm_sim_display *out, int max) {
+    char err[80];
+    wj *v = json ? wj_parse(json, len, err, sizeof err) : NULL;
+    if (!v) return -1;
+    const wj *list = wj_get(v, "displays");
+    if (!list) { wj_free(v); return 0; }
+    if (list->t != WJ_ARR) { wj_free(v); return -1; }
+    int n = 0;
+    for (size_t i = 0; i < list->count && n < max; i++) {
+        const wj *e = list->items[i], *vis = wj_get(e, "visible"), *m = wj_get(e, "main"), *hz = wj_get(e, "hz");
+        wsm_sim_display *d = &out[n];
+        memset(d, 0, sizeof *d);
+        if (rect_of(wj_get(e, "x"), wj_get(e, "y"), wj_get(e, "width"), wj_get(e, "height"), &d->r)) continue;
+        d->visible = d->r;
+        if (vis && vis->t == WJ_ARR && vis->count == 4) rect_of(vis->items[0], vis->items[1], vis->items[2], vis->items[3], &d->visible);
+        d->main = m && m->t == WJ_BOOL && m->b;
+        d->hz = hz && hz->t == WJ_NUM && hz->n > 0 ? hz->n : 0;
+        n++;
+    }
+    wj_free(v);
+    return n;
+}
+
+static double overlap(wsm_sim_rect a, wsm_sim_rect b) {
+    const double w = fmin(a.x + a.w, b.x + b.w) - fmax(a.x, b.x), h = fmin(a.y + a.h, b.y + b.h) - fmax(a.y, b.y);
+    return w > 0 && h > 0 ? w * h : 0;
+}
+
+int wsm_sim_place(wsm_sim_rect win, const wsm_sim_display *d, int n, double *x, double *y) {
+    if (n <= 0 || !(win.w > 0 && win.h > 0)) return -1;
+    double seen = 0;
+    for (int i = 0; i < n; i++) seen += overlap(win, d[i].r);   // displays do not overlap one another
+    if (seen >= win.w * win.h - 0.5) return 0;
+    const wsm_sim_display *m = &d[0];
+    for (int i = 0; i < n; i++) if (d[i].main) { m = &d[i]; break; }
+    const wsm_sim_rect v = m->visible;
+    *x = v.x + (v.w > win.w ? floor((v.w - win.w) / 2) : 0);
+    *y = v.y;
+    return win.w > v.w || win.h > v.h ? 2 : 1;
+}
+
 // ------------------------------------------------------------------ arguments
 
-static const char *const kCmds[WSM_SIM_NCMDS] = {"list", "boot", "tap", "swipe", "scroll", "type", "home", "screenshot", "geometry"};
+static const char *const kCmds[WSM_SIM_NCMDS] = {"list", "boot", "tap", "swipe", "scroll", "type", "home", "screenshot", "geometry", "fps"};
 
 const char *wsm_sim_cmd_name(int cmd) { return cmd >= 0 && cmd < WSM_SIM_NCMDS ? kCmds[cmd] : NULL; }
 
@@ -394,12 +445,14 @@ int wsm_sim_parse_args(int argc, const char *const *argv, wsm_sim_args *a, char 
     a->cmd = -1;
     a->ms = -1;
     a->repeat = 1;
-    a->pause_ms = 200;
     a->distance = 0.5;
     a->title_bar = -1;
-    if (argc < 1 || !argv[0]) return set_err(err, errlen, "usage: wsm_sim list|boot|tap|swipe|scroll|type|home|screenshot|geometry ...");
+    a->ease = -1;
+    a->seconds = 5;
+    a->pause_ms = -1;
+    if (argc < 1 || !argv[0]) return set_err(err, errlen, "usage: wsmg sim list|boot|tap|swipe|scroll|type|home|screenshot|geometry|fps ...");
     for (int i = 0; i < WSM_SIM_NCMDS; i++) if (!strcmp(argv[0], kCmds[i])) a->cmd = i;
-    if (a->cmd < 0) return set_err(err, errlen, "unknown command (list, boot, tap, swipe, scroll, type, home, screenshot, geometry)");
+    if (a->cmd < 0) return set_err(err, errlen, "unknown command (list, boot, tap, swipe, scroll, type, home, screenshot, geometry, fps)");
     const char *pos[5];
     int npos = 0;
     char m[200];
@@ -413,16 +466,37 @@ int wsm_sim_parse_args(int argc, const char *const *argv, wsm_sim_args *a, char 
         } else if (!strcmp(x, "--title-bar") && next && c != WSM_SIM_LIST && c != WSM_SIM_BOOT && c != WSM_SIM_SHOT) {
             if (num(next, 0, WSM_SIM_MAX_TITLE * 2, &a->title_bar)) return set_err(err, errlen, "--title-bar takes points, 0..240");
             i++;
-        } else if (!strcmp(x, "--ms") && next && (c == WSM_SIM_TAP || c == WSM_SIM_SWIPE || c == WSM_SIM_SCROLL)) {
+        } else if (!strcmp(x, "--ms") && next && (c == WSM_SIM_TAP || c == WSM_SIM_SWIPE || c == WSM_SIM_SCROLL || c == WSM_SIM_FPS)) {
             if (inum(next, c == WSM_SIM_TAP ? 1 : 0, 10000, &a->ms)) return set_err(err, errlen, "--ms is 0..10000 (tap: 1..10000)");
             i++;
         } else if (!strcmp(x, "--repeat") && next && c == WSM_SIM_SCROLL) {
             if (inum(next, 1, 100, &a->repeat)) return set_err(err, errlen, "--repeat is 1..100");
             i++;
-        } else if (!strcmp(x, "--pause") && next && c == WSM_SIM_SCROLL) {
+        } else if (!strcmp(x, "--pause") && next && (c == WSM_SIM_SCROLL || c == WSM_SIM_FPS)) {
             if (inum(next, 0, 10000, &a->pause_ms)) return set_err(err, errlen, "--pause is 0..10000 ms");
             i++;
-        } else if (!strcmp(x, "--distance") && next && c == WSM_SIM_SCROLL) {
+        } else if (!strcmp(x, "--hz") && next && (c == WSM_SIM_SWIPE || c == WSM_SIM_SCROLL || c == WSM_SIM_FPS)) {
+            int hz = 0;
+            if (!strcmp(next, "display")) hz = WSM_MOTION_HZ_DISPLAY;
+            else if (inum(next, WSM_MOTION_HZ_MIN, WSM_MOTION_HZ_MAX, &hz)) return set_err(err, errlen, "--hz is 10..480, or display");
+            a->hz = hz;
+            i++;
+        } else if (!strcmp(x, "--ease") && next && (c == WSM_SIM_SWIPE || c == WSM_SIM_SCROLL || c == WSM_SIM_FPS)) {
+            if ((a->ease = wsm_ease_from_name(next)) < 0) return set_err(err, errlen, "--ease is linear, in-out, out or fling");
+            i++;
+        } else if (!strcmp(x, "--retry") && c == WSM_SIM_TAP) {
+            a->retry = 1;
+        } else if (!strcmp(x, "--seconds") && next && c == WSM_SIM_FPS) {
+            if (inum(next, 1, WSM_SIM_FPS_MAX_S, &a->seconds)) return set_err(err, errlen, "--seconds is 1..25");
+            i++;
+        } else if (!strcmp(x, "--scroll") && next && c == WSM_SIM_FPS) {
+            if (strcmp(next, "up") && strcmp(next, "down") && strcmp(next, "left") && strcmp(next, "right"))
+                return set_err(err, errlen, "--scroll is up, down, left or right");
+            copy_to(a->dir, sizeof a->dir, next);
+            i++;
+        } else if (!strcmp(x, "--no-move") && c != WSM_SIM_LIST && c != WSM_SIM_BOOT && c != WSM_SIM_SHOT) {
+            a->no_move = 1;
+        } else if (!strcmp(x, "--distance") && next && (c == WSM_SIM_SCROLL || c == WSM_SIM_FPS)) {
             if (num(next, 0.1, 0.9, &a->distance)) return set_err(err, errlen, "--distance is 0.1..0.9 (a fraction of the screen)");
             i++;
         } else if (!strcmp(x, "--no-open") && c == WSM_SIM_BOOT) {
@@ -435,7 +509,7 @@ int wsm_sim_parse_args(int argc, const char *const *argv, wsm_sim_args *a, char 
             if (strlen(next) >= sizeof a->out || !*next) return set_err(err, errlen, "--out: path too long");
             copy_to(a->out, sizeof a->out, next);
             i++;
-        } else if (!strcmp(x, "--json") && (c == WSM_SIM_LIST || c == WSM_SIM_GEOMETRY)) {
+        } else if (!strcmp(x, "--json") && (c == WSM_SIM_LIST || c == WSM_SIM_GEOMETRY || c == WSM_SIM_FPS)) {
             a->json = 1;
         } else if (!strcmp(x, "--")) {
             for (i++; i < argc && npos < 5; i++) pos[npos++] = argv[i];
@@ -451,6 +525,14 @@ int wsm_sim_parse_args(int argc, const char *const *argv, wsm_sim_args *a, char 
     switch (a->cmd) {
         case WSM_SIM_LIST: case WSM_SIM_HOME: case WSM_SIM_GEOMETRY:
             if (npos) return set_err(err, errlen, "this command takes no arguments");
+            break;
+        case WSM_SIM_FPS:
+            if (npos) return set_err(err, errlen, "usage: fps [--seconds N] [--scroll up|down|left|right] [--hz N] [--json]");
+            if (!a->dir[0] && (a->ms >= 0 || a->pause_ms >= 0 || a->hz || a->ease >= 0 || a->distance != 0.5))
+                return set_err(err, errlen, "--ms, --pause, --hz, --ease and --distance go with --scroll");
+            if (a->ms < 0) a->ms = WSM_SIM_SCROLL_MS;
+            if (a->pause_ms < 0) a->pause_ms = 100;   // flings back to back: iOS's momentum carries over the gap
+            if (a->ease < 0) a->ease = WSM_EASE_FLING;
             break;
         case WSM_SIM_BOOT:
             if (npos > 1 || (npos == 1 && a->device[0])) return set_err(err, errlen, "usage: boot NAME|UDID [--no-open]");
@@ -469,14 +551,16 @@ int wsm_sim_parse_args(int argc, const char *const *argv, wsm_sim_args *a, char 
                     snprintf(m, sizeof m, "not a coordinate: %.60s (device points, 0 or more)", pos[i]);
                     return set_err(err, errlen, m);
                 }
-            if (a->ms < 0) a->ms = a->cmd == WSM_SIM_TAP ? 60 : 300;
+            if (a->ms < 0) a->ms = a->cmd == WSM_SIM_TAP ? WSM_SIM_TAP_MS : WSM_SIM_SWIPE_MS;
+            if (a->cmd == WSM_SIM_SWIPE && a->ease < 0) a->ease = WSM_EASE_INOUT;   // a swipe stops where it ends
             break;
         }
         case WSM_SIM_SCROLL:
             if (npos != 1 || (strcmp(pos[0], "up") && strcmp(pos[0], "down") && strcmp(pos[0], "left") && strcmp(pos[0], "right")))
                 return set_err(err, errlen, "usage: scroll up|down|left|right [--repeat N] [--ms N] [--distance F] [--pause MS]");
             copy_to(a->dir, sizeof a->dir, pos[0]);
-            if (a->ms < 0) a->ms = 250;
+            if (a->ms < 0) a->ms = WSM_SIM_SCROLL_MS;
+            if (a->ease < 0) a->ease = WSM_EASE_FLING;   // a flick: iOS scrolls on with its own momentum
             break;
         case WSM_SIM_TYPE:
             if ((npos == 1) == a->text_stdin || npos > 1) return set_err(err, errlen, "usage: type TEXT | type --stdin");
@@ -490,5 +574,6 @@ int wsm_sim_parse_args(int argc, const char *const *argv, wsm_sim_args *a, char 
             if (a->base64 && a->out[0]) return set_err(err, errlen, "screenshot takes --out or --base64, not both");
             break;
     }
+    if (a->pause_ms < 0) a->pause_ms = 200;
     return 0;
 }
