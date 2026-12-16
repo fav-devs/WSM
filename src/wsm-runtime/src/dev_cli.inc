@@ -1003,7 +1003,7 @@ static int cmd_dev_run(const Ctx& c, DevCtx& d) {
     std::string why;
     const Ready rd = ensure_ready(c, StartMode::Start, 300, is_console(STD_ERROR_HANDLE), why);
     if (rd != Ready::Yes) { err("wsm dev: " + why + "\n"); return exit_for(rd); }
-    const KeepAwake awake(c);   // POST /api/vm/busy every 30 s: no idle pause while the loop runs
+    KeepAwake awake(c, "dev", "wsm dev");   // POST /api/vm/busy every 30 s: no idle pause while the loop runs
     SetConsoleCtrlHandler(dev_ctrl, TRUE);
     struct CtrlOff { ~CtrlOff() { SetConsoleCtrlHandler(dev_ctrl, FALSE); } } ctrl_off;
 
@@ -1313,7 +1313,7 @@ static int cmd_dev_bench(const Ctx& c, DevCtx& d) {
     std::string why, e;
     const Ready rd = ensure_ready(c, StartMode::Start, 300, is_console(STD_ERROR_HANDLE), why);
     if (rd != Ready::Yes) { err("wsm dev bench: " + why + "\n"); return exit_for(rd); }
-    const KeepAwake awake(c);
+    KeepAwake awake(c, "dev", "wsm dev bench");
     SetConsoleCtrlHandler(dev_ctrl, TRUE);
 
     // The file to touch.
