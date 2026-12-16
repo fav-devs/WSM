@@ -58,8 +58,11 @@ To turn it off, unset the variables, or set `WSM_EAS_ARCHIVE_CACHE=0` or `WSM_EA
 
 From `build/utils/repository.js` and `vcs/clients/git.js`, with `requireCommit: false` (the default):
 
-1. `git clone --no-checkout --no-hardlinks --depth 1 file://<repo root>`. The clone has no working tree and no
-   index, so only its `.git` reaches the archive.
+1. `git clone --no-checkout --no-hardlinks --depth 1 file://<repo root>`. The root is `git rev-parse
+   --show-toplevel`, which is the real path (`/private/var/...` for `/var/...` on macOS, and the target of a
+   symlinked project directory), and on Windows the URL is `file:///C:/...`. The URL becomes the clone's
+   `remote.origin.url`, so the cache clones from the same one. The clone has no working tree and no index, so
+   only its `.git` reaches the archive.
 2. `fs.cp(<repo root>, <clone>)` with eas-cli's `Ignore` as the filter. `.git` and `node_modules` are always
    skipped. Then every `.gitignore` applies, or only `.easignore` if that file exists.
 3. `tar.create({ gzip: true, portable: true, prefix: "project" })` of the result. The build plugin then copies
@@ -341,7 +344,8 @@ non-ASCII, long-path and empty-directory entries, and a nested `.gitignore` with
   - the preload hooks through a fake eas-cli: fallback on `requireCommit`, the version guard, `NODE_OPTIONS`
     cleanup, loading from a path with a space, overlap;
   - the log parser.
-- **With `EAS_CLI_DIR=<eas-cli package dir>`** (16 more checks, run with eas-cli 28.3.1):
+- **With `EAS_CLI_DIR=<eas-cli package dir>`** (16 more checks, run with eas-cli 28.3.1 and 28.2.0, also from a
+  temp directory behind a symlink as on macOS):
   - the extracted archive equals eas-cli's own in git and NoVcs mode: files, modes, links, contents, the
     `.git` facts and file list;
   - a generated `.easignore` passes the matcher checks, and eas-cli's own archive with it drops only the
@@ -349,6 +353,12 @@ non-ASCII, long-path and empty-directory entries, and a nested `.gitignore` with
   - the cached archive still equals eas-cli's with the `.easignore`;
   - `--exclude-git` works;
   - the preload inside the real eas-cli gives the same contents.
+
+File names are compared in NFC: macOS tar (libarchive) extracts names, and symlink targets, in NFD, which APFS
+also finds by their NFC name. eas-cli's archive and the cache's are extracted the same way, so this affects only the
+comparison with the working tree. On Windows the suite is skipped (it tests macOS guest code: symlinks, executable
+bits); `WSM_EAS_TEST_WIN32=1` runs it anyway, with `--force-local` for GNU tar, which otherwise reads `C:` in
+`-f C:\...` as a remote host.
 
 Not tested here:
 - a build on the Mac guest itself: all the timings above come from a Linux container;
