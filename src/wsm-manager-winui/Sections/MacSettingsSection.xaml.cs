@@ -2,12 +2,12 @@ using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Navigation;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
+// Now the Mac section of the Settings page (was the Mac settings page).
 // Mac > Settings: the Mac's WSM switches (MacSettings.cs). Every change goes to macOS and the page shows the list
 // the Mac sends back, so it always shows what the Mac really has, not what was asked for.
-public sealed partial class MacSettingsPage : Page
+public sealed partial class MacSettingsSection : UserControl, ISection
 {
     bool rendering, busy;
     // SIP (Sip in MacSettings.cs): what wsmd has; sipQuiet while the switch is set from code, sipBusy while asking or saving.
@@ -19,13 +19,14 @@ public sealed partial class MacSettingsPage : Page
     Glass.State? glass;
     bool glassQuiet, glassBusy;
 
-    public MacSettingsPage() => InitializeComponent();
-    protected override async void OnNavigatedTo(NavigationEventArgs e)
+    public MacSettingsSection() => InitializeComponent();
+    public async void Shown()
     {
         var macosLoad = RefreshMacos(firstLook: true);
         await Refresh();
         await macosLoad;
     }
+    public void Hidden() { }
 
     async Task Refresh()
     {

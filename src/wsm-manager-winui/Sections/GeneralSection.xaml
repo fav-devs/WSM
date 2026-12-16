@@ -1,10 +1,11 @@
-<Page x:Class="WsmManager.Pages.SettingsPage"
+<UserControl x:Class="WsmManager.Sections.GeneralSection"
       xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:tk="using:CommunityToolkit.WinUI.Controls"
       xmlns:local="using:WsmManager">
-  <!-- General, after PowerToys' General page: version and updates first, then the runtime, then the rest. -->
-  <local:PageShell Title="General">
+  <!-- Now the General section of the Settings page. Disk space (Storage) moved to StorageSection, on the Resources page.
+       General, after PowerToys' General page: version and updates first, then the runtime, then the rest. -->
+  <local:SectionShell Title="General">
     <StackPanel Style="{StaticResource CardStack}">
       <TextBlock Text="Version" Style="{StaticResource SectionHeader}" Margin="1,0,0,4"/>
       <tk:SettingsExpander x:Name="UpdateCard" Header="WSM" IsExpanded="True">
@@ -37,14 +38,6 @@
       <tk:SettingsCard Header="Start with Windows">
         <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7E8;"/></tk:SettingsCard.HeaderIcon>
         <ToggleSwitch x:Name="AutoStartSwitch" Toggled="AutoStart_Toggled"/>
-      </tk:SettingsCard>
-      <tk:SettingsCard x:Name="StorageCard" Header="Storage" Visibility="Collapsed">
-        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xEDA2;"/></tk:SettingsCard.HeaderIcon>
-        <StackPanel Orientation="Horizontal" Spacing="12">
-          <local:Badge x:Name="DriveBadge" Glyph="&#xEDA2;" Visibility="Collapsed"/>
-          <Button x:Name="FreeSpaceButton" Content="Free up space" Click="FreeSpace_Click"
-                  ToolTipService.ToolTip="Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open."/>
-        </StackPanel>
       </tk:SettingsCard>
 
       <TextBlock Text="Appearance" Style="{StaticResource SectionHeader}"/>
@@ -134,5 +127,5 @@
         <Button Content="Repair" Click="Repair_Click"/>
       </tk:SettingsCard>
     </StackPanel>
-  </local:PageShell>
-</Page>
+  </local:SectionShell>
+</UserControl>

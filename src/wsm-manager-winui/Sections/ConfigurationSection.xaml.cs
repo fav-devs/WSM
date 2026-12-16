@@ -2,15 +2,15 @@ using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
-using Microsoft.UI.Xaml.Navigation;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
+// Now the Configuration section of the Settings page (was the Configuration page).
 // wsm.toml, the file that holds all of WSM's settings (docs/wsmfile.md). The daemon checks, diffs and applies it:
 //   POST /api/config/validate|diff|apply {text, save}, GET /api/config/current|export|template, POST /api/config/rollback.
 // The editor checks as you type. Apply changes only what differs and saves the text as runtime\config\wsm.toml.
-public sealed partial class ConfigurationPage : Page
+public sealed partial class ConfigurationSection : UserControl, ISection
 {
-    // Kept while the Manager runs, so leaving the page never loses an edit.
+    // Kept while the Manager runs, so leaving the page (Hidden) never loses an edit.
     static string? draft;
     static string saved = "";
     static string savedPath = "";
@@ -20,20 +20,20 @@ public sealed partial class ConfigurationPage : Page
     bool loading, busy;
     int checkGeneration;
 
-    public ConfigurationPage()
+    public ConfigurationSection()
     {
         InitializeComponent();
         checkTimer.Tick += async (_, _) => { checkTimer.Stop(); await Check(quiet: true); };
     }
 
-    protected override async void OnNavigatedTo(NavigationEventArgs e)
+    public async void Shown()
     {
         if (draft == null) await LoadSaved();
         else SetText(draft);
         UpdateLabels();
         await Check(quiet: true);
     }
-    protected override void OnNavigatedFrom(NavigationEventArgs e) { checkTimer.Stop(); draft = Text(); }
+    public void Hidden() { checkTimer.Stop(); draft = Text(); }
 
     // TextBox keeps \r line ends; the daemon and the file use \n.
     string Text() => Editor.Text.Replace("\r\n", "\n").Replace('\r', '\n');

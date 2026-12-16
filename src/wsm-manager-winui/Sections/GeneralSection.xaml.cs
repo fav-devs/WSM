@@ -2,35 +2,35 @@ using System.Text.Json.Nodes;
 using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Navigation;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
-public sealed partial class SettingsPage : Page
+// The General section of the Settings page (was the General page, SettingsPage). Disk space is StorageSection now.
+public sealed partial class GeneralSection : UserControl, ISection
 {
     bool rendering;
     JsonNode? gpu, update;
     readonly DispatcherTimer updatePoll = new() { Interval = TimeSpan.FromMilliseconds(1500) };
     readonly DispatcherTimer passwordHide = new() { Interval = TimeSpan.FromSeconds(60) };
     readonly DispatcherTimer guestPoll = new() { Interval = TimeSpan.FromMilliseconds(1500) };
-    bool shown;   // a refresh that ends after the page was left must not start the guest poll again
+    bool shown;   // a refresh that ends after the section was left must not start the guest poll again
 
-    public SettingsPage()
+    public GeneralSection()
     {
         InitializeComponent();
         updatePoll.Tick += async (_, _) => { updatePoll.Stop(); await RefreshUpdate(); };
         passwordHide.Tick += (_, _) => HidePassword();
         guestPoll.Tick += async (_, _) => { guestPoll.Stop(); await RefreshGuest(); };
     }
-    protected override async void OnNavigatedTo(NavigationEventArgs e)
+    public async void Shown()
     {
         shown = true;
         Wsm.Changed += RenderRuntime;
         RenderRuntime();
         // The runtime password needs wsm_manager_bridge.dll (the same code the launcher ran in-process); without it the section stays hidden.
         AccountSection.Visibility = Bridge.Available ? Visibility.Visible : Visibility.Collapsed;
-        await Task.WhenAll(RefreshAutoStart(), RefreshScale(), RefreshStorage(), RefreshGpu(), RefreshUpdate(), RefreshShortcuts(), RefreshShell(), RefreshGuest());
+        await Task.WhenAll(RefreshAutoStart(), RefreshScale(), RefreshGpu(), RefreshUpdate(), RefreshShortcuts(), RefreshShell(), RefreshGuest());
     }
-    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    public void Hidden()
     {
         shown = false;
         Wsm.Changed -= RenderRuntime;
@@ -120,29 +120,6 @@ public sealed partial class SettingsPage : Page
         ScaleBox.IsEnabled = true;
         await RefreshScale();
     }
-
-    async Task RefreshStorage()
-    {
-        var r = await Api.Get("/api/system/storage");
-        if (r.Offline || r.Json is null) return;
-        var s = r.Json;
-        StorageCard.Visibility = Visibility.Visible;
-        // Only a real drive letter is shown: some wsmd builds report "\\" when the disk's path starts with \\?\.
-        var drive = s.S("drive") ?? "";
-        bool known = System.Text.RegularExpressions.Regex.IsMatch(drive, "^[A-Za-z]:$");
-        var bus = s.S("bus") switch { "nvme" => "NVMe SSD", "usb" => "USB drive", "sata" => "SATA", _ => "" };
-        DriveBadge.Text = known ? (bus.Length > 0 ? $"{drive.ToUpperInvariant()} · {bus}" : drive.ToUpperInvariant()) : bus;
-        DriveBadge.Visibility = DriveBadge.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        bool slow = known && s.B("slow");
-        DriveBadge.Tone = slow ? "busy" : "neutral";
-        StorageCard.Note(slow ? "On a hard disk: Mac apps start much faster from an SSD." : null);
-        // Freeing space rewrites the disk, which would discard restore points: say so while there are any.
-        var points = (await Api.Get("/api/snapshots")).Json.A("points").Items().Count();
-        ToolTipService.SetToolTip(FreeSpaceButton, points > 0
-            ? "Not available while restore points exist: it rewrites the disk and would discard them."
-            : "Gives unused space inside macOS back to Windows. Runs the next time no Mac app is open.");
-    }
-    async void FreeSpace_Click(object s, RoutedEventArgs e) => await Diagnostics.FreeUpSpace();
 
     // ---------- graphics ----------
     async Task RefreshGpu()
