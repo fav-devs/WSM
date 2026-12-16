@@ -4,14 +4,14 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
-using Microsoft.UI.Xaml.Navigation;
 using Windows.System;
 using Windows.UI.Core;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
+// The Desktop section of the Mac page (Pages/MacPage.cs).
 // Mac desktop settings. Every change goes through Desk.ChooseAsync, which keeps the whole configuration and sends all of it:
 // wsmd resets any field a POST /api/desktop leaves out.
-public sealed partial class DesktopPage : Page
+public sealed partial class DesktopSection : UserControl, ISection
 {
     static readonly Dictionary<string, string> ScaleNotes = new()
     {
@@ -26,19 +26,19 @@ public sealed partial class DesktopPage : Page
     bool? sessionAvailable;
     readonly DispatcherTimer pwTimer = new() { Interval = TimeSpan.FromSeconds(30) };
 
-    public DesktopPage()
+    public DesktopSection()
     {
         InitializeComponent();
         pwTimer.Tick += (_, _) => HidePassword();
     }
-    protected override void OnNavigatedTo(NavigationEventArgs e)
+    public void Shown()
     {
         Desk.Changed += Render; Wsm.Changed += OnRuntime; Profiles.Changed += Render;
         Render();
         _ = Desk.RefreshAsync();
         _ = RefreshSession();
     }
-    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    public void Hidden()
     {
         Desk.Changed -= Render; Wsm.Changed -= OnRuntime; Profiles.Changed -= Render;
         if (capturing) EndCapture();

@@ -4,25 +4,25 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
-using Microsoft.UI.Xaml.Navigation;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
+// The Running section of the Mac page (Pages/MacPage.cs).
 // GET /api/mac/apps every 3 s while shown; POST /api/mac/apps/{activate,hide,quit} {"bundle"} and /api/mac/apps/sync.
 // GET /api/companion/log and POST /api/companion/push. What to show comes from MacApps (tested on Linux).
 // The cards are rebuilt only when the answer changed, so a poll never takes the keyboard focus away.
-public sealed partial class RunningPage : Page
+public sealed partial class RunningSection : UserControl, ISection
 {
     readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(3) };
     string appsKey = "", logKey = "";
     bool refreshing;
 
-    public RunningPage()
+    public RunningSection()
     {
         InitializeComponent();
         poll.Tick += async (_, _) => await Refresh();
     }
-    protected override async void OnNavigatedTo(NavigationEventArgs e) { appsKey = logKey = ""; poll.Start(); await Refresh(); }
-    protected override void OnNavigatedFrom(NavigationEventArgs e) => poll.Stop();
+    public async void Shown() { appsKey = logKey = ""; poll.Start(); await Refresh(); }
+    public void Hidden() => poll.Stop();
 
     async Task Refresh()
     {

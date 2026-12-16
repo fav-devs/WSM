@@ -2,13 +2,13 @@ using System.Text.Json.Nodes;
 using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Navigation;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
+// The Snapshots section of the Mac page (Pages/MacPage.cs).
 // Restore points, clones and which Mac is active, like the web Manager's Snapshots view.
 // GET /api/snapshots, /api/snapshots/space, /api/vms; POST /api/snapshots { action: create|restore|delete|export|import|settings },
 // /api/vm/clone, /api/vm/activate. One background job at a time, polled every second while it runs.
-public sealed partial class SnapshotsPage : Page
+public sealed partial class SnapshotsSection : UserControl, ISection
 {
     static readonly Dictionary<string, string> Reason = new()
     { ["update"] = "Before update", ["repair"] = "Before repair", ["restore"] = "Before restore", ["risky"] = "Before a risky change" };
@@ -23,14 +23,14 @@ public sealed partial class SnapshotsPage : Page
     string jobSeen = "";
     readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(1) };
 
-    public SnapshotsPage()
+    public SnapshotsSection()
     {
         InitializeComponent();
         poll.Tick += async (_, _) => { poll.Stop(); await Refresh(); };
         BackupDir.Text = Store.Get("backup-dir")?.GetValue<string>() ?? "";
     }
-    protected override async void OnNavigatedTo(NavigationEventArgs e) { visible = true; await Refresh(); }
-    protected override void OnNavigatedFrom(NavigationEventArgs e) { visible = false; poll.Stop(); }
+    public async void Shown() { visible = true; await Refresh(); }
+    public void Hidden() { visible = false; poll.Stop(); }
 
     static string When(JsonNode? n, string k) => DateTimeOffset.FromUnixTimeSeconds((long)n.D(k)).LocalDateTime.ToString("g");
 
