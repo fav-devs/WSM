@@ -2,8 +2,9 @@ using System.Text.Json.Nodes;
 using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
+// Part of the Devices section of the Devices & Notifications page.
 // Virtual devices shared with Windows (docs/virtual-devices.md):
 //   GET/POST /api/settings/devices   {bus, audio{enabled,output,input}, camera{mode,device,transfer}, wifi_status,
 //                                     input{enabled,rules[{match,forward}]}, usb_remember[], status{bus_open,session,last_error,devices[]}}
@@ -11,7 +12,7 @@ namespace WsmManager.Pages;
 //   GET /api/devices/usb, POST /api/devices/usb/give|return|choice  (the dedicated USB device flow)
 // POST bodies carry only what changed; wsmd merges them. Audio, camera and Wi-Fi apply at the next macOS start,
 // input rules and USB choices at once.
-public sealed partial class DevicesPage
+public sealed partial class DevicesSection
 {
     JsonNode? virt;                  // the last GET /api/settings/devices
     bool endpointsLoaded;

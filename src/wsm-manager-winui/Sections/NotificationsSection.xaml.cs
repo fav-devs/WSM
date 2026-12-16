@@ -2,18 +2,18 @@ using System.Text.Json.Nodes;
 using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Navigation;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
+// A section of the Devices & Notifications page (Pages/DevicesNotificationsPage.cs).
 // GET/POST /api/settings/notifications (a POST carries only the keys that change), POST /api/notify/test.
-public sealed partial class NotificationsPage : Page
+public sealed partial class NotificationsSection : UserControl, ISection
 {
     bool rendering;
     JsonNode? notify;
 
-    public NotificationsPage() => InitializeComponent();
-    protected override async void OnNavigatedTo(NavigationEventArgs e) { Wsm.AppsChanged += AppsChanged; await Refresh(); }
-    protected override void OnNavigatedFrom(NavigationEventArgs e) => Wsm.AppsChanged -= AppsChanged;
+    public NotificationsSection() => InitializeComponent();
+    public async void Shown() { Wsm.AppsChanged += AppsChanged; await Refresh(); }
+    public void Hidden() => Wsm.AppsChanged -= AppsChanged;
     // The app list is polled every few seconds: rebuild the rules only when an app was added or removed.
     string appKey = "";
     static string AppKey() => string.Join("|", Wsm.Apps.Select(a => a.S("id")));

@@ -2,16 +2,17 @@ using System.Text.Json.Nodes;
 using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Navigation;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
+// A section of the Devices & Notifications page (Pages/DevicesNotificationsPage.cs).
 // GET/POST /api/settings/second-display, /api/settings/canvas-display; GET /api/usb/devices, POST /api/usb/attach and /api/usb/detach ("bus address product vendor").
-public sealed partial class DevicesPage : Page
+public sealed partial class DevicesSection : UserControl, ISection
 {
     bool rendering;
 
-    public DevicesPage() => InitializeComponent();
-    protected override async void OnNavigatedTo(NavigationEventArgs e) => await Task.WhenAll(RefreshSecond(), RefreshCanvas(), RefreshMic(), RefreshVirtual(), RefreshMacDisplay());   // RefreshVirtual: DevicesPage.Virtual.cs
+    public DevicesSection() => InitializeComponent();
+    public async void Shown() => await Task.WhenAll(RefreshSecond(), RefreshCanvas(), RefreshMic(), RefreshVirtual(), RefreshMacDisplay());   // RefreshVirtual: DevicesSection.Virtual.cs
+    public void Hidden() { }
 
     // ---------- Mac display resolution: GET/POST /api/vm/guest-display {setting:{mode}, resolved, current, restart_required} ----------
     async Task RefreshMacDisplay()
