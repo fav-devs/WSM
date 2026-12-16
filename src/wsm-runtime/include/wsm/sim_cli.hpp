@@ -51,7 +51,7 @@ inline const char* usage() {
            "       wsm sim geometry [--json]\n"
            "       wsm sim fps [--seconds N] [--scroll up|down|left|right [--one-way]] [--hz N] [--capture C] [--json]\n"
            "                                    (the Simulator window's frames on the Mac; --seconds 1..25; it flings back and\n"
-           "                                    forth for the whole count; --capture auto|sck|display-stream|window-poll)\n"
+           "                                    forth for the whole count; --capture auto|sck|display-stream|window-server|window-poll)\n"
            "       wsm sim fps --method mirror [--seconds N] [--interval MS] [--scroll up|down] [--json]\n"
            "                                    (the frames of WSM's desktop mirror on Windows; needs `wsm desktop`)\n"
            "       every command: --device NAME|UDID (needed when several simulators are booted)\n"
@@ -228,13 +228,19 @@ inline std::string remote_command(const std::vector<std::string>& args) {
     return "\"$HOME/bin/wsmg\" sim " + macshell::join_args(args);
 }
 
-// fps --method mirror --scroll: sampling starts kScrollLeadMs after the scrolling is sent (ssh and finding the
-// window take a moment), and it goes on a second past the end. It flings back and forth (--bounce) for that whole
-// time, so the list never runs out: one way only, a short list stops moving after a few flings.
-constexpr int kScrollLeadMs = 1000;
+// fps --method mirror --scroll: the scroll prints kScrollReadyLine (--ready) as its first fling goes out, and the
+// sampling starts then, not after a guessed lead (ssh, simctl and finding the window take seconds). It flings back
+// and forth (--bounce) for two seconds more than the sampling, so the list never runs out and never stops early: the
+// Mac sends the flings in requests of up to 5 s that its agent fills (no round trip between flings).
+constexpr const char* kScrollReadyLine = "wsm-sim: scrolling";   // = WSM_SIM_READY_LINE (src/wsm-guest-agent/common/wsm_sim.h)
+constexpr int kScrollReadyWaitMs = 60000;                         // for the scroll to begin
+inline bool is_scroll_ready_line(std::string l) {
+    while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+    return l == kScrollReadyLine;
+}
 inline std::vector<std::string> scroll_args(const Plan& p) {
-    const int secs = std::min(300, p.seconds + (kScrollLeadMs + 999) / 1000 + 1);
-    std::vector<std::string> v{"scroll", p.scroll, "--seconds", std::to_string(secs), "--bounce", "--ms", "250", "--pause", "100"};
+    const int secs = std::min(300, p.seconds + 2);
+    std::vector<std::string> v{"scroll", p.scroll, "--seconds", std::to_string(secs), "--bounce", "--ready", "--ms", "250", "--pause", "100"};
     if (!p.device.empty()) { v.push_back("--device"); v.push_back(p.device); }
     return v;
 }
