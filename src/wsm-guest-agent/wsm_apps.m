@@ -1062,6 +1062,8 @@ static CGDirectDisplayID displayOf(CGRect rect, CGRect *bounds) {
 @property(copy) NSString *method;      // the wsm_capture name in use
 @property(atomic) BOOL abandoned;      // a start timed out: stop the stream if it starts after all
 @property(atomic) int polls;           // window-poll: pictures taken
+@property(atomic) int callbacks;       // display-stream: calls of its handler (a sign of life)
+@property(atomic) BOOL stopping;       // stop was called: a stream that stops is not news
 @property double startMs;              // how long ScreenCaptureKit took to start
 - (BOOL)startWindow:(CGWindowID)wid timeoutMs:(int)ms API_AVAILABLE(macos(12.3));   // ScreenCaptureKit; blocks until it runs
 - (BOOL)waitFirstFrameMs:(int)ms;      // ScreenCaptureKit sends the whole window first: NO when even that never came
@@ -1135,13 +1137,18 @@ API_AVAILABLE(macos(12.3))
     __block SCWindow *found = nil;
     __block NSString *e = nil;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    const uint64_t t0 = monoNs(), deadline = t0 + (uint64_t)ms * 1000000ull;   // one limit for listing and starting
+    dispatch_time_t (^left)(void) = ^dispatch_time_t {
+        const uint64_t now = monoNs();
+        return dispatch_time(DISPATCH_TIME_NOW, now < deadline ? (int64_t)(deadline - now) : 0);
+    };
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO
                                                  completionHandler:^(SCShareableContent *c, NSError *err) {
         if (err) e = errText(err);
         for (SCWindow *w in c.windows) if (w.windowID == wid) { found = w; break; }
         dispatch_semaphore_signal(sem);
     }];
-    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC))) {
+    if (dispatch_semaphore_wait(sem, left())) {
         self.error = [NSString stringWithFormat:@"ScreenCaptureKit did not list the windows within %d s", ms / 1000];
         return NO;
     }
@@ -1167,13 +1174,12 @@ API_AVAILABLE(macos(12.3))
     }
     __block NSError *se = nil;
     __weak WsmFrames *weakSelf = self;
-    const uint64_t t0 = monoNs();
     [stream startCaptureWithCompletionHandler:^(NSError *e2) {
         se = e2;
         if (!e2 && (weakSelf == nil || weakSelf.abandoned)) [stream stopCaptureWithCompletionHandler:^(NSError *e3) { (void)e3; }];
         dispatch_semaphore_signal(sem);
     }];
-    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC))) {
+    if (dispatch_semaphore_wait(sem, left())) {
         // It may still start: the handler above stops it then; stopping now covers a start that just finished.
         self.abandoned = YES;
         [stream stopCaptureWithCompletionHandler:^(NSError *e3) { (void)e3; }];
@@ -1218,17 +1224,20 @@ API_AVAILABLE(macos(12.3))
     CGRect db = CGRectZero;
     const CGDirectDisplayID did = displayOf(win, &db);
     if (!did) { self.error = @"the window is on no display"; return NO; }
-    // The window in display points; the stream is asked for the display's size in points, so its dirty rectangles
-    // come in those points. If they come in the display's pixels instead (a Retina mode), they are scaled down.
-    const CGRect local = CGRectOffset(win, -db.origin.x, -db.origin.y);
-    const size_t ow = (size_t)db.size.width, oh = (size_t)db.size.height;
-    double px = 1;
+    // The stream is made at the display's pixel size, and the window is put in the same pixels, so the dirty
+    // rectangles and the window are compared in one coordinate space whatever the display's scale.
+    size_t ow = (size_t)db.size.width, oh = (size_t)db.size.height;
     CGDisplayModeRef mode = CGDisplayCopyDisplayMode(did);
     if (mode) {
-        if (db.size.width > 0) px = (double)CGDisplayModeGetPixelWidth(mode) / db.size.width;
+        if (CGDisplayModeGetPixelWidth(mode) > 0 && CGDisplayModeGetPixelHeight(mode) > 0) {
+            ow = CGDisplayModeGetPixelWidth(mode);
+            oh = CGDisplayModeGetPixelHeight(mode);
+        }
         CGDisplayModeRelease(mode);
     }
-    if (!(px >= 1)) px = 1;
+    const double sx = db.size.width > 0 ? ow / db.size.width : 1, sy = db.size.height > 0 ? oh / db.size.height : 1;
+    const CGRect local = CGRectMake((win.origin.x - db.origin.x) * sx, (win.origin.y - db.origin.y) * sy, win.size.width * sx,
+                                    win.size.height * sy);
     NSMutableDictionary *props = [NSMutableDictionary dictionary];
     if (showCursor) props[(__bridge NSString *)*showCursor] = @NO;
     if (minFrame) props[(__bridge NSString *)*minFrame] = @0.0;
@@ -1238,29 +1247,65 @@ API_AVAILABLE(macos(12.3))
     WsmDSHandler handler = ^(int32_t status, uint64_t displayTime, void *surface, const void *update) {
         (void)displayTime;
         (void)surface;
-        if (status == kWsmDSStopped) { dispatch_semaphore_signal(stopped); return; }
+        WsmFrames *me = weakSelf;
+        if (status == kWsmDSStopped) {
+            if (me && !me.stopping) me.error = @"CGDisplayStream stopped by itself during the count";
+            dispatch_semaphore_signal(stopped);
+            return;
+        }
+        me.callbacks = me.callbacks + 1;   // any sign of life, idle frames too
         if (status != kWsmDSFrameComplete || !update) return;
         const uint64_t now = monoNs();
         size_t n = 0;
         const CGRect *r = getRects(update, kWsmDSDirtyRects, &n);
-        double maxX = 0;
-        for (size_t i = 0; i < n; i++) maxX = fmax(maxX, CGRectGetMaxX(r[i]));
-        const double k = maxX > ow + 1.0 ? 1.0 / px : 1.0;   // pixels, not points
-        for (size_t i = 0; i < n; i++) {
-            const CGRect d = CGRectMake(r[i].origin.x * k, r[i].origin.y * k, r[i].size.width * k, r[i].size.height * k);
-            if (CGRectIntersectsRect(d, local)) { [weakSelf addFrameAt:now]; break; }
-        }
+        for (size_t i = 0; i < n; i++)
+            if (CGRectIntersectsRect(r[i], local)) { [me addFrameAt:now]; break; }
     };
-    void *ds = create(did, ow, oh, (int32_t)'BGRA', (__bridge CFDictionaryRef)props, _q, handler);
-    if (!ds) { self.error = @"CGDisplayStream could not be created"; return NO; }
-    if (start(ds) != 0) {
-        CFRelease((CFTypeRef)ds);
-        self.error = @"CGDisplayStream did not start";
+    // Creating and starting a display stream are synchronous calls with no time limit of their own: they run on
+    // another queue, given 5 s. A stream that turns up later is stopped and let go there.
+    __block void *made = NULL;
+    __block int32_t startErr = -1;
+    __block BOOL ready = NO, gaveUp = NO;
+    NSObject *gate = [[NSObject alloc] init];
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_queue_t q = _q;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        void *s2 = create(did, ow, oh, (int32_t)'BGRA', (__bridge CFDictionaryRef)props, q, handler);
+        const int32_t e = s2 ? start(s2) : -1;
+        BOOL drop;
+        @synchronized(gate) {
+            drop = gaveUp;
+            if (!drop) { made = s2; startErr = e; ready = YES; }
+        }
+        if (drop && s2) {
+            if (!e) stop(s2);
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                CFRelease((CFTypeRef)s2);
+            });
+        }
+        dispatch_semaphore_signal(done);
+    });
+    dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+    @synchronized(gate) {
+        if (!ready) gaveUp = YES;
+    }
+    if (!ready) { self.error = @"CGDisplayStream did not start within 5 s"; return NO; }
+    if (!made) { self.error = @"CGDisplayStream could not be created"; return NO; }
+    if (startErr != 0) {
+        CFRelease((CFTypeRef)made);
+        self.error = [NSString stringWithFormat:@"CGDisplayStream did not start (CGError %d)", startErr];
         return NO;
     }
-    _ds = ds;
+    _ds = made;
     _dsStop = stop;
     _dsStopped = stopped;
+    // A display stream sends the whole display first: nothing within 2 s means it is not running.
+    for (int i = 0; i < 100 && self.callbacks == 0; i++) usleep(20000);
+    if (self.callbacks == 0) {
+        [self stop];
+        self.error = @"CGDisplayStream started but sent nothing in 2 s";
+        return NO;
+    }
     return YES;
 }
 
@@ -1270,14 +1315,21 @@ static uint64_t imageHash(CGImageRef img) {
     if (!d) return 0;
     const uint8_t *p = CFDataGetBytePtr(d);
     const size_t n = (size_t)CFDataGetLength(d);
-    uint64_t h = 1469598103934665603ull;   // FNV-1a over every 4th byte: a scroll changes far more than that misses
-    for (size_t i = 0; i < n; i += 4) h = (h ^ p[i]) * 1099511628211ull;
+    uint64_t h = 1469598103934665603ull;   // FNV-1a over whole 32-bit pixels
+    uint32_t w;
+    for (size_t i = 0; i + 4 <= n; i += 4) {
+        memcpy(&w, p + i, 4);
+        h = (h ^ w) * 1099511628211ull;
+    }
     CFRelease(d);
     return h;
 }
 static void *pollMain(void *arg) {
-    WsmFrames *f = (__bridge WsmFrames *)arg;
-    [f pollLoop];
+    @autoreleasepool {
+        WsmFrames *f = (__bridge WsmFrames *)arg;
+        [f pollLoop];
+    }
+    CFBridgingRelease(arg);   // the reference startPollWindow gave this thread
     return NULL;
 }
 - (void)pollLoop {
@@ -1293,7 +1345,7 @@ static void *pollMain(void *arg) {
                                   kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution);
             const uint64_t now = monoNs(), h = imageHash(img);
             if (img) CGImageRelease(img);
-            self.polls = self.polls + 1;
+            if (h) self.polls = self.polls + 1;   // pictures actually taken
             if (h && have && h != last) [self addFrameAt:now];
             if (h) { last = h; have = YES; }
         }
@@ -1308,9 +1360,6 @@ static void *pollMain(void *arg) {
     self.method = @"window-poll";
     WsmWinImageFn shot = (WsmWinImageFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
     if (!shot) { self.error = @"CGWindowListCreateImage is not in this macOS"; return NO; }
-    CGImageRef probe = shot(CGRectNull, kCGWindowListOptionIncludingWindow, wid, kCGWindowImageBoundsIgnoreFraming | kCGWindowImageNominalResolution);
-    if (!probe) { self.error = @"CGWindowListCreateImage gave no picture of the window"; return NO; }
-    CGImageRelease(probe);
     _pollWid = wid;
     _stopPoll = 0;
     pthread_attr_t at;
@@ -1323,11 +1372,21 @@ static void *pollMain(void *arg) {
         self.error = @"could not start the polling thread";
         return NO;
     }
+    // The first picture, within 3 s (the call has no time limit of its own): else the thread is let go, to end
+    // when its call returns.
+    for (int i = 0; i < 150 && self.polls == 0; i++) usleep(20000);
+    if (self.polls == 0) {
+        _stopPoll = 1;
+        pthread_detach(_poller);
+        self.error = @"CGWindowListCreateImage gave no picture of the window in 3 s";
+        return NO;
+    }
     _polling = YES;
     return YES;
 }
 
 - (void)stop {
+    self.stopping = YES;
     if (_stream) {
         if (@available(macOS 12.3, *)) {
             dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -1344,8 +1403,7 @@ static void *pollMain(void *arg) {
     }
     if (_polling) {
         _stopPoll = 1;
-        pthread_join(_poller, NULL);
-        CFBridgingRelease((__bridge void *)self);   // the thread's reference
+        pthread_join(_poller, NULL);   // it lets go of its own reference
         _polling = NO;
     }
 }
@@ -1475,30 +1533,31 @@ static void uiFps(const wsm_ui_req *r, NSRunningApplication *a) {
 }
 
 // A tap, and (retry) once more when the window drew nothing within 0.7 s of it. Writes "reacted" and "retried".
-static void tapWithRetry(const wsm_ui_req *r, int hz, GestureInfo *gi, wsm_buf *b) {
+static void tapWithRetry(const wsm_ui_req *r, NSRunningApplication *a, int hz, GestureInfo *gi, wsm_buf *b) {
     NSString *why = framesUnavailable();
+    CGRect wr;
+    if (!why && !cgWindowBounds(r->window, a.processIdentifier, &wr)) why = @"the window is gone";
     if (!why) {
-        if (@available(macOS 12.3, *)) {
-            WsmFrames *f = [[WsmFrames alloc] init];
-            if ([f startWindow:(CGWindowID)r->window timeoutMs:5000]) {   // blocks the agent: not 30 s here
-                usleep(300000);   // let the stream's first frames pass
-                uint64_t t0 = monoNs();
+        // Any way of watching the window will do; ScreenCaptureKit gets 5 s here, not 30: this blocks the agent.
+        WsmFrames *f = startFrames(r->window, wr, WSM_CAPTURE_AUTO, 5000, &why);
+        if (f) {
+            usleep(300000);   // let the first frames pass
+            uint64_t t0 = monoNs();
+            postGesture(r, hz, gi);
+            sleepUntilNs(t0 + 700000000ull + (uint64_t)gi->took_ms * 1000000ull);
+            BOOL reacted = [f countFrom:t0] > 0, retried = NO;
+            if (!reacted) {
+                retried = YES;
+                t0 = monoNs();
                 postGesture(r, hz, gi);
                 sleepUntilNs(t0 + 700000000ull + (uint64_t)gi->took_ms * 1000000ull);
-                BOOL reacted = [f countFrom:t0] > 0, retried = NO;
-                if (!reacted) {
-                    retried = YES;
-                    t0 = monoNs();
-                    postGesture(r, hz, gi);
-                    sleepUntilNs(t0 + 700000000ull + (uint64_t)gi->took_ms * 1000000ull);
-                    reacted = [f countFrom:t0] > 0;
-                }
-                [f stop];
-                wsm_buf_puts(b, reacted ? ",\"reacted\":true" : ",\"reacted\":false");
-                wsm_buf_puts(b, retried ? ",\"retried\":true" : ",\"retried\":false");
-                return;
+                reacted = [f countFrom:t0] > 0;
             }
-            why = f.error;
+            [f stop];
+            wsm_buf_puts(b, reacted ? ",\"reacted\":true" : ",\"reacted\":false");
+            wsm_buf_puts(b, retried ? ",\"retried\":true" : ",\"retried\":false");
+            wsm_buf_json_kv(b, 1, "watched_with", f.method.UTF8String);
+            return;
         }
     }
     postGesture(r, hz, gi);
@@ -1686,7 +1745,7 @@ static void uiHandle(const wsm_ui_req *r) {
         }
         const int hz = wsm_motion_hz_resolve(r->hz, r->hz == WSM_MOTION_HZ_DISPLAY ? displayHzAt(p0) : 0);
         GestureInfo gi;
-        if (r->retry) tapWithRetry(r, hz, &gi, &b);
+        if (r->retry) tapWithRetry(r, a, hz, &gi, &b);
         else postGesture(r, hz, &gi);
         char t[300];
         snprintf(t, sizeof t, ",\"points\":%d,\"ms\":%d,\"hz\":%d,\"events\":%d,\"late_ms\":%.2f,\"took_ms\":%.1f,\"ease\":\"%s\"",

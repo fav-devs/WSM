@@ -214,13 +214,16 @@ How it counts (`--capture`, default `auto`: each in turn until one starts):
 | Capture | How | Notes |
 |---|---|---|
 | `screencapturekit` (`sck`) | A ScreenCaptureKit stream of the window. A frame counts when the window's content changed | macOS 12.3. Up to 240 frames a second, so a 120 Hz display is not capped at 60. It gets 30 s to start (the first start after login can be slow while `replayd` is busy) and must deliver the window's first frame within 2 s more |
-| `display-stream` | A CGDisplayStream of the display the window is on. A frame counts when its updated rectangles touch the window | Deprecated since macOS 14, but works where ScreenCaptureKit does not start. A window in front of the Simulator window, updating, would count too |
-| `window-poll` | `CGWindowListCreateImage` of the window, up to 240 times a second. A frame counts when the picture changed | A lower bound: it can't count more frames than it takes pictures, and the output says how many it took a second |
+| `display-stream` | A CGDisplayStream of the display the window is on, at the display's pixel size. A frame counts when its updated rectangles touch the window | Deprecated since macOS 14, but works where ScreenCaptureKit does not start. 5 s to start and 2 s to send its first frame. A window in front of the Simulator window, updating, would count too |
+| `window-poll` | `CGWindowListCreateImage` of the window, up to 240 times a second. A frame counts when the picture changed | A lower bound: it can't count more frames than it takes pictures, and the output says how many it took a second. 3 s for the first picture |
 
 When ScreenCaptureKit fails, the reason is given with its error domain and code (for example
 `... (com.apple.ScreenCaptureKit.SCStreamErrorDomain -3801)`), and the output says what it fell back from. If it
 does not start at all, look on every display for a permission prompt from macOS (macOS 15 asks again now and then
-whether wsm-agent may keep recording the screen).
+whether wsm-agent may keep recording the screen). The ScreenCaptureKit limit of 30 s covers listing the windows and
+starting the stream together; `wsm sim fps` waits up to 50 s for the count to begin and says so after 3 s.
+`tap --retry` watches the window the same way, with 5 s for ScreenCaptureKit (it holds up the helper meanwhile),
+and reports `"watched_with"`.
 
 - `--scroll DIR` flings the screen from the moment the count starts until it ends: the `scroll` gesture, 100 ms
   apart, so iOS's momentum carries across the gaps, and every other fling the other way, so a short list (Settings

@@ -698,18 +698,28 @@ static int cmdFps(const wsm_sim_args *a) {
     if (a->dir[0]) wsm_sim_scroll_path(t.g.dev_w, t.g.dev_h, a->dir, a->distance, p[0], p[1]);
     const double back[2][2] = {{p[1][0], p[1][1]}, {p[0][0], p[0][1]}};
     const Motion m = {a->ms, a->hz, a->ease, 0};
-    const int64_t t0 = wsm_now_ms(), give_up = t0 + r.ms + WSM_UI_FPS_START_MS + 20000;
+    // Two limits: for the capture to start (ScreenCaptureKit 30 s and its first frame, then each fallback's few
+    // seconds), and, once it counts, for the count and the answer.
+    const int64_t t0 = wsm_now_ms(), start_by = t0 + WSM_UI_FPS_START_MS + 20000;
+    int64_t done_by = 0;
     int flings = 0, hz = 0, got;
     BOOL counting = NO, told = NO;
     char *resp = NULL;
     size_t len = 0;
     while ((got = wsm_ui_poll(gSupport, r.id, &resp, &len)) == 0) {
-        if (wsm_now_ms() > give_up) {
+        const int64_t now = wsm_now_ms();
+        if (!counting && now > start_by) {
             wsm_ui_cancel(gSupport, r.id);
-            return fail(WSM_UI_EXIT_NOAGENT, @"WSM's helper did not answer the frame count (is `wsm-agent apps watch` running? "
-                                             @"`wsmg agents enable apps`)");
+            return fail(WSM_UI_EXIT_NOAGENT, [NSString stringWithFormat:@"the window capture did not start within %lld s, and WSM's helper "
+                                                                       @"gave no reason (is `wsm-agent apps watch` running? `wsmg agents "
+                                                                       @"enable apps`)", (long long)(start_by - t0) / 1000]);
         }
-        if (!counting && !(counting = wsm_ui_started(gSupport, r.id))) {
+        if (counting && now > done_by) {
+            wsm_ui_cancel(gSupport, r.id);
+            return fail(WSM_UI_EXIT_NOAGENT, @"WSM's helper started counting but did not answer");
+        }
+        if (!counting && (counting = wsm_ui_started(gSupport, r.id))) done_by = now + r.ms + 15000;
+        if (!counting) {
             if (!told && wsm_now_ms() - t0 > 3000) {
                 fprintf(stderr, "wsm sim: waiting for the window capture to start (ScreenCaptureKit gets up to %d s, then a fallback)\n",
                         WSM_UI_FPS_START_MS / 1000);
@@ -729,6 +739,9 @@ static int cmdFps(const wsm_sim_args *a) {
     if (got < 0) return fail(WSM_SIM_EXIT_FAIL, @"WSM's helper gave an unreadable answer");
     wj *v = NULL;
     if ((rc = uiAnswer(resp, len, &v, NULL, NULL))) return rc;
+    if (a->dir[0] && !counting)
+        fprintf(stderr, "wsm sim: warning: WSM's helper did not say when it began counting, so nothing was scrolled (a helper from "
+                        "before this version? `wsmg agents disable apps; wsmg agents enable apps`)\n");
     const double fps = numOr(v, "fps", 0), secs = numOr(v, "seconds", 0), p50 = numOr(v, "p50_ms", 0), p95 = numOr(v, "p95_ms", 0),
                  mx = numOr(v, "max_ms", 0), dhz = numOr(v, "display_hz", 0);
     const int frames = (int)numOr(v, "frames", 0);
