@@ -664,6 +664,7 @@ static void test_engine(void) {
     const char *dirs[2] = {rep, rep2};
     static wd_engine E;
     CHECK(wd_engine_init(&E, &ops, sup, dirs, 2, 501, 8, boot, t0) == 0);
+    E.cfg.notify = 1;   // opt-in (off by default): these cases are about the notifications
 
     CHECK_INT(wd_engine_scan_reports(&E, t0), 2);   // the panic and the crash; not the old one, not the diagnostic
     CHECK_INT(count_lines(hist, "\"kind\":\"panic\""), 1);
@@ -719,6 +720,7 @@ static void test_engine(void) {
     // the daemon restarts (an update): the loop is seen again, but not notified again
     wd_engine_free(&E);
     CHECK(wd_engine_init(&E, &ops, sup, dirs, 2, 501, 8, boot, now) == 0);
+    E.cfg.notify = 1;   // opt-in (off by default): these cases are about the notifications
     CHECK_INT(wd_engine_scan_reports(&E, now), 0);   // the seen watermark persisted
     CHECK(E.st.have_panic);                          // and the panic stays in the summary
     for (int i = 0; i < 6; i++) { F.now = now; F.bt_runs += 2; wd_engine_tick(&E, now); now += 60; }
@@ -817,6 +819,7 @@ static void quiet_engine_run(const char *name, const char *quiet, const char *di
     const char *dirs[1] = {rep};
     static wd_engine E;
     CHECK(wd_engine_init(&E, &ops, sup, dirs, 1, 501, 8, boot, now) == 0);
+    E.cfg.notify = 1;   // opt-in (off by default): these cases are about the notifications
     // bluetoothd restarts twice a minute; "Some App" spins at 99 % for 15 minutes
     F.app_rate = 0.99;
     for (int i = 0; i < 15; i++) { F.now = now; F.bt_runs += 2; wd_engine_tick(&E, now); now += 60; }

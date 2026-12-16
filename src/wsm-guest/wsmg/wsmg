@@ -596,7 +596,7 @@ cmd_agents() {
 # also from Windows through `wsm`) and the Settings submenu of WSM Companion. Each switch is read from the place
 # that owns it (the notification switch file, the LaunchServices default, the agent list), so the menu always
 # shows what the helper really does.
-SETTINGS="notifications notify-content links apps companion memory-headroom memory-shrink watchdog"
+SETTINGS="notifications notify-content links apps companion memory-headroom memory-shrink watchdog watchdog-notify"
 ACTIONS="restart-helpers doctor"
 NOTIFY_SWITCH="$SUPPORT/notifications"
 NOTIFY_SH=src/wsm-guest-agent/install-notify.sh
@@ -611,7 +611,8 @@ setting_info() {   # <id>: kind|title|detail (kind: toggle, choice:<a,b,..>, act
         companion) echo "toggle|WSM Companion at login|The WSM menu in the Mac menu bar: Windows apps, windows and folders." ;;
         memory-headroom) echo "choice:small,normal,large|Adaptive memory: room to spare|How much free memory macOS keeps above what it uses: small 512 MB, normal 1 GB, large 2 GB." ;;
         memory-shrink) echo "choice:slow,normal,fast|Adaptive memory: giving back|How fast macOS gives unused memory back to Windows: slow 256 MB, normal 1 GB, fast 2 GB at most per step." ;;
-        watchdog) echo "toggle|Watchdog: crashes and slowdowns|Tells Windows about kernel panics, crashes, crash loops and a slow Mac (wsmg watchdog status)." ;;
+        watchdog) echo "toggle|Watchdog log|Keeps a history of kernel panics, crashes, crash loops and slowdowns for troubleshooting (wsmg watchdog history)." ;;
+        watchdog-notify) echo "toggle|Watchdog notifications|For developers: also show those findings as Windows notifications. Off by default." ;;
         restart-helpers) echo "action|Restart WSM helpers|Restarts the helpers that are on." ;;
         doctor) echo "action|Check WSM|Checks the installed tools and says what is wrong." ;;
         *) return 1 ;;
@@ -640,6 +641,7 @@ setting_get() {   # <id>: on, off, a choice, unavailable ("" for actions)
             elif [ -d "$APPS_DIR/WSM Link Router.app" ] || link_router_built; then echo off
             else echo unavailable; fi ;;
         apps|companion|watchdog) if enabled_agents | grep -qx "$1"; then echo on; else echo off; fi ;;
+        watchdog-notify) if (cmd_watchdog config 2>/dev/null) | grep -q '^notify = on'; then echo on; else echo off; fi ;;
         memory-headroom)
             v=$(mem_conf_get headroom_mib)
             if [ -z "$v" ]; then echo normal; elif [ "$v" -le 768 ]; then echo small; elif [ "$v" -ge 1536 ]; then echo large; else echo normal; fi ;;
@@ -665,6 +667,7 @@ setting_set() {   # <id> <value>
             if [ "$2" = on ]; then pd=$(payload_dir); run_script /bin/sh "$LINK_SH" --install --from "$pd/build"
             else run_script /bin/sh "$LINK_SH" --uninstall; fi ;;
         apps|companion|watchdog) if [ "$2" = on ]; then cmd_agents enable "$1"; else cmd_agents disable "$1"; fi ;;
+        watchdog-notify) (cmd_watchdog set notify "$2") >/dev/null ;;
         memory-headroom) case "$2" in small) memory_set headroom_mib 512 ;; large) memory_set headroom_mib 2048 ;; *) memory_set headroom_mib 1024 ;; esac ;;
         memory-shrink) case "$2" in slow) memory_set shrink_step_max_mib 256 ;; fast) memory_set shrink_step_max_mib 2048 ;; *) memory_set shrink_step_max_mib 1024 ;; esac ;;
     esac

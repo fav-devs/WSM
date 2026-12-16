@@ -142,7 +142,7 @@ static const char *jstr(const wj *o, const char *k) { return wj_str(wj_get(o, k)
 void wd_config_default(wd_config *c) {
     memset(c, 0, sizeof *c);
     c->enabled = 1;
-    c->notify = 1;
+    c->notify = 0;   // opt-in: the history is always written, Windows notifications only when asked for
     c->notify_crashes = 1;
     c->loop_runs = 5;
     c->loop_window_s = 600;

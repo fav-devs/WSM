@@ -196,7 +196,7 @@ updated:     11 s ago, running
 | Key | Default | |
 |---|---|---|
 | `enabled` | on | off: the daemon stays loaded but does nothing (status says "watchdog is off") |
-| `notify` | on | off: history and status only, no Windows notifications |
+| `notify` | off | on: Windows notifications (opt-in). The history and status are always kept |
 | `notify_crashes` | on | off: app crashes go to the history only (panics, jetsam, loops, load still notify) |
 | `loop_runs` | 5 | restarts within the window that make a crash loop |
 | `loop_window_s` | 600 | |
