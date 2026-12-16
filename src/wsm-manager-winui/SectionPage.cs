@@ -63,6 +63,7 @@ public class SectionPage : Page
         if (tabs)
         {
             shell.Scrolls = false;
+            shell.ShowHeader = false;
             shell.Body = tabContent;
             // The sidebar item names the section: no heading repeating it (its buttons stay).
             foreach (var sec in sections)
