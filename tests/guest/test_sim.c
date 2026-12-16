@@ -355,6 +355,12 @@ static void test_motion_args(void) {
     CHECK(parse(&a, "scroll", "down", "--seconds", "301", NULL, NULL, NULL, err) == -1);
     CHECK(parse(&a, "scroll", "down", "--seconds", "8", "--repeat", "3", NULL, err) == -1 && strstr(err, "not both"));
     CHECK(parse(&a, "tap", "1", "2", "--bounce", NULL, NULL, NULL, err) == -1);
+    // --ready: the line the mirror method waits for, only with --seconds
+    CHECK(parse(&a, "scroll", "up", "--seconds", "9", "--ready", NULL, NULL, err) == 0 && a.ready && a.seconds == 9);
+    CHECK(parse(&a, "scroll", "up", "--ready", NULL, NULL, NULL, NULL, err) == -1 && strstr(err, "--seconds"));
+    CHECK(parse(&a, "fps", "--ready", NULL, NULL, NULL, NULL, NULL, err) == -1);
+    CHECK(parse(&a, "fps", "--capture", "window-server", NULL, NULL, NULL, NULL, err) == 0 && a.capture == WSM_CAPTURE_SERVER);
+    CHECK(strcmp(WSM_SIM_READY_LINE, "wsm-sim: scrolling") == 0);   // Windows' sim_cli.hpp waits for this text
 }
 
 // A 2560x1440 main display (menu bar 25 pt, Dock at the bottom) and a 1920x1080 one to its left.
