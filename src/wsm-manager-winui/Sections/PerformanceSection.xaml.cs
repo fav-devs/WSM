@@ -1,11 +1,12 @@
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Navigation;
 using Windows.Foundation;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
-public sealed partial class PerformancePage : Page
+// Resources > Performance: now a section of the Resources page (Pages/ResourcesPage.cs). Live usage tiles, memory and
+// CPU cores, share of this PC, sleep when idle, and resource profiles.
+public sealed partial class PerformanceSection : UserControl, ISection
 {
     static readonly int[] MemChoices = { 4096, 5120, 6144, 8192, 10240, 12288, 16384, 20480, 24576, 32768, 49152, 65536 };
     static readonly int[] CpuChoices = { 2, 4, 6, 8, 10, 12, 14, 16 };
@@ -13,18 +14,18 @@ public sealed partial class PerformancePage : Page
     bool rendering, profileDirty;
     readonly DispatcherTimer saveTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
 
-    public PerformancePage()
+    public PerformanceSection()
     {
         InitializeComponent();
         saveTimer.Tick += async (_, _) => { saveTimer.Stop(); await SaveProfiles(); };
     }
-    protected override async void OnNavigatedTo(NavigationEventArgs e)
+    public async void Shown()
     {
         Wsm.Changed += Render; Wsm.AppsChanged += Render; Profiles.Changed += RenderProfiles; Desk.Changed += Render;
         Render(); RenderProfiles();
         await RefreshResources(); await RefreshHostUse(); await RefreshIdle();
     }
-    protected override async void OnNavigatedFrom(NavigationEventArgs e)
+    public async void Hidden()
     {
         Wsm.Changed -= Render; Wsm.AppsChanged -= Render; Profiles.Changed -= RenderProfiles; Desk.Changed -= Render;
         if (saveTimer.IsEnabled) { saveTimer.Stop(); await SaveProfiles(); }    // don't lose a change made just before leaving

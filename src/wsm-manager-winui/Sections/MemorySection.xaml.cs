@@ -1,33 +1,33 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Navigation;
 using Windows.Foundation;
-namespace WsmManager.Pages;
+namespace WsmManager.Sections;
 
-// Mac > Memory: adaptive memory (Memory.cs). The settings come from wsmd (memory.json); the live numbers come with
+// Resources > Memory: now a section of the Resources page (Pages/ResourcesPage.cs).
+// Adaptive memory (Memory.cs). The settings come from wsmd (memory.json); the live numbers come with
 // /api/vm/status every 2.5 s and feed the 10-minute chart. Advanced settings live in macOS (wsmg settings).
-public sealed partial class MemoryPage : Page
+public sealed partial class MemorySection : UserControl, ISection
 {
     Memory.Settings? settings;
     Memory.Live live = Memory.Live.None;
     bool offline, rendering, busy;
     readonly DispatcherTimer limitTimer = new() { Interval = TimeSpan.FromMilliseconds(700) };
 
-    public MemoryPage()
+    public MemorySection()
     {
         InitializeComponent();
         limitTimer.Tick += async (_, _) => { limitTimer.Stop(); await SaveLimit(); };
     }
 
-    protected override async void OnNavigatedTo(NavigationEventArgs e)
+    public async void Shown()
     {
         Wsm.Changed += OnVm;
         OnVm();
         await RefreshSettings();
         await LoadAdvanced();
     }
-    protected override async void OnNavigatedFrom(NavigationEventArgs e)
+    public async void Hidden()
     {
         Wsm.Changed -= OnVm;
         if (limitTimer.IsEnabled) { limitTimer.Stop(); await SaveLimit(); }   // a change made just before leaving
