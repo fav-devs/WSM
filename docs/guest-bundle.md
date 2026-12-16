@@ -262,7 +262,7 @@ In the payload, each old name is a shim, `shims/<old name>`, that runs `wsmg <su
 | `~/bin/wsm-agent MODE ARGS` | `wsmg agent MODE ARGS` | |
 | `wsm_session`, `~/Library/Caches/WSM/wsm_dropper` | `wsmg session ARGS`, `wsmg dropper X Y FILE..` | |
 | (new) | `wsmg open-on-windows PATH`, `wsmg launch-on-windows KIND TARGET`, `wsmg companion open\|quit\|status` | |
-| (new) | `wsmg sim list\|boot\|tap\|swipe\|scroll\|type\|home\|screenshot\|geometry` (= `wsm-agent sim`, [ios-simulator.md](ios-simulator.md)) | `wsm sim ...` runs `~/bin/wsmg sim ...` |
+| (new) | `wsmg sim list\|boot\|tap\|swipe\|scroll\|type\|home\|screenshot\|geometry\|fps` (= `wsm-agent sim`, [ios-simulator.md](ios-simulator.md)) | `wsm sim ...` runs `~/bin/wsmg sim ...` |
 | `src/wsm-guest/agent/wsm-guest-config.sh` | `wsmg config check\|apply` (operations on stdin) | copy to `~/Library/Caches/WSM/lib` + `sh .../wsm-guest-config.sh` -> `wsmg config` when it has the command |
 | `src/wsm-guest/agent/wsm-lib-{inspect,meta,pkg,update}.sh` | `wsmg lib-inspect\|lib-meta\|lib-pkg\|lib-update ARGS` | the same: `prefer_wsmg` in `wsm/app_library_api.hpp` |
 | `packaging/qemu/virtio-fs-wsm/real-mac/wsmfs-mount.sh` + its LaunchDaemon | `wsmg fs status\|mount\|unmount` | the daemon itself is still installed by `install-real-mac.ps1` |

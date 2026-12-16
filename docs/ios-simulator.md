@@ -1,7 +1,7 @@
 # Driving the iOS Simulator: `wsm sim`
 
 `wsm sim` lets an agent (or a script) tap, swipe, scroll and type in the iOS Simulator running inside the
-Mac, take the device's screenshot, and measure how smoothly the picture reaches Windows. Coordinates are
+Mac, take the device's screenshot, and measure the Simulator window's frame rate. Coordinates are
 **device points**, the same numbers a SwiftUI or UIKit layout uses; the tool finds the Simulator window and
 converts them itself.
 
@@ -16,7 +16,7 @@ wsm sim type "hello@example.com"               or:  type secret.txt | wsm sim ty
 wsm sim home
 wsm sim screenshot --out screen.png            the device's own framebuffer, written on Windows
 wsm sim geometry                               where the screen is in the window, and the scale
-wsm sim fps --seconds 5 --scroll down          frames per second on Windows while it scrolls
+wsm sim fps --seconds 5 --scroll down          the Simulator window's frames per second while it scrolls
 ```
 
 Every command takes `--device NAME|UDID`. It is needed only when more than one simulator is booted.
@@ -31,7 +31,7 @@ wsm sim tap 201 437  --ssh-->   wsmg sim ... -> wsm-agent sim  --spool-->  wsm-a
 
 - `wsm sim` on Windows is a thin wrapper (`src/wsm-runtime/src/agent_cli.cpp`, pure part
   `wsm/sim_cli.hpp`). It runs `~/bin/wsmg sim ARGS` over ssh and passes the output and exit code through.
-  `screenshot` and `fps` do part of their work on Windows (below).
+  `screenshot` writes its file on Windows, and `fps --method mirror` samples the desktop mirror on Windows (below).
 - The Mac side is the `sim` mode of `wsm-agent` (`src/wsm-guest-agent/wsm_sim.m`, pure part `common/wsm_sim.c`):
   WSM's one signed program with the macOS permissions (`~/bin/wsm-agent`, `com.wsm.agent`,
   [guest-bundle.md](guest-bundle.md), "One executable"). There is no separate simulator helper and nothing
@@ -42,11 +42,56 @@ wsm sim tap 201 437  --ssh-->   wsmg sim ... -> wsm-agent sim  --spool-->  wsm-a
   `wsm-agent sim` writes a request to the `ui` spool ([agents.md](agents.md#ui-automation-on-the-mac)). The
   request is carried out by `wsm-agent apps watch` (LaunchAgent `com.wsm.apps`) in the logged-in user's Aqua
   session: the same executable, and so the same Accessibility, Post Event and Screen Recording grants, but a
-  process TCC accepts as responsible for itself. The spool has two operations for this:
-  `windows` (an app's on-screen windows with number, title and bounds) and `drag` (press, follow waypoints at an
-  even speed with an event about every 8 ms, release; with one point it is a press-and-hold). Before a gesture
-  or key, the agent activates Simulator and raises the target window (`AXRaise`). A drag reports `covered_by`
-  when another window is still in front at its first point.
+  process TCC accepts as responsible for itself. The spool has four operations for this
+  ([agents.md](agents.md#ui-automation-on-the-mac)): `windows` (an app's on-screen windows and the displays),
+  `drag` (a gesture, below), `move` (a window) and `fps` (count a window's frames). Before a gesture or key, the
+  agent activates Simulator and raises the target window (`AXRaise`). A drag reports `covered_by` when another
+  window is still in front at its first point.
+
+### Gestures
+
+A finger on a phone is sampled at 120 Hz or more, and iOS scrolls with momentum from the speed the finger had when
+it lifted. Coarse or uneven input shows as a slow, stuttering scroll (an early version sent one event per
+`usleep(8 ms)` from a background LaunchAgent, which macOS stretched to 30-60 ms, and measured 15-25 fps). So:
+
+- **A steady clock.** The agent posts the events on a real-time-priority thread (QoS user-interactive, inside an
+  `NSProcessInfo` latency-critical activity, so App Nap and timer coalescing stay out of it) at absolute
+  deadlines on a fixed grid, `start + k * period` on the monotonic clock (`mach_wait_until`). A late tick does not
+  shift the ones after it; a tick that was missed altogether is skipped. The LaunchAgent is `ProcessType
+  Interactive` (it was `Background`, with `Nice 5`). The rate is `--hz`: 120 by default, 10..480, or `display`
+  for the refresh rate of the display under the gesture.
+- **Pixel-precise positions.** Each event's position is computed for the moment it is posted, not for the tick
+  it was planned for, along the path's arc length, as fractional points; the event is created (and so
+  timestamped by CoreGraphics) right after. The last tick lands on the end point exactly.
+- **An ease curve** (`--ease`): `in-out` for `swipe` (it starts and stops gently, like a drag that ends where it
+  ends), `fling` for `scroll` (fast after a short start, then slower, still moving at about half speed when it
+  lifts, so iOS carries on with its own momentum: a flick), plus `out` and `linear`. `common/wsm_motion.c` has
+  them, unit-tested in `tests/guest/test_motion.c`.
+- **Taps** move the pointer to the point and wait 30 ms (a hover, so Simulator sees the pointer there), then press
+  and hold 100 ms (60 ms was sometimes too short for iOS). Before the first event the agent checks that Simulator
+  is the active app, that its window is the focused (key) window and that it is the window under the point,
+  and raises it again (up to 5 times, a few tens of ms apart) until it is. A click on a window that is not key
+  only makes it key, which is why the first tap after `boot` used to do nothing. If the check never passes, the
+  answer has `"frontmost":false` and `wsm sim` warns. `tap --retry` goes one step further: it watches the window
+  (Screen Recording) and taps once more when nothing was drawn within 0.7 s. It is off by default because a tap
+  on something that does not redraw would be repeated.
+
+The answer of a gesture says what was sent: `"hz"`, `"events"`, `"late_ms"` (how late the latest event was) and
+`"ease"`.
+
+### A window off every display
+
+Simulator remembers where its windows were, also on displays that are no longer attached (one was found at
+x = 2560, just right of a 2560-point main display). Before every command that needs the window, `wsm sim` checks
+it against the displays. If part of it is off every display, it moves it to the top of the main display's
+visible area (centred, below the menu bar) through Accessibility and says so on stderr:
+
+```
+wsm sim: iPhone 16 Pro's Simulator window was off-screen (at 2560,100, 456x972); moved it onto the main display, to 1052,25
+```
+
+The JSON answer then has `"moved_from"`. A window larger than the display is moved to its top and the note says
+to use Window > Fit Screen. `--no-move` leaves it where it is (with a warning).
 
 ## Coordinates
 
@@ -90,21 +135,23 @@ answer) to get the point coordinates `tap` takes.
 |---|---|---|
 | `list [--json]` | Every available device: state, name, runtime, screen in points, UDID. Booted ones first | |
 | `boot NAME\|UDID [--no-open]` | `simctl boot`, then `simctl bootstatus -b` (waits up to 10 min), turns the bezel off, `open -a Simulator --args -CurrentDeviceUDID UDID`, and waits up to 30 s for the window. A name shared by several devices boots the newest runtime | |
-| `tap X Y [--ms HOLD]` | Press at (X,Y), hold, release | 60 ms |
-| `swipe X1 Y1 X2 Y2 [--ms N]` | Press, move evenly, release | 300 ms |
-| `scroll up\|down\|left\|right [--repeat N] [--ms N] [--distance F] [--pause MS]` | A centred swipe over F of the screen. `down` shows what is below, so the finger moves up. It never starts at an edge, because edge swipes are system gestures | 1, 250 ms, 0.5, 200 ms |
+| `tap X Y [--ms HOLD] [--retry]` | Hover 30 ms at (X,Y), press, hold, release | 100 ms |
+| `swipe X1 Y1 X2 Y2 [--ms N] [--hz N\|display] [--ease E]` | Press, move along the ease curve, release | 300 ms, 120 Hz, `in-out` |
+| `scroll up\|down\|left\|right [--repeat N] [--ms N] [--distance F] [--pause MS] [--hz N\|display] [--ease E]` | A centred flick over F of the screen. `down` shows what is below, so the finger moves up. It never starts at an edge, because edge swipes are system gestures | 1, 250 ms, 0.5, 200 ms, 120 Hz, `fling` |
 | `type TEXT` / `type --stdin` | Raises the device's window and types on its hardware keyboard: ASCII as US key codes (with a real Shift key), other characters as Unicode key events. Up to 20000 bytes | |
 | `home` | Device > Home (`cmd+shift+h`) in that device's window | |
 | `screenshot [--out FILE] [--base64]` | `simctl io UDID screenshot`. On Windows, `--out` is a Windows path (default `sim-screenshot-<time>.png` in the current folder). On the Mac without `--out`, the file goes to `~/Library/Caches/WSM/sim/` | |
 | `geometry [--json]` | The window, title bar, screen rectangle, orientation and scale | |
-| `fps [--seconds N] [--interval MS] [--scroll up\|down] [--json]` | Windows only, see below | 5 s, 250 ms |
+| `fps [--seconds N] [--scroll DIR [--hz N] [--ms N] [--pause MS] [--distance F] [--ease E]] [--json]` | Frames per second of the Simulator window, see below | 5 s (1..25); scrolling: 120 Hz, 250 ms, 100 ms, 0.5, `fling` |
+| `fps --method mirror [--seconds N] [--interval MS] [--scroll up\|down] [--json]` | Windows only: the desktop mirror's frames, see below | 5 s, 250 ms |
 
-The pointer commands (`tap`, `swipe`, `scroll`, `type`, `home`, `geometry`) take `--title-bar N`.
+The pointer commands (`tap`, `swipe`, `scroll`, `type`, `home`, `geometry`, `fps`) take `--title-bar N` and
+`--no-move`.
 
 The answers are one JSON line, for example:
 
 ```
-{"ok":true,"device":"iPhone 16 Pro","udid":"3333...","runtime":"iOS 18.2","from":[201,437],"screen_from":[801,545],"ms":60}
+{"ok":true,"device":"iPhone 16 Pro","udid":"3333...","runtime":"iOS 18.2","from":[201,437],"screen_from":[801,545],"ms":100,"hz":120,"events":1,"late_ms":0.00}
 ```
 
 `type` reports `typed_bytes`, never the text. The agent activity log ([agents.md](agents.md#activity-log)) gets
@@ -139,7 +186,7 @@ Nothing beyond WSM's one client, **`/Users/wsm/bin/wsm-agent`**. Everything visu
 |---|---|
 | Accessibility | raising the Simulator window, typing |
 | Post Event | taps, swipes, keys |
-| Screen Recording | window titles. macOS hides every title without it. With one simulator, `wsm sim` still works. With several, it can't tell their windows apart |
+| Screen Recording | window titles (macOS hides every title without it: with one simulator, `wsm sim` still works; with several, it can't tell their windows apart), `fps` and `tap --retry` |
 
 How to grant them:
 
@@ -157,7 +204,34 @@ is the authoritative one.
 
 ## `wsm sim fps`
 
-`fps` measures what actually reaches Windows: it samples `frames_rendered` and `uploads` of the Windows
+`fps` counts the frames of the **Simulator window on the Mac**: the agent opens a ScreenCaptureKit stream of that
+one window (at up to 240 frames a second, so a 120 Hz display is not capped at 60) and counts the frames whose
+content changed. That is the rate at which Simulator draws the device, independent of the VNC link and of
+Windows. It needs Screen Recording for wsm-agent and macOS 12.3 or newer. Without them it fails with exit 6 or 1
+and says why.
+
+- `--scroll DIR` flings the screen back to back (the `scroll` gesture, 100 ms apart, so iOS's momentum carries
+  across the gaps) for as long as the count runs. Without it nothing is sent, and an idle screen draws next to
+  no frames.
+- The first 250 ms of the stream are not counted (the stream's first frame is the whole window).
+- The output says which method was used, then fps, frames, frame-interval p50/p95/max, the display's refresh
+  rate, what was sent and a state (`moving` at 8 fps or more, else `idle`). `--json` prints the same as one
+  object with `"method":"screencapturekit","measured":"simulator-window"`.
+- `--seconds` is 1..25 (one spool request; the agent drops requests after 30 s).
+
+```
+> wsm sim fps --seconds 5 --scroll down
+method: ScreenCaptureKit: frames of iPhone 16 Pro's Simulator window (window 4711) on the Mac, counted when its content changes (not WSM's mirror on Windows)
+fps: 59.6 over 5.00 s (298 frames); frame interval p50 16.7 ms, p95 17.9 ms, max 33.4 ms; display 120 Hz
+input: 14 fling scrolls down at 120 Hz (250 ms each, 100 ms apart)
+state: moving
+```
+
+(Illustrative output.) The same works on the Mac: `wsmg sim fps --scroll down`.
+
+### `--method mirror`
+
+`wsm sim fps --method mirror` measures what reaches Windows instead: it samples `frames_rendered` and `uploads` of the Windows
 desktop mirror (`GET /api/desktop`, [desktop-mode.md](desktop-mode.md)) every `--interval` ms for `--seconds`.
 The mirror renders only when the Mac's screen changes, so its frame rate is the end-to-end display rate (guest
 framebuffer -> VNC -> Windows). It is not the app's own Core Animation frame rate, and anything else that moves
@@ -173,7 +247,8 @@ on the Mac screen counts too.
   sampling. Sampling starts 1 s after the swipes are sent, so ssh and the window lookup are not counted as idle.
 
 ```
-> wsm sim fps --seconds 5 --scroll down
+> wsm sim fps --method mirror --seconds 5 --scroll down
+method: WSM's desktop mirror on Windows (frames rendered of the Mac's screen, GET /api/desktop); not the Simulator window (that is the default, --method window)
 fps 43.8 over 5.0 s (219 frames; uploads 47.2/s)
 moving 4.8 s (95%): 45.1 fps (min 31.0, max 60.0)
 idle 0.3 s (5%)
@@ -199,20 +274,23 @@ state: moving
 
 ## On the Mac directly
 
-`wsmg sim ...` (or `~/bin/wsm-agent sim ...`) takes the same commands in Terminal or over ssh, except `fps`. The
+`wsmg sim ...` (or `~/bin/wsm-agent sim ...`) takes the same commands in Terminal or over ssh (`fps` is the window method; the mirror is Windows-only). The
 input still goes through `wsm-agent apps watch`, so the same grants apply.
 
 ## Files and tests
 
 | Part | Code | Tests |
 |---|---|---|
-| Windows CLI | `src/wsm-runtime/include/wsm/sim_cli.hpp`, `src/wsm-runtime/src/agent_cli.cpp` | `tests/wsm_sim_cli_tests.cpp` (arguments, the Mac command through a real `/bin/sh`, desktop counters, fps numbers) |
-| `sim` mode of wsm-agent | `src/wsm-guest-agent/wsm_sim.m` (`sim_main`, dispatched in `wsm_agent_main.m`), `common/wsm_sim.c` | `tests/guest/test_sim.c` (simctl JSON, device choice, window titles, coordinate conversion in portrait, landscape, scaled and bezel windows, scroll paths, arguments) |
-| Spool ops | `common/wsm_ui.c` (`windows`, `drag`, `--window`, `--keycodes`), `wsm_apps.m` | `tests/guest/test_ui.c` (request JSON, arguments, char to key code, the client round trip with a forked agent) |
+| Windows CLI | `src/wsm-runtime/include/wsm/sim_cli.hpp`, `src/wsm-runtime/src/agent_cli.cpp` | `tests/wsm_sim_cli_tests.cpp` (arguments, fps methods, the Mac command through a real `/bin/sh`, desktop counters, fps numbers) |
+| `sim` mode of wsm-agent | `src/wsm-guest-agent/wsm_sim.m` (`sim_main`, dispatched in `wsm_agent_main.m`), `common/wsm_sim.c` | `tests/guest/test_sim.c` (simctl JSON, device choice, window titles, coordinate conversion in portrait, landscape, scaled and bezel windows, scroll paths, arguments, displays and off-screen placement) |
+| Gesture clock, ease curves, frame stats | `common/wsm_motion.c` | `tests/guest/test_motion.c` (curve shapes, path sampling, the tick grid and end snap, event counts per rate, frame-interval statistics) |
+| Spool ops | `common/wsm_ui.c` (`windows`, `drag`, `move`, `fps`, `--window`, `--keycodes`, `--hz`, `--ease`, `--retry`), `wsm_apps.m` | `tests/guest/test_ui.c` (request JSON, arguments, char to key code, the client round trip with a forked agent) |
 | Payload | `build-all.sh` and `Makefile` (linked into wsm-agent), `wsmg sim` | `tests/guest/test-wsmg.sh`, ObjC syntax check `tests/guest/check_objc.sh` |
 
 **Not verified on a Mac or on Windows yet.** All of the above runs on Linux. Not yet observed on a real Mac:
 the Simulator's exact window titles on current Xcode releases, `AXRaise` of one Simulator window among several,
-and how iOS takes the synthetic drag as a touch. The title fallback (one device, one window) and `geometry`
+the 120 Hz clock's real jitter, the ScreenCaptureKit frame count against Simulator's own frame rate, moving a
+window through Accessibility, and how iOS takes the synthetic drag as a touch (taps and scrolls were confirmed
+on a Mac with the first version). The title fallback (one device, one window) and `geometry`
 are there to make the first two easy to check. `agent_cli.cpp` passes a MinGW `-fsyntax-only -Wall -Wextra`
 compile, but has not been built with MSVC or run.
