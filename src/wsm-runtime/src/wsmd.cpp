@@ -1,6 +1,7 @@
 #include "wsm/child_processes.hpp"
 #include "wsm/busy_leases.hpp"
 #include "wsm/api_auth.hpp"
+#include "wsm/local_origin.hpp"
 #include "wsm/api_events.hpp"
 #include "wsm/tray_icon.hpp"
 #include "wsm/icon_builder.hpp"
@@ -2221,6 +2222,13 @@ int main(int argc, char** argv) {
             std::string method, path, query;
             iss >> method >> path;
             change = method != "GET" && method != "OPTIONS";
+            if (!wsm::http::request_is_local(req)) {
+                change = false;
+                const std::string refused = http_response(403, "Forbidden", "{\"ok\":false,\"error\":\"Not allowed from a web page.\"}");
+                send(client, refused.c_str(), static_cast<int>(refused.size()), 0);
+                closesocket(client);
+                return;
+            }
             // The token (wsm/api_auth.hpp) before anything else, the wsm.toml and library routes included.
             if (!wsm::api_auth::allowed(method, path.substr(0, path.find('?')), req, api_token)) {
                 change = false;

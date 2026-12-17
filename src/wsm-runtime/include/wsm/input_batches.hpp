@@ -90,7 +90,9 @@ inline std::vector<std::string> synchronized_input_batches(const std::deque<std:
     std::string movement;
     int wheel_batch = -1, wheel_notches = 0;
     bool wheel_up = false;
-    constexpr int kMaxNotchesPerReport = 12;
+    // One notch per report: macOS scrolls a report carrying several notches as if it were about one pixel.
+    // The 4 ms cadence between reports keeps a fast scroll quick.
+    constexpr int kMaxNotchesPerReport = 1;
     for (const auto& event : events) {
         if (event.empty()) continue;
         if (event[0] == 'M') { movement = event.substr(1); continue; }
