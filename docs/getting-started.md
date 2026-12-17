@@ -30,7 +30,7 @@ PowerShell 7, follow [CONTRIBUTING.md](../CONTRIBUTING.md#building). The short v
 ```powershell
 cmake -S . -B build\native -G "Visual Studio 17 2022" -A x64
 cmake --build build\native --config Release --parallel
-pwsh packaging\build-release.ps1 -Version 0.2.6 -BinDir build\native\bin\Release
+pwsh packaging\build-release.ps1 -Version 0.3.0 -BinDir build\native\bin\Release
 ```
 
 `build-release.ps1` stages `dist\WSM-<version>-win64\`. It also needs the prepared runtime pieces (QEMU with

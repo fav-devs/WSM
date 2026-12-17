@@ -12,7 +12,7 @@ Yes, underneath: QEMU with Windows' hypervisor (WHPX) and a virtual GPU (reims-v
 around it: windows, files, links, notifications, devices, setup and configuration.
 
 **Is it finished?**
-No. The core from the 0.2.6 release is in daily use. Much of the newer work is written and unit-tested but not
+No. The core is in daily use. Much of the newer work is written and unit-tested but not
 yet run end to end on a Windows PC with a Mac guest. The [status table](../README.md#status) is kept honest.
 
 **How does it relate to mxhm11cr/WSM and Reims-Go?**

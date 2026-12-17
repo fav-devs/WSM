@@ -43,8 +43,7 @@ telemetry.
 | Windows 11 on **ARM64** | The same installer. macOS runs in software emulation, several times slower. |
 | Older builds | [All releases](https://github.com/fav-devs/WSM/releases) |
 
-macOS is not part of the download. Setup gets it from Apple on your PC. The 0.2.6 installer published by the
-upstream project installs the 0.2.6 code, not this repository.
+macOS is not part of the download. Setup gets it from Apple on your PC.
 
 ## Requirements
 
@@ -134,17 +133,19 @@ Videos: [iOS Simulator](docs/media/ios.mp4) · [Xcode](docs/media/xcode.mp4) · 
 
 ## Status
 
-**Stable** has shipped since 0.2.6 and is in regular use. **Run live** is newer work that has been run on a real Windows PC
-with a Mac guest, but not yet by many people. **Experimental** is built and tested in pieces, but not run end to end.
-**Planned** is not written, or exists only as a study.
+This is the state of **WSM 0.3.0**, the current release. Everything except **Planned** is in it.
+
+**Stable** is in regular use. **Run live** is newer work that has been run on a real Windows PC with a Mac guest, but
+not yet by many people. **Experimental** is built and tested in pieces, but not run end to end. **Planned** is not
+written, or exists only as a study.
 
 | Feature | Status | Tested |
 |---|---|---|
-| Per-app windows, taskbar, fullscreen | Stable | 0.2.6 release |
-| App library, `.dmg`/`.pkg`/`.app` install, System Apps | Stable | 0.2.6 release |
-| Xcode first-launch setup, iOS Simulator | Stable | 0.2.6 release |
-| Clipboard text, `~/Windows` drives (WebDAV), idle pause/resume | Stable | 0.2.6 release |
-| Setup wizard (download and install macOS from Apple) | Stable | 0.2.6 release |
+| Per-app windows, taskbar, fullscreen | Stable | In regular use |
+| App library, `.dmg`/`.pkg`/`.app` install, System Apps | Stable | In regular use |
+| Xcode first-launch setup, iOS Simulator | Stable | In regular use |
+| Clipboard text, `~/Windows` drives (WebDAV), idle pause/resume | Stable | In regular use |
+| Setup wizard (download and install macOS from Apple) | Stable | Not yet re-tested with the 0.3.0 installer |
 | WinUI 3 Manager | Run live | In use on Windows 11; smoke script draws every page |
 | Per-window capture (`wsm_winshot`) | Run live | On by default |
 | Mac files in Explorer (`wsmfs`) | Experimental | Live test on Windows 11 against a live Mac |
