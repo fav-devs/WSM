@@ -31,6 +31,7 @@
 #include "wsm/bus/memory_cli.hpp"
 #include "wsm/macos_sip.hpp"
 #include "wsm/macos_glass.hpp"
+#include "wsm/macos27_cli.hpp"
 #include "wsm/mac_apps_model.hpp"
 
 static void print_usage() {
@@ -52,6 +53,7 @@ static void print_usage() {
               << "  wsm memory [status|verify|release off|trim|trim-reset|on|off|limit <MiB>]   Adaptive memory (docs/adaptive-memory.md)\n"
               << "  wsm sip [status|on|off] [--json]   System Integrity Protection in macOS (applies at the next full shut down and start)\n"
               << "  wsm glass [status|on|off] [--json]   Visual effects in macOS: Liquid Glass and transparency (on) or reduced (off)\n"
+              << "  wsm macos27 [status|build --accept-license|watch|check|remove-26 --yes|license]   Build macOS 27 from macOS 26 (experimental, hours; docs/macos27.md)\n"
               << "  wsm register-shell      Register .dmg, .pkg, .app double-click handlers in Windows\n"
               << "  wsm desktop [options]   Show the whole macOS desktop in one Windows window (toggle with Ctrl+Alt+M)\n"
               << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"
@@ -426,6 +428,8 @@ int main(int argc, char** argv) {
         return wsm::bus::mem::cli::memory_command(std::vector<std::string>(argv + 2, argv + argc), daemon_call, std::cout, std::cerr);
     if (cmd == "sip")   // GET/POST /api/settings/macos (wsm/macos_sip.hpp); on|off is the user's informed choice
         return wsm::runtime::sip::cli::sip_command(std::vector<std::string>(argv + 2, argv + argc), daemon_call, std::cout, std::cerr);
+    if (cmd == "macos27")   // the macOS 27 build: start it, its stage and progress (wsm/macos27_cli.hpp, docs/macos27.md)
+        return wsm::runtime::macos27_cli::macos27_command(std::vector<std::string>(argv + 2, argv + argc), daemon_call, std::cout, std::cerr);
     if (cmd == "glass")   // GET/POST /api/settings/macos "transparency" (wsm/macos_glass.hpp); on = full, off = reduced
         return wsm::runtime::glass::cli::glass_command(std::vector<std::string>(argv + 2, argv + argc), daemon_call, std::cout, std::cerr);
     if (cmd == "config") return wsm::config_cli::config_command(argc, argv, daemon_call);   // wsm.toml (docs/wsmfile.md)

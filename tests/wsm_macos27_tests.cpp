@@ -1,7 +1,10 @@
 #include "wsm/macos27.hpp"
+#include "wsm/macos27_cli.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <sstream>
 
 using namespace wsm::runtime;
 
@@ -88,6 +91,49 @@ int main() {
         fs::remove(rep, ec);
     }
     CHECK(macos27_wsmg_command("build fetch") == "[ -x \"$HOME/bin/wsmg\" ] || exit 199; \"$HOME/bin/wsmg\" macos27 build fetch");
+    // wsm macos27 (macos27_cli.hpp) against a fake wsmd.
+    {
+        namespace c = macos27_cli;
+        std::map<std::string, std::pair<int, std::string>> answers;
+        std::vector<std::string> calls;
+        const c::DaemonCall call = [&](const std::string& m, const std::string& p, const std::string& b, std::string& out) {
+            calls.push_back(m + " " + p + (b.empty() ? "" : " " + b));
+            auto it = answers.find(m + " " + p);
+            if (it == answers.end()) return 0;
+            out = it->second.second;
+            return it->second.first;
+        };
+        const c::Sleep nosleep = [](int) {};
+        std::ostringstream out, err;
+        auto run = [&](std::vector<std::string> a, int polls = -1) { out.str(""); err.str(""); calls.clear(); return c::macos27_command(a, call, out, err, nosleep, polls); };
+
+        CHECK(run({}) == 4 && err.str().find("wsmd is not running") != std::string::npos);
+        answers["GET /api/macos27/build"] = {200, "{\"busy\":false,\"step\":\"\",\"index\":-1,\"count\":14,\"label\":\"\",\"state\":\"\",\"error\":\"\",\"detail\":\"\"}"};
+        CHECK(run({"status"}) == 0 && out.str().find("has not been built") != std::string::npos);
+        answers["GET /api/macos27/build"] = {200, "{\"busy\":true,\"step\":\"collections\",\"index\":5,\"count\":14,\"label\":\"Building macOS 27's kernel files\",\"state\":\"running\",\"error\":\"\",\"detail\":\"kmutil: 3 of 4\"}"};
+        CHECK(run({}) == 0);
+        CHECK(out.str() == "Building macOS 27, step 6 of 14: Building macOS 27's kernel files (35% of the steps done).\n  kmutil: 3 of 4\n");
+        CHECK(run({"--json"}) == 0 && out.str().find("\"step\":\"collections\"") != std::string::npos);
+        CHECK(run({"watch"}, 3) == 0 && calls.size() == 3 && out.str().find("step 6 of 14") != std::string::npos);
+        answers["GET /api/macos27/build"] = {200, "{\"busy\":false,\"step\":\"laydown\",\"index\":7,\"count\":14,\"label\":\"x\",\"state\":\"failed\",\"error\":\"35 GB are needed\",\"detail\":\"\"}"};
+        CHECK(run({"watch"}) == 1 && out.str().find("stopped at step 8 of 14: x.\n  35 GB are needed") != std::string::npos);
+        answers["GET /api/macos27/build"] = {200, "{\"busy\":false,\"step\":\"finish\",\"index\":13,\"count\":14,\"label\":\"Finishing\",\"state\":\"done\",\"error\":\"\",\"detail\":\"\"}"};
+        CHECK(run({}) == 0 && out.str().find("macOS 27 is built") != std::string::npos);
+
+        CHECK(run({"build"}) == 2 && calls.empty() && err.str().find("--accept-license") != std::string::npos);
+        answers["POST /api/macos27/build"] = {409, "{\"ok\":false,\"error\":\"Wait until setup or the app installation has finished.\"}"};
+        CHECK(run({"build", "--accept-license"}) == 4 && err.str().find("Wait until setup") != std::string::npos);
+        CHECK(calls.size() == 1 && calls[0] == "POST /api/macos27/build {\"confirm\":true,\"license\":true}");
+        answers["POST /api/macos27/build"] = {202, "{\"ok\":true}"};
+        CHECK(run({"build", "--accept-license"}) == 0 && out.str().find("wsm macos27 watch") != std::string::npos);
+
+        CHECK(run({"remove-26"}) == 2 && calls.empty());
+        answers["POST /api/macos27/check"] = {202, "{\"ok\":true}"};
+        answers["GET /api/macos27/status"] = {200, "{\"busy\":false,\"phase\":\"\",\"last\":{\"checked\":true,\"macos27\":true,\"version\":\"27.2\",\"has26\":true,\"frees_mb\":61081,\"removed\":false,\"recovery_kept\":false,\"recovery_file\":true,\"error\":\"\"}}"};
+        CHECK(run({"check"}) == 0 && out.str().find("macOS 27.2 is running. macOS 26 is still on the disk (removing it frees about 61 GB).") != std::string::npos);
+        CHECK(run({"build", "extra"}) == 2);
+        CHECK(run({"watch", "--every", "1"}) == 2);
+    }
     std::cout << "ok\n";
     return 0;
 }

@@ -1,0 +1,27 @@
+<UserControl x:Class="WsmManager.Sections.Macos27Section"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:tk="using:CommunityToolkit.WinUI.Controls"
+      xmlns:local="using:WsmManager">
+  <!-- The macOS 27 build (GET/POST /api/macos27/build, docs/macos27.md): its stage and progress, and the buttons to
+       start it and to open Liberator's license. The same as `wsm macos27`. -->
+  <local:SectionShell Title="macOS 27 (experimental)">
+    <StackPanel Style="{StaticResource CardStack}">
+      <tk:SettingsCard x:Name="BuildCard" Header="Build macOS 27"
+                       Description="Builds macOS 27 next to macOS 26 with Liberator's kit. Hours of work; needs about 100 GB on the runtime's drive and 35 GB free inside macOS.">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE7B8;"/></tk:SettingsCard.HeaderIcon>
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <HyperlinkButton x:Name="LicenseLink" Content="License" Click="License_Click"/>
+          <Button x:Name="BuildButton" Content="Build" Click="Build_Click"/>
+        </StackPanel>
+      </tk:SettingsCard>
+      <tk:SettingsCard x:Name="ProgressCard" Header="Progress" Visibility="Collapsed">
+        <StackPanel Spacing="4" MinWidth="280">
+          <TextBlock x:Name="StepText" TextWrapping="Wrap"/>
+          <ProgressBar x:Name="StepBar" Maximum="100"/>
+          <TextBlock x:Name="DetailText" Style="{StaticResource Note}" TextWrapping="Wrap"/>
+        </StackPanel>
+      </tk:SettingsCard>
+    </StackPanel>
+  </local:SectionShell>
+</UserControl>

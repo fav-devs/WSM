@@ -694,7 +694,7 @@ static partial class Tests
             Check(code.Contains($"partial class {p.Tag}Page : SectionPage") && code.Contains("InitializeComponent();"),
                 $"{p.Tag}Page is partial and calls InitializeComponent");
             Check(code.Contains($"Build(\"{p.Title}\""), $"{p.Tag}Page is titled {p.Title}");
-            var keys = System.Text.RegularExpressions.Regex.Matches(code, @"new\(""([a-z]+)"",").Select(x => x.Groups[1].Value).ToList();
+            var keys = System.Text.RegularExpressions.Regex.Matches(code, @"new\(""([a-z][a-z0-9]*)"",").Select(x => x.Groups[1].Value).ToList();
             var want = known.Where(k => k.Tag == p.Tag).Select(k => k.Section).ToList();
             Check(keys.Count > 0 && keys.OrderBy(k => k).SequenceEqual(want.OrderBy(k => k)),
                 $"{p.Tag}Page sections [{string.Join(",", keys)}], NavMap [{string.Join(",", want)}]");
