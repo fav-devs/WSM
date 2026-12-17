@@ -27,13 +27,14 @@
 #include "wsm_cli_extra.hpp"
 #include "wsm_config_cli.hpp"
 #include "agent_cli.hpp"
+#include "wsm/version.hpp"
 #include "wsm/bus/memory_cli.hpp"
 #include "wsm/macos_sip.hpp"
 #include "wsm/macos_glass.hpp"
 #include "wsm/mac_apps_model.hpp"
 
 static void print_usage() {
-    std::cout << "WSM — Windows Subsystem for macOS (CLI v0.1.0)\n"
+    std::cout << "WSM — Windows Subsystem for macOS (CLI v" << wsm::kWsmVersion << ")\n"
               << "Usage:\n"
               << "  wsm doctor              Probe WHPX, Vulkan/GPU, storage, and host readiness\n"
               << "  wsm vm-cmd              Print the configured QEMU WHPX + reims-vgpu command\n"

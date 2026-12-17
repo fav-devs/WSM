@@ -14,6 +14,7 @@
 #include "wsm/sim_cli.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/terminal_profile_win.hpp"
+#include "wsm/version.hpp"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -952,7 +953,7 @@ private:
 };
 
 static std::string version_string() {
-    return "0.1.0";
+    return wsm::kWsmVersion;
 }
 
 static int cmd_mcp(const Ctx& c) {

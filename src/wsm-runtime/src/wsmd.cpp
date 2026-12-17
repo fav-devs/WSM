@@ -3036,7 +3036,7 @@ int main(int argc, char** argv) {
             } else if (method == "POST" && path == "/api/net/test") {
                 resp = http_response(200, "OK", netsvc.test_json());
             } else if (method == "GET" && path == "/api/health") {
-                resp = http_response(200, "OK", "{\"status\":\"ok\",\"version\":\"0.1.0\",\"service\":\"wsmd\"}");
+                resp = http_response(200, "OK", std::string("{\"status\":\"ok\",\"version\":\"") + wsm::kWsmVersion + "\",\"service\":\"wsmd\"}");
             } else if (method == "GET" && path == "/api/share") {
                 resp = http_response(200, "OK", std::string("{\"enabled\":") + (share.enabled() ? "true" : "false") +
                                      ",\"mac_path\":\"~/Windows\"}");
