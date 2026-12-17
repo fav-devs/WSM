@@ -78,9 +78,9 @@ Videos: [iOS Simulator](docs/media/ios.mp4) · [Xcode](docs/media/xcode.mp4) · 
 
 ### Install
 
-- **Installer:** releases of this repository are listed under [Releases](https://github.com/fav-devs/WSM/releases).
-  Until one is published there, build the installer yourself (next point). The 0.2.6 installer published by the
-  upstream project installs the 0.2.6 code, not this repository.
+- **Installer:** download `WSM-Setup-<version>.exe` from [Releases](https://github.com/fav-devs/WSM/releases/latest). It is not
+  signed yet, so Windows SmartScreen warns before running it. The 0.2.6 installer published by the upstream project
+  installs the 0.2.6 code, not this repository.
 - **From source:** see [CONTRIBUTING.md](CONTRIBUTING.md#building). In short: CMake + MSVC for the native parts,
   the .NET 9 SDK for the Manager, `packaging\build-release.ps1` to stage a release, and Inno Setup to turn
   `packaging\wsm-setup.iss` into `WSM-Setup-<version>.exe`.
@@ -198,12 +198,12 @@ says how far it got. **Planned** is not merged, or exists only as a study.
 | Clipboard images and rich text, drag out, taskbar progress | Experimental | Pure parts unit-tested on Linux |
 | Guest payload `wsmg`, Companion, Mac apps in the tray | Experimental | Linux tests; wired into the daemon, not run on a Mac |
 | `wsm` shell and `wsm mcp` for agents | Experimental | Unit-tested on Linux |
-| `wsm dev` (Expo/React Native dev loop) | Experimental | Decision logic and Mac helper unit-tested on Linux; Metro latency measured on Linux; not run on Windows or a Mac |
+| `wsm dev` (Expo/React Native dev loop) | Experimental | Unit-tested; project sync to the Mac run live; hot reload not seen working |
 | Unattended first boot and privacy grants | Experimental | Linux tests with mocked macOS tools |
 | WSM bus, sound, microphone, camera, input, dedicated USB | Experimental | Linux tests only; QEMU device and kext not yet compiled for the target |
-| GPU selection | Experimental | Unit tests; AMD does not work yet |
-| Adaptive memory | Planned | On the unmerged `feature/adaptive-memory` branch |
-| AMD Radeon GPUs | Planned | Fault is upstream in metal2vulkan; see [amd-gpu.md](docs/amd-gpu.md) |
+| AMD Radeon GPUs | Experimental | Runs on a Radeon RX 5700 with Metal 3; other AMD cards not tested ([amd-gpu](docs/amd-gpu.md)) |
+| GPU selection | Experimental | Unit tests |
+| Adaptive memory | Experimental | In 0.3.0; Windows does not reclaim the freed memory on every setup |
 | File clipboard, per-app jump lists, `/Applications` in Explorer | Planned | Not written |
 | Bluetooth LE bridge, Wi-Fi | Planned | Study only |
 
@@ -212,9 +212,9 @@ says how far it got. **Planned** is not merged, or exists only as a study.
 1. **Validate what is merged.** Run the Experimental items on a Windows PC with a Mac guest, in the order in
    [windows-integration-roadmap.md](docs/windows-integration-roadmap.md#suggested-order): `wsm.toml` and the app
    library, then the guest payload, then the WSM bus and devices on a disposable VM.
-2. **Publish a release of this repository** with its own installer and update channel.
-3. **Adaptive memory:** merge `feature/adaptive-memory` once it has run against a real guest.
-4. **AMD GPUs:** move to the upstream runtime that fixes the metal2vulkan fault and verify it.
+2. **Install-test and sign the installer.**
+3. **Updates:** give this repository its own update channel.
+4. **Simulator smoothness:** reach a steady 60 fps when scrolling.
 5. **Next integration work:** files on the clipboard, per-app jump lists.
 
 ## FAQ
@@ -234,9 +234,8 @@ and whatever the Mac apps you run do themselves.
 about 30 ms from key press to picture ([PERFORMANCE.md](docs/PERFORMANCE.md)). It is a virtual machine: heavy
 CPU or GPU work is slower than on a real Mac, and on Windows on ARM64 it is several times slower.
 
-**Why not my AMD card?** On the tested Radeon RX 5700, the Vulkan device is lost on the Mac's first draw. The fault
-is in the virtual GPU's Metal-to-Vulkan layer, not in WSM, and is reported upstream. Keep the Mac on an NVIDIA GPU
-for now. [docs/amd-gpu.md](docs/amd-gpu.md) has the diagnosis and the upstream report.
+**Does it work with an AMD card?** Yes on the tested Radeon RX 5700: macOS reports Metal 3 and draws the desktop,
+apps and the iOS Simulator. Other AMD cards are not tested. [docs/amd-gpu.md](docs/amd-gpu.md) has the details.
 
 More questions: [docs/faq.md](docs/faq.md). Problems: [docs/troubleshooting.md](docs/troubleshooting.md).
 
