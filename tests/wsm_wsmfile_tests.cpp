@@ -730,6 +730,14 @@ static void origin_tests() {
     CHECK(origin_of("POST /api/config/apply HTTP/1.1\r\nHost: x\r\n\r\n{}").empty());
     CHECK(origin_of("POST / HTTP/1.1\r\nORIGIN:  https://evil.example \r\nHost: x\r\n\r\n") == "https://evil.example");
     CHECK(origin_of("POST / HTTP/1.1\r\nHost: x\r\n\r\nOrigin: http://127.0.0.1") .empty());   // only headers count
+    using wsm::http::request_is_local;
+    CHECK(request_is_local("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1:17421\r\n\r\n"));
+    CHECK(request_is_local("GET /api/status HTTP/1.1\r\nhost: localhost\r\n\r\n"));
+    CHECK(request_is_local("GET /api/status HTTP/1.1\r\nHost: [::1]:17421\r\nSec-Fetch-Site: same-origin\r\n\r\n"));
+    CHECK(request_is_local("GET /api/status HTTP/1.1\r\n\r\n"));
+    CHECK(!request_is_local("GET /api/status HTTP/1.1\r\nHost: evil.example:17421\r\n\r\n"));
+    CHECK(!request_is_local("GET /api/status HTTP/1.1\r\nHost: 127.0.0.1.evil.example\r\n\r\n"));
+    CHECK(!request_is_local("GET /api/apps/icon HTTP/1.1\r\nHost: 127.0.0.1:17421\r\nSec-Fetch-Site: cross-site\r\n\r\n"));
     CHECK(origin_is_local(""));
     CHECK(origin_is_local("null"));
     CHECK(origin_is_local("http://127.0.0.1:17421"));

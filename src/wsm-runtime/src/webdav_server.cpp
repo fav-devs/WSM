@@ -544,13 +544,19 @@ void WebDavServer::serve(uintptr_t sock) {
                 drain(); out = response(409, "Conflict");
             } else {
                 const bool existed = exists;
-                std::ofstream f(t.path, std::ios::binary | std::ios::trunc);
+                // Into a file next to it first: an upload that stops (the Mac sleeps, the connection
+                // drops) must leave the Windows file as it was, not emptied or half written.
+                fs::path part = t.path;
+                part += L".wsm-upload";
+                std::ofstream f(part, std::ios::binary | std::ios::trunc);
                 auto write = [&](const char* p, size_t n) { f.write(p, static_cast<std::streamsize>(n)); return true; };
                 bool got = chunked ? c.read_chunked(write) : c.read_body(clen, write);
                 bool wrote = static_cast<bool>(f);
                 f.close();
+                if (got && wrote) fs::rename(part, t.path, ec);   // replaces an existing file
+                if (!got || !wrote || ec) fs::remove(part, ec);
                 if (!got) break;
-                out = !wrote ? response(403, "Forbidden") : existed ? response(204, "No Content") : response(201, "Created");
+                out = !wrote || ec ? response(403, "Forbidden") : existed ? response(204, "No Content") : response(201, "Created");
             }
         } else if (r.method == "DELETE") {
             drain();
@@ -575,8 +581,15 @@ void WebDavServer::serve(uintptr_t sock) {
             } else if (!exists) {
                 out = response(404, "Not Found");
             } else {
-                bool dest_existed = fs::exists(d.path, ec);
-                if (dest_existed && !overwrite) {
+                // NTFS ignores case: renaming "photos" to "Photos" names the source itself, which the
+                // overwrite below would delete before the rename.
+                const bool same = fs::equivalent(t.path, d.path, ec);
+                ec.clear();
+                bool dest_existed = !same && fs::exists(d.path, ec);
+                if (same) {
+                    if (r.method == "MOVE") fs::rename(t.path, d.path, ec);   // a case-only rename, or nothing
+                    out = ec ? response(409, "Conflict") : response(204, "No Content");
+                } else if (dest_existed && !overwrite) {
                     out = response(412, "Precondition Failed");
                 } else {
                     if (dest_existed) fs::remove_all(d.path, ec);

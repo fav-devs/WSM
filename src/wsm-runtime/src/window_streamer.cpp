@@ -90,6 +90,9 @@ int64_t now_ms() {
 // wid|pid|layer|x|y|w|h|owner|bundle, separated by ';'. Runs until the SSH session closes.
 const char* kWindowScript = R"JXA(
 ObjC.import('CoreGraphics'); ObjC.import('AppKit');
+// Declared as returning an object, so the list can be released below: JXA never does, and the
+// reporter grew by about 200 MB an hour.
+ObjC.bindFunction('CGWindowListCopyWindowInfo', ['id', ['unsigned int', 'unsigned int']]);
 var so = $.NSFileHandle.fileHandleWithStandardOutput;
 function out(s) { so.writeData($(s + "\n").dataUsingEncoding($.NSUTF8StringEncoding)); }
 // The runtime's desktop is one flat colour. Nothing else is ever shown, and the host turns
@@ -200,7 +203,8 @@ while (true) {
         out("C " + ObjC.unwrap(t.dataUsingEncoding($.NSUTF8StringEncoding).base64EncodedStringWithOptions(0)));
     }
   }
-  var l = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [];
+  var info = $.CGWindowListCopyWindowInfo(1 | 16, 0), l = [];
+  if (info && !info.isNil()) { l = ObjC.deepUnwrap(info) || []; info.release; }
   var r = [], setup = false;
   for (var i = l.length - 1; i >= 0; i--) {   // back to front
     var w = l[i], L = w.kCGWindowLayer, o = w.kCGWindowOwnerName || "";

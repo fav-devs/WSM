@@ -216,3 +216,7 @@ endforeach()
 add_executable(wsm_traffic_lights_tests wsm_traffic_lights_tests.cpp)
 target_include_directories(wsm_traffic_lights_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-compositor/include" "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME wsm_traffic_lights_tests COMMAND wsm_traffic_lights_tests)
+
+add_executable(wsm_webdav_tests wsm_webdav_tests.cpp)
+target_link_libraries(wsm_webdav_tests PRIVATE wsm-appman ws2_32)
+add_test(NAME wsm_webdav_tests COMMAND wsm_webdav_tests)

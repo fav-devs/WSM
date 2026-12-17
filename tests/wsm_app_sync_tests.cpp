@@ -69,14 +69,14 @@ int main() {
     {
         const std::string up = "{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"wheel-up\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"wheel-up\"}}";
         const std::string down = "{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"wheel-down\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"wheel-down\"}}";
-        // Same-direction notches share one report; a direction change or a click starts a new one.
+        // Every notch gets a report of its own; queued movement goes with the first.
         const auto wheel = synchronized_input_batches({"Mpos", "W" + up, "W" + up, "W" + up, "W" + down, "Eleft-down", "W" + up});
-        CHECK(wheel.size() == 4);
-        CHECK(wheel[0] == "pos," + up + "," + up + "," + up);
-        CHECK(wheel[1] == down && wheel[2] == "left-down" && wheel[3] == up);
+        CHECK(wheel.size() == 6);
+        CHECK(wheel[0] == "pos," + up && wheel[1] == up && wheel[2] == up);
+        CHECK(wheel[3] == down && wheel[4] == "left-down" && wheel[5] == up);
         std::deque<std::string> many;
         for (int i = 0; i < 20; ++i) many.push_back("W" + up);
-        CHECK(synchronized_input_batches(many).size() == 2);   // at most 12 notches per report
+        CHECK(synchronized_input_batches(many).size() == 20);   // one notch per report
         InputCadence wc;
         CHECK(InputCadence::interval(up) == 4);
         wc.delivered(up, 1000);
