@@ -55,10 +55,16 @@ sha() { shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'; }
 [ "$(id -u)" = 0 ] || die "needs root"
 
 mount_esp() {
-    [ -d "$ESP/EFI" ] && return 0
-    local d; d=$(diskutil list | awk '/OPENCORE/ {print $NF; exit}')
-    [ -n "$d" ] && diskutil mount "$d" >/dev/null 2>&1
-    [ -d "$ESP/EFI/OC" ]
+    # A step that runs right after a restart can beat macOS to the disk: keep trying for a while.
+    local d n
+    for n in $(seq 1 "${WSM27_ESP_TRIES:-45}"); do
+        [ -d "$ESP/EFI" ] && break
+        d=$(diskutil list | awk '/OPENCORE/ {print $NF; exit}')
+        [ -n "$d" ] && diskutil mount "$d" >/dev/null 2>&1
+        [ -d "$ESP/EFI" ] && break
+        sleep 2
+    done
+    [ -d "$ESP/EFI/OC" ] || [ -d "$ESP/EFI" ]
 }
 
 # Background steps: run "$@" detached with a log, so a dropped SSH connection doesn't stop them;
