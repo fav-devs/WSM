@@ -12,16 +12,25 @@ if [ ! -x msys64/usr/bin/bash.exe ]; then
 fi
 cp "$D/1-install-msys2-packages.sh" "$D/2-build-qemu.sh" "$D/rebuild-qemu-incremental.sh" $W/
 [ -f $W/.pkgs-done ] || { MSYSTEM=CLANG64 msys64/usr/bin/bash.exe -lc 'bash /c/wsmq/1-install-msys2-packages.sh' && touch $W/.pkgs-done; }
+# The GPU stack of WSM 0.2.8 (packaging/patches/QEMU-SOURCES.txt): reims-vgpu 26fbaaa67, its QEMU c143c2f437,
+# metal2vulkan 2b45a18b5. A tree from an older baseline (3731afd) is not reused: delete C:\wsmq\reims-vgpu and
+# C:\wsmq\metal2vulkan-wsm first.
+RV=26fbaaa675014cdc7ba1ddc39b953fd1bbc42420 M2V=2b45a18b5315fa8ef5f16dda3a90eba8834ba461
+if [ -d reims-vgpu/.git ] && [ "$(git -C reims-vgpu rev-parse HEAD)" != "$RV" ] && ! git -C reims-vgpu merge-base --is-ancestor "$RV" HEAD; then
+  echo "C:\\wsmq\\reims-vgpu is an older reims-vgpu; delete it and metal2vulkan-wsm, then run this again" >&2; exit 1
+fi
 if [ ! -d reims-vgpu/.git ]; then
   git clone -q --no-checkout https://github.com/steelbrain/reims-vgpu.git reims-vgpu
-  git -C reims-vgpu checkout -q 3731afd9b13416a24f74ec27a90b3913aef2dcc0
+  git -C reims-vgpu checkout -q "$RV"
   git -C reims-vgpu submodule update --init --depth 1 vendor/qemu
-  for f in qemu-whpx-win10-compat qemu-whpx-win10-startup-ipis qemu-whpx-nested-virt-nonfatal qemu-whpx-keep-vcpu0 qemu-vnc-60hz-refresh qemu-display-latency qemu-usb-kbd-1ms; do
+  for f in qemu-whpx-wsm qemu-vnc-and-display-latency qemu-usb-kbd-1ms; do
     git -C reims-vgpu/vendor/qemu apply "$P/$f.patch"; done
   git clone -q https://github.com/steelbrain/metal2vulkan.git metal2vulkan-wsm
-  git -C metal2vulkan-wsm checkout -q 0b0ac58eb0f69ed3b37007fbdf3b135a46f90699
+  git -C metal2vulkan-wsm checkout -q "$M2V"
   git -C metal2vulkan-wsm apply "$P/metal2vulkan-vk-incomplete.patch"
-  git -C reims-vgpu apply "$P/reims-vgpu-use-patched-metal2vulkan.patch"
+  # reims-ctl-wsm: this fork's version (one-display device only for macOS 27 runtimes, QEMU-SOURCES.txt).
+  for f in reims-vgpu-use-patched-metal2vulkan reims-vgpu-headless-mode reims-ctl-wsm; do
+    git -C reims-vgpu apply "$P/$f.patch"; done
   python - <<PY
 p="$(cygpath -m "$W")/reims-vgpu/vendor/qemu/scripts/symlink-install-tree.py"  # Windows python cannot open /c/... paths
 s=open(p).read()

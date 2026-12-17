@@ -98,6 +98,8 @@ RuntimeHost::RuntimeHost(std::string root, std::string vm) : root_(std::move(roo
 
 int RuntimeHost::reims(const std::string& args, std::string* out) const {
     SetEnvironmentVariableA("XDG_DATA_HOME", (root_ + "\\runtime").c_str());
+    // A start of a macOS 27 runtime makes the GPU device with one display (macos27.hpp).
+    SetEnvironmentVariableA(kOneDisplayEnv, is_macos27() ? "1" : nullptr);
     SetEnvironmentVariableA("XDG_CACHE_HOME", (root_ + "\\cache").c_str());
     std::string cmd = "\"" + reims_ctl_ + "\" " + args;
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -428,13 +430,16 @@ void RuntimeHost::apply_profile() {
     // Canvas display (window mode, off by default; docs/canvas-display.md) reads head 1 through the same VNC server.
     canvas::Settings canvas_set;
     { std::ifstream f(root_ + "/runtime/config/canvas-display.json", std::ios::binary); std::stringstream ss; ss << f.rdbuf(); canvas::from_json(ss.str(), canvas::Settings{}, canvas_set); }
+    // macOS 27: the device has one display (macos27.hpp), so no head-1 VNC server (QEMU wouldn't start with it).
+    const bool one_head = is_macos27();
+    if (one_head) canvas_set.mode = canvas::Mode::Off;
     const std::string canvas_args = canvas::extra_args(canvas_set);
     // The Mac's screen size (Settings > Mac display; docs/window-mode-resize.md): by default the largest Windows
     // monitor's, so window mode is 1:1 there instead of a 1920x1080 picture scaled up. Applied at a VM start.
     const gd::Choice disp = gd::resolve(gd::load(root_, all), gd::windows_monitors());
     // Real extra Mac displays for Desktop mode (off by default; docs/multi-display.md): VNC servers for heads 2 and 3, and one
     // resolution value for all four heads. Off: nothing here changes (the single value, no extra servers).
-    const sd::Settings multi = sd::load_settings(root_);
+    const sd::Settings multi = one_head ? sd::Settings{} : sd::load_settings(root_);
     const std::string multi_args = sd::extra_args(multi);
     std::string disp_args = gd::extra_args(disp);
     std::string want_res = disp.width > 0 ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string();
@@ -624,12 +629,7 @@ std::string RuntimeHost::graphics() const {
     return toml_graphics(std::string(std::istreambuf_iterator<char>(toml), {}));
 }
 
-bool RuntimeHost::is_macos27() const {
-    if (fs::exists(vm_dir_ + "\\" + kRecoveryOpenCore)) return true;
-    std::ifstream f(root_ + "\\runtime\\config\\macos27.json", std::ios::binary);
-    const std::string j(std::istreambuf_iterator<char>(f), {});
-    return j.find("\"macos27\":true") != std::string::npos;
-}
+bool RuntimeHost::is_macos27() const { return runtime_is_macos27(root_, vm_dir_); }
 
 int RuntimeHost::gpu_fault() const {
     // The whole run's log (100-250 KB): after a loss the GPU library keeps logging failed work and

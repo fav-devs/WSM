@@ -170,12 +170,11 @@ All scripts are in `packaging/qemu/virtio-fs-wsm/`. About 7.5 GB and 30-40 minut
    and run it with `-yo"C:\wsmq"` (creates `C:\wsmq\msys64`). Do not extract into another tool's folder.
 2. `MSYSTEM=CLANG64 C:\wsmq\msys64\usr\bin\bash.exe -lc 'bash 1-install-msys2-packages.sh'` (pacman: clang, lld, meson, ninja, glib2, pixman,
    libslirp, gtk3, libusb, usbredir, gnutls, dtc, spice-protocol, zstd, libva, mesa).
-3. `git clone https://github.com/steelbrain/reims-vgpu C:\wsmq\reims-vgpu`, `git checkout 3731afd9b13416a24f74ec27a90b3913aef2dcc0`,
-   `git submodule update --init --depth 1 vendor/qemu` (gives QEMU `4571bc5`).
-4. In `vendor/qemu` apply, in order, from `packaging/patches/` (`git apply`): `qemu-whpx-win10-compat`, `qemu-whpx-win10-startup-ipis`,
-   `qemu-whpx-nested-virt-nonfatal`, `qemu-whpx-keep-vcpu0`, `qemu-vnc-60hz-refresh`, `qemu-display-latency`, `qemu-usb-kbd-1ms`.
-   Clone `steelbrain/metal2vulkan` at `0b0ac58e` to `C:\wsmq\metal2vulkan-wsm`, apply `metal2vulkan-vk-incomplete.patch` there, and apply
-   `reims-vgpu-use-patched-metal2vulkan.patch` in the reims-vgpu checkout.
+3. `git clone https://github.com/steelbrain/reims-vgpu C:\wsmq\reims-vgpu`, `git checkout 26fbaaa675014cdc7ba1ddc39b953fd1bbc42420`,
+   `git submodule update --init --depth 1 vendor/qemu` (gives QEMU `c143c2f437`, the GPU stack of WSM 0.2.8; `packaging/patches/QEMU-SOURCES.txt`).
+4. In `vendor/qemu` apply, in order, from `packaging/patches/` (`git apply`): `qemu-whpx-wsm`, `qemu-vnc-and-display-latency`, `qemu-usb-kbd-1ms`.
+   Clone `steelbrain/metal2vulkan` at `2b45a18b5` to `C:\wsmq\metal2vulkan-wsm` and apply `metal2vulkan-vk-incomplete.patch` there. In the
+   reims-vgpu checkout apply `reims-vgpu-use-patched-metal2vulkan.patch`, `reims-vgpu-headless-mode.patch` and `reims-ctl-wsm.patch`.
 5. Copy `virtio-fs-wsm-pci.c` to `vendor/qemu/hw/virtio/` and add after the `virtio-pci.c` line of `hw/virtio/meson.build`:
    `system_virtio_ss.add(when: 'CONFIG_VIRTIO_PCI', if_true: files('virtio-fs-wsm-pci.c'))`.
 6. Without Developer Mode or admin, QEMU's `scripts/symlink-install-tree.py` fails (WinError 1314): make it `continue` before `os.symlink` when `os.name == 'nt'`.

@@ -64,6 +64,7 @@ class CanvasController {
 public:
     struct Deps {
         std::string settings_file;                                            // runtime/config/canvas-display.json
+        std::function<bool()> single_head;                                    // true: the GPU device has no head 1 (macOS 27): stay off
         std::function<bool(const std::string& cmd, std::string& resp)> qmp;  // qom-get / qom-set (WSM's control socket)
         std::shared_ptr<core::QmpSession> cap_qmp;                            // screendumps (shared with the head-0 dumps)
         std::string ppm_path;                                                 // where head-1 screendumps go

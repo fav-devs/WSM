@@ -38,9 +38,13 @@ reims-vgpu-headless-mode.patch, applied to reims-vgpu: a display without a windo
 reims-ctl (cargo install from reims-vgpu 26fbaaa67): reims-ctl-wsm.patch
   - Windows on arm64 runs the x86-64 guest on TCG; REIMS_ACCEL=tcg asks for TCG anywhere, and
     WHPX without nested virtualisation is not fatal.
-  - a VM of one display gets reims-graphics-pci with displays=1 and no connected state. With
+  - a VM of one display gets reims-graphics-pci with displays=1 and no connected state when
+    REIMS_ONE_DISPLAY_DEVICE=1 (WSM sets it for macOS 27 runtimes only, macos27.hpp). With
     four (displays=4,connected=1) the macOS 27 drivers, which don't take the display-connect
     feature, left display 0 a quarter of the scanout memory: a 1744x984 screen, not 1920x1080.
+    macOS 26 runtimes keep the four: this fork plugs heads 1-3 in while they run (window mode's
+    canvas display, extra Mac displays), and QEMU won't start a VNC server for a head the device
+    doesn't have. (This fork's change to WSM 0.2.8's patch; reims-ctl's own tests pass with it.)
   - a start that finds older guest kexts in a VM's OpenCore image replaces only those kext files
     in a copy of a qcow2 image too (it reads the image into a raw copy), and takes a MaxKernel
     of 99.99.99 as no cap. WSM's macOS 27 runtime boots from a qcow2 image of its own whose

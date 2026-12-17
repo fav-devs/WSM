@@ -1,4 +1,5 @@
 #include "wsm/runtime_host.hpp"
+#include "wsm/macos27.hpp"
 #include "wsm/child_processes.hpp"
 #include "wsm/guest_drop.hpp"
 #include "wsm/window_streamer.hpp"
@@ -886,6 +887,7 @@ void WindowStreamer::start() {
         // Canvas display: the controller reads its setting itself and stays idle while it is off (the default).
         CanvasController::Deps d;
         d.settings_file = root_ + "\\runtime\\config\\canvas-display.json";
+        d.single_head = [root = root_] { return runtime_is_macos27(root, root + "\\runtime\\reims-ctl\\vms\\wsm-default"); };
         d.qmp = [q = cap_qmp_](const std::string& cmd, std::string& resp) { return q->execute(cmd, resp, 3000); };
         d.cap_qmp = cap_qmp_;
         d.ppm_path = ppm_path_.substr(0, ppm_path_.size() - 4) + "_canvas.ppm";
@@ -2480,7 +2482,8 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
     sd::Settings multi_set;
     bool use_multi = false;
     if (!want_span && o.extra_displays && !o.full_session) {
-        multi_set = sd::load_settings(root_);
+        // A macOS 27 runtime's GPU device has one display (macos27.hpp): no extra displays there.
+        if (!runtime_is_macos27(root_, root_ + "\\runtime\\reims-ctl\\vms\\wsm-default")) multi_set = sd::load_settings(root_);
         if (multi_set.enabled()) {
             const auto mons = gd::windows_monitors();
             const int asked = o.monitor;   // only an explicit request names the monitor of head 0 (else the setting, else the primary monitor)

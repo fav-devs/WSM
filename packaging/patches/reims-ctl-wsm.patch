@@ -1,5 +1,5 @@
 diff --git a/crates/reims-ctl/src/host.rs b/crates/reims-ctl/src/host.rs
-index 3aec7ca6d..53cfee4ed 100644
+index 3aec7ca..53cfee4 100644
 --- a/crates/reims-ctl/src/host.rs
 +++ b/crates/reims-ctl/src/host.rs
 @@ -14,8 +14,17 @@
@@ -116,7 +116,7 @@ index 3aec7ca6d..53cfee4ed 100644
      #[test]
      fn a_vms_environment_decides_its_screen_over_this_process() {
 diff --git a/crates/reims-ctl/src/opencore.rs b/crates/reims-ctl/src/opencore.rs
-index 7d09e5b07..a489f0452 100644
+index 7d09e5b..a489f04 100644
 --- a/crates/reims-ctl/src/opencore.rs
 +++ b/crates/reims-ctl/src/opencore.rs
 @@ -1117,7 +1117,10 @@ fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static
@@ -213,7 +213,7 @@ index 7d09e5b07..a489f0452 100644
              ("no executable path", no_path, ImageFormat::Raw),
              (
 diff --git a/crates/reims-ctl/src/os/unix.rs b/crates/reims-ctl/src/os/unix.rs
-index 48cb778b8..ed35dd17b 100644
+index 48cb778..ed35dd1 100644
 --- a/crates/reims-ctl/src/os/unix.rs
 +++ b/crates/reims-ctl/src/os/unix.rs
 @@ -418,6 +418,11 @@ pub fn install_script(_shell: &Path, script: &Path) -> Result<Command> {
@@ -229,7 +229,7 @@ index 48cb778b8..ed35dd17b 100644
      super::SoundDevices {
          output: true,
 diff --git a/crates/reims-ctl/src/os/windows.rs b/crates/reims-ctl/src/os/windows.rs
-index 8632952b7..6a188aa2a 100644
+index 8632952..6a188aa 100644
 --- a/crates/reims-ctl/src/os/windows.rs
 +++ b/crates/reims-ctl/src/os/windows.rs
 @@ -733,6 +733,17 @@ pub fn install_script(shell: &Path, script: &Path) -> Result<Command> {
@@ -251,10 +251,23 @@ index 8632952b7..6a188aa2a 100644
  /// (`WHvGetCapability`, `WHvCapabilityCodeHypervisorPresent`); None where the platform's DLL,
  /// WinHvPlatform.dll, is missing, as it is until the feature is turned on. The DLL is loaded
 diff --git a/crates/reims-ctl/src/qemu.rs b/crates/reims-ctl/src/qemu.rs
-index 38fb1f002..1a58bc0b8 100644
+index 38fb1f0..21fe431 100644
 --- a/crates/reims-ctl/src/qemu.rs
 +++ b/crates/reims-ctl/src/qemu.rs
-@@ -408,7 +408,8 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
+@@ -188,6 +188,12 @@ pub fn run_dirs(vm: &Vm) -> Vec<RunDir> {
+     dirs
+ }
+ 
++/// WSM (local): whether reims-graphics-pci is made with one display ([`q35`]): only for a VM whose
++/// connected mask is display 0 alone, and only when REIMS_ONE_DISPLAY_DEVICE is "1".
++fn one_display_device(connected: u32, asked: Option<&std::ffi::OsStr>) -> bool {
++    connected == 1 && asked.is_some_and(|v| v == "1")
++}
++
+ pub struct Ctx {
+     pub host: Host,
+     pub qemu: PathBuf,
+@@ -408,7 +414,8 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
      let accel = if c.profile.accel(ctx.host) == "whpx" && ctx.whpx_nested_virt_off {
          "whpx,nested-virt=off"
      } else {
@@ -264,14 +277,17 @@ index 38fb1f002..1a58bc0b8 100644
      };
      push(&["-accel", accel, "-m", &mem]);
      // On a host whose CPU lacks AVX2, a VM on reims-ctl's own model runs on a model the host's CPU
-@@ -621,6 +622,16 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
+@@ -621,6 +628,19 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
          // Every display the device takes, with the VM's count plugged in at the start, which
          // `reims-ctl displays` changes while it runs; and the windows' first sizes only where they
          // are not the device's own, 1920x1080.
 +        // WSM (local): a VM of one display gets a device of one display without a connected
-+        // state. With four, and the macOS 27 drivers not taking the display-connect feature,
-+        // display 0 got a quarter of the scanout memory and the guest a 1744x984 screen.
-+        Graphics::ReimsVgpu if c.display.qemu_connected() == 1 => format!(
++        // state when the caller asks for it (REIMS_ONE_DISPLAY_DEVICE=1, WSM's macOS 27 runtimes).
++        // With four, and the macOS 27 drivers not taking the display-connect feature, display 0
++        // got a quarter of the scanout memory and the guest a 1744x984 screen. WSM's macOS 26
++        // runtimes keep the four: they plug displays 1-3 in while they run (window mode's canvas,
++        // extra displays), and a VNC server for head 1 needs the device to have it.
++        Graphics::ReimsVgpu if one_display_device(c.display.qemu_connected(), std::env::var_os("REIMS_ONE_DISPLAY_DEVICE").as_deref()) => format!(
 +            "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile={},displays=1{}",
 +            optp(&ctx.graphics_rom),
 +            c.display
@@ -281,60 +297,19 @@ index 38fb1f002..1a58bc0b8 100644
          Graphics::ReimsVgpu => format!(
              "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile={},displays={DISPLAYS_MAX},\
               connected={}{}",
-@@ -1558,7 +1569,7 @@ pub(crate) mod tests {
-             "none",
-             "-device",
-             "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,\
--             romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=4,connected=1",
-+             romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=1",
-             "-device",
-             "qemu-xhci,id=xhci,addr=0x5,conditional-intr-mapping=on,p2=7,p3=7",
-             "-device",
-@@ -1697,7 +1708,7 @@ pub(crate) mod tests {
-             &[
-                 "-device",
-                 "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,\
--                 romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=4,connected=1",
-+                 romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=1",
-             ],
-             &[
-                 "-device",
-@@ -3079,7 +3090,7 @@ pub(crate) mod tests {
-             &[
-                 "-device",
-                 "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,\
--                 romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=4,connected=1,\
-+                 romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=1,\
-                  resolution=2560x1600",
-             ],
-             &["-display", "none"],
-@@ -3105,7 +3116,7 @@ pub(crate) mod tests {
-         );
-         assert!(
-             a.iter().any(|x| x.ends_with(
--                ",romfile=/a,,b/ReimsGraphics.rom,displays=4,connected=1,resolution=2560x1600"
-+                ",romfile=/a,,b/ReimsGraphics.rom,displays=1,resolution=2560x1600"
-             )),
-             "{a:?}"
-         );
-@@ -3119,7 +3130,7 @@ pub(crate) mod tests {
-         );
-         // One display still names the four the device takes, with display 0 plugged in.
-         assert!(
--            a.iter().any(|x| x.ends_with(",displays=4,connected=1")),
-+            a.iter().any(|x| x.ends_with(",displays=1")),
-             "{a:?}"
-         );
-         // VMware SVGA keeps the machine's RAM below 4 GiB as it was.
-@@ -3180,7 +3191,10 @@ pub(crate) mod tests {
-             let mut want = one.clone();
-             for a in &mut want.args {
-                 if a.starts_with("reims-graphics-pci,") {
--                    *a = a.replace(",connected=1", &format!(",connected={mask}"));
-+                    // WSM (local): one display is displays=1 without a connected state.
-+                    if n > 1 {
-+                        *a = a.replace(",displays=1", &format!(",displays=4,connected={mask}"));
-+                    }
-                 }
-             }
-             assert_eq!(inv, want, "{n}");
+@@ -1098,6 +1118,15 @@ pub(crate) mod tests {
+     }
+ 
+     /// A context of a start on `host`, with no file of its own read.
++    #[test]
++    fn one_display_device_only_when_asked() {
++        use std::ffi::OsStr;
++        assert!(one_display_device(1, Some(OsStr::new("1"))));
++        assert!(!one_display_device(1, None));
++        assert!(!one_display_device(1, Some(OsStr::new("0"))));
++        assert!(!one_display_device(0b11, Some(OsStr::new("1"))));
++    }
++
+     pub(crate) fn ctx(host: Host) -> Ctx {
+         Ctx {
+             host,
