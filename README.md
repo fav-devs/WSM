@@ -146,37 +146,38 @@ written, or exists only as a study.
 | Xcode first-launch setup, iOS Simulator | Stable | In regular use |
 | Clipboard text, `~/Windows` drives (WebDAV), idle pause/resume | Stable | In regular use |
 | Setup wizard (download and install macOS from Apple) | Stable | Not yet re-tested with the 0.3.0 installer |
-| WinUI 3 Manager | Run live | In use on Windows 11; smoke script draws every page |
-| Per-window capture (`wsm_winshot`) | Run live | On by default |
+| WinUI 3 Manager | Stable | In use on Windows 11; smoke script draws every page |
+| Per-window capture (`wsm_winshot`) | Stable | On by default, in regular use |
 | Mac files in Explorer (`wsmfs`) | Experimental | Live test on Windows 11 against a live Mac |
-| Native shared folder (WsmFs kext + `wsm-fs-pci`) | Experimental | Runs on the owner's Mac; manual, reversible install scripts |
+| Native shared folder (WsmFs kext + `wsm-fs-pci`) | Stable | Mounted in the Mac and used to move files |
 | Full macOS session | Experimental | Steps exercised live by hand; daemon path not run live |
 | Desktop mode | Experimental | Unit and render tests on Windows; not run against the VM |
 | Global hotkeys | Experimental | Real `RegisterHotKey` tests on Windows |
 | Window snap and resize sync | Run live | Snap and letterboxing checked on Windows 11 |
 | `wsm.toml` and `wsm config` | Run live | `diff` and `apply` used on Windows; not every setting tried |
 | Mac Apps Start-menu folder, "Add to WSM", app updates | Experimental | Unit-tested on Linux; Windows and macOS untested |
-| Snapshots, clones, backup export/import | Experimental | Unit tests with scratch disks; not run on a real Mac disk |
+| Snapshots, clones, backup export/import | Experimental | A restore point was made of a real Mac disk; restore, clone and export not tried |
 | Resource profiles | Experimental | Unit tests; daemon job not run against a VM |
 | Host resource caps, tray, thumbnails, DPI | Experimental | Unit tests and probes; not run with real Mac windows |
 | Port forwards, and waking the Mac on connect | Run live | Reached over Tailscale from the PC, with the wake approval |
 | Bridged networking | Experimental | Unit tests and a scratch QEMU; no real adapter |
 | Notifications to toasts, link handoff | Experimental | Both sides unit-tested; not run in macOS 26 |
 | Clipboard images and rich text, drag out, taskbar progress | Experimental | Pure parts unit-tested on Linux |
-| Guest payload `wsmg` | Run live | Installed and updated in a macOS 26 guest |
+| Guest payload `wsmg` | Stable | Installed and updated many times; `wsmg doctor` passes |
 | Companion, Mac apps in the tray | Experimental | Linux tests; not checked end to end |
 | Guest watchdog | Run live | Forced crash detected in the Mac |
 | SIP and Liquid Glass switches | Run live | Changed on a real guest |
 | `wsm sim` (Simulator control and frame rate) | Run live | Screenshots and frame rate measured in the Mac |
 | `wsmg eas` archive cache | Experimental | Tests pass on the Mac; no real EAS build yet |
-| `wsm` shell | Run live | Used to run commands in the Mac |
+| `wsm` shell | Stable | Used daily to run commands in the Mac |
 | `wsm mcp` for agents | Experimental | Unit-tested on Linux |
 | `wsm dev` (Expo/React Native dev loop) | Experimental | Unit-tested; project sync to the Mac run live; hot reload not seen working |
 | Unattended first boot and privacy grants | Experimental | Linux tests with mocked macOS tools |
-| WSM bus, sound, microphone, camera, input, dedicated USB | Experimental | Linux tests only; QEMU device and kext not yet compiled for the target |
-| AMD Radeon GPUs | Experimental | Runs on a Radeon RX 5700 with Metal 3; other AMD cards not tested ([amd-gpu](docs/amd-gpu.md)) |
+| WSM bus (shared memory between Windows and the Mac) | Run live | Kext loaded and device present in the Mac |
+| Sound, microphone, camera, input, dedicated USB | Experimental | Not verified end to end; USB pass-through needs a driver install |
+| AMD Radeon GPUs | Run live | Radeon RX 5700 with Metal 3; other AMD cards not tested ([amd-gpu](docs/amd-gpu.md)) |
 | GPU selection | Experimental | Unit tests |
-| Adaptive memory | Experimental | In 0.3.0; Windows does not reclaim the freed memory on every setup |
+| Adaptive memory | Run live | Running in the Mac; Windows does not reclaim the freed memory on every setup |
 | File clipboard, per-app jump lists, `/Applications` in Explorer | Planned | Not written |
 | Bluetooth LE bridge, Wi-Fi | Planned | Study only |
 
