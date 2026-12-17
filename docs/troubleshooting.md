@@ -97,5 +97,5 @@ passwords out of the file. `wsm config rollback` undoes the last apply ([wsmfile
 
 | Symptom | What to do |
 |---|---|
-| Black Mac screen on an AMD Radeon; logs show `ERROR_DEVICE_LOST` / "GPU fault" | A known upstream fault. Set Manager > Settings > General > **Graphics card for macOS** back to Auto or the NVIDIA card or remove `MESA_VK_DEVICE_SELECT` from `vm.toml` ([amd-gpu.md](amd-gpu.md)). |
+| Black Mac screen on an AMD Radeon; logs show `ERROR_DEVICE_LOST` / "GPU fault" | Seen with older builds; the RX 5700 now works. If it happens, set Manager > Settings > General > **Graphics card for macOS** back to Auto or the NVIDIA card or remove `MESA_VK_DEVICE_SELECT` from `vm.toml` ([amd-gpu.md](amd-gpu.md)). |
 | Use Auto or a vendor:device id such as 10de:2503. | The GPU setting takes `Auto` or a PCI id. |

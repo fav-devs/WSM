@@ -12,7 +12,7 @@ Yes, underneath: QEMU with Windows' hypervisor (WHPX) and a virtual GPU (reims-v
 around it: windows, files, links, notifications, devices, setup and configuration.
 
 **Is it finished?**
-No. The core from the 0.2.6 release is in daily use. Much of the newer work is written and unit-tested but not
+No. The core is in daily use. Much of the newer work is written and unit-tested but not
 yet run end to end on a Windows PC with a Mac guest. The [status table](../README.md#status) is kept honest.
 
 **How does it relate to mxhm11cr/WSM and Reims-Go?**
@@ -68,11 +68,9 @@ About 4 GB for ordinary apps and Xcode without the Simulator, 8 GB or more with 
 Simulator (on a PC with 16 GB). Leave enough for Windows. Resource profiles can start the Mac lean for app windows
 and larger for the desktop ([resource-profiles.md](resource-profiles.md)).
 
-**Why doesn't my AMD graphics card work?**
-On the tested Radeon RX 5700, macOS boots but the GPU faults on the first draw (`ERROR_DEVICE_LOST`). The fault
-is in the virtual GPU's Metal-to-Vulkan layer, which WSM does not build, and has been reported upstream with our
-traces. Keep the Mac on an NVIDIA GPU, or Auto. [amd-gpu.md](amd-gpu.md) has the details. Notes on the not-yet-merged
-`feature/amd-gpu` branch report that a newer upstream runtime fixes it; WSM has not shipped that runtime yet.
+**Does it work with an AMD graphics card?**
+Yes on the tested Radeon RX 5700: macOS reports Metal 3 and draws the desktop, apps and the iOS Simulator. Other AMD
+cards are not tested. [amd-gpu.md](amd-gpu.md) has the details.
 
 **Does it work with an Intel or AMD CPU?**
 Both, with virtualization turned on in the firmware (VT-x or AMD-V/SVM). The GPU is the limit, not the CPU.
