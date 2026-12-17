@@ -8,9 +8,25 @@ package=${2:-/Volumes/Installer/InstallAssistant.pkg}
 if [ ! -f "$package" ] && [ "$package" = /Volumes/Installer/InstallAssistant.pkg ]; then
     dev=$(diskutil list 2>/dev/null | awk '/ Installer +[0-9.]+ [KMGT]B / {print $NF}' | head -n 1)
     if [ -n "$dev" ]; then diskutil mount "$dev" >/dev/null 2>&1 || true; fi
+    # Still missing on 0.2.6 (#151): the disk can come back as "Installer 1", or startosinstall can
+    # take the package's name away while the no-copy app's SharedSupport.dmg, a hard link to the
+    # same bytes, stays. Any full-size copy of those bytes outside the target will do.
+    for c in /Volumes/*/InstallAssistant.pkg /Volumes/*/Applications/Install\ macOS*.app/Contents/SharedSupport/SharedSupport.dmg; do
+        [ -f "$c" ] || continue
+        case "$c" in "$target"/*) continue;; esac
+        [ "$(stat -f %z "$c")" -gt 10000000000 ] || continue
+        echo "Installer package found again at $c"
+        package=$c
+        break
+    done
 fi
 [ -d "$target" ] || { echo "Missing target volume: $target" >&2; exit 1; }
-[ -f "$package" ] || { echo "Missing installer package: $package" >&2; exit 1; }
+if [ ! -f "$package" ]; then
+    echo "Missing installer package: $package" >&2
+    ls -d /Volumes/* >&2 2>/dev/null || true
+    diskutil list 2>/dev/null | grep -E 'Installer|Apple_HFS|APFS Volume' >&2 || true
+    exit 1
+fi
 size=$(stat -f %z "$package")
 [ "$size" -gt 0 ] || exit 1
 marker="$target/Applications/.wsm-install-assistant-incomplete"

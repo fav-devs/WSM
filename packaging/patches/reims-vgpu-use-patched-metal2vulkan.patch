@@ -1,8 +1,8 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index c7b2a92..3e8260b 100644
+index c4bc92944..e78c9c34e 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -133,3 +133,10 @@ debug-assertions = true
+@@ -136,3 +136,10 @@ debug-assertions = true
  # suite's `checked` pass leaves them off, and release has none at all (D36).
  [profile.checked.package.objc2]
  debug-assertions = false

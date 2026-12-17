@@ -30,6 +30,7 @@ struct GpuAdapterInfo {
     bool ext_external_memory_win32 = false;
     bool ext_external_semaphore_win32 = false;
     bool is_discrete = false;
+    bool vulkan_integrated = false;   // the Vulkan device reims-vgpu uses is an integrated GPU
 };
 
 struct HostSystemReport {

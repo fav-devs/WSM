@@ -70,5 +70,9 @@ private:
 
 // Writes a multi-resolution Windows .ico (16..256 px) from a master PNG, downscaled in linear light.
 bool png_to_ico(const std::string& png_path, const std::string& ico_path);
+// Some of Apple's apps ship an empty placeholder AppIcon.icns (Books: 256 px, every pixel
+// transparent, 1.8 KB as PNG) and keep their real icon in the asset catalog (#252). A real
+// 256 px icon is 10 KB or more: a smaller one is taken for a placeholder.
+inline constexpr size_t kPlaceholderIconBytes = 4096;
 
 } // namespace wsm::runtime

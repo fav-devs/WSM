@@ -1,6 +1,8 @@
+diff --git a/hw/usb/dev-hid.c b/hw/usb/dev-hid.c
+index ae19d60..7e5f5d9 100644
 --- a/hw/usb/dev-hid.c
 +++ b/hw/usb/dev-hid.c
-@@ -255,7 +255,12 @@
+@@ -255,7 +255,12 @@ static const USBDescIface desc_iface_keyboard2 = {
              .bEndpointAddress      = USB_DIR_IN | 0x01,
              .bmAttributes          = USB_ENDPOINT_XFER_INT,
              .wMaxPacketSize        = 8,

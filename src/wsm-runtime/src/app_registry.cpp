@@ -402,6 +402,7 @@ bool AppRegistry::register_app(const std::string& raw_path, AppBundleInfo& out, 
     }
 
     if (!inspect_macos_app(target_path, out, err)) return false;
+    if (!safe_bundle_id(out.id)) { err = "This app's bundle identifier has characters Windows can't use in a file name."; return false; }
     apps_.erase(std::remove_if(apps_.begin(), apps_.end(),
                                [&](const AppBundleInfo& a) { return a.id == out.id; }),
                 apps_.end());
@@ -452,6 +453,7 @@ std::string AppRegistry::to_json() const {
 namespace wsm::runtime {
 
 void AppRegistry::upsert(const AppBundleInfo& info) {
+    if (!safe_bundle_id(info.id)) return;
     for (auto& a : apps_) {
         if (a.id == info.id) { a = info; return; }
     }

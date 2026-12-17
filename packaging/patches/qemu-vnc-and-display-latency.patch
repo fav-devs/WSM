@@ -1,57 +1,8 @@
---- a/include/ui/console.h
-+++ b/include/ui/console.h
-@@ -277,6 +277,11 @@
- void qemu_console_register_listener(QemuConsole *con,
-                                     DisplayChangeListener *dcl,
-                                     const DisplayChangeListenerOps *ops);
-+/*
-+ * WSM (local): run the display refresh now instead of at the listeners'
-+ * next interval (a device that knows its display changed). Main loop only.
-+ */
-+void qemu_display_refresh_now(void);
- void qemu_console_listener_set_refresh(DisplayChangeListener *dcl,
-                                        uint64_t interval);
- void qemu_console_unregister_listener(DisplayChangeListener *dcl);
---- a/ui/console.c
-+++ b/ui/console.c
-@@ -651,6 +651,15 @@
-     vt100_update_cursor();
- }
- 
-+void qemu_display_refresh_now(void)
-+{
-+    DisplayState *ds = display_state;
-+
-+    if (ds && ds->gui_timer && !ds->refreshing) {
-+        timer_mod(ds->gui_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME));
-+    }
-+}
-+
- void qemu_console_listener_set_refresh(DisplayChangeListener *dcl,
-                                        uint64_t interval)
- {
---- a/ui/vnc.c
-+++ b/ui/vnc.c
-@@ -3301,10 +3301,12 @@
-     }
- 
-     if (has_dirty && rects) {
--        vd->dcl.update_interval /= 2;
--        if (vd->dcl.update_interval < VNC_REFRESH_INTERVAL_BASE) {
--            vd->dcl.update_interval = VNC_REFRESH_INTERVAL_BASE;
--        }
-+        /*
-+         * WSM (local): straight back to the base interval. Halving it from
-+         * the idle 100 ms left the frames after the first change of a quiet
-+         * screen (a key's echo, a menu opening) 50 and 25 ms apart.
-+         */
-+        vd->dcl.update_interval = VNC_REFRESH_INTERVAL_BASE;
-     } else {
-         vd->dcl.update_interval += VNC_REFRESH_INTERVAL_INC;
-         if (vd->dcl.update_interval > VNC_REFRESH_INTERVAL_MAX) {
+diff --git a/hw/display/reims-graphics-pci.c b/hw/display/reims-graphics-pci.c
+index 5fefe2f..516cd91 100644
 --- a/hw/display/reims-graphics-pci.c
 +++ b/hw/display/reims-graphics-pci.c
-@@ -214,6 +214,18 @@
+@@ -263,6 +263,18 @@ typedef struct ReimsGraphicsHead {
      size_t pixels_length;
  } ReimsGraphicsHead;
  
@@ -70,7 +21,7 @@
  struct ReimsGraphicsPCIState {
      PCIDevice parent_obj;
  
-@@ -279,6 +291,11 @@
+@@ -362,6 +374,11 @@ struct ReimsGraphicsPCIState {
      int pool_alive;         /* BQL protected: pieces not yet finalized */
      /* The populate of the pieces, set at realize: NULL where there is none. */
      ReimsGraphicsPrefault *prefault;
@@ -82,7 +33,7 @@
  };
  
  QEMU_BUILD_BUG_ON(RVG_GRAPHICS_MSIX_VECTORS != 1);
-@@ -321,6 +338,11 @@
+@@ -402,6 +419,11 @@ static void reims_graphics_pci_raise_interrupt_cb(void *ctx, uint32_t vector)
      ReimsGraphicsInterruptJob *job;
      bool sent = false;
  
@@ -94,7 +45,7 @@
      if (qatomic_load_acquire(&s->irqfd_on)) {
          event_notifier_set(&s->irqfd);
          return;
-@@ -1852,8 +1874,62 @@
+@@ -2418,8 +2440,62 @@ typedef struct ReimsGraphicsReadJob {
      uint32_t width;
      uint32_t height;
      RvgStatus status;
@@ -157,7 +108,7 @@
  static void reims_graphics_pci_read_done_bh(void *opaque);
  
  static int reims_graphics_pci_do_read(void *opaque)
-@@ -1883,6 +1959,7 @@
+@@ -2449,6 +2525,7 @@ static int reims_graphics_pci_do_read(void *opaque)
                                                            &job->width,
                                                            &job->height);
      }
@@ -165,7 +116,7 @@
      WITH_QEMU_LOCK_GUARD(&s->read_lock) {
          head->read_running = false;
          qemu_cond_broadcast(&s->read_ended);
-@@ -1927,6 +2004,13 @@
+@@ -2493,6 +2570,13 @@ static void reims_graphics_pci_read_done_bh(void *opaque)
          }
          qemu_console_update_full(head->con);
      }
@@ -179,7 +130,7 @@
      g_free(head->pixels);
      head->pixels = job->pixels;
      head->pixels_length = job->length;
-@@ -2181,6 +2265,14 @@
+@@ -2759,6 +2843,14 @@ static void reims_graphics_pci_teardown(ReimsGraphicsPCIState *s, bool quit)
      } else {
          rvg_graphics_device_release(device);
      }
@@ -194,7 +145,7 @@
      WITH_QEMU_LOCK_GUARD(&s->event_lock) {
          while ((event = QSIMPLEQ_FIRST(&s->events)) != NULL) {
              QSIMPLEQ_REMOVE_HEAD(&s->events, next);
-@@ -2718,6 +2810,8 @@
+@@ -3544,6 +3636,8 @@ static void reims_graphics_pci_realize(PCIDevice *dev, Error **errp)
       * for.
       */
      s->pool = thread_pool_new();
@@ -203,3 +154,81 @@
      for (i = 0; i < s->displays; i++) {
          ReimsGraphicsHead *head = &s->heads[i];
  
+diff --git a/include/ui/console.h b/include/ui/console.h
+index 3634956..62feed4 100644
+--- a/include/ui/console.h
++++ b/include/ui/console.h
+@@ -277,6 +277,11 @@ DisplayState *init_displaystate(void);
+ void qemu_console_register_listener(QemuConsole *con,
+                                     DisplayChangeListener *dcl,
+                                     const DisplayChangeListenerOps *ops);
++/*
++ * WSM (local): run the display refresh now instead of at the listeners'
++ * next interval (a device that knows its display changed). Main loop only.
++ */
++void qemu_display_refresh_now(void);
+ void qemu_console_listener_set_refresh(DisplayChangeListener *dcl,
+                                        uint64_t interval);
+ void qemu_console_unregister_listener(DisplayChangeListener *dcl);
+diff --git a/ui/console.c b/ui/console.c
+index 85bd5c1..43789a4 100644
+--- a/ui/console.c
++++ b/ui/console.c
+@@ -651,6 +651,15 @@ void qemu_console_register_listener(QemuConsole *con,
+     vt100_update_cursor();
+ }
+ 
++void qemu_display_refresh_now(void)
++{
++    DisplayState *ds = display_state;
++
++    if (ds && ds->gui_timer && !ds->refreshing) {
++        timer_mod(ds->gui_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME));
++    }
++}
++
+ void qemu_console_listener_set_refresh(DisplayChangeListener *dcl,
+                                        uint64_t interval)
+ {
+diff --git a/ui/vnc.c b/ui/vnc.c
+index 10acb3e..73b8b98 100644
+--- a/ui/vnc.c
++++ b/ui/vnc.c
+@@ -58,9 +58,17 @@
+ #include "io/dns-resolver.h"
+ #include "monitor/monitor.h"
+ 
+-#define VNC_REFRESH_INTERVAL_BASE GUI_REFRESH_INTERVAL_DEFAULT
+-#define VNC_REFRESH_INTERVAL_INC  50
+-#define VNC_REFRESH_INTERVAL_MAX  GUI_REFRESH_INTERVAL_IDLE
++/*
++ * WSM (local): its windows are this server's frames, so animations and scrolling
++ * need a steady 60 Hz. A refresh starts the display's next read and sends the
++ * one before it, so a refresh that finds no read ended yet counted as idle and
++ * added 50 ms: during an animation the interval swung between 50 and 100 ms
++ * (10-20 frames a second), and after a quiet moment it took up to 3 s for the
++ * first change to show. Idle back-off stops at 100 ms.
++ */
++#define VNC_REFRESH_INTERVAL_BASE 16
++#define VNC_REFRESH_INTERVAL_INC  10
++#define VNC_REFRESH_INTERVAL_MAX  100
+ static const struct timeval VNC_REFRESH_STATS = { 0, 500000 };
+ static const struct timeval VNC_REFRESH_LOSSY = { 2, 0 };
+ 
+@@ -3293,10 +3301,12 @@ static void vnc_refresh(DisplayChangeListener *dcl)
+     }
+ 
+     if (has_dirty && rects) {
+-        vd->dcl.update_interval /= 2;
+-        if (vd->dcl.update_interval < VNC_REFRESH_INTERVAL_BASE) {
+-            vd->dcl.update_interval = VNC_REFRESH_INTERVAL_BASE;
+-        }
++        /*
++         * WSM (local): straight back to the base interval. Halving it from
++         * the idle 100 ms left the frames after the first change of a quiet
++         * screen (a key's echo, a menu opening) 50 and 25 ms apart.
++         */
++        vd->dcl.update_interval = VNC_REFRESH_INTERVAL_BASE;
+     } else {
+         vd->dcl.update_interval += VNC_REFRESH_INTERVAL_INC;
+         if (vd->dcl.update_interval > VNC_REFRESH_INTERVAL_MAX) {

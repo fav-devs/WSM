@@ -1,6 +1,8 @@
+diff --git a/crates/metal2vulkan-runtime/src/instance.rs b/crates/metal2vulkan-runtime/src/instance.rs
+index 86ea85bb8..722ff4eae 100644
 --- a/crates/metal2vulkan-runtime/src/instance.rs
 +++ b/crates/metal2vulkan-runtime/src/instance.rs
-@@ -150,9 +150,7 @@
+@@ -150,9 +150,7 @@ impl Instance {
      /// `MTLCopyAllDevices`: the physical devices in the loader's order. The floor is checked when
      /// one is opened ([`Device::new`](crate::Device::new)), not here.
      pub fn physical_devices(&self) -> Result<Vec<PhysicalDevice>, Error> {
@@ -11,7 +13,7 @@
          Ok(handles
              .into_iter()
              .map(|raw| PhysicalDevice {
-@@ -162,6 +160,41 @@
+@@ -162,6 +160,41 @@ impl Instance {
              .collect())
      }
  

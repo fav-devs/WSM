@@ -6,6 +6,18 @@
 
 namespace wsm::runtime {
 
+// An app's id (CFBundleIdentifier, set by whoever made the app) names files on Windows: its icon in
+// runtime\apps\icons, and it is quoted in its Start menu shortcut. An id with a path separator,
+// "..", a quote or another character Windows refuses in a file name could write, delete or quote
+// outside them. Spaces are fine: an app without an id gets "local.wsm.<its name>".
+inline bool safe_bundle_id(const std::string& id) {
+    if (id.empty() || id.size() > 255 || id == "." || id == "..") return false;
+    for (unsigned char c : id)
+        if (c < 0x20 || c == '\\' || c == '/' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
+            return false;
+    return true;
+}
+
 enum class BinaryArch {
     Unknown,
     X86_64,

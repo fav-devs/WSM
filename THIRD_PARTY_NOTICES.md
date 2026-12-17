@@ -10,8 +10,8 @@ are excluded from the default source-code license unless separately stated.
 
 | Component | Source / reference | License and notices |
 | --- | --- | --- |
-| reims-vgpu, including reims-ctl/reims-util | [steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu), local reference `3731afd9b13416a24f74ec27a90b3913aef2dcc0` | `GPL-2.0-or-later OR LGPL-3.0-or-later`; [upstream notice](LICENSES/third-party/reims-vgpu-NOTICE.txt). QEMU and dependencies have separate terms. |
-| metal2vulkan | [steelbrain/metal2vulkan](https://github.com/steelbrain/metal2vulkan), local reference `89fb4207967f7a354d3ae96b9d5f09d3ba852ad4` | `GPL-2.0-or-later OR LGPL-3.0-or-later`; [upstream notice](LICENSES/third-party/metal2vulkan-NOTICE.txt). |
+| reims-vgpu, including reims-ctl/reims-util | [steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu), 0.2.8 baseline `26fbaaa67` | `GPL-2.0-or-later OR LGPL-3.0-or-later`; [upstream notice](LICENSES/third-party/reims-vgpu-NOTICE.txt). QEMU and dependencies have separate terms. |
+| metal2vulkan | [steelbrain/metal2vulkan](https://github.com/steelbrain/metal2vulkan), 0.2.8 baseline `2b45a18b5` | `GPL-2.0-or-later OR LGPL-3.0-or-later`; [upstream notice](LICENSES/third-party/metal2vulkan-NOTICE.txt). |
 | QEMU / QEMU integration | [steelbrain/qemu-reims-vgpu](https://github.com/steelbrain/qemu-reims-vgpu); baseline and compatibility patch references in [QEMU-SOURCES.txt](packaging/patches/QEMU-SOURCES.txt) | [QEMU LICENSE](LICENSES/third-party/QEMU-LICENSE.txt) and [COPYING](LICENSES/third-party/QEMU-COPYING.txt). Individual files, firmware and libraries may have additional terms. |
 | maclator | [linuxkid473/maclator](https://github.com/linuxkid473/maclator), local reference `2d2f5b3ea1a327b9c90872ddac7be7c6011e1ee8` | MIT; copyright Vihaan Nathan. [License](LICENSES/third-party/maclator-LICENSE.txt). |
 | rebar | [OverlordDev/rebar](https://github.com/OverlordDev/rebar), local reference `4b233da0410c73cf2eb7539df545a3d5b33a74c7` | MIT; copyright OverlordDev. [License](LICENSES/third-party/rebar-LICENSE.txt). |
@@ -22,6 +22,7 @@ are excluded from the default source-code license unless separately stated.
 | Microsoft.Windows.SDK.BuildTools | [NuGet](https://www.nuget.org/packages/Microsoft.Windows.SDK.BuildTools) `10.0.26100.4188` | Build-time only (the Manager's build); not redistributed. |
 | EDK2 firmware | [tianocore/edk2](https://github.com/tianocore/edk2) | Multiple upstream notices; packaged firmware notices are supplied as `licenses/edk2-licenses.txt`. |
 | OpenCore | [acidanthera/OpenCorePkg](https://github.com/acidanthera/OpenCorePkg), acquired by runtime setup | Retains its upstream license and notices. It is not relicensed as WSM code. |
+| Liberator, downloaded on demand for the experimental macOS 27 build | [nullmoth/liberator](https://github.com/nullmoth/liberator); pinned release and SHA-256 values in [wsm27-build.sh](src/wsm-guest/macos27/wsm27-build.sh) | PolyForm Noncommercial 1.0.0; copyright and terms remain with nullmoth/upstream. Downloaded separately from its official release, not relicensed under WSM's Apache-2.0 license. |
 
 The reference revisions identify the inspected local upstream checkouts, not
 a claim that every earlier or later WSM installer contains exactly those builds.

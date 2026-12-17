@@ -12,7 +12,6 @@
 #include <sstream>
 #include <vector>
 
-#pragma comment(lib, "WinHvPlatform.lib")
 #pragma comment(lib, "dxgi.lib")
 
 namespace wsm::core {
@@ -140,14 +139,38 @@ std::string read_os_version() {
 WhpxCapabilities probe_whpx(bool verify_partition_lifecycle) {
     WhpxCapabilities caps{};
 
-    HMODULE hWhp = LoadLibraryW(L"WinHvPlatform.dll");
+    // WinHvPlatform.dll is resolved at run time, never imported: on Windows on ARM the system copy is ARM64
+    // only, and an x64 wsmd.exe that imported it would fail to start with 0xc000007b before any of this
+    // ran (#201). ARM64 hosts never use WHPX; the runtime runs on QEMU TCG there.
+    if (host_is_arm64()) {
+        caps.error_detail = "Windows on ARM: the runtime is emulated (QEMU TCG), WHPX is not used.";
+        caps.failed_step = "arm64";
+        return caps;
+    }
+    HMODULE hWhp = LoadLibraryExW(L"WinHvPlatform.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!hWhp) {
         caps.error_detail = "WinHvPlatform.dll not found. Enable Windows Hypervisor Platform.";
         caps.failed_step = "dll";
         return caps;
     }
+    struct Unload { HMODULE h; ~Unload() { FreeLibrary(h); } } unload{hWhp};
+    auto WHvGetCapability = reinterpret_cast<decltype(&::WHvGetCapability)>(GetProcAddress(hWhp, "WHvGetCapability"));
+    auto WHvCreatePartition = reinterpret_cast<decltype(&::WHvCreatePartition)>(GetProcAddress(hWhp, "WHvCreatePartition"));
+    auto WHvSetPartitionProperty =
+        reinterpret_cast<decltype(&::WHvSetPartitionProperty)>(GetProcAddress(hWhp, "WHvSetPartitionProperty"));
+    auto WHvSetupPartition = reinterpret_cast<decltype(&::WHvSetupPartition)>(GetProcAddress(hWhp, "WHvSetupPartition"));
+    auto WHvCreateVirtualProcessor =
+        reinterpret_cast<decltype(&::WHvCreateVirtualProcessor)>(GetProcAddress(hWhp, "WHvCreateVirtualProcessor"));
+    auto WHvDeleteVirtualProcessor =
+        reinterpret_cast<decltype(&::WHvDeleteVirtualProcessor)>(GetProcAddress(hWhp, "WHvDeleteVirtualProcessor"));
+    auto WHvDeletePartition = reinterpret_cast<decltype(&::WHvDeletePartition)>(GetProcAddress(hWhp, "WHvDeletePartition"));
+    if (!WHvGetCapability || !WHvCreatePartition || !WHvSetPartitionProperty || !WHvSetupPartition ||
+        !WHvCreateVirtualProcessor || !WHvDeleteVirtualProcessor || !WHvDeletePartition) {
+        caps.error_detail = "WinHvPlatform.dll is missing WHPX functions. Install the latest Windows updates.";
+        caps.failed_step = "dll";
+        return caps;
+    }
     caps.dll_present = true;
-    FreeLibrary(hWhp);
 
     WHV_CAPABILITY cap{};
     UINT32 written = 0;
@@ -291,10 +314,14 @@ void vulkan_probe_in_process(GpuAdapterInfo& info) {
 
             VkInstance inst = nullptr;
             if (fnCreateInstance(&ci, nullptr, &inst) == 0 && inst != nullptr) {
+                // Hybrid AMD + NVIDIA laptops answer even the count query with VK_INCOMPLETE (5): it still
+                // carries the count, and taking it as "no Vulkan" stopped setup at 1 % (#205, #161).
+                auto listed = [](VkResult r) { return r == 0 || r == 5; };
                 uint32_t devCount = 0;
-                if (fnEnumPhys(inst, &devCount, nullptr) == 0 && devCount > 0) {
+                if (listed(fnEnumPhys(inst, &devCount, nullptr)) && devCount > 0) {
                     std::vector<VkPhysicalDevice> devs(devCount);
-                    if (fnEnumPhys(inst, &devCount, devs.data()) == 0) {
+                    if (listed(fnEnumPhys(inst, &devCount, devs.data())) && devCount > 0) {
+                        devs.resize(devCount);
                         VkPhysicalDevice chosen = devs[0];
                         VkPhysicalDeviceProperties chosenProps{};
                         for (auto d : devs) {
@@ -308,6 +335,7 @@ void vulkan_probe_in_process(GpuAdapterInfo& info) {
                             if (chosen == d) chosenProps = p;
                         }
                         info.vulkan_supported = true;
+                        info.vulkan_integrated = chosenProps.deviceType == 1;   // VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
                         info.vulkan_api_major = (chosenProps.apiVersion >> 22) & 0x7Fu;
                         info.vulkan_api_minor = (chosenProps.apiVersion >> 12) & 0x3FFu;
                         info.vulkan_api_patch = chosenProps.apiVersion & 0xFFFu;

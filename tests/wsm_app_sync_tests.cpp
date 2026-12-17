@@ -48,6 +48,21 @@ int fake_guest(const std::string&, const std::string& script) {
 #define CHECK(x) do { if (!(x)) { std::cerr << "Failed at line " << __LINE__ << ": " #x "\n"; return 1; } } while (0)
 
 int main() {
+    {   // An app's id names its icon file and is quoted in its shortcut.
+        using wsm::runtime::safe_bundle_id;
+        CHECK(safe_bundle_id("com.microsoft.Word"));
+        CHECK(safe_bundle_id("local.wsm.My App"));
+        CHECK(!safe_bundle_id(""));
+        CHECK(!safe_bundle_id(".."));
+        CHECK(!safe_bundle_id("..\\..\\..\\Users\\x\\evil"));
+        CHECK(!safe_bundle_id("../../x"));
+        CHECK(!safe_bundle_id("a\" --flag"));
+        CHECK(!safe_bundle_id("C:x"));
+        wsm::runtime::AppRegistry reg(std::string(std::getenv("TEMP") ? std::getenv("TEMP") : ".") + "\\wsm-bundle-id-test.json");
+        wsm::runtime::AppBundleInfo bad; bad.id = "..\\..\\evil"; bad.name = "Evil";
+        reg.upsert(bad);
+        CHECK(reg.list().empty());
+    }
     using namespace wsm::runtime;
     const FocusBounds focus_target{100,100,500,400,0};
     CHECK(!guest_point_covered(200,108,0,{{400,200,500,400,1}}));
@@ -96,6 +111,21 @@ int main() {
     CHECK(cadence.wait_ms("{\"type\":\"abs\"}", 102) == 0);
     CHECK(cadence.wait_ms("{\"down\":true}", 102) == 0); // pointer independent of keyboard
     CHECK(InputCadence::interval("{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}") == 3);
+    {
+        // Sideways scrolling: Shift + wheel, ordered across the keyboard and the tablet.
+        const std::string shift_dn = "E{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"}}}";
+        const std::string shift_up = "E{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"}}}";
+        const std::string notch = "W{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"wheel-down\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"wheel-down\"}}";
+        auto b = synchronized_input_batches({shift_dn, notch, shift_up, shift_dn, notch, shift_up});
+        CHECK(b.size() == 4);   // Shift down, two notches (a report each), Shift up
+        InputCadence sc;
+        sc.delivered(b[0], 500);
+        CHECK(sc.wait_ms(b[1], 500) == 2);   // the wheel after the keyboard's Shift
+        sc.delivered(b[1], 502);
+        CHECK(sc.wait_ms(b[2], 502) == 4);   // the next notch 4 ms later
+        sc.delivered(b[2], 506);
+        CHECK(sc.wait_ms(b[3], 506) == 4);   // Shift up after the wheel's last report
+    }
     CHECK(released_input_events({"a"}).find("\"down\":true") == std::string::npos);
     CHECK(released_input_events({"a"}).find("\"data\":\"a\"") != std::string::npos);
     std::vector<uint8_t> corner_pixels(80 * 60 * 4, 255);
@@ -132,6 +162,8 @@ int main() {
     CHECK(!legacy_install_needs_resume(legacy_launch + "[failed] The macOS installer reported an error before first boot.\n"));
     CHECK(!legacy_install_needs_resume(legacy_launch + "[first_boot] Setting up macOS\n"));
     CHECK(!legacy_install_needs_resume(legacy_launch + "[downloading] Downloading macOS\n"));
+    // The command was typed but arrived garbled every time: nothing was launched, so a retry starts over.
+    CHECK(!legacy_install_needs_resume(legacy_launch + "[failed] WSM's typing into the macOS installer kept arriving garbled. Save a diagnostic report.\n"));
     CHECK(recovery_script_cksum("123456789") == 930766865u);
     CHECK(recovery_script_cksum("") == 4294967295u);
     const auto transfer = recovery_script_transfer(std::string(6000, 'x'), "/tmp/test-script.sh");
@@ -435,6 +467,21 @@ int main() {
     CHECK(fs::exists(redirected / "report.txt"));
     { std::ifstream in(redirected / "report.txt"); std::string content; std::getline(in, content); CHECK(content == "setup log content"); }
     CHECK(!write_diagnostic_report({root / "missing-desktop"}, "report.txt", "x", report_path));
+    {
+        const auto log_file = redirected / "diagnostic.log";
+        CHECK(read_diagnostic_tail(log_file, 64) == "(missing)\n");
+        { std::ofstream empty(log_file, std::ios::binary); }
+        CHECK(read_diagnostic_tail(log_file, 64).empty());
+        const std::string sample("a\0b\r\n", 5);
+        { std::ofstream(log_file, std::ios::binary) << sample; }
+        CHECK(read_diagnostic_tail(log_file, 0).empty());
+        CHECK(read_diagnostic_tail(log_file, 64) == sample);
+        CHECK(read_diagnostic_tail(log_file, 5) == sample);
+        CHECK(read_diagnostic_tail(log_file, 4) == sample.substr(1));
+        { std::ofstream(log_file, std::ios::binary) << std::string(128 * 1024, 'x') << sample; }
+        CHECK(read_diagnostic_tail(log_file, 64 * 1024) == std::string(64 * 1024 - sample.size(), 'x') + sample);
+        fs::remove(log_file);
+    }
     const auto programs = root / "start", desktop = root / "desktop";
     fs::create_directories(programs); fs::create_directories(desktop);
     { std::ofstream(programs / "Sketch.lnk") << "existing Windows shortcut";
@@ -473,6 +520,13 @@ int main() {
     CHECK(read_runtime_password(root.string(), value, error) && value == "original123");
     // A saved password that macOS no longer accepts must not block a change (sudo resets it).
     CHECK(captured_script.find("authonly wsm \"$old\" >/dev/null 2>&1 || exit") == std::string::npos);
+    // macOS refused the new password (#198): it kept the old one, so nothing stays pending and the
+    // message says so instead of "interrupted"; the change goes through the old password first.
+    guest_result = 16; error.clear();
+    CHECK(!change_runtime_password_with_runner(root.string(), "new password 123", error, fake_guest));
+    CHECK(!fs::exists(pending_file));
+    CHECK(error.find("refused") != std::string::npos && error.find("interrupted") == std::string::npos);
+    CHECK(captured_script.find("-passwd /Users/wsm \"$old\" \"$new\"") != std::string::npos);
     guest_result = 255; error.clear();
     CHECK(!change_runtime_password_with_runner(root.string(), "new password 123", error, fake_guest));
     CHECK(fs::exists(pending_file));
@@ -507,6 +561,25 @@ int main() {
     fs::remove(password_file); fs::remove(root / "apps.json");
     fs::remove(root / "runtime" / "config" / "guest"); fs::remove(root / "runtime" / "config");
     fs::remove(root / "runtime"); fs::remove(root);
+    {   // #139: dark from the installer (20 GB) through a black first boot (39 GB, then quiet)
+        wsm::runtime::DarkFirstBoot dark;
+        const int limit = 45 * 60;
+        uint64_t size = 20000000000ull;
+        bool fired = false;
+        int t = 0;
+        for (; t < 3600; t += 10) { size += 5300000ull * 10; fired |= dark.update(true, t, size, limit); }   // install writes ~19 GB
+        CHECK(!fired);
+        for (; t < 3600 + limit + 60 && !fired; t += 10) fired = dark.update(true, t, size + (t % 50) * 1000, limit);   // quiet
+        CHECK(fired);
+        CHECK(t >= 3580 + limit);   // 45 min after the last 100 MB step (every 20 s while installing)
+        wsm::runtime::DarkFirstBoot lit;   // a picture resets the wait
+        CHECK(!lit.update(true, 0, 39000000000ull, limit));
+        CHECK(!lit.update(false, limit - 10, 39000000000ull, limit));
+        CHECK(!lit.update(true, limit + 10, 39000000000ull, limit));
+        wsm::runtime::DarkFirstBoot partial;   // macOS not fully written yet
+        CHECK(!partial.update(true, 0, 30000000000ull, limit));
+        CHECK(!partial.update(true, limit + 10, 30000000000ull, limit));
+    }
     std::cout << "App paths, registry and password transaction tests passed.\n";
     return 0;
 }

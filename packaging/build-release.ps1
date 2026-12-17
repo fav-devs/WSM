@@ -111,8 +111,9 @@ foreach ($asset in 'share\kvmvapic.bin', 'share\efi-virtio.rom') {
 # "WHPX: Failed to create a virtual processor" on some PCs (issue #138).
 $qexe = [System.IO.File]::ReadAllBytes("$stage\runtime\reims-ctl\qemu\current\bin\qemu-system-x86_64.exe")
 $qtext = [System.Text.Encoding]::ASCII.GetString($qexe)
-# The nested-virtualization fallback is worded one of two ways, by the QEMU tree it came from.
-foreach ($markers in @('whpx_forward_startup_ipis'), @('continuing without nested virt', 'going on without it')) {
+# The nested-virtualization fallback is worded one of three ways, by the QEMU tree it came from (QEMU c143c2f437
+# and later, the 0.2.8 GPU stack, has it itself: "Failed to enable nested virtualization,").
+foreach ($markers in @('whpx_forward_startup_ipis'), @('continuing without nested virt', 'going on without it', 'Failed to enable nested virtualization,')) {
     if (-not ($markers | Where-Object { $qtext.Contains($_) })) { throw "bundled QEMU lacks the WHPX fix '$($markers[0])': build from the fixed QEMU (-QemuDir)" }
 }
 if (Test-Path $strip) {

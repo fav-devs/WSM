@@ -14,6 +14,11 @@ bool create_app_start_menu_shortcut(const std::string& app_name,
                                     const std::string& ico_path,
                                     std::string& out_lnk_path);
 
+// Settings > "Group Mac apps in a Start menu folder" (#183): runtime\config\start-menu-folder
+// puts new shortcuts in Programs\WSM Apps instead of the top level.
+inline constexpr const wchar_t* kStartMenuFolder = L"WSM Apps";
+bool start_menu_folder_enabled();
+
 // Registers HKCU\Software\Classes file associations for .dmg, .pkg, and .app
 // so double-clicking them in Windows Explorer invokes `wsm.exe open "%1"` (no admin required).
 // Removes the Start menu and Desktop shortcuts of an app.

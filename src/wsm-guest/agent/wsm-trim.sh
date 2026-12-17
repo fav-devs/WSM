@@ -126,6 +126,14 @@ RT=false RT_NUM=0
     { RT=true; RT_NUM=1; }
 [[ "$(defaults read com.apple.universalaccess reduceTransparency 2>/dev/null)" == "$RT_NUM" ]] ||
     defaults write com.apple.universalaccess reduceTransparency -bool $RT 2>/dev/null
+# Scroll like Windows (#173): macOS' "natural" scrolling turns the wheel and touchpad the other
+# way round. Set once, so a user who turns it back on in macOS keeps it; activateSettings makes
+# it apply now instead of at the next login.
+if [[ ! -f ~/Library/WSM/scroll-direction-set ]]; then
+    defaults write -g com.apple.swipescrolldirection -bool false
+    /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u 2>/dev/null
+    mkdir -p ~/Library/WSM && touch ~/Library/WSM/scroll-direction-set
+fi
 
 # The jobs a full trim turns off (below the up-to-date check). Listed up here because the watchdog's list needs them
 # at every connect.

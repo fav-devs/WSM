@@ -28,6 +28,7 @@ add_library(wsm-appman STATIC
     src/full_session_ctl.cpp
     src/notify_os.cpp
     src/notify_service.cpp
+    src/macos27_build.cpp
 )
 target_include_directories(wsm-appman PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"

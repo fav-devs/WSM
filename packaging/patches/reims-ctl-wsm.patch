@@ -1,0 +1,340 @@
+diff --git a/crates/reims-ctl/src/host.rs b/crates/reims-ctl/src/host.rs
+index 3aec7ca6d..53cfee4ed 100644
+--- a/crates/reims-ctl/src/host.rs
++++ b/crates/reims-ctl/src/host.rs
+@@ -14,8 +14,17 @@
+ //!   macOS 27.2.1 booted to its desktop on Windows 11, on an Intel Core i7-12700H with an RTX
+ //!   3060 Laptop GPU; the lab has run none there (docs/qemu.md, "arm64 guests").
+ //!
++//! - Windows on arm64: [`Profile::Q35X86_64`] emulated by QEMU's TCG. Its Hypervisor Platform runs
++//!   arm64 guests alone, and macOS for arm64 runs on Apple's hardware alone, so the x86-64 guest is
++//!   emulated: several times slower than on WHPX. reims-ctl and its QEMU are x86-64 binaries there,
++//!   run by Windows' x64 emulation, so the host's own architecture is asked at run time
++//!   ([`Host::current`]).
++//!
+ //! Any other host runs none ([`UNSUPPORTED`]).
+ //!
++//! `REIMS_ACCEL=tcg` runs a q35 VM on TCG on any host, for a host whose hypervisor refuses VMs
++//! and to try the arm64 hosts' path on an x86-64 one.
++//!
+ //! Another host or guest architecture is another profile (x86-64 guests on an Intel Mac would be
+ //! `q35` on HVF, without the memfd RAM only Linux has): add it here and in `qemu.rs`.
+ 
+@@ -25,7 +34,7 @@ use std::fmt;
+ 
+ /// What reims-ctl tells a host it runs no VMs on, for a create or a start there.
+ pub const UNSUPPORTED: &str = "reims-ctl runs x86-64 VMs on Linux and Windows x86-64 hosts, \
+-                               and arm64 VMs on arm64 Macs, arm64 Linux, and x86-64 Linux and Windows";
++                               and arm64 VMs on arm64 Macs, arm64 Linux, and x86-64 Linux and Windows, and x86-64 VMs on TCG on Windows on arm64";
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum Os {
+@@ -59,7 +68,7 @@ impl Host {
+         } else {
+             Os::Other
+         };
+-        let arch = if cfg!(target_arch = "aarch64") {
++        let arch = if cfg!(target_arch = "aarch64") || crate::os::native_arm64() {
+             Arch::Aarch64
+         } else if cfg!(target_arch = "x86_64") {
+             Arch::X86_64
+@@ -459,6 +468,7 @@ impl Profile {
+     pub fn supported_on(host: Host) -> &'static [Profile] {
+         match (host.os, host.arch) {
+             (Os::Linux | Os::Windows, Arch::X86_64) => &[Profile::Q35X86_64, Profile::VmappleArm64],
++            (Os::Windows, Arch::Aarch64) => &[Profile::Q35X86_64],
+             (Os::Mac | Os::Linux, Arch::Aarch64) => &[Profile::VmappleArm64],
+             _ => &[],
+         }
+@@ -475,6 +485,7 @@ impl Profile {
+     pub fn describe(self, host: Host) -> &'static str {
+         match (self, self.accel(host)) {
+             (Profile::Q35X86_64, "whpx") => "x86-64 macOS guest (q35 and OpenCore, WHPX)",
++            (Profile::Q35X86_64, "tcg") => "x86-64 macOS guest (q35 and OpenCore, emulated by TCG)",
+             (Profile::Q35X86_64, _) => "x86-64 macOS guest (q35 and OpenCore, KVM)",
+             (Profile::VmappleArm64, "hvf") => "arm64 macOS guest (vmapple and Ambrosia, HVF)",
+             (Profile::VmappleArm64, "kvm") => "arm64 macOS guest (vmapple and Ambrosia, KVM)",
+@@ -499,6 +510,8 @@ impl Profile {
+     /// QEMU's emulation, on an x86-64 host.
+     pub fn accel(self, host: Host) -> &'static str {
+         match (self, host.os, host.arch) {
++            (Profile::Q35X86_64, ..) if tcg_asked() => "tcg",
++            (Profile::Q35X86_64, Os::Windows, Arch::Aarch64) => "tcg",
+             (Profile::Q35X86_64, Os::Windows, _) => "whpx",
+             (Profile::Q35X86_64, ..) => "kvm",
+             (Profile::VmappleArm64, Os::Mac, _) => "hvf",
+@@ -514,6 +527,9 @@ impl Profile {
+         match (self, self.accel(host)) {
+             (Profile::VmappleArm64, "hvf") => "hvf,kernel-irqchip=on",
+             (Profile::VmappleArm64, "tcg") => "tcg,thread=multi",
++            // A thread for each vCPU, and room for 1 GiB of translated code: macOS's kernel and
++            // apps fill the default cache within seconds, and each refill translates again.
++            (Profile::Q35X86_64, "tcg") => "tcg,thread=multi,tb-size=1024",
+             (_, accel) => accel,
+         }
+     }
+@@ -546,6 +562,11 @@ impl Profile {
+     }
+ }
+ 
++/// Whether `REIMS_ACCEL=tcg` asks for TCG over the host's hypervisor (the module doc).
++fn tcg_asked() -> bool {
++    std::env::var("REIMS_ACCEL").is_ok_and(|v| v.trim().eq_ignore_ascii_case("tcg"))
++}
++
+ impl fmt::Display for Profile {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         f.write_str(self.id())
+@@ -857,7 +878,6 @@ pub(crate) mod tests {
+         );
+         for (os, arch) in [
+             (Os::Mac, Arch::X86_64),
+-            (Os::Windows, Arch::Aarch64),
+             (Os::Other, Arch::Aarch64),
+         ] {
+             assert_eq!(Host { os, arch }.default_profile(), None, "{os:?} {arch:?}");
+@@ -890,6 +910,21 @@ pub(crate) mod tests {
+         assert_eq!(windows.to_string(), "Windows on x86-64");
+     }
+ 
++    /// Windows on arm64 runs x86-64 guests emulated by TCG, a thread for each vCPU.
++    #[test]
++    fn windows_on_arm64_runs_x86_64_vms_on_tcg() {
++        let windows = Host {
++            os: Os::Windows,
++            arch: Arch::Aarch64,
++        };
++        let q35 = Profile::Q35X86_64;
++        assert_eq!(windows.default_profile(), Some(q35));
++        assert_eq!(q35.accel(windows), "tcg");
++        assert_eq!(q35.accel_arg(windows), "tcg,thread=multi,tb-size=1024");
++        assert!(q35.describe(windows).ends_with("emulated by TCG)"));
++        assert_eq!(windows.to_string(), "Windows on arm64");
++    }
++
+     #[cfg(all(unix, not(target_os = "macos")))]
+     #[test]
+     fn a_vms_environment_decides_its_screen_over_this_process() {
+diff --git a/crates/reims-ctl/src/opencore.rs b/crates/reims-ctl/src/opencore.rs
+index 7d09e5b07..a489f0452 100644
+--- a/crates/reims-ctl/src/opencore.rs
++++ b/crates/reims-ctl/src/opencore.rs
+@@ -1117,7 +1117,10 @@ fn mergeable_set(vm: &Vm, config: &Config, old: &Path) -> Result<Option<&'static
+     let Some(q) = vm.config.q35.as_ref() else {
+         return Ok(None);
+     };
+-    if vm.config.graphics() != Graphics::ReimsVgpu || q.opencore_format != ImageFormat::Raw {
++    // WSM (local): a qcow2 image too, which the merge reads into a raw copy (WSM's macOS 27
++    // runtime boots from a qcow2 image of its own, which a renewal made new without 27's kexts:
++    // macOS 27 no longer started after an update).
++    if vm.config.graphics() != Graphics::ReimsVgpu {
+         return Ok(None);
+     }
+     let set = prebuilt::set()?;
+@@ -1203,7 +1206,33 @@ fn loads_as_the_set_does(entry: &plist::Dictionary, k: &Kext) -> bool {
+             .iter()
+             .any(|a| text("Arch").eq_ignore_ascii_case(a))
+         && min(text("MinKernel")) == min(k.min_kernel.unwrap_or(""))
+-        && text("MaxKernel") == k.max_kernel.unwrap_or("")
++        && max(text("MaxKernel")) == max(k.max_kernel.unwrap_or(""))
++}
++
++/// WSM (local): 99.99.99 is no cap, as an empty MaxKernel is. WSM's macOS 27 build lifts its
++/// kit's cap on the guest's kexts so (26.99.99 there), where this reims-ctl sets none.
++fn max(v: &str) -> &str {
++    if v == "99.99.99" { "" } else { v }
++}
++
++/// WSM (local): the image the guest sees in a qcow2 image at `old`, as a raw image at `new`.
++fn raw_copy(old: &Path, new: &Path) -> Result<()> {
++    use std::io::Write;
++    let disk = Disk::open(old, ImageFormat::Qcow2)?;
++    let mut out = File::create(new).with_context(|| format!("create {}", new.display()))?;
++    let size = disk.size();
++    let mut buf = vec![0u8; 1 << 20];
++    let mut at = 0u64;
++    while at < size {
++        let n = usize::try_from(size - at).unwrap_or(buf.len()).min(buf.len());
++        disk.read(at, &mut buf[..n])?;
++        out.write_all(&buf[..n])
++            .with_context(|| format!("write {}", new.display()))?;
++        at += n as u64;
++    }
++    out.sync_all()
++        .with_context(|| format!("sync {}", new.display()))?;
++    Ok(())
+ }
+ 
+ /// Replaces the guest's kext files in a copy of `old`, keeping everything else, and makes it the
+@@ -1223,6 +1252,11 @@ fn merge_guest_kexts(
+     let name = vm.name().to_string();
+     let image = vm.dir.join("opencore.img");
+     let new = vm.dir.join("opencore.new.img");
++    let from_qcow2 = vm
++        .config
++        .q35
++        .as_ref()
++        .is_some_and(|q| q.opencore_format == ImageFormat::Qcow2);
+     // A failure removes what is at `new`: never the VM's own image.
+     refuse_at(&name, old, &new)?;
+     // The kept image replaces the directory's opencore.img. reims-ctl writes that file only as an
+@@ -1241,8 +1275,12 @@ fn merge_guest_kexts(
+     ));
+     let written = (|| -> Result<()> {
+         let _ = std::fs::remove_file(&new);
+-        std::fs::copy(old, &new)
+-            .with_context(|| format!("copy {} to {}", old.display(), new.display()))?;
++        if from_qcow2 {
++            raw_copy(old, &new)?;
++        } else {
++            std::fs::copy(old, &new)
++                .with_context(|| format!("copy {} to {}", old.display(), new.display()))?;
++        }
+         // A copy of a read-only image is read-only too.
+         crate::os::make_writable(&new)
+             .with_context(|| format!("make {} writable", new.display()))?;
+@@ -1301,7 +1339,9 @@ fn merge_guest_kexts(
+         q.opencore_format = ImageFormat::Raw;
+     }
+     vm.save()?;
++    // WSM (local): a qcow2 image stays, as the one the user had.
+     if let Some(e) = replaced
++        && !from_qcow2
+         && other_files(&e, &image)
+     {
+         let _ = std::fs::remove_file(e);
+@@ -3032,7 +3072,7 @@ pub(crate) mod tests {
+             image_loading(&kexts, b"another build", &[])
+         };
+         for (case, image, format) in [
+-            ("qcow2", qcow2(&whole), ImageFormat::Qcow2),
++            // WSM (local): a qcow2 image is merged too (mergeable_set).
+             ("a file lacking", no_info, ImageFormat::Raw),
+             ("no executable path", no_path, ImageFormat::Raw),
+             (
+diff --git a/crates/reims-ctl/src/os/unix.rs b/crates/reims-ctl/src/os/unix.rs
+index 48cb778b8..ed35dd17b 100644
+--- a/crates/reims-ctl/src/os/unix.rs
++++ b/crates/reims-ctl/src/os/unix.rs
+@@ -418,6 +418,11 @@ pub fn install_script(_shell: &Path, script: &Path) -> Result<Command> {
+ 
+ /// Both: the backend [`crate::qemu::sound_routing`] routes by the host's devices, DirectSound, is
+ /// Windows's.
++/// Windows' arm64 question (os/windows.rs); an arm64 build answers it at compile time here.
++pub fn native_arm64() -> bool {
++    false
++}
++
+ pub fn sound_devices() -> super::SoundDevices {
+     super::SoundDevices {
+         output: true,
+diff --git a/crates/reims-ctl/src/os/windows.rs b/crates/reims-ctl/src/os/windows.rs
+index 8632952b7..6a188aa2a 100644
+--- a/crates/reims-ctl/src/os/windows.rs
++++ b/crates/reims-ctl/src/os/windows.rs
+@@ -733,6 +733,17 @@ pub fn install_script(shell: &Path, script: &Path) -> Result<Command> {
+     Ok(c)
+ }
+ 
++/// Whether Windows runs on an arm64 CPU, where this x86-64 binary runs under its x64 emulation
++/// (`IsWow64Process2`'s native machine).
++pub fn native_arm64() -> bool {
++    use windows_sys::Win32::System::Threading::{GetCurrentProcess, IsWow64Process2};
++    const IMAGE_FILE_MACHINE_ARM64: u16 = 0xAA64;
++    let (mut process, mut native) = (0u16, 0u16);
++    // SAFETY: the current process's pseudo-handle and two u16s to fill.
++    let ok = unsafe { IsWow64Process2(GetCurrentProcess(), &mut process, &mut native) };
++    ok != 0 && native == IMAGE_FILE_MACHINE_ARM64
++}
++
+ /// Whether the Windows Hypervisor Platform answers that a hypervisor runs, as QEMU's WHPX asks it
+ /// (`WHvGetCapability`, `WHvCapabilityCodeHypervisorPresent`); None where the platform's DLL,
+ /// WinHvPlatform.dll, is missing, as it is until the feature is turned on. The DLL is loaded
+diff --git a/crates/reims-ctl/src/qemu.rs b/crates/reims-ctl/src/qemu.rs
+index 38fb1f002..1a58bc0b8 100644
+--- a/crates/reims-ctl/src/qemu.rs
++++ b/crates/reims-ctl/src/qemu.rs
+@@ -408,7 +408,8 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
+     let accel = if c.profile.accel(ctx.host) == "whpx" && ctx.whpx_nested_virt_off {
+         "whpx,nested-virt=off"
+     } else {
+-        c.profile.accel(ctx.host)
++        // WSM (local): with its arguments (TCG's threads on Windows on arm64).
++        c.profile.accel_arg(ctx.host)
+     };
+     push(&["-accel", accel, "-m", &mem]);
+     // On a host whose CPU lacks AVX2, a VM on reims-ctl's own model runs on a model the host's CPU
+@@ -621,6 +622,16 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
+         // Every display the device takes, with the VM's count plugged in at the start, which
+         // `reims-ctl displays` changes while it runs; and the windows' first sizes only where they
+         // are not the device's own, 1920x1080.
++        // WSM (local): a VM of one display gets a device of one display without a connected
++        // state. With four, and the macOS 27 drivers not taking the display-connect feature,
++        // display 0 got a quarter of the scanout memory and the guest a 1744x984 screen.
++        Graphics::ReimsVgpu if c.display.qemu_connected() == 1 => format!(
++            "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile={},displays=1{}",
++            optp(&ctx.graphics_rom),
++            c.display
++                .qemu_resolution_of(1)
++                .map_or(String::new(), |r| format!(",resolution={}", opt(&r)))
++        ),
+         Graphics::ReimsVgpu => format!(
+             "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,romfile={},displays={DISPLAYS_MAX},\
+              connected={}{}",
+@@ -1558,7 +1569,7 @@ pub(crate) mod tests {
+             "none",
+             "-device",
+             "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,\
+-             romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=4,connected=1",
++             romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=1",
+             "-device",
+             "qemu-xhci,id=xhci,addr=0x5,conditional-intr-mapping=on,p2=7,p3=7",
+             "-device",
+@@ -1697,7 +1708,7 @@ pub(crate) mod tests {
+             &[
+                 "-device",
+                 "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,\
+-                 romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=4,connected=1",
++                 romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=1",
+             ],
+             &[
+                 "-device",
+@@ -3079,7 +3090,7 @@ pub(crate) mod tests {
+             &[
+                 "-device",
+                 "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4,\
+-                 romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=4,connected=1,\
++                 romfile=/d/firmware/ReimsGraphics-0123456789abcdef.rom,displays=1,\
+                  resolution=2560x1600",
+             ],
+             &["-display", "none"],
+@@ -3105,7 +3116,7 @@ pub(crate) mod tests {
+         );
+         assert!(
+             a.iter().any(|x| x.ends_with(
+-                ",romfile=/a,,b/ReimsGraphics.rom,displays=4,connected=1,resolution=2560x1600"
++                ",romfile=/a,,b/ReimsGraphics.rom,displays=1,resolution=2560x1600"
+             )),
+             "{a:?}"
+         );
+@@ -3119,7 +3130,7 @@ pub(crate) mod tests {
+         );
+         // One display still names the four the device takes, with display 0 plugged in.
+         assert!(
+-            a.iter().any(|x| x.ends_with(",displays=4,connected=1")),
++            a.iter().any(|x| x.ends_with(",displays=1")),
+             "{a:?}"
+         );
+         // VMware SVGA keeps the machine's RAM below 4 GiB as it was.
+@@ -3180,7 +3191,10 @@ pub(crate) mod tests {
+             let mut want = one.clone();
+             for a in &mut want.args {
+                 if a.starts_with("reims-graphics-pci,") {
+-                    *a = a.replace(",connected=1", &format!(",connected={mask}"));
++                    // WSM (local): one display is displays=1 without a connected state.
++                    if n > 1 {
++                        *a = a.replace(",displays=1", &format!(",displays=4,connected={mask}"));
++                    }
+                 }
+             }
+             assert_eq!(inv, want, "{n}");

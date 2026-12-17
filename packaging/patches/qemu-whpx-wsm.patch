@@ -1,0 +1,198 @@
+diff --git a/target/i386/whpx/whpx-all.c b/target/i386/whpx/whpx-all.c
+index 2b4622e..9ed268d 100644
+--- a/target/i386/whpx/whpx-all.c
++++ b/target/i386/whpx/whpx-all.c
+@@ -79,6 +79,9 @@ static bool whpx_get_reg_optional(CPUState *cpu, WHV_REGISTER_NAME reg,
+ 
+ static bool is_modern_os = true;
+ static bool whpx_msr_exits_available = true;
++static bool whpx_forward_startup_ipis;
++/* vCPU 0 made early by whpx_get_supported_cpuid, kept for whpx_init_vcpu. */
++static bool whpx_vcpu0_premade;
+ 
+ static const WHV_REGISTER_NAME whpx_register_names[] = {
+ 
+@@ -1749,6 +1752,20 @@ static void whpx_init_emu(void)
+     init_emu(&whpx_x86_emul_ops);
+ }
+ 
++/* The Windows build number (19045 = Windows 10 22H2, 22000+ = Windows 11). */
++static DWORD whpx_windows_build(void)
++{
++    static DWORD build;
++    if (!build) {
++        typedef LONG (WINAPI *rtl_get_version_fn)(PRTL_OSVERSIONINFOW);
++        RTL_OSVERSIONINFOW vi = { .dwOSVersionInfoSize = sizeof(vi) };
++        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
++        rtl_get_version_fn fn = ntdll ?
++            (rtl_get_version_fn)GetProcAddress(ntdll, "RtlGetVersion") : NULL;
++        build = (fn && fn(&vi) == 0) ? vi.dwBuildNumber : 1;
++    }
++    return build;
++}
+ bool whpx_is_legacy_os(void)
+ {
+     return !is_modern_os;
+@@ -1759,7 +1776,6 @@ uint32_t whpx_get_supported_cpuid(uint32_t func, uint32_t idx, int reg)
+     WHV_CPUID_OUTPUT output = {};
+     uint32_t eax, ebx, ecx, edx;
+     uint32_t cpu_index = 0;
+-    bool temp_cpu = true;
+     HRESULT hr;
+ 
+     /* Legacy OSes don't have WHvGetVirtualProcessorCpuidOutput */
+@@ -1767,12 +1783,20 @@ uint32_t whpx_get_supported_cpuid(uint32_t func, uint32_t idx, int reg)
+         return whpx_get_supported_cpuid_legacy(func, idx, reg);
+     }
+ 
+-    hr = whp_dispatch.WHvCreateVirtualProcessor(
+-        whpx_global.partition, cpu_index, 0);
+-
+-    /* This means that the CPU already exists... */
+-    if (FAILED(hr)) {
+-        temp_cpu = false;
++    /*
++     * Ask vCPU 0, made here if it isn't yet and then kept for whpx_init_vcpu
++     * (whpx_vcpu0_premade): Hyper-V on Windows 10 19045 (Ryzen 5 3500U,
++     * Xeon E5-2640 v3, i5-13600KF reports) refuses to make vCPU 0 again
++     * once it was made and deleted in the same partition (hr=80070057,
++     * "Failed to create a virtual processor"), so the runtime never started.
++     */
++    if (!whpx_vcpu0_premade) {
++        hr = whp_dispatch.WHvCreateVirtualProcessor(
++            whpx_global.partition, cpu_index, 0);
++        /* Failing means that the CPU already exists... */
++        if (SUCCEEDED(hr)) {
++            whpx_vcpu0_premade = true;
++        }
+     }
+ 
+     hr = whp_dispatch.WHvGetVirtualProcessorCpuidOutput(whpx_global.partition,
+@@ -1782,13 +1806,6 @@ uint32_t whpx_get_supported_cpuid(uint32_t func, uint32_t idx, int reg)
+         abort();
+     }
+ 
+-    if (temp_cpu) {
+-        hr = whp_dispatch.WHvDeleteVirtualProcessor(whpx_global.partition, cpu_index);
+-        if (FAILED(hr)) {
+-            abort();
+-        }
+-    }
+-
+     eax = output.Eax;
+     ebx = output.Ebx;
+     ecx = output.Ecx;
+@@ -1942,6 +1959,7 @@ HRESULT whpx_set_exception_exit_bitmap(UINT64 exceptions)
+     memset(&prop, 0, sizeof(WHV_PARTITION_PROPERTY));
+     prop.ExtendedVmExits.X64MsrExit = 1;
+     prop.ExtendedVmExits.X64CpuidExit = 1;
++    prop.ExtendedVmExits.X64ApicInitSipiExitTrap = whpx_forward_startup_ipis;
+ 
+     if (exceptions != 0 || whpx_get_default_exceptions() != 0) {
+         prop.ExtendedVmExits.ExceptionExit = 1;
+@@ -2653,6 +2671,53 @@ static void whpx_inject_exceptions(CPUState* cpu)
+     }
+ }
+ 
++/* On Win10, a guest INIT/SIPI may leave a previously halted AP parked.
++ * Route just these boot-time interrupts through the WHP injection API. */
++static HRESULT whpx_forward_startup_ipi(CPUState *cpu, uint64_t icr)
++{
++    unsigned int shorthand = (icr >> APIC_ICR_DEST_SHORT_SHIFT) & 3;
++    WHV_INTERRUPT_CONTROL ipi = {
++        .Type = (icr & APIC_ICR_DELIV_MOD) >> APIC_ICR_DELIV_MOD_SHIFT,
++        .DestinationMode = !!(icr & APIC_ICR_DEST_MOD),
++        .TriggerMode = !!(icr & APIC_ICR_TRIGGER_MOD),
++        .Vector = icr & 0xff,
++    };
++    HRESULT hr;
++
++    /* INIT level deassert synchronizes arbitration IDs, without a reset. */
++    if (ipi.Type == WHvX64InterruptTypeInit && ipi.TriggerMode &&
++        !(icr & APIC_ICR_LEVEL)) {
++        return S_OK;
++    }
++    if (!shorthand) {
++        WHV_REGISTER_VALUE base = {};
++        WHV_REGISTER_NAME name = WHvX64RegisterApicBase;
++        hr = whp_dispatch.WHvGetVirtualProcessorRegisters(
++            whpx_global.partition, cpu->cpu_index, &name, 1, &base);
++        if (FAILED(hr)) {
++            return hr;
++        }
++        ipi.Destination = (base.Reg64 & MSR_IA32_APICBASE_EXTD)
++                          ? (icr >> 32) : (icr >> 56);
++        return whp_dispatch.WHvRequestInterrupt(whpx_global.partition,
++                                                &ipi, sizeof(ipi));
++    }
++    ipi.DestinationMode = WHvX64InterruptDestinationModePhysical;
++    for (uint32_t i = 0; i <= max_vcpu_index; i++) {
++        if ((shorthand == 1 && i != cpu->cpu_index) ||
++            (shorthand == 3 && i == cpu->cpu_index)) {
++            continue;
++        }
++        ipi.Destination = i;
++        hr = whp_dispatch.WHvRequestInterrupt(whpx_global.partition,
++                                              &ipi, sizeof(ipi));
++        if (FAILED(hr)) {
++            return hr;
++        }
++    }
++    return S_OK;
++}
++
+ int whpx_vcpu_run(CPUState *cpu)
+ {
+     HRESULT hr;
+@@ -2789,6 +2854,14 @@ int whpx_vcpu_run(CPUState *cpu)
+             ret = 0;
+             break;
+ 
++        case WHvRunVpExitReasonX64ApicInitSipiTrap:
++            hr = whpx_forward_startup_ipi(cpu, vcpu->exit_ctx.ApicInitSipi.ApicIcr);
++            ret = 0;
++            if (FAILED(hr)) {
++                error_report("WHPX: failed to forward startup IPI, hr=%08lx", hr);
++                ret = -1;
++            }
++            break;
+         case WHvRunVpExitReasonX64ApicEoi:
+             assert(whpx_irqchip_in_kernel());
+             ioapic_eoi_broadcast(vcpu->exit_ctx.ApicEoi.InterruptVector);
+@@ -3268,8 +3341,14 @@ int whpx_init_vcpu(CPUState *cpu)
+ 
+     vcpu = g_new0(AccelCPUState, 1);
+ 
+-    hr = whp_dispatch.WHvCreateVirtualProcessor(
+-        whpx->partition, cpu->cpu_index, 0);
++    if (cpu->cpu_index == 0 && whpx_vcpu0_premade) {
++        /* Made by whpx_get_supported_cpuid for its question. */
++        whpx_vcpu0_premade = false;
++        hr = S_OK;
++    } else {
++        hr = whp_dispatch.WHvCreateVirtualProcessor(
++            whpx->partition, cpu->cpu_index, 0);
++    }
+     if (FAILED(hr)) {
+         error_report("WHPX: Failed to create a virtual processor,"
+                      " hr=%08lx", hr);
+@@ -4006,6 +4085,19 @@ int whpx_accel_init(AccelState *as, MachineState *ms)
+      * We do not want to intercept any exceptions from the guest,
+      * until we actually start debugging with gdb.
+      */
++    /*
++     * Only on Windows 10 itself. is_modern_os is false wherever Hyper-V has no
++     * perfmon capability, which includes Windows 11 on AMD CPUs; forwarding
++     * INIT/SIPI there crashed the host with HYPERVISOR_ERROR (WSM 0.2.6 test,
++     * Windows 11 + AMD Radeon APU), while Windows 11 starts the APs itself.
++     */
++    if (whpx_is_legacy_os() && whpx_windows_build() < 22000 &&
++        whpx_irqchip_in_kernel() && ms->smp.max_cpus > 1) {
++        WHV_EXTENDED_VM_EXITS exits = {};
++        hr = whp_dispatch.WHvGetCapability(WHvCapabilityCodeExtendedVmExits,
++                                           &exits, sizeof(exits), &whpx_cap_size);
++        whpx_forward_startup_ipis = SUCCEEDED(hr) && exits.X64ApicInitSipiExitTrap;
++    }
+     whpx->exception_exit_bitmap = -1;
+     hr = whpx_set_exception_exit_bitmap(0);
+ 

@@ -1,5 +1,6 @@
 #include "wsm/shell_integration.hpp"
 #include "wsm/icon_builder.hpp"
+#include "wsm/paths.hpp"
 
 #include <windows.h>
 #include <shlobj.h>
@@ -97,10 +98,18 @@ bool convert_icns_to_ico(const std::string& icns_path, const std::string& ico_ou
     if (!decode_png(best_png, master) || !build_ico(master, ico)) return false;
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(ico_out_path).parent_path(), ec);
-    std::ofstream out(ico_out_path, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out.write(ico.data(), static_cast<std::streamsize>(ico.size()));
-    return out.good();
+    // Written next to it and renamed: WSM's window asks for icons while they are being made,
+    // and a half-written .ico was served as a broken image.
+    const std::string tmp_path = ico_out_path + ".tmp";
+    {
+        std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out.write(ico.data(), static_cast<std::streamsize>(ico.size()));
+        if (!out.good()) { out.close(); std::filesystem::remove(tmp_path, ec); return false; }
+    }
+    std::filesystem::rename(tmp_path, ico_out_path, ec);
+    if (ec) { std::filesystem::remove(tmp_path, ec); return false; }
+    return true;
 }
 
 namespace {
@@ -212,13 +221,25 @@ bool create_app_shortcuts_in(const std::string& app_name, const std::string& bun
     return ok;
 }
 
+bool start_menu_folder_enabled() {
+    std::error_code ec;
+    return std::filesystem::exists(wsm::core::resolve_wsm_root() + "\\runtime\\config\\start-menu-folder", ec);
+}
+
 bool create_app_start_menu_shortcut(const std::string& app_name,
                                     const std::string& bundle_id,
                                     const std::string& ico_path,
                                     std::string& out_lnk_path) {
     // Installed Mac apps appear exactly like Windows apps: their own entry at the top level of the
-    // Start menu and an icon on the Desktop, both with the app's real icon.
-    const auto programs = known_folder(FOLDERID_Programs), desktop = known_folder(FOLDERID_Desktop);
+    // Start menu and an icon on the Desktop, both with the app's real icon. Settings can group
+    // them in a "WSM Apps" folder instead (#183).
+    auto programs = known_folder(FOLDERID_Programs);
+    const auto desktop = known_folder(FOLDERID_Desktop);
+    if (!programs.empty() && start_menu_folder_enabled()) {
+        programs /= kStartMenuFolder;
+        std::error_code ec;
+        std::filesystem::create_directories(programs, ec);
+    }
     bool ok = create_app_shortcuts_in(app_name, bundle_id, ico_path, programs, desktop, out_lnk_path);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     return ok;
@@ -264,11 +285,14 @@ void remove_app_shortcuts(const std::string& app_name, const std::string& bundle
         if (programs.empty() || desktop.empty()) return;
         for (unsigned int variant = 0; variant < 100; ++variant) {
             const auto file = shortcut_name(app_name, variant);
-            for (const auto& p : {programs / file, desktop / file, programs / L"WSM Apps" / file}) {
+            for (const auto& p : {programs / file, desktop / file, programs / kStartMenuFolder / file}) {
                 std::error_code ec;
                 if (std::filesystem::exists(p, ec) && !ec && is_our_link(p, bundle_id)) std::filesystem::remove(p, ec);
             }
         }
+        // The folder goes once its last app does (an empty folder stays out of the Start menu).
+        std::error_code ec;
+        if (std::filesystem::is_empty(programs / kStartMenuFolder, ec) && !ec) std::filesystem::remove(programs / kStartMenuFolder, ec);
     });
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
 }

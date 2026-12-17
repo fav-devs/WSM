@@ -10,7 +10,6 @@ target_include_directories(wsm-core PUBLIC
 
 target_link_libraries(wsm-core PUBLIC
     wsm-proto
-    WinHvPlatform
     dxgi
     ws2_32
 )

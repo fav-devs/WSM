@@ -1420,7 +1420,7 @@ payload:   install [--from DIR] [--host-version V] [--expect-content-id ID] [--n
            agents [list|enable NAME|disable NAME]     (notify winshot winbus apps companion watchdog)
            build [--out DIR] | commands
 helpers:   trim | desktop on|off|sync on|sync off|status | icons OUT [APP..] | system-icons OUT.tar
-           app-check APP | install-app FILE ICONDIR | shrink [--leftovers-only] | sim-tune
+           app-check APP | install-app FILE ICONDIR | shrink [--leftovers-only] | sim-tune | timezone ZONE
            fullsession-account | config check|apply (< ops) | lib-inspect|lib-meta|lib-pkg|lib-update ARGS
            fs [status|mount|unmount]   (the native Windows folder, wsmfs)
            eas env|easignore|archive|bench|rv-inputs|timings|cache ARGS   (local EAS builds; needs node)
@@ -1485,6 +1485,7 @@ main() {
         install-app) script zsh src/wsm-guest/agent/wsm-install.sh "$@" ;;
         shrink) script zsh src/wsm-guest/agent/wsm-shrink.sh "$@" ;;
         sim-tune) script zsh src/wsm-guest/agent/wsm-sim-tune.sh "$@" ;;
+        timezone) script /bin/sh src/wsm-guest/agent/wsm-timezone.sh "$@" ;;
         fullsession-account) script /bin/sh src/wsm-guest/agent/wsm-fullsession-account.sh "$@" ;;
         # --- wsm.toml [guest] and the app library (docs/wsmfile.md, docs/app-library.md)
         config) script /bin/sh src/wsm-guest/agent/wsm-guest-config.sh "$@" ;;
