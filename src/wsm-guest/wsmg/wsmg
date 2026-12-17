@@ -912,6 +912,39 @@ cmd_sip() {
     exec sudo -n /bin/sh "$s" "$@"
 }
 
+# ------------------------------------------------------------------ macOS 27 (docs/macos27.md)
+# The macOS 27 build and its follow-ups, run by wsmd (Settings > macOS 27, `wsm macos27`). Root: the scripts
+# format the work disk, edit OpenCore's partition and lay down 27's volumes. They are the payload's own copies
+# (src/wsm-guest/macos27); the build's data step puts first-login-watchdog.sh, wsm27-tune.sh and
+# com.wsm.firstlogin into 27's Data volume, because 27 has no payload until WSM installs one there.
+M27_REL=src/wsm-guest/macos27
+m27_root() {   # <script> ARGS, as root
+    s="$(payload_dir)/$M27_REL/$1"; shift
+    [ -f "$s" ] || die "macos27: $M27_REL/${s##*/} is missing from the payload (wsmg install)" 127
+    if [ "$(id -u)" = 0 ]; then exec /bin/bash "$s" "$@"; fi
+    sudo -n true 2>/dev/null || die "macos27: needs passwordless sudo" 5
+    exec sudo -n /bin/bash "$s" "$@"
+}
+cmd_macos27() {
+    a=${1:-}
+    [ $# -gt 0 ] && shift
+    case "$a" in
+        build)
+            case "${1:-}" in
+                preflight|workdisk|firstboot|finish|"") die "usage: wsmg macos27 build prepare|sip|fetch|collections|stage|laydown|install|fixconfig|data|activate" 2 ;;
+            esac
+            m27_root wsm27-build.sh "$1" ;;
+        status|log)
+            [ -n "${1:-}" ] || die "usage: wsmg macos27 $a STEP" 2
+            m27_root wsm27-build.sh "$a" "$1" ;;
+        remove-26)
+            case "${1:-}" in ""|--apply) ;; *) die "usage: wsmg macos27 remove-26 [--apply]" 2 ;; esac
+            m27_root wsm27-remove-26.sh "$@" ;;
+        tune) m27_root wsm27-tune.sh ;;
+        *) die "usage: wsmg macos27 build STEP|status STEP|log STEP|remove-26 [--apply]|tune" 2 ;;
+    esac
+}
+
 # ------------------------------------------------------------------ adaptive memory (docs/adaptive-memory.md)
 # wsm-memd steers WsmBus.kext's balloon so that macOS holds what it uses plus a headroom, and Windows gets the rest.
 # It runs as root (the balloon is admin-only): a root-owned copy in the system folder and a LaunchDaemon. Needs
@@ -1436,6 +1469,8 @@ menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | 
            menu   (numbered, in Terminal) | session-menu [install|remove|status]   (the full-session account's menu)
            sip [status [--json]|off [--value V]|on]   (System Integrity Protection in the VM, from its next start;
                                                       also --relax/--restore for grants)
+           macos27 build STEP|status STEP|log STEP|remove-26 [--apply]|tune
+                                                      (the macOS 27 build, as root; run by wsmd, docs/macos27.md)
            glass [status [--json]|on|off]   (visual effects: Liquid Glass and transparency in macOS and the iOS
                                                       Simulator devices; on = full, off = reduced; aliases full|reduced)
            grants ARGS | signing ARGS | sign-file FILE ID
@@ -1462,7 +1497,7 @@ main() {
     case "$c" in
         help|-h|--help) usage ;;
         commands)   # the dispatch entries of main() below
-            sed -nE '/^main\(\) \{/,/^\}/s/^        ([a-z][a-z|-]*)\)([ ;].*)?$/\1/p' "$0" | tr '|' '\n' | grep -E '^[a-z]' | grep -vx 'help' | sort -u ;;
+            sed -nE '/^main\(\) \{/,/^\}/s/^        ([a-z][a-z0-9|-]*)\)([ ;].*)?$/\1/p' "$0" | tr '|' '\n' | grep -E '^[a-z]' | grep -vx 'help' | sort -u ;;
         version) v=$(my_version)
                  if [ "${1:-}" = --json ]; then printf '{"version":"%s"}\n' "$v"; else say "$v"; fi ;;
         install) cmd_install "$@" ;;
@@ -1503,6 +1538,7 @@ main() {
         # --- sh scripts
         grants) script /bin/sh src/wsm-guest-agent/grants/wsm-grants.sh "$@" ;;
         sip) cmd_sip "$@" ;;
+        macos27) cmd_macos27 "$@" ;;
         glass) script /bin/sh src/wsm-guest/agent/wsm-glass.sh "$@" ;;   # as the user (no sudo); docs/guest-bundle.md
         signing) script /bin/sh src/wsm-guest-agent/grants/wsm-signing.sh "$@" ;;
         sign-file) script /bin/sh src/wsm-guest-agent/grants/wsm-sign-file.sh "$@" ;;

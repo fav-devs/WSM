@@ -3669,10 +3669,13 @@ int main(int argc, char** argv) {
                         } else {
                             // `wsmg macos27 remove-26` runs the payload's wsm27-remove-26.sh as root. Deleting
                             // 60 GB of volumes takes ~4 minutes on a settled system, ~20 while macOS is still starting.
-                            const int rc = streamer.guest_exec(wsm::runtime::macos27_wsmg_command(apply ? "remove-26 --apply" : "remove-26"),
-                                                               &out, (apply ? 60 : 5) * 60 * 1000);
-                            if (rc == wsm::runtime::kMacos27NoWsmg) r.error = "macOS has no WSM tools (wsmg) yet. Update them in Settings, then try again.";
-                            else r = wsm::runtime::parse_remove26_output(out);
+                            if (streamer.guest_exec(wsm::runtime::macos27_probe_command(), nullptr, 60000) != 0) {
+                                r.error = "The WSM tools in macOS (wsmg) are missing or too old. Update them in Settings > General > WSM tools in macOS, then try again.";
+                            } else {
+                                streamer.guest_exec(wsm::runtime::macos27_wsmg_command(apply ? "remove-26 --apply" : "remove-26"),
+                                                    &out, (apply ? 60 : 5) * 60 * 1000);
+                                r = wsm::runtime::parse_remove26_output(out);
+                            }
                             if (apply && r.ok && !r.nothing)
                                 std::ofstream(wsm_root + "\\runtime\\config\\compact-pending") << "asked\n";   // compact_requested() accepts only this
                         }

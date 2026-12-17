@@ -4,8 +4,8 @@
 # boots to repair sign-in. Prints machine-readable lines ("WSM27-REMOVE26: ...") for the host.
 # Uses only tools in the base system (no python3: on 27 it is the Xcode CLT stub and pops a dialog).
 #
-#   sudo bash wsm27-remove-26.sh            dry run: shows what would go
-#   sudo bash wsm27-remove-26.sh --apply    deletes it
+#   wsmg macos27 remove-26            dry run: shows what would go
+#   wsmg macos27 remove-26 --apply    deletes it
 set -u
 APPLY=0; [ "${1:-}" = "--apply" ] && APPLY=1
 PB=/usr/libexec/PlistBuddy

@@ -1,4 +1,6 @@
 #include "wsm/macos27.hpp"
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 
 using namespace wsm::runtime;
@@ -65,6 +67,27 @@ int main() {
     const auto st = build_state_json("laydown", "failed", "SHA \"x\"\nline2");
     CHECK(build_state_field(st, "step") == "laydown" && build_state_field(st, "state") == "failed");
     CHECK(build_state_field(st, "error") == "SHA \"x\"\nline2" && build_state_field(st, "detail").empty());
+    // runtime_is_macos27: 26's OpenCore kept for Recovery (the build's workdisk step on), or a 27 report.
+    // Paths as WSM builds them, with backslashes (one file name on Linux, so each is removed by name).
+    {
+        namespace fs = std::filesystem;
+        const std::string root = (fs::temp_directory_path() / "wsm-macos27-test").string(), vm = root + "\\vm";
+        const std::string rec = vm + "\\" + kRecoveryOpenCore, rep = root + "\\runtime\\config\\macos27.json";
+        std::error_code ec;
+        fs::create_directories(root + "\\vm", ec);
+        fs::create_directories(root + "\\runtime\\config", ec);
+        fs::remove(rec, ec); fs::remove(rep, ec);
+        CHECK(!runtime_is_macos27(root, vm));
+        std::ofstream(rec) << "x";
+        CHECK(runtime_is_macos27(root, vm));
+        fs::remove(rec, ec);
+        std::ofstream(rep) << "{\"checked\":true,\"macos27\":false}";
+        CHECK(!runtime_is_macos27(root, vm));
+        std::ofstream(rep) << "{\"checked\":true,\"macos27\":true}";
+        CHECK(runtime_is_macos27(root, vm));
+        fs::remove(rep, ec);
+    }
+    CHECK(macos27_wsmg_command("build fetch") == "[ -x \"$HOME/bin/wsmg\" ] || exit 199; \"$HOME/bin/wsmg\" macos27 build fetch");
     std::cout << "ok\n";
     return 0;
 }

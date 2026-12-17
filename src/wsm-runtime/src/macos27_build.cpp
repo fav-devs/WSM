@@ -31,16 +31,8 @@ int64_t now_s() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// The guest scripts the build copies into macOS (one folder: wsm27-build.sh calls the others).
-const char* const kGuestFiles[][2] = {
-    {"macos27", "wsm27-build.sh"},
-    {"macos27", "first-login-watchdog.sh"},
-    {"macos27", "wsm27-tune.sh"},
-    {"macos27", "wsm27-remove-26.sh"},
-    {"macos27", "com.wsm.firstlogin.plist"},
-    {"provision", "wsm-offline-setup.sh"},
-};
-constexpr const char* kGuestDir = "Library/Caches/WSM/macos27";
+// The build's scripts are the guest payload's own (src/wsm-guest/macos27), run as root through
+// `wsmg macos27 ...` (macos27.hpp, docs/guest-bundle.md): nothing is copied into macOS by hand.
 
 } // namespace
 
@@ -149,25 +141,20 @@ bool Macos27Builder::reboot(std::string& err) {
     return true;
 }
 
-bool Macos27Builder::copy_scripts(std::string& err) {
-    if (streamer_.guest_exec(std::string("mkdir -p ~/") + kGuestDir, nullptr, 30000) != 0) {
+bool Macos27Builder::check_wsmg(std::string& err) {
+    const int rc = streamer_.guest_exec(macos27_probe_command(), nullptr, 60000);
+    if (rc == 0) return true;
+    if (rc == kMacos27NoWsmg || rc == kMacos27OldWsmg)
+        err = "The WSM tools in macOS (wsmg) are missing or too old for the macOS 27 build. Update them "
+              "(Settings > General > WSM tools in macOS), then start the build again.";
+    else
         err = "WSM couldn't reach macOS over SSH.";
-        return false;
-    }
-    for (const auto& f : kGuestFiles) {
-        const std::string local = root_ + "\\src\\wsm-guest\\" + f[0] + "\\" + f[1];
-        if (!fs::exists(local)) { err = std::string("WSM's file ") + f[1] + " is missing; reinstall WSM."; return false; }
-        if (!streamer_.copy_to_guest(local, std::string(kGuestDir) + "/" + f[1])) {
-            err = std::string("WSM couldn't copy ") + f[1] + " into macOS.";
-            return false;
-        }
-    }
-    return true;
+    return false;
 }
 
 bool Macos27Builder::guest_step(int index, std::string& err) {
     const BuildStep& s = build_steps()[static_cast<size_t>(index)];
-    const std::string script = std::string("sudo -n bash ~/") + kGuestDir + "/" + kBuildScript + " ";
+
     const int64_t until = now_s() + s.minutes * 60;
     // macOS may still be starting (SSH up, sudo slow) or busy: a few tries before giving up.
     std::string version;
@@ -176,11 +163,11 @@ bool Macos27Builder::guest_step(int index, std::string& err) {
         err = "macOS 27 is built from macOS 26; this runtime runs macOS " + version + ".";
         return false;
     }
-    if (!copy_scripts(err)) return false;
+    if (!check_wsmg(err)) return false;
     bool restarted = false;
     for (int attempt = 0;; ++attempt) {
         std::string out;
-        streamer_.guest_exec(script + s.id, &out, s.background ? 120000 : static_cast<uint32_t>(s.minutes) * 60000);
+        streamer_.guest_exec(macos27_wsmg_command(std::string("build ") + s.id), &out, s.background ? 120000 : static_cast<uint32_t>(s.minutes) * 60000);
         BuildLine line = parse_build_output(out, s.id);
         if (line.kind == BuildLine::None) {
             if (attempt >= 3 || now_s() > until) {
@@ -208,7 +195,7 @@ bool Macos27Builder::guest_step(int index, std::string& err) {
             if (now_s() > until) { err = "The step took far longer than expected."; return false; }
             Sleep(30000);
             std::string st;
-            if (streamer_.guest_exec(script + "status " + s.id, &st, 60000) != 0 && st.empty()) {
+            if (streamer_.guest_exec(macos27_wsmg_command(std::string("status ") + s.id), &st, 60000) != 0 && st.empty()) {
                 set_detail("Waiting for macOS to answer");
                 continue;
             }
@@ -249,6 +236,13 @@ bool Macos27Builder::host_step(const std::string& id, std::string& err) {
         if (!wait_ssh(20, &version)) { err = "macOS didn't answer over SSH."; return false; }
         if (is_macos27_or_later(version)) { err = "This runtime already runs macOS " + version + "."; return false; }
         if (version.rfind("26.", 0) != 0) { err = "macOS 27 is built from macOS 26; this runtime runs macOS " + version + "."; return false; }
+        // Room for 27 inside 26's own disk, now rather than at laydown, hours later.
+        if (!check_wsmg(err)) return false;
+        std::string out;
+        streamer_.guest_exec(macos27_wsmg_command("build space"), &out, 120000);
+        const BuildLine line = parse_build_output(out, "space");
+        if (line.kind == BuildLine::Fail) { err = line.detail; return false; }
+        if (line.kind != BuildLine::Ok) { err = "macOS didn't say how much space its disk has (" + trim(out).substr(0, 160) + ")."; return false; }
         return true;
     }
     if (id == "workdisk") {
@@ -260,7 +254,14 @@ bool Macos27Builder::host_step(const std::string& id, std::string& err) {
         std::error_code ec;
         const std::string rec = vm_dir + "\\" + kRecoveryOpenCore;
         if (!fs::exists(rec)) {
-            fs::copy_file(vm_dir + "\\opencore.qcow2", rec, ec);
+            // The image vm.toml starts from: reims-ctl can switch it while it updates the guest kexts.
+            std::string oc = toml_opencore(read_text(vm_dir + "\\vm.toml"));
+            if (oc.empty()) oc = "opencore.qcow2";
+            if (oc.size() < 6 || oc.compare(oc.size() - 6, 6, ".qcow2") != 0 || oc.find_first_of("\\/") != std::string::npos) {
+                err = "macOS 26 starts from " + oc + ", not a qcow2 image in its folder; WSM can't keep it for Recovery.";
+                return false;
+            }
+            fs::copy_file(vm_dir + "\\" + oc, rec, ec);
             if (ec) { err = "WSM couldn't keep a copy of macOS 26's start-up files."; return false; }
         }
         if (!runtime_.set_work_disk(true, err)) return false;
@@ -289,7 +290,12 @@ bool Macos27Builder::host_step(const std::string& id, std::string& err) {
         // The performance profile (services a VM doesn't need) and the mounts 27 skips.
         set_detail("Tuning macOS 27");
         std::string out;
-        streamer_.guest_exec("sudo -n bash /Library/WSM/wsm27-tune.sh", &out, 30 * 60000);
+        // The payload's copy (`wsmg macos27 tune`) once WSM has installed one in 27; until then the
+        // copy the build's data step put in 27's /Library/WSM.
+        if (streamer_.guest_exec(macos27_probe_command(), nullptr, 60000) == 0)
+            streamer_.guest_exec(macos27_wsmg_command("tune"), &out, 30 * 60000);
+        else
+            streamer_.guest_exec("sudo -n bash /Library/WSM/wsm27-tune.sh", &out, 30 * 60000);
         std::ofstream(root_ + "\\logs\\macos27-tune.log", std::ios::trunc) << out;
         set_detail("Removing the work disk");
         streamer_.guest_exec("sudo -n shutdown -h now", nullptr, 15000);

@@ -10,6 +10,9 @@
 //   opencore-recovery.qcow2 (26's configuration) next to opencore.qcow2, and WSM points the VM at
 //   it for Recovery boots only.
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -19,13 +22,33 @@ namespace wsm::runtime {
 inline constexpr const char* kRecoveryOpenCore = "opencore-recovery.qcow2";
 inline constexpr const char* kRemove26Script = "wsm27-remove-26.sh";
 
+// A macOS 27 runtime, or one the build is turning into one (its workdisk step keeps 26's OpenCore
+// image as opencore-recovery.qcow2). root: WSM's folder; vm_dir: runtime\reims-ctl\vms\wsm-default.
+inline bool runtime_is_macos27(const std::string& root, const std::string& vm_dir) {
+    std::error_code ec;
+    if (std::filesystem::exists(vm_dir + "\\" + kRecoveryOpenCore, ec)) return true;
+    std::ifstream f(root + "\\runtime\\config\\macos27.json", std::ios::binary);
+    const std::string j((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return j.find("\"macos27\":true") != std::string::npos;
+}
+
+// The GPU device of a macOS 27 runtime has one display (REIMS_ONE_DISPLAY_DEVICE=1 for reims-ctl,
+// packaging/patches/reims-ctl-wsm.patch): with four, 27's drivers gave display 0 a 1744x984 screen.
+// So no head 1-3 there: window mode's canvas display and the extra Mac displays stay off.
+inline constexpr const char* kOneDisplayEnv = "REIMS_ONE_DISPLAY_DEVICE";
+
 // Every macOS 27 command runs through the guest payload's one entry point, `wsmg macos27 ...`
 // (docs/guest-bundle.md): build STEP, status STEP, remove-26 [--apply]. wsmg runs the payload's own
 // copy of src/wsm-guest/macos27/*.sh as root (sudo -n), so nothing is copied into macOS by hand.
 // Exit 199 means the Mac has no wsmg yet (an old payload): WSM updates the payload first.
 inline constexpr int kMacos27NoWsmg = 199;
+inline constexpr int kMacos27OldWsmg = 198;   // wsmg is there but older than its macos27 subcommand
 inline std::string macos27_wsmg_command(const std::string& args) {
     return "[ -x \"$HOME/bin/wsmg\" ] || exit 199; \"$HOME/bin/wsmg\" macos27 " + args;
+}
+// 0 when the Mac's wsmg has `macos27`, else 199 or 198.
+inline const char* macos27_probe_command() {
+    return "[ -x \"$HOME/bin/wsmg\" ] || exit 199; \"$HOME/bin/wsmg\" commands | grep -qx macos27 || exit 198";
 }
 
 struct Remove26Report {

@@ -6,7 +6,8 @@
 # the "WSM27-BUILD:" lines. Every step can be run again: a finished step reports OK and does
 # nothing. Uses only the base system (curl, diskutil, plutil, pkgutil, hdiutil).
 #
-#   sudo bash wsm27-build.sh <step>
+#   wsmg macos27 build <step>     (sudo bash wsm27-build.sh <step>)
+#     space        enough free space for 27 in 26's APFS container (35 GB, Liberator's laydown)
 #     prepare      format the empty work disk (WSMWork), mount OpenCore's partition
 #     sip          relax SIP in 26's OpenCore config (Liberator needs it), says REBOOT if changed
 #     fetch        download + check Liberator and its kit                       (background)
@@ -33,6 +34,8 @@ ESP=${WSM27_ESP:-/Volumes/OPENCORE}     # overrides: tests only
 SYS27="/Volumes/macOS 27"
 DATA27="/Volumes/macOS 27 - Data"
 HERE=$(cd "$(dirname "$0")" && pwd)
+# wsm-offline-setup.sh: next to this script (an older copy made by hand) or in the payload's provision folder.
+OFFLINE=$HERE/wsm-offline-setup.sh; [ -f "$OFFLINE" ] || OFFLINE=$HERE/../provision/wsm-offline-setup.sh
 
 # Liberator v3.0.0-beta.8 (tested with WSM 2026-12-08). Pinned: a newer kit has to be tested first.
 REL=https://github.com/nullmoth/liberator/releases/download/v3.0.0-beta.8
@@ -163,6 +166,16 @@ laydown|install|fixconfig|data|activate)
 esac
 
 case "$STEP" in
+space)
+    # WSM: checked before anything else (the host's preflight). Liberator's laydown adds 27's two
+    # volumes to the APFS container 26 runs from and stops without 35 GB unallocated there
+    # (NEED_CONTAINER_GB), but only after hours of fetch and collections. df's available space on
+    # an APFS volume is its container's free space.
+    free=$(df -Pk / | awk 'NR==2 {print int($4 / 1048576)}')
+    [ "${free:-0}" -ge "${WSM27_NEED_GB:-35}" ] ||
+        die "macOS 26's disk has ${free:-0} GB free; macOS 27 is put next to it and needs ${WSM27_NEED_GB:-35} GB there (45 or more is better). Free space in macOS or make its disk bigger first."
+    ok "$free GB free"
+    ;;
 prepare)
     ver=$(sw_vers -productVersion)
     case "$ver" in 26.*) ;; *) die "run from macOS 26 (this is $ver)";; esac
@@ -288,7 +301,7 @@ data)
     : > "$P/password"                      # lay-down carried WSM's user and password over
     cp /Users/wsm/.ssh/authorized_keys "$P/" 2>/dev/null || die "no SSH key to carry over"
     cp /private/etc/kcpassword "$P/kcpassword" 2>/dev/null || die "auto-login isn't set up in 26"
-    WSM_DATA_VOLUME="$DATA27" sh "$HERE/wsm-offline-setup.sh" "$P" > "$S/data.log" 2>&1 || { rm -rf "$P"; die "offline setup failed: $(tail -2 "$S/data.log" | tr '\n' ' ')"; }
+    WSM_DATA_VOLUME="$DATA27" sh "$OFFLINE" "$P" > "$S/data.log" 2>&1 || { rm -rf "$P"; die "offline setup failed: $(tail -2 "$S/data.log" | tr '\n' ' ')"; }
     rm -rf "$P"
     # Liberator's WindowServer gate: the "apple" path starts it on WSM's Metal driver (any
     # IOAccelerator), not only on NVIDIA.

@@ -29,7 +29,7 @@ private:
     void run(int from);
     bool host_step(const std::string& id, std::string& err);
     bool guest_step(int index, std::string& err);
-    bool copy_scripts(std::string& err);
+    bool check_wsmg(std::string& err);   // the payload's wsmg has `macos27`
     bool reboot(std::string& err);
     bool wait_ssh(int minutes, std::string* version);
     void save(const std::string& step, const std::string& state, const std::string& err);

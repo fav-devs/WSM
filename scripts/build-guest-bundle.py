@@ -49,7 +49,8 @@ MIN_MACOS = "26.0"
 SOURCES = [
     ("src/wsm-guest/agent", r".*\.sh$"),
     ("src/wsm-guest/firstboot", r".*\.(sh|plist|conf)$"),
-    ("src/wsm-guest/provision", r"^wsm-network-setup\.sh$"),
+    ("src/wsm-guest/provision", r"^wsm-(network|offline)-setup\.sh$"),   # offline: macOS 27 build, data step
+    ("src/wsm-guest/macos27", r".*\.(sh|plist)$"),   # wsmg macos27 (docs/macos27.md)
     ("src/wsm-guest/wsmg", r"^(VERSION|MIN_HOST_VERSION)$"),
     ("src/wsm-guest/eas", r".*\.cjs$"),       # local EAS build caches (docs/eas-prestage.md), run with node
     ("src/wsm-guest/eas/lib", r".*\.cjs$"),
