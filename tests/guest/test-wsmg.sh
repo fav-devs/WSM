@@ -184,9 +184,17 @@ expect "macos27 remove-26: usage" rc_is 2 sh "$H/bin/wsmg" macos27 remove-26 --n
 expect "macos27 scripts are in the payload" [ -f "$G/current/src/wsm-guest/macos27/wsm27-build.sh" ]
 expect "macos27 first-login daemon is in the payload" [ -f "$G/current/src/wsm-guest/macos27/com.wsm.firstlogin.plist" ]
 expect "macos27 data step finds wsm-offline-setup.sh" [ -f "$G/current/src/wsm-guest/provision/wsm-offline-setup.sh" ]
-if [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then
-    expect "macos27 status runs wsm27-build.sh (no work disk: no result)" contains "$(sh "$H/bin/wsmg" macos27 status fetch 2>&1 || true)" "WSM27-BUILD: FAIL fetch"
-    expect "macos27 build space answers (OK or FAIL with the free space)" contains "$(sh "$H/bin/wsmg" macos27 build space 2>&1 || true)" "GB free"
+# The steps run as root: as root here wsm27-build.sh answers for real; otherwise the mocked sudo runs it as this
+# user and it stops at its root check, which still shows that wsmg ran the payload's copy through sudo.
+m27_status=$(sh "$H/bin/wsmg" macos27 status fetch 2>&1 || true)
+m27_space=$(sh "$H/bin/wsmg" macos27 build space 2>&1 || true)
+if [ "$(id -u)" = 0 ]; then
+    expect "macos27 status runs wsm27-build.sh (no work disk: no result)" contains "$m27_status" "WSM27-BUILD: FAIL fetch"
+    expect "macos27 build space answers (OK or FAIL with the free space)" contains "$m27_space" "GB free"
+else
+    expect "macos27 status runs wsm27-build.sh under sudo" grep -q "^sudo -n /bin/bash .*/src/wsm-guest/macos27/wsm27-build.sh status fetch\$" "$MOCK_LOG"
+    expect "macos27 status reaches wsm27-build.sh's root check" contains "$m27_status" "WSM27-BUILD: FAIL status needs root"
+    expect "macos27 build space reaches wsm27-build.sh" contains "$m27_space" "WSM27-BUILD: FAIL space needs root"
 fi
 expect "macos27 is in wsmg help" contains "$(sh "$H/bin/wsmg" help)" "macos27 build STEP|status STEP"
 expect "fs status --json" contains "$(sh "$H/bin/wsmg" fs status --json)" '"mounted":false'
