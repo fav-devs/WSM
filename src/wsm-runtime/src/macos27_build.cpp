@@ -72,15 +72,18 @@ void Macos27Builder::set_detail(const std::string& d) {
 
 std::string Macos27Builder::status_json() const {
     std::lock_guard<std::mutex> l(mu_);
-    const int i = build_step_index(step_);
+    // A runtime taken back to 26 by hand has no build state left, but 27 is on its disk: that is built.
+    const bool built = state_.empty() && runtime_has_macos27(root_, runtime_.vm_dir());
+    const std::string step = built ? "finish" : step_, state = built ? "done" : state_;
+    const int i = build_step_index(step);
     const std::string label = i >= 0 ? build_steps()[static_cast<size_t>(i)].label : "";
     const bool on26 = macos27_parked(runtime_.vm_dir());   // runs 26 and can switch to 27
     const std::string apps = trim(read_text(config(kAppsState)));
     return "{\"busy\":" + std::string(busy_.load() ? "true" : "false") + ",\"job\":\"" + build_json_escape(busy_.load() ? job_ : "") +
            "\",\"job_error\":\"" + build_json_escape(job_error_) + "\",\"on26\":" + (on26 ? "true" : "false") +
-           ",\"can_go_26\":" + (has_macos26() ? "true" : "false") + ",\"apps\":" + (apps.empty() ? "null" : apps) + ",\"step\":\"" + build_json_escape(step_) +
+           ",\"can_go_26\":" + (has_macos26() ? "true" : "false") + ",\"apps\":" + (apps.empty() ? "null" : apps) + ",\"step\":\"" + build_json_escape(step) +
            "\",\"index\":" + std::to_string(i) + ",\"count\":" + std::to_string(build_steps().size()) +
-           ",\"label\":\"" + build_json_escape(label) + "\",\"state\":\"" + build_json_escape(state_) +
+           ",\"label\":\"" + build_json_escape(label) + "\",\"state\":\"" + build_json_escape(state) +
            "\",\"error\":\"" + build_json_escape(error_) + "\",\"detail\":\"" + build_json_escape(detail_) + "\"}";
 }
 
@@ -89,7 +92,7 @@ bool Macos27Builder::start(std::string& err) {
     int from = 0;
     {
         std::lock_guard<std::mutex> l(mu_);
-        if (state_ == "done") { busy_ = false; err = "macOS 27 is already built."; return false; }
+        if (state_ == "done" || (state_.empty() && runtime_.is_macos27())) { busy_ = false; err = "macOS 27 is already built."; return false; }
         if (state_ == "failed" || state_ == "running") from = std::max(0, build_step_index(step_));
         // 27 is on the disk already and only parked (opencore_switch.hpp), also when the build's own
         // files are gone after a rollback by hand: starting it is a switch, not a second build.
@@ -317,6 +320,8 @@ bool Macos27Builder::start_switch(bool to26, std::string& err) {
 }
 
 void Macos27Builder::run_switch(bool to26) {
+    // macOS 26 and 27 have their own ssh host keys: with the other one's kept, `wsm exec` refuses to connect.
+    auto forget_host_key = [this] { std::error_code ec; fs::remove(config("guest\\known_hosts"), ec); };
     std::string err, version;
     const std::string before = read_text(config("macos27.json"));
     const std::string name = to26 ? "macOS 26" : "macOS 27";
@@ -327,6 +332,7 @@ void Macos27Builder::run_switch(bool to26) {
         end_job(err);
         return;
     }
+    forget_host_key();
     write_switch_state(to26, "");
     set_detail("Starting " + name);
     bool ok = runtime_.ensure_running(err);
@@ -341,6 +347,7 @@ void Macos27Builder::run_switch(bool to26) {
     set_detail(std::string("Starting ") + (to26 ? "macOS 27" : "macOS 26") + " again");
     std::string e;
     if (stop_macos(e) && runtime_.switch_macos(!to26, e)) {
+        forget_host_key();
         std::ofstream(config("macos27.json"), std::ios::trunc) << before;
         if (before.empty()) write_switch_state(!to26, "");
         runtime_.ensure_running(e);
