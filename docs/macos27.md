@@ -69,8 +69,8 @@ and the extra Mac displays stay off** (Settings shows them, they do nothing). ma
 This follows the system that **starts now**, at each start: after a switch to 26 the four heads and the canvas display
 are back, after a switch to 27 there is one display. What decides it (`wsm/opencore_switch.hpp`), in this order:
 
-1. `[q35] opencore` in `vm.toml` names `opencore-26.*`, or `opencore-recovery.qcow2`, or the marker `macos26-active` is
-   in the VM folder: macOS 26. It names `opencore-27.*`: macOS 27.
+1. `[q35] opencore` in `vm.toml` names `opencore-27.*`: macOS 27. It names `opencore-26.*` or `opencore-recovery.qcow2`,
+   or another name with the marker `macos26-active` in the VM folder: macOS 26.
 2. `opencore-recovery.qcow2` exists: macOS 27, unless the build has not reached its `activate` step yet.
 3. The last report in `runtime\config\macos27.json`.
 
