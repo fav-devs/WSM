@@ -260,6 +260,8 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
         return done();
     }
     std::lock_guard<std::mutex> l(mu_);
+    // Another start (WSM's own at launch, an app being opened) finished while this one waited for the lock.
+    if (pid()) return done();
     // A PID may now belong to another program. Preserve its file for diagnostics, and
     // never let a stale PID prevent startup or cause an unrelated process to be stopped.
     if (!pid() && fs::exists(vm_dir_ + "\\qemu.pid")) {

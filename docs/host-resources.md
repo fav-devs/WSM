@@ -6,9 +6,13 @@ nothing in `vm.toml` or the QEMU command line changes.
 
 | Mode | While a Mac window is in use | In the background (no Mac window focused and the VM quiet) |
 |---|---|---|
-| Balanced | no cap, normal priority | cap 60 % of the VM's vCPUs, below-normal priority, EcoQoS |
-| Low | cap 50 % of the vCPUs, below-normal priority | cap 25 %, idle priority, EcoQoS |
+| Balanced | no cap, normal priority | below-normal priority, EcoQoS |
+| Low | below-normal priority | below-normal priority, EcoQoS |
 | Unlimited | no limits | no limits |
+
+While macOS starts, and for 2 minutes after its desktop is up, there are no limits in any mode. No mode has a hard CPU cap: a cap
+below what macOS wants stalls it instead of slowing it down (SSH and window answers time out), and it stays on QEMU when wsmd ends.
+The cap code below is kept and tested, but no mode uses it.
 
 How: a job object per QEMU process with `JobObjectCpuRateControlInformation` (hard cap; the rate is measured against all host
 logical processors, so it is scaled: `share = vCPUs / host logical processors`), `SetPriorityClass`, and

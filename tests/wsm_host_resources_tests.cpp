@@ -12,8 +12,13 @@ int main() {
     CHECK(plan_for(Mode::Unlimited, true) == plan_for(Mode::Unlimited, false) && plan_for(Mode::Unlimited, true).cap_pct_of_vcpus == 0);
     CHECK(plan_for(Mode::Balanced, false).cap_pct_of_vcpus == 0 && !plan_for(Mode::Balanced, false).eco_qos);
     CHECK(plan_for(Mode::Balanced, true).priority == Priority::BelowNormal && plan_for(Mode::Balanced, true).eco_qos);
-    CHECK(plan_for(Mode::Low, false).cap_pct_of_vcpus == 50 && plan_for(Mode::Low, true).cap_pct_of_vcpus == 25);
-    CHECK(plan_for(Mode::Low, true).priority == Priority::Idle);
+    for (Mode each : {Mode::Balanced, Mode::Low, Mode::Unlimited})                                                 // a cap or idle priority stalls the guest
+        for (bool bg : {false, true}) CHECK(plan_for(each, bg).cap_pct_of_vcpus == 0 && plan_for(each, bg).priority != Priority::Idle);
+    CHECK(plan_for(Mode::Low, false).priority == Priority::BelowNormal && plan_for(Mode::Low, true).eco_qos);
+    { Startup s;                                                                                                   // full speed until the desktop has settled
+      CHECK(s.starting(1000, false) && s.starting(600000, false) && s.starting(700000, true));
+      CHECK(s.starting(819999, false) && !s.starting(820000, true) && !s.starting(900000, false));
+      s.reset(); CHECK(s.starting(900000, false) && !s.starting(900000 + Startup::kGiveUpMs, false)); }
     // job rate: 4 vCPUs on a 16 thread host, 50 % of the VM = 2 cores = 12.5 % of the host = 1250
     CHECK(job_cpu_rate(50, 4, 16) == 1250); CHECK(job_cpu_rate(100, 4, 16) == 2500);
     CHECK(job_cpu_rate(0, 4, 16) == 0); CHECK(job_cpu_rate(50, 16, 8) == 5000);         // more vCPUs than cores: capped at the host
