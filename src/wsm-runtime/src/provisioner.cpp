@@ -1897,6 +1897,12 @@ void Provisioner::run() {
             fail("macOS kept restarting into Recovery instead of installing. Save a diagnostic report. Your downloaded installer is kept.");
             return;
         }
+        // QEMU's NVMe can time out under WHPX on some AMD PCs, which panics macOS back into
+        // Recovery every time (#324). Try the last attempt on SATA; the restart applies it.
+        if (attempt == 1 && reims("set " + vm_ + " --disk-controller ahci") == 0) {
+            log("switching the disk to SATA for the last attempt");
+            recovery_failed_ = true;
+        }
         log("starting the installation again");
     }
     if (!step_first_boot_setup()) return;
