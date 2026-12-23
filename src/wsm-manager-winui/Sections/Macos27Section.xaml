@@ -4,7 +4,8 @@
       xmlns:tk="using:CommunityToolkit.WinUI.Controls"
       xmlns:local="using:WsmManager">
   <!-- The macOS 27 build (GET/POST /api/macos27/build, docs/macos27.md): its stage and progress, and the buttons to
-       start it and to open Liberator's license. The same as `wsm macos27`. -->
+       start it and to open Liberator's license; which macOS starts (POST /api/macos27/switch) and 26's apps in 27
+       (POST /api/macos27/apps). The same as `wsm macos27`. -->
   <local:SectionShell Title="macOS 27 (experimental)">
     <StackPanel Style="{StaticResource CardStack}">
       <tk:SettingsCard x:Name="BuildCard" Header="Build macOS 27"
@@ -21,6 +22,14 @@
           <ProgressBar x:Name="StepBar" Maximum="100"/>
           <TextBlock x:Name="DetailText" Style="{StaticResource Note}" TextWrapping="Wrap"/>
         </StackPanel>
+      </tk:SettingsCard>
+      <tk:SettingsCard x:Name="SwitchCard" Header="Go back to macOS 26" Visibility="Collapsed">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE8AB;"/></tk:SettingsCard.HeaderIcon>
+        <Button x:Name="SwitchButton" Content="Go back to 26" Click="Switch_Click"/>
+      </tk:SettingsCard>
+      <tk:SettingsCard x:Name="AppsCard" Header="Apps from macOS 26" Visibility="Collapsed">
+        <tk:SettingsCard.HeaderIcon><FontIcon Glyph="&#xE71D;"/></tk:SettingsCard.HeaderIcon>
+        <Button x:Name="AppsButton" Content="Bring apps" Click="Apps_Click"/>
       </tk:SettingsCard>
     </StackPanel>
   </local:SectionShell>
