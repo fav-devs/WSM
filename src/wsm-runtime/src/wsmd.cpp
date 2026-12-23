@@ -1912,7 +1912,7 @@ int main(int argc, char** argv) {
             auto fail = [&](const std::string& why) {
                 rp_want_desktop.store(false);
                 set_state("failed", why);
-                std::ofstream(wsm_root + "\\logs\\window-stream.log", std::ios::app) << "resource profile restart failed: " << why << "\n";
+                wsm::core::LogTo(wsm_root, "window-stream.log") << "resource profile restart failed: " << why << "\n";
                 rp_job.busy.store(false);
             };
             set_state("idle");
@@ -1994,7 +1994,7 @@ int main(int argc, char** argv) {
                     desktop_request(r, false, true, o);
             }
             if (o.kind == DeskOutcome::Failed || o.kind == DeskOutcome::Busy)
-                std::ofstream(wsm_root + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: " << o.err << "\n";
+                wsm::core::LogTo(wsm_root, "window-stream.log") << "desktop mode: " << o.err << "\n";
         }).detach();
     };
     wsm::runtime::DesktopHotkey desktop_hotkey;
@@ -2124,7 +2124,7 @@ int main(int argc, char** argv) {
     fs_hooks.close_desktop = [&] { streamer.desktop_close(); };
     fs_hooks.vm_running = [&] { return runtime.status().pid != 0; };
     fs_hooks.rootless_password = [&](std::string& pw) { std::string e; return wsm::runtime::read_runtime_password(wsm_root, pw, e); };
-    fs_hooks.log = [&](const std::string& l) { std::ofstream(wsm_root + "\\logs\\window-stream.log", std::ios::app) << l << "\n"; };
+    fs_hooks.log = [&](const std::string& l) { wsm::core::LogTo(wsm_root, "window-stream.log") << l << "\n"; };
     fs::FullSessionController full_session(wsm_root, fs_hooks);
     if (full_session.suspended()) streamer.set_full_session(true);   // the session was up when the daemon last ran: keep the rootless side quiet
     full_session.recover();

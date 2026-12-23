@@ -278,7 +278,7 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
             resources(cur_cpus, cur_mib);
             std::string set_err;
             if ((want_cpus != cur_cpus || want_mib != cur_mib) && !set_resources_locked(want_cpus, want_mib, set_err))
-                std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "resource profile not applied: " << set_err << "\n";
+                wsm::core::LogTo(root_, "runtime.log") << "resource profile not applied: " << set_err << "\n";
         }
     }
     // A restore point / clone / Mac switch is changing the disk (docs/snapshots.md): never start over it.
@@ -456,13 +456,13 @@ void RuntimeHost::apply_profile() {
             sz[i] = i < static_cast<int>(plan.sizes.size()) ? plan.sizes[static_cast<size_t>(i)] : sd::size_for(multi, i, -1, mons, head0);
         want_res = sd::resolution_value(disp, sz, std::clamp(multi.count, 1, sd::kMaxExtra));
         disp_args = sd::resolution_arg(want_res);
-        std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "Extra Mac displays: " << multi.count << " (heads 2.." << (1 + multi.count) << "), resolution " << want_res << '\n';
+        wsm::core::LogTo(root_, "runtime.log") << "Extra Mac displays: " << multi.count << " (heads 2.." << (1 + multi.count) << "), resolution " << want_res << '\n';
     }
     const bool res_changed = sd::current_resolution(all) != want_res;
     // The macOS 27 build's work disk (macos27.hpp): attached while wsm27-work.qcow2 exists.
     const bool work = has_work_disk();
     if (res_changed)
-        std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "Mac display: " << (disp.width ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string("device default")) << " (" << disp.why << ")\n";
+        wsm::core::LogTo(root_, "runtime.log") << "Mac display: " << (disp.width ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string("device default")) << " (" << disp.why << ")\n";
     if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || !qmploc::has_own_qmp(all, vm_dir_) || canvas::args_present(all) != !canvas_args.empty() || sd::args_need_update(all, multi) || res_changed ||
         all.find("l2-cache-size=32M") == std::string::npos ||
         work != (all.find("id=wsmwork") != std::string::npos) ||
@@ -481,12 +481,12 @@ void RuntimeHost::apply_profile() {
         std::vector<std::string> unsafe;
         const std::string merged = xargs::merge(wsm_args, existing, &unsafe);
         for (const auto& u : unsafe)
-            std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "vm.toml: could not keep the argument (it has a quote or line break): " << u << "\n";
+            wsm::core::LogTo(root_, "runtime.log") << "vm.toml: could not keep the argument (it has a quote or line break): " << u << "\n";
         if (xargs::merged_tokens(wsm_args, existing) != existing) {
             const std::string bak = vm_dir_ + "\\vm.toml.pre-extra-args";
             std::error_code bec;
             if (!std::filesystem::exists(bak)) std::filesystem::copy_file(vm_dir_ + "\\vm.toml", bak, bec);
-            std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "vm.toml extra args updated (WSM's part only; " << xargs::preserved_args(existing).size() << " other argument(s) kept)\n";
+            wsm::core::LogTo(root_, "runtime.log") << "vm.toml extra args updated (WSM's part only; " << xargs::preserved_args(existing).size() << " other argument(s) kept)\n";
             reims("set " + vm_ + " --extra-args \"" + merged + "\"");
         }
     }

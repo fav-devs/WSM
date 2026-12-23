@@ -751,7 +751,7 @@ void WindowStreamer::drop_files_at(uint64_t host_window_id, int local_x, int loc
         std::string out;
         const int rc = quick(guestdrop::dropper_command(pt.x, pt.y, staged), &out, 30000);
         if (rc != 0) {
-            std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "drop at (" << pt.x << "," << pt.y << "): "
+            wsm::core::LogTo(root_, "window-stream.log") << "drop at (" << pt.x << "," << pt.y << "): "
                 << (rc == guestdrop::kNoDropper ? "no dropper in the guest, opening instead" : "dropper failed (" + std::to_string(rc) + "): " + out) << "\n";
             open_staged_files(bundle, staged);
         }
@@ -892,7 +892,7 @@ void WindowStreamer::start() {
             winshot_ = std::make_unique<WinshotClient>(
                 [this](uint16_t port) { return ssh_tunnel_command(port); },
                 [this] { cap_kick_.store(true); cap_cv_.notify_one(); },
-                [this](const std::string& m) { std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n"; });
+                [this](const std::string& m) { wsm::core::LogTo(root_, "window-stream.log") << m << "\n"; });
             winshot_->start();
         }
     }
@@ -909,7 +909,7 @@ void WindowStreamer::start() {
         d.cap_qmp = cap_qmp_;
         d.ppm_path = ppm_path_.substr(0, ppm_path_.size() - 4) + "_canvas.ppm";
         d.winshot = winshot_.get();
-        d.log = [this](const std::string& m) { std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n"; };
+        d.log = [this](const std::string& m) { wsm::core::LogTo(root_, "window-stream.log") << m << "\n"; };
         d.kick = [this] { cap_kick_.store(true); cap_cv_.notify_one(); };
         canvas_ = std::make_unique<CanvasController>(std::move(d));
         canvas_->start();
@@ -998,7 +998,7 @@ int WindowStreamer::run_guest_tool(const guesttool::Tool& tool, const std::strin
         const int rc = guest_exec(wrap ? wrap(c.command) : c.command, out, timeout_ms, on_line);
         if (!use_wsmg || !guesttool::fallback_code(rc)) return rc;
         wsmg_state_.store(0);    // the copied scripts for the rest of this connection
-        std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+        wsm::core::LogTo(root_, "window-stream.log")
             << "guest tool " << tool.sub << ": wsmg exited " << rc << ", running the copied script\n";
     }
 }
@@ -1663,7 +1663,7 @@ void WindowStreamer::match_monitor_size() {
         match_sent_ms_ = now;
     }
     const bool sent = winshot_->send_command("DISPLAY " + std::to_string(want.first) + " " + std::to_string(want.second));
-    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+    wsm::core::LogTo(root_, "window-stream.log")
         << "screen: the largest monitor is " << want.first << "x" << want.second << " pt, bigger than the Mac's "
         << match_from_.first << "x" << match_from_.second << ": " << (sent ? "asked for it" : "helper not reachable") << "\n";
 }
@@ -1677,7 +1677,7 @@ void WindowStreamer::screen_size_changed(int w, int h) {
         // The helper picks the closest mode of the monitor's shape: never accept a smaller screen.
         undo = 1ll * w * h < 1ll * match_from_.first * match_from_.second;
     }
-    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+    wsm::core::LogTo(root_, "window-stream.log")
         << "screen: the Mac screen is now " << w << "x" << h << " pt" << (undo ? ", smaller than before: restored" : "") << "\n";
     if (undo && winshot_) winshot_->send_command("DISPLAY RESTORE");
 }
@@ -1927,7 +1927,7 @@ void WindowStreamer::capture_loop() {
     std::string ws_last_line;
     int64_t ws_last_log = 0;
     auto ws_log = [this](const std::string& m) {
-        std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n";
+        wsm::core::LogTo(root_, "window-stream.log") << m << "\n";
     };
     int64_t last_full = 0;
     int64_t canvas_full = 0;                          // last time every canvas window was cropped whole
@@ -2585,7 +2585,7 @@ void WindowStreamer::forward_text(const std::string& utf8) {
     }
     static std::atomic<bool> warned{false};
     if (!warned.exchange(true))
-        std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+        wsm::core::LogTo(root_, "window-stream.log")
             << "text input: non-US characters need the wsm_winshot helper (WSM_WINSHOT=1, Accessibility granted); typing only the US-keyboard characters\n";
     for (char32_t c : text::utf8_to_codepoints(utf8)) {
         text::KeyStroke k;
@@ -2652,7 +2652,7 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
         }
     };
     cb.on_closed = [this] { std::thread([this] { desktop_close(); }).detach(); };   // called on the window thread
-    cb.on_log = [this](const std::string& t) { std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: " << t << "\n"; };
+    cb.on_log = [this](const std::string& t) { wsm::core::LogTo(root_, "window-stream.log") << "desktop mode: " << t << "\n"; };
     cb.on_open_settings = [] {                                                       // toolbar "Settings": the Manager (Desktop page)
         wchar_t self[MAX_PATH]{};
         GetModuleFileNameW(nullptr, self, MAX_PATH);
@@ -2717,7 +2717,7 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
         md.canvas_plugged = [this] { return canvas_ && canvas_->plugged(); };
         md.queue_events = [this](const std::string& e, bool urgent) { queue_events(e, urgent); };
         md.button = [this](int b, bool down) { desk_button_only(b, down); };
-        md.log = [this](const std::string& m) { std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n"; };
+        md.log = [this](const std::string& m) { wsm::core::LogTo(root_, "window-stream.log") << m << "\n"; };
         md.kick = [this] { cap_kick_.store(true); cap_cv_.notify_one(); };
         md.shared = cb;
         auto m = std::make_shared<MultiDisplay>(std::move(md));
@@ -2725,7 +2725,7 @@ bool WindowStreamer::desktop_open(const DesktopOptions& o, std::string& err) {
         std::lock_guard<std::mutex> mk(multi_mu_);
         multi_ = std::move(m);
     }
-    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+    wsm::core::LogTo(root_, "window-stream.log")
         << "desktop mode: opened (monitor " << o.monitor << ", " << o.scale << (o.borderless ? ", fullscreen" : ", windowed") << ")\n";
     if (!o.full_session) std::thread([this, mr = o.match_resolution] { desktop_prepare_guest(true, mr); }).detach();
     return true;
@@ -2752,7 +2752,7 @@ void WindowStreamer::desktop_close() {
     release_held_input(true);
     cap_kick_.store(true);
     cap_cv_.notify_one();
-    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: closed\n";
+    wsm::core::LogTo(root_, "window-stream.log") << "desktop mode: closed\n";
     {
         // Desktop mode may put the Mac's resolution back (DISPLAY RESTORE): fit the monitor again, after it settled.
         std::lock_guard<std::mutex> lk(mu_);
@@ -2838,7 +2838,7 @@ void WindowStreamer::desktop_prepare_guest(bool on, bool match_resolution) {
     if (run_guest_tool(guesttool::kDesktop, on ? "on" : "off", &out, 60000) == kToolCopyFailed) {
         quick("mkdir -p ~/Library/Caches/WSM", nullptr, 15000);
         if (run_guest_tool(guesttool::kDesktop, on ? "on" : "off", &out, 60000) == kToolCopyFailed) {
-            std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "desktop mode: could not copy wsm-desktop.sh into macOS\n";
+            wsm::core::LogTo(root_, "window-stream.log") << "desktop mode: could not copy wsm-desktop.sh into macOS\n";
             return;
         }
     }
@@ -3438,7 +3438,7 @@ void WindowStreamer::release_resize_drag(const char* why, bool force) {
         resize_end_ms_ = now_ms();
     }
     queue_events("E{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}");
-    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "resize drag " << wid << ": released the Mac button (" << why << ")\n";
+    wsm::core::LogTo(root_, "window-stream.log") << "resize drag " << wid << ": released the Mac button (" << why << ")\n";
 }
 
 void WindowStreamer::on_resize_drag(uint64_t window_id, int phase, int edge, int x, int y, int w, int h) {
@@ -3560,7 +3560,7 @@ void WindowStreamer::on_traffic_light(uint64_t window_id, int action) {
 }
 
 void WindowStreamer::chrome_loop() {
-    auto log = [this](const std::string& m) { std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << m << "\n"; };
+    auto log = [this](const std::string& m) { wsm::core::LogTo(root_, "window-stream.log") << m << "\n"; };
     while (running_.load()) {
         uint32_t ask_wid = 0;
         std::pair<uint32_t, std::string> press;
@@ -3926,7 +3926,7 @@ void WindowStreamer::drag_place(const Place& p) {
         const int64_t t0 = now_ms();
         const bool ok = winshot_->place(p.wid, target.x, target.y, target.w, target.h, got, &why);
         {
-            std::ofstream log(root_ + "\\logs\\window-stream.log", std::ios::app);
+            wsm::core::LogTo log(root_, "window-stream.log");
             log << "place " << p.wid << ": want " << target.x << "," << target.y << " " << target.w << "x" << target.h;
             if (ok) log << ", got " << got.x << "," << got.y << " " << got.w << "x" << got.h << " via accessibility in " << (now_ms() - t0) << " ms";
             else log << ": accessibility failed (" << why << "), dragging the edges";
@@ -3968,7 +3968,7 @@ void WindowStreamer::drag_place(const Place& p) {
     {
         sync::SizeLimits learned;
         planner.learn_limits({g.x, g.y, g.w, g.h}, learned);
-        std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app)
+        wsm::core::LogTo(root_, "window-stream.log")
             << "place " << p.wid << ": want " << target.x << "," << target.y << " " << target.w << "x" << target.h
             << ", got " << g.x << "," << g.y << " " << g.w << "x" << g.h << " after " << planner.rounds() << " drags"
             << (learned.any() ? " (app limit reached)" : "") << "\n";
@@ -4030,7 +4030,7 @@ namespace wsm::runtime {
 
 void WindowStreamer::set_full_session(bool on) {
     if (full_session_.exchange(on) == on) return;
-    std::ofstream(root_ + "\\logs\\window-stream.log", std::ios::app) << "full session: rootless machinery " << (on ? "stopped" : "restored") << "\n";
+    wsm::core::LogTo(root_, "window-stream.log") << "full session: rootless machinery " << (on ? "stopped" : "restored") << "\n";
     if (on) {
         if (auto wp = watch_proc_) TerminateProcess(static_cast<HANDLE>(wp), 0);     // the JXA window reporter
         if (winshot_) { winshot_->set_windows({}); winshot_->stop(); }              // no tunnel, no helper traffic
