@@ -68,8 +68,58 @@ static int switch_tests() {
     return 0;
 }
 
+// A runtime taken back to 26 by hand (docs/macos27.md): 27's image and the marker are in the VM folder, and
+// opencore-recovery.qcow2, macos27.json and macos27-build.json are gone. It must count as 26 with 27 parked,
+// so it can switch, gets four display heads on 26 and one on 27, and never starts a second build.
+static int rollback_tests() {
+    const fs::path base = fs::temp_directory_path() / ("wsm-m27-rollback-" + std::to_string(GetCurrentProcessId()));
+    fs::remove_all(base); fs::create_directories(base / "vm");
+    const std::string root = base.string(), d = root + "\\vm", toml = d + "\\vm.toml", cfg = root + "\\runtime\\config\\";
+    std::error_code ec;
+    fs::create_directories(root + "\\runtime\\config", ec);
+    auto with = [](const std::string& f, const std::string& fmt) {
+        return "[q35]\nopencore = \"" + f + "\"\nopencore_format = \"" + fmt + "\"\n"; };
+    const std::string marker = d + "\\" + kMacos26Active, rec = d + "\\" + kRecoveryOpenCore;
+    std::string err;
+
+    // Never built: 26, nothing to switch to.
+    put(toml, with("opencore.qcow2", "qcow2")); put(d + "\\opencore.qcow2", "26");
+    CHECK(!runtime_is_macos27(root, d) && !macos27_parked(d) && !runtime_has_macos27(root, d) && !macos26_active(d));
+
+    // The rollback by hand: 26's image is the plain opencore.qcow2 again.
+    put(d + "\\opencore-27.qcow2", "27"); put(marker, "26\n");
+    CHECK(macos26_active(d) && macos27_parked(d) && !runtime_is_macos27(root, d) && runtime_has_macos27(root, d));
+    // A stale report, or a build state from before the rollback, doesn't make it 27.
+    put(cfg + "macos27.json", "{\"checked\":true,\"macos27\":true}");
+    put(cfg + "macos27-build.json", build_state_json("finish", "done", ""));
+    CHECK(!runtime_is_macos27(root, d) && macos27_parked(d));
+    fs::remove(cfg + "macos27.json"); fs::remove(cfg + "macos27-build.json");
+
+    // To 27, without the three files: 26's image is kept, and 27 counts as active at once (one display).
+    CHECK(switch_opencore(d, false, err) && err.empty());
+    CHECK(get(toml) == with("opencore-27.qcow2", "qcow2") && get(d + "\\opencore-26.qcow2") == "26" && !fs::exists(marker));
+    CHECK(runtime_is_macos27(root, d) && !macos27_parked(d) && kept_opencore(d, "26") == "opencore-26.qcow2");
+    // And back to 26 (four heads).
+    CHECK(switch_opencore(d, true, err) && !runtime_is_macos27(root, d) && macos27_parked(d) && fs::exists(marker));
+    CHECK(get(toml) == with("opencore-26.qcow2", "qcow2") && get(d + "\\opencore-27.qcow2") == "27");
+
+    // vm.toml pointed at 26's Recovery image by hand, without the marker: still 26.
+    fs::remove(marker); put(rec, "26"); put(toml, with(kRecoveryOpenCore, "qcow2"));
+    CHECK(!runtime_is_macos27(root, d) && macos27_parked(d));
+
+    // The marker without 27's image: 26, and no switch is offered.
+    fs::remove(rec); fs::remove(d + "\\opencore-27.qcow2"); put(marker, "26\n"); put(toml, with("opencore.qcow2", "qcow2"));
+    CHECK(!runtime_is_macos27(root, d) && !macos27_parked(d) && !switch_opencore(d, false, err) && !err.empty());
+    CHECK(get(toml) == with("opencore.qcow2", "qcow2"));
+
+    for (const std::string& f : {toml, marker, d + "\\opencore.qcow2", d + "\\opencore-26.qcow2"}) fs::remove(f, ec);
+    fs::remove_all(base, ec);
+    return 0;
+}
+
 int main() {
     if (const int rc = switch_tests()) return rc;
+    if (const int rc = rollback_tests()) return rc;
     // Real output from the test VM (2026-12-08), dry run then --apply.
     auto dry = parse_remove26_output(
         "WSM27-REMOVE26: VOLUME Data disk3s1 \"MacintoshHD - Data\" 94C4432F-A37B-4F2C-B169-604B81868D0A 48444 MB\n"
@@ -191,6 +241,27 @@ int main() {
         answers["GET /api/macos27/status"] = {200, "{\"busy\":false,\"phase\":\"\",\"last\":{\"checked\":true,\"macos27\":true,\"version\":\"27.2\",\"has26\":true,\"frees_mb\":61081,\"removed\":false,\"recovery_kept\":false,\"recovery_file\":true,\"error\":\"\"}}"};
         CHECK(run({"check"}) == 0 && out.str().find("macOS 27.2 is running. macOS 26 is still on the disk (removing it frees about 61 GB).") != std::string::npos);
         CHECK(run({"build", "extra"}) == 2);
+
+        // Which macOS starts.
+        CHECK(run({"switch"}) == 2 && calls.empty() && run({"switch", "25"}) == 2 && run({"switch", "26", "27"}) == 2 && calls.empty());
+        answers["POST /api/macos27/switch"] = {202, "{\"ok\":true}"};
+        answers["GET /api/macos27/build"] = {200, "{\"busy\":false,\"job\":\"\",\"job_error\":\"\",\"on26\":true,\"can_go_26\":false,\"apps\":null,\"state\":\"\"}"};
+        CHECK(run({"switch", "26"}) == 0 && calls[0] == "POST /api/macos27/switch {\"confirm\":true,\"to\":\"26\"}");
+        CHECK(out.str() == "macOS 26 starts from now on.\n");
+        CHECK(run({}) == 0 && out.str().find("starts macOS 26. macOS 27 is still on the disk: `wsm macos27 switch 27`") != std::string::npos);
+        answers["GET /api/macos27/build"] = {200, "{\"busy\":true,\"job\":\"to27\",\"job_error\":\"\",\"on26\":true,\"state\":\"done\",\"detail\":\"Starting macOS 27\"}"};
+        CHECK(run({"switch", "27"}, 3) == 0 && calls[0] == "POST /api/macos27/switch {\"confirm\":true,\"to\":\"27\"}");
+        CHECK(calls.size() == 4 && out.str() == "Switching to macOS 27: Starting macOS 27.\n");
+        answers["GET /api/macos27/build"] = {200, "{\"busy\":false,\"job\":\"\",\"job_error\":\"macOS 27 didn't finish starting. WSM went back to macOS 26.\",\"on26\":true,\"state\":\"done\"}"};
+        CHECK(run({"switch", "27"}) == 1 && err.str().find("went back to macOS 26") != std::string::npos);
+        answers["POST /api/macos27/switch"] = {409, "{\"ok\":false,\"error\":\"macOS 27 isn't on this runtime's disk.\"}"};
+        CHECK(run({"switch", "27"}) == 4 && err.str().find("isn't on this runtime's disk") != std::string::npos);
+
+        // 26's apps in 27.
+        answers["POST /api/macos27/apps"] = {202, "{\"ok\":true}"};
+        answers["GET /api/macos27/build"] = {200, "{\"busy\":false,\"job_error\":\"\",\"on26\":false,\"can_go_26\":true,\"state\":\"done\",\"apps\":{\"ok\":true,\"brought\":12,\"no_room\":\"Xcode\",\"failed\":\"\",\"error\":\"\"}}"};
+        CHECK(run({"apps"}) == 0 && calls[0] == "POST /api/macos27/apps" && out.str() == "12 apps came over from macOS 26.\n  No room for: Xcode\n");
+        CHECK(run({}) == 0 && out.str().find("switch 26` goes back") != std::string::npos && out.str().find("12 apps") != std::string::npos);
         CHECK(run({"watch", "--every", "1"}) == 2);
     }
     std::cout << "ok\n";

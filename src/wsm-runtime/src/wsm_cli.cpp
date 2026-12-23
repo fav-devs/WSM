@@ -53,7 +53,7 @@ static void print_usage() {
               << "  wsm memory [status|verify|release off|trim|trim-reset|on|off|limit <MiB>]   Adaptive memory (docs/adaptive-memory.md)\n"
               << "  wsm sip [status|on|off] [--json]   System Integrity Protection in macOS (applies at the next full shut down and start)\n"
               << "  wsm glass [status|on|off] [--json]   Visual effects in macOS: Liquid Glass and transparency (on) or reduced (off)\n"
-              << "  wsm macos27 [status|build --accept-license|watch|check|remove-26 --yes|license]   Build macOS 27 from macOS 26 (experimental, hours; docs/macos27.md)\n"
+              << "  wsm macos27 [status|build --accept-license|watch|switch 26|27|apps|check|remove-26 --yes|license]   Build macOS 27 from macOS 26 (experimental, hours) and choose which one starts (docs/macos27.md)\n"
               << "  wsm register-shell      Register .dmg, .pkg, .app double-click handlers in Windows\n"
               << "  wsm desktop [options]   Show the whole macOS desktop in one Windows window (toggle with Ctrl+Alt+M)\n"
               << "                          --monitor N  --scale fit|fill|integer|native  --windowed  --close  --toggle\n"
