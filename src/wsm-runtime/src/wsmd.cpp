@@ -2399,7 +2399,7 @@ int main(int argc, char** argv) {
     struct HostUsage { std::mutex mu; hr::Mode mode = hr::Mode::Balanced; hr::Plan plan; bool background = false, cap_ok = false, attached = false; double cores = 0; int vcpus = 0; } host_usage;
     { hr::Mode m; if (hr::parse_mode(read_file_text(host_usage_file), m)) host_usage.mode = m; }
     std::thread([&] {
-        hr::ProcessLimiter limiter; hr::Governor governor;
+        hr::ProcessLimiter limiter; hr::Governor governor; hr::Startup startup;
         hr::Plan last; bool have_last = false; DWORD last_pid = 0; hr::Mode last_mode = host_usage.mode;
         while (g_running.load()) {
             for (int i = 0; i < 20 && g_running.load(); ++i) Sleep(100);
@@ -2407,7 +2407,8 @@ int main(int argc, char** argv) {
             hr::Mode mode; { std::lock_guard<std::mutex> lk(host_usage.mu); mode = host_usage.mode; }
             int cpus = 4; uint64_t mib = 0; runtime.resources(cpus, mib);
             if (!pid) { std::lock_guard<std::mutex> lk(host_usage.mu); host_usage.attached = false; host_usage.cores = 0; have_last = false; last_pid = 0; limiter.apply(0, {}, cpus); continue; }
-            if (pid != last_pid) { have_last = false; last_pid = pid; }
+            if (pid != last_pid) { have_last = false; last_pid = pid; startup.reset(); }
+            const bool starting = startup.starting(static_cast<int64_t>(GetTickCount64()), streamer.watching());
             DWORD fg_pid = 0; GetWindowThreadProcessId(GetForegroundWindow(), &fg_pid);
             const bool focused = fg_pid == GetCurrentProcessId();      // the compositor's (and Mac Desktop's) windows live in this process
             const double usage = limiter.cpu_cores();
@@ -2420,7 +2421,7 @@ int main(int argc, char** argv) {
             const bool bg = mode == hr::Mode::Unlimited ? false
                           : leased() ? (governor.tick(true, usage, bg_cap_cores, streamer.input_quiet_ms()), false)
                           : governor.tick(focused, usage, bg_cap_cores, streamer.input_quiet_ms());
-            const hr::Plan plan = hr::plan_for(mode, bg);
+            const hr::Plan plan = hr::plan_for(starting ? hr::Mode::Unlimited : mode, bg);
             if (!have_last || !(plan == last) || mode != last_mode) { limiter.apply(pid, plan, cpus); last = plan; last_mode = mode; have_last = true; }
             std::lock_guard<std::mutex> lk(host_usage.mu);
             host_usage.plan = plan; host_usage.background = bg; host_usage.cap_ok = limiter.cpu_cap_ok(); host_usage.attached = limiter.attached(); host_usage.cores = usage; host_usage.vcpus = cpus;

@@ -161,6 +161,11 @@ int main() {
     CHECK(desktop_elapsed_seconds("2-00:00:01") == 172801);
     CHECK(desktop_elapsed_seconds("bad") == -1);
     CHECK(desktop_elapsed_seconds("00:99") == -1);
+    { LoginWait w;                                             // the login window's age, on this PC's clock
+      CHECK(w.seconds(5000) == 0 && w.seconds(125000) == 120 && w.limit(120) == 300 && w.limit(600) == 600);
+      w.desktop(); CHECK(w.limit(120) == 120 && w.seconds(200000) == 0 && w.seconds(320000) == 120);
+      w.other(); CHECK(w.seconds(400000) == 0 && w.limit(120) == 120);
+      w.unreachable(); CHECK(w.limit(120) == 300 && w.seconds(500000) == 0); }
     CHECK(!account_recovery_due(29)); CHECK(account_recovery_due(30));
     CHECK(!window_watcher_timed_out(119999, false)); CHECK(window_watcher_timed_out(120000, false));
     CHECK(!window_watcher_timed_out(14999, true)); CHECK(window_watcher_timed_out(15000, true));

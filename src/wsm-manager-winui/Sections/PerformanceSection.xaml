@@ -113,7 +113,7 @@
           <local:Badge x:Name="HostUseBadge" Visibility="Collapsed"/>
           <ComboBox x:Name="HostUseBox" MinWidth="140" SelectionChanged="HostUse_Changed" AutomationProperties.Name="Share of this PC">
             <ComboBoxItem Content="Balanced" Tag="balanced" ToolTipService.ToolTip="Full speed while you use a Mac window, gentler in the background."/>
-            <ComboBoxItem Content="Low" Tag="low" ToolTipService.ToolTip="At most half of macOS's cores, a quarter in the background."/>
+            <ComboBoxItem Content="Low" Tag="low" ToolTipService.ToolTip="Your Windows apps always go first, also while you use a Mac window."/>
             <ComboBoxItem Content="Unlimited" Tag="unlimited" ToolTipService.ToolTip="macOS may use all its cores at any time."/>
           </ComboBox>
         </StackPanel>

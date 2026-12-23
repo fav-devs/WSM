@@ -1018,6 +1018,7 @@ size_t WindowStreamer::window_count() const {
 
 void WindowStreamer::watch_loop() {
     uint32_t recovered_updater = 0;
+    LoginWait login_wait;
     while (running_.load()) {
         if (frozen_.load() && lost_since_.load()) lost_since_.store(now_ms());   // the grace starts again after the wake
         if (const int64_t lost = lost_since_.load(); lost && now_ms() - lost >= kLostGraceMs) { lost_since_.store(0); apply_window_list(kDisconnected); }   // gone for good: drop windows, quit nothing
@@ -1041,7 +1042,8 @@ void WindowStreamer::watch_loop() {
         }
         setup_detection_known_.store(false);
         std::string desktop;
-        if (guest_exec(desktop_probe_command(), &desktop, 15000) != 0) { Sleep(2000); continue; }
+        if (guest_exec(desktop_probe_command(), &desktop, 15000) != 0) { login_wait.unreachable(); Sleep(2000); continue; }
+        if (desktop.rfind("LOGIN ", 0) != 0) login_wait.other();
         if (desktop.rfind("UAU ", 0) == 0) {
             std::istringstream probe(desktop.substr(4));
             uint32_t pid = 0; std::string elapsed;
@@ -1058,7 +1060,7 @@ void WindowStreamer::watch_loop() {
             // A set-up runtime at the login window: its session ended (a logout), and macOS logs
             // in automatically only at boot. Restart it, at most once every 10 minutes.
             static int64_t last_login_reboot = 0;
-            const long age = desktop_elapsed_seconds(desktop.substr(6));
+            const int64_t age = login_wait.seconds(now_ms());
             // 2 minutes: automatic login happens within seconds of loginwindow starting, but a
             // slow boot (USB drive, load 100+) kept it at the login window for ~50 s once.
             // An emulated runtime (arm64 PCs, TCG) takes several minutes to get there: restarting
@@ -1067,7 +1069,7 @@ void WindowStreamer::watch_loop() {
             // translator: ~9 minutes on an SSD, ~27 on a hard disk. Restarting it at 2 minutes started
             // the boot over and over, so it never reached the desktop.
             static const long base_limit = wsm::core::runtime_emulated() ? 600 : 120;
-            const long login_limit = runtime_is_macos27(root_, root_ + "\\runtime\\reims-ctl\\vms\\wsm-default") ? 1800 : base_limit;
+            const long login_limit = runtime_is_macos27(root_, root_ + "\\runtime\\reims-ctl\\vms\\wsm-default") ? 1800 : static_cast<long>(login_wait.limit(base_limit));
             if (age >= login_limit && (last_login_reboot == 0 || now_ms() - last_login_reboot > 600000)) {
                 last_login_reboot = now_ms();
                 wsm::core::LogTo(root_, "window-stream.log", wsm::core::LogLevel::Warn, "windows")
@@ -1078,6 +1080,7 @@ void WindowStreamer::watch_loop() {
             Sleep(2000); continue;
         }
         if (desktop != "READY\n" && desktop != "READY\r\n") { Sleep(2000); continue; }
+        login_wait.desktop();
         Proc p;
         // SSH can answer during boot, before a GUI session exists. AppKit calls
         // can block indefinitely there; wait for this runtime user's console.

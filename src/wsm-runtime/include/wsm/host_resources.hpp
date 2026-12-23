@@ -31,14 +31,32 @@ struct Plan {
 inline Plan plan_for(Mode m, bool background) {
     switch (m) {
     case Mode::Unlimited: return {0, Priority::Normal, false};
-    // No hard cap in Balanced: measured on this stack, a job hard cap below what the guest wants does not slow macOS down, it
+    // No hard cap in any mode: measured on this stack, a job hard cap below what the guest wants does not slow macOS down, it
     // stalls it (5 vCPU threads spend the budget at once and freeze together: 0.1 core, SSH round trips of 14 s, window
-    // reporter timeouts). EcoQoS + below-normal priority give the PC's own apps first call without that risk; Low caps.
+    // reporter timeouts). Low had one (50 %, 25 % in the background, idle priority): a start took over 5 minutes, macOS
+    // stopped answering for minutes at load 150, and the cap stayed on QEMU when wsmd ended. EcoQoS + below-normal
+    // priority give the PC's own apps first call without that risk; Low does so while a Mac window is in use too.
     case Mode::Balanced:  return background ? Plan{0, Priority::BelowNormal, true} : Plan{0, Priority::Normal, false};
-    case Mode::Low:       return background ? Plan{25, Priority::Idle, true}        : Plan{50, Priority::BelowNormal, false};
+    case Mode::Low:       return background ? Plan{0, Priority::BelowNormal, true} : Plan{0, Priority::BelowNormal, false};
     }
     return {};
 }
+
+// macOS starts at full speed: held back, it takes minutes to reach the desktop and misses WSM's own deadlines.
+// Over kSettleMs after the window reporter first answered (logging in is still heavy then), or after kGiveUpMs
+// without a desktop. since_* = time since then, -1 = not yet.
+class Startup {
+public:
+    static constexpr int64_t kSettleMs = 120 * 1000, kGiveUpMs = 30 * 60 * 1000;
+    void reset() { started_ = desktop_ = -1; }
+    bool starting(int64_t now_ms, bool desktop) {
+        if (started_ < 0) started_ = now_ms;
+        if (desktop && desktop_ < 0) desktop_ = now_ms;
+        return desktop_ >= 0 ? now_ms - desktop_ < kSettleMs : now_ms - started_ < kGiveUpMs;
+    }
+private:
+    int64_t started_ = -1, desktop_ = -1;
+};
 
 // Job objects measure the cap against ALL host logical processors, in 1/100 of a percent (1..10000).
 inline uint32_t job_cpu_rate(int cap_pct_of_vcpus, int vcpus, int host_logical) {
