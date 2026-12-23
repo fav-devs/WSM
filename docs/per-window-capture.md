@@ -143,9 +143,15 @@ With per-window frames nothing relies on "Windows geometry == Mac geometry":
 
 `VK_PACKET` key events (SendInput with `KEYEVENTF_UNICODE`, used by on-screen keyboards, `type_text` tools, emoji
 pickers) and IME results were dropped because `vk_to_qcode` has no mapping for them. The compositor now:
-- treats `VK_PACKET`/`VK_PROCESSKEY` key messages as non-keys and remembers a `VK_PACKET` key-down;
-- turns the `WM_CHAR` that follows it, and every `WM_IME_CHAR`, into `on_text(window_id, utf8)` (surrogate pairs joined);
+- treats `VK_PACKET` key messages as non-keys and remembers a `VK_PACKET` key-down;
+- turns the `WM_CHAR` that follows it into `on_text(window_id, utf8)` (surrogate pairs joined);
 - ignores the `WM_CHAR`s that ordinary physical keys produce (those keys are already sent as key events).
+
+Input methods (Pinyin, Kana, Hangul) are **macOS's**, not Windows' (from WSM 0.2.9; `wsm/ime_keys.hpp`, app windows and the
+Mac desktop window): a Windows input method kept every key to compose its own text, so WSM's windows have none
+(`ImmAssociateContext(hwnd, nullptr)`), the keys go to macOS and its own input source composes. Turn one on in the Mac's
+System Settings > Keyboard. A key an input method takes anyway (`VK_PROCESSKEY`) is sent by its scan code.
+
 `WindowStreamer::on_text` (`wsm/text_input.hpp`, unit tested by `wsm_text_input_tests`): (a) if every character is typeable
 on a US layout (letters, digits, punctuation, space, Enter, Tab, with Shift as needed) it sends the same QMP key events as
 real key presses; (b) otherwise the whole run is sent through the helper as `TYPE <base64 utf8>`, which injects Unicode key
@@ -153,8 +159,9 @@ events with `CGEventKeyboardSetUnicodeString` into the frontmost app (so orderin
 could reorder characters). (b) needs the **Accessibility** permission for `wsm_winshot` (a second one-time grant, see the
 roadmap; `HELLO ... ax=granted|denied`, `wsm_winshot check --request` shows the prompt). Without the helper or the
 grant the US-typeable characters are still typed and the rest is dropped (one line in `window-stream.log`).
-Known gaps: Caps Lock is not considered; physical keys on non-US layouts still map as US keys; AltGr is forwarded
-as Option (existing behaviour); dead keys/IME composition UI are Windows-side only. Untested live: the compositor change and
+Known gaps: Caps Lock is not considered; letters on non-US layouts still map as US keys (punctuation keys are
+sent by their place on the keyboard, so they match the same layout in macOS); AltGr is forwarded
+as Option (existing behaviour); dead keys are macOS's. Untested live: the compositor change and
 the helper's `TYPE` (written, not run).
 
 ## `--sckstream` (persistent ScreenCaptureKit stream per window) - prototype

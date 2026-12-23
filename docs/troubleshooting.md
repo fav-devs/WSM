@@ -9,7 +9,7 @@ an issue ([SUPPORT.md](../SUPPORT.md)).
 - **Manager > Settings > General > Diagnostics > Save logs**: writes a report and shows where it was saved. In the setup wizard
   the button is **Save diagnostic report**. Messages that say "Save a diagnostic report" mean this button.
 - **Bug report details** (same section) copies versions and state to the clipboard.
-- Logs are in `<WSM folder>\logs\`: `provision.log` (setup), `runtime.log`, `window-stream.log` (app windows,
+- Logs are in `<WSM folder>\logs\`. Start with `wsm.log` (what WSM runs on, then what went wrong). Details: `provision.log` (setup), `runtime.log`, `window-stream.log` (app windows,
   Desktop mode). Setup screenshots of a failed step are `.ppm` files in `logs\` or `cache\tmp\`.
 - Review files before you share them. Never post passwords, tokens, private SSH keys or Apple Account details.
 

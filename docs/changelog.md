@@ -1,5 +1,22 @@
 # Changelog
 
+## WSM 0.2.9 merged (Dec 2026)
+
+Upstream's 0.2.9 ([release notes](RELEASE-0.2.9.md)), merged as a real merge like 0.2.8 before it. This fork stays 0.3.0.
+
+- **Switch between macOS 26 and 27** without losing either: `wsm macos27 switch 26|27`, or Settings > macOS 27. Also for a
+  runtime that was taken back to 26 by hand. The GPU's displays follow the system that runs (one on 27, four on 26).
+- **26's apps in 27**, copied once by themselves (`wsm macos27 apps`, "Bring apps"), through `wsmg macos27 apps`.
+- **`logs\wsm.log`**: one main log with what WSM runs on and what went wrong, `logs\system.txt`, the logs of the run before,
+  and a small dump when `wsmd` itself crashes. All of it is in the diagnostic report.
+- **Setup**: answers Recovery's language question, starts an installation again that returned to Recovery, repairs a
+  broken `reims-ctl` registry entry, and says when Windows blocked a program or another program uses WSM's port.
+- **Lost GPU**: counted once per run; macOS is shut down properly before WSM restarts it or changes the graphics.
+- **Windows**: corners with macOS's curve, a title bar click no longer starts a drag inside the Mac, a full-width menu bar
+  strip, menus that close with their app, macOS's own input methods, and punctuation keys on non-US keyboards.
+- Kept from this fork instead of upstream's version: Desktop mode (not "Mac mode"), edge resizing and size sync, the
+  traffic lights, and the WinUI Manager (not the web Manager and its translations).
+
 ## Since the fork (after 0.2.6)
 
 This repository started from the upstream WSM 0.2.6 release ([mxhm11cr/WSM](https://github.com/mxhm11cr/WSM),
@@ -46,7 +63,7 @@ Most of this work is **not yet released** and much of it has not run on a real W
   ([window-mode-resize.md](window-mode-resize.md#4a-snap-with-an-app-that-keeps-its-shape-ios-simulator-letterbox-not-stuck-at-the-left)).
   To test, with TextEdit and with Simulator: Win+Left/Right/Up/Down, drag to the left, right and top edge, Snap
   Layouts over the green button, a FancyZones zone; then unsnap and check the old size comes back.
-- Unicode and IME text input; multi-resolution icons everywhere; optional sharper scaling for fractional DPI.
+- Unicode text input, and macOS's own input methods (Pinyin, Kana, Hangul) in Mac windows; multi-resolution icons everywhere; optional sharper scaling for fractional DPI.
 - **Desktop mode**: the whole macOS desktop in one window or full screen, with hotkey, tray entry, CLI and scale
   modes ([desktop-mode.md](desktop-mode.md)).
 - **Full session**: a separate macOS account signed in full screen, started from the Start menu, with a DPAPI-protected

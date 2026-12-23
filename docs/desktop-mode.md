@@ -99,9 +99,9 @@ Opening while already open applies `scale`, `borderless`, `capture_keys` and `mo
   side: use Ctrl+Tab (= Command+Tab with the default mapping). `Alt+F4` closes the window (leaves the mode).
 - **Caps Lock**: on focus the guest's idea of Caps Lock is brought in line with Windows' (a 150 ms tap);
   tracked from then on. Num Lock has no macOS equivalent and is not forwarded.
-- **Text / IME / Unicode**: `VK_PACKET`, IME results and emoji use the same path as the app windows (US-typeable
+- **Text / IME / Unicode**: input methods are macOS's own, as in the app windows; `VK_PACKET` text and emoji use the same path as the app windows (US-typeable
   characters as key events, everything else through the helper's `TYPE`, which needs the Accessibility grant,
-  see `per-window-capture.md`). Known gap: physical keys on a non-US layout still map as US keys.
+  see `per-window-capture.md`). Known gap: letters on a non-US layout still map as US keys.
 
 ## Switching modes
 

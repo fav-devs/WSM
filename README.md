@@ -189,7 +189,7 @@ written, or exists only as a study.
 | Unattended first boot and privacy grants | Experimental | Linux tests with mocked macOS tools |
 | WSM bus (shared memory between Windows and the Mac) | Run live | Kext loaded and device present in the Mac |
 | Sound, microphone, camera, input, dedicated USB | Experimental | Not verified end to end; USB pass-through needs a driver install |
-| macOS 27 build (`wsm macos27`) | Experimental | Merged from WSM 0.2.8; not yet run on this fork |
+| macOS 27 build (`wsm macos27`) | Experimental | Merged from WSM 0.2.9, with a switch back to macOS 26; not yet run on this fork |
 | AMD Radeon GPUs | Run live | Radeon RX 5700 with Metal 3; other AMD cards not tested ([amd-gpu](docs/amd-gpu.md)) |
 | GPU selection | Experimental | Unit tests |
 | Adaptive memory | Run live | Running in the Mac; Windows does not reclaim the freed memory on every setup |
