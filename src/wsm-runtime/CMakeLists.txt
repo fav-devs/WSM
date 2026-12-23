@@ -147,6 +147,6 @@ endforeach()
 # and the DeviceHost that runs them on the WSM bus. The pure parts are header-only and tested in tests/bus.
 add_library(wsm-devices STATIC src/devices/wasapi_audio.cpp src/devices/mf_camera.cpp src/devices/raw_input.cpp src/devices/wifi_status.cpp src/devices/device_host.cpp src/devices/bt_host.cpp src/devices/bt_winrt.cpp)
 target_include_directories(wsm-devices PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(wsm-devices PUBLIC ole32 mfplat mf mfreadwrite mfuuid wlanapi windowsapp)   # windowsapp: WinRT Bluetooth (bt_winrt.cpp)
+target_link_libraries(wsm-devices PUBLIC wsm-core ole32 mfplat mf mfreadwrite mfuuid wlanapi windowsapp)   # wsm-core: event_log; windowsapp: WinRT Bluetooth (bt_winrt.cpp)
 target_compile_definitions(wsm-devices PRIVATE UNICODE _UNICODE)
 target_link_libraries(wsmd PRIVATE wsm-devices)   # DeviceHost: /api/settings/devices, QEMU args at each start
