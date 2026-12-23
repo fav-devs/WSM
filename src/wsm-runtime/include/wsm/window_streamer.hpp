@@ -371,7 +371,6 @@ private:
     void release_resize_drag(const char* why, bool force);
     uint64_t resize_window_ = 0;                          // edge drag in progress (mu_)
     int64_t resize_end_ms_ = 0;                           // last edge drag ended (mu_)
-    uint32_t resize_resync_wid_ = 0;                      // re-sync host bounds once after drag settles (mu_)
     // Windows sized the window itself (Snap, Maximize, the window menu; #154) or it went into
     // WSM's fullscreen (#150): the Mac window is dragged to the same size inside macOS, one
     // placement at a time, so the picture is the app's own and not a stretched or blank one.

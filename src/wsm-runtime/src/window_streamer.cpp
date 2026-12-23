@@ -3122,14 +3122,15 @@ void WindowStreamer::on_focus_lost() {
     release_held_input(true);
     release_resize_drag("focus lost", true);
     // Focus left WSM for another Windows app (WS_EX_NOACTIVATE menu/bar clicks never trigger
-    // this): hide the hover bar immediately and dismiss any open macOS dropdown menu so it
+    // this): hide the hover bar at once and dismiss an open macOS menu so it
     // does not stay floating topmost over other Windows apps.
     focused_host_id_.store(0);
     bool has_menu = false;
     {
         std::lock_guard<std::mutex> lk(mu_);
         for (const auto& [wid, g] : wins_) {
-            if (wid != kMenuBarWid && !app_layer(g.layer)) { has_menu = true; break; }
+            // Menus only: Esc for a panel or overlay that floats all the time would reach the app itself.
+            if (wid != kMenuBarWid && (g.menubar_child || g.layer == 101)) { has_menu = true; break; }
         }
     }
     if (has_menu) {
