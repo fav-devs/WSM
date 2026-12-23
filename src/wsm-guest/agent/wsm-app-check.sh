@@ -21,8 +21,11 @@ if pgrep -f "$app/Contents/MacOS/" >/dev/null 2>&1; then
     echo "CHECK running window"; exit 0
 fi
 
-archs=$(lipo -archs "$exe" 2>/dev/null)
-if [[ -n "$archs" && "$archs" != *x86_64* ]]; then echo "CHECK arm64 $archs"; exit 0; fi
+# file, not lipo: macOS 27 has only Xcode's stub of lipo, which opens an install dialog. 27 runs
+# Apple silicon code through its translator, Finder's included; only 26 can't.
+archs=$(file -b "$exe" 2>/dev/null | grep -oE 'x86_64|arm64e?' | sort -u | tr '\n' ' ')
+major=${$(sw_vers -productVersion)%%.*}
+if (( major < 27 )) && [[ -n "$archs" && "$archs" != *x86_64* ]]; then echo "CHECK arm64 $archs"; exit 0; fi
 
 need=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist" 2>/dev/null)
 have=$(sw_vers -productVersion)
@@ -31,10 +34,16 @@ if [[ -n "$need" ]]; then
     if [[ "$newer" == "$need" && "$need" != "$have" ]]; then echo "CHECK needs-macos $need $have"; exit 0; fi
 fi
 
-# A crash report written in the last 3 minutes.
-for f in $(ls -t ~/Library/Logs/DiagnosticReports/"$exe_name"*.ips /Library/Logs/DiagnosticReports/"$exe_name"*.ips 2>/dev/null | head -1); do
-    age=$(( $(date +%s) - $(stat -f %m "$f") ))
-    (( age < 180 )) || continue
+# A crash report written in the last 3 minutes. The newest by a loop over the globs, not ls: with
+# NULL_GLOB and no report, ls listed the home folder (a false "crashed"), and $(...) split report
+# names with spaces ("Microsoft Word-...ips").
+newest= newest_at=0
+for r in ~/Library/Logs/DiagnosticReports/"$exe_name"*.ips /Library/Logs/DiagnosticReports/"$exe_name"*.ips; do
+    at=$(stat -f %m "$r" 2>/dev/null) || continue
+    (( at > newest_at )) && { newest=$r; newest_at=$at; }
+done
+if [[ -n "$newest" ]] && (( $(date +%s) - newest_at < 180 )); then
+    f=$newest
     body=$(mktemp /tmp/wsm-ips.XXXXXX)
     tail -n +2 "$f" > "$body"
     kind=$(plutil -extract exception.type raw -o - "$body" 2>/dev/null)
@@ -42,7 +51,7 @@ for f in $(ls -t ~/Library/Logs/DiagnosticReports/"$exe_name"*.ips /Library/Logs
     lib=$(plutil -extract termination.details.0 raw -o - "$body" 2>/dev/null)
     rm -f "$body"
     echo "CHECK crashed ${kind:-crash} ${why} ${lib}" | tr '\n' ' '; echo; exit 0
-done
+fi
 
 if ! codesign --verify "$app" >/dev/null 2>&1; then echo "CHECK damaged signature"; exit 0; fi
 echo "CHECK unknown"

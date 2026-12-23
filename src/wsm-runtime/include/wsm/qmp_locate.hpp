@@ -17,16 +17,16 @@
 
 namespace wsm::runtime::qmploc {
 
-inline constexpr const char* kOwnSocket = "wsm-ctl.sock";
+inline constexpr const char* kOwnSocket = kOwnQmpSocket;
 
 // The -qmp argument for WSM's own socket in `vm_dir` (backslashes or slashes), quoted for reims-ctl --extra-args.
 inline std::string own_qmp_arg(const std::string& vm_dir) {
-    return "-qmp " + qemu_extra_arg("unix:" + qemu_option_path(vm_dir) + "/" + kOwnSocket + ",server=on,wait=off");
+    return wsm_base_extra_args(vm_dir).substr(1);   // without its leading space
 }
 
 // Does vm.toml (or a QEMU command line) already carry WSM's own socket for `vm_dir`?
 inline bool has_own_qmp(const std::string& text, const std::string& vm_dir) {
-    return text.find("unix:" + qemu_option_path(vm_dir) + "/" + kOwnSocket) != std::string::npos;
+    return has_wsm_qmp(text, vm_dir);
 }
 
 // The unix: paths of every -qmp in `text` (vm.toml's extra_args, a command line), in order, with QEMU's ",," unescaped

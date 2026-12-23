@@ -101,10 +101,10 @@ inline bool is_owned(const std::string& flag, const std::string& value) {
     if (flag == "-global") return starts_with(value, "reims-graphics-pci.resolution=") || starts_with(value, "reims-graphics-pci.displays=");
     if (flag == "-audiodev") return has(value, "id=snd1");
     if (flag == "-netdev") return has(value, "id=lan0");
-    if (flag == "-drive") return has(value, "id=wsmpayload");
+    if (flag == "-drive") return has(value, "id=wsmpayload") || has(value, "id=wsmwork");   // wsmwork: the macOS 27 build's work disk
     if (flag == "-device")
         return starts_with(value, "wsm-bus-pci") || starts_with(value, "wsm-uvc") || starts_with(value, "wsm-bt,") || has(value, "id=lan0") || has(value, "id=audio1") ||
-               has(value, "drive=wsmpayload");
+               has(value, "drive=wsmpayload") || has(value, "drive=wsmwork");
     return false;
 }
 

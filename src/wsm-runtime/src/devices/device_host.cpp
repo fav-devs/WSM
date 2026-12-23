@@ -14,6 +14,7 @@
 #include <mutex>
 #include <thread>
 
+#include "wsm/event_log.hpp"
 #include "wsm/bus/bus_connect.hpp"
 #include "wsm/bus/host_bus.hpp"
 #include "wsm/bus/win_transport.hpp"
@@ -706,7 +707,7 @@ struct DeviceHost::Impl : input::HidSink {
         mem_json = std::move(js);
     }
 
-    void log(const std::string& line) const { std::ofstream(root + "\\logs\\runtime.log", std::ios::app) << line << "\n"; }
+    void log(const std::string& line) const { wsm::core::LogTo(root, "runtime.log") << line << "\n"; }
 
     // The Bluetooth link: made, started and logged. Null when it could not be made (the reason is in runtime.log).
     std::unique_ptr<bt::BtHost> make_bt(const std::string& identity, const char* when) {

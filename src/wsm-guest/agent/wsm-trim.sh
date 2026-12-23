@@ -126,6 +126,23 @@ RT=false RT_NUM=0
     { RT=true; RT_NUM=1; }
 [[ "$(defaults read com.apple.universalaccess reduceTransparency 2>/dev/null)" == "$RT_NUM" ]] ||
     defaults write com.apple.universalaccess reduceTransparency -bool $RT 2>/dev/null
+# Scroll like Windows (#173): macOS' "natural" scrolling turns the wheel and touchpad the other
+# way round. Set once, so a user who turns it back on in macOS keeps it; activateSettings makes
+# it apply now instead of at the next login.
+if [[ ! -f ~/Library/WSM/scroll-direction-set ]]; then
+    defaults write -g com.apple.swipescrolldirection -bool false
+    /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u 2>/dev/null
+    mkdir -p ~/Library/WSM && touch ~/Library/WSM/scroll-direction-set
+fi
+# macOS 27: up to 0.2.8 WSM's profile for it (wsm27-tune.sh) switched off services that verify an
+# Apple Account's iCloud data and sign in to the App Store (#261). On again, once; they start with
+# the next sign-in.
+if [[ "$(sw_vers -productVersion)" == 27.* && ! -f ~/Library/WSM/icloud-services-on ]]; then
+    for j in com.apple.SecureBackupDaemon com.apple.amsaccountsd com.apple.syncdefaultsd com.apple.transparencyd com.apple.commerce; do
+        launchctl enable gui/$U/$j 2>/dev/null
+    done
+    mkdir -p ~/Library/WSM && touch ~/Library/WSM/icloud-services-on
+fi
 
 # The jobs a full trim turns off (below the up-to-date check). Listed up here because the watchdog's list needs them
 # at every connect.
@@ -286,7 +303,7 @@ defaults write com.apple.WindowManager EnableTopTilingByEdgeDrag -bool false
 defaults write com.apple.WindowManager EnableTilingOptionAccelerator -bool false
 for c in tl tr bl br; do defaults write com.apple.dock wvous-$c-corner -int 1; defaults write com.apple.dock wvous-$c-modifier -int 0; done
 defaults write com.apple.dock show-recents -bool false
-defaults write com.apple.finder CreateDesktop -bool false # no desktop icons
+[[ -e "$DESKTOP_MARKER" ]] || defaults write com.apple.finder CreateDesktop -bool false # no desktop icons
 defaults write NSGlobalDomain NSQuitAlwaysKeepsWindows -bool false
 # macOS' own full screen moves an app into a Space of its own: every other window vanishes from
 # Windows and the Dock and menu bar slide in over it (#156). WSM takes it out again with

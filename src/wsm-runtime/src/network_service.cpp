@@ -1,3 +1,4 @@
+#include "wsm/event_log.hpp"
 #include "wsm/network_service.hpp"
 #include "wsm/child_processes.hpp"
 #include "wsm/loopback_forward.hpp"
@@ -154,7 +155,7 @@ void NetworkService::after_start() {
         for (const auto& f : c.forwards) {
             std::string reply, msg;
             if (!runtime_.qmp(net::qmp_hostfwd_add(f), reply, 4000) || !net::hmp_ok(reply, &msg))
-                std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "port forward " << net::hostfwd_rule(f) << " not applied: " << msg << "\n";
+                wsm::core::LogTo(root_, "runtime.log") << "port forward " << net::hostfwd_rule(f) << " not applied: " << msg << "\n";
         }
         if (c.applied == "bridged") start_bridge(c, adapters());
         else stop_bridge();

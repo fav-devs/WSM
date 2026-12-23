@@ -14,13 +14,13 @@
 // When the app is missing or can't start, a native error says how to repair WSM. There is no other UI to fall back to.
 
 #include <winsock2.h>
-#include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <tlhelp32.h>
 
 #include "wsm/manager_window.hpp"
 #include "wsm/paths.hpp"
+#include "wsm/service_port.hpp"
 #include "wsm/wsmd_instance.hpp"
 
 #include <cwchar>
@@ -40,23 +40,6 @@ std::wstring utf8_to_wide(const std::string& s) {
     std::wstring out(static_cast<size_t>(len), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), len);
     return out;
-}
-
-bool is_wsmd_listening() {
-    WSADATA wsa{};
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    bool ok = false;
-    if (s != INVALID_SOCKET) {
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(17421);
-        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-        ok = (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
-        closesocket(s);
-    }
-    WSACleanup();
-    return ok;
 }
 
 std::wstring exe_dir() {
@@ -80,9 +63,9 @@ bool wsmd_process_exists() {
 }
 
 void ensure_wsmd_running() {
-    if (is_wsmd_listening()) return;
+    if (wsm::runtime::service_listening()) return;
     if (wsmd_process_exists()) {                                        // starting up: give it the same time to bind
-        for (int i = 0; i < 40 && !is_wsmd_listening(); ++i) Sleep(80);
+        for (int i = 0; i < 40 && !wsm::runtime::service_listening(); ++i) Sleep(80);
         return;
     }
     std::wstring wsmd_path = exe_dir() + L"\\wsmd.exe";
@@ -97,7 +80,7 @@ void ensure_wsmd_running() {
         CloseHandle(pi.hProcess);
         for (int i = 0; i < 40; ++i) {
             Sleep(80);
-            if (is_wsmd_listening()) break;
+            if (wsm::runtime::service_listening()) break;
         }
     }
 }
@@ -109,7 +92,7 @@ void ensure_wsmd_running() {
 void wsmd_watchdog_tick() {
     static ULONGLONG recent[3] = {0, 0, 0};
     static int next = 0;
-    if (is_wsmd_listening() || wsmd_process_exists()) return;
+    if (wsm::runtime::service_listening() || wsmd_process_exists()) return;
     const ULONGLONG now = GetTickCount64();
     if (recent[next] != 0 && now - recent[next] < 60000) return;   // 3 restarts already within a minute
     recent[next] = now; next = (next + 1) % 3;
@@ -205,6 +188,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     if (!instance) { activate_running_manager(); return 0; }
 
     ensure_wsmd_running();
+    // Another program on wsmd's port (#258): say which one, once, here. The app would only talk to that program.
+    if (!wsm::runtime::service_listening()) {
+        const std::wstring conflict = wsm::runtime::port_conflict_message();
+        if (!conflict.empty()) { show_error(conflict); return 4; }
+    }
 
     const std::wstring dir = exe_dir() + L"\\winui";
     const std::wstring exe = dir + L"\\WsmManagerWinUI.exe";

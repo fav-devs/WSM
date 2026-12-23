@@ -24,7 +24,7 @@ const $ = new Proxy(function (s) { return { dataUsingEncoding: () => s }; }, {
     if (k === 'NSUTF8StringEncoding') return 4;
     return A;
   }, apply(t, self, args) { return { dataUsingEncoding: () => args[0] }; } });
-const ObjC = { import() {}, unwrap: (x) => x, deepUnwrap: () => [], castRefToObject: (x) => x };
+const ObjC = { import() {}, bindFunction() {}, unwrap: (x) => x, deepUnwrap: () => [], castRefToObject: (x) => x };
 function delay() { if (++tick > 100) throw new Error('STOP'); }
 try { new Function('$', 'ObjC', 'delay', src)($, ObjC, delay); } catch (e) { if (e.message !== 'STOP') { console.error(e); process.exit(1); } }
 const s = lines.filter((l) => l.startsWith('S '));

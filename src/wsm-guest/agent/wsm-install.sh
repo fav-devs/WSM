@@ -36,9 +36,10 @@ fixup_app() {
     [[ -n "$exe" && -f "$bin" ]] || return 0
     [[ -x "$bin" ]] || sudo chmod -R a+rX,u+w "$a" 2>/dev/null
     [[ -x "$bin" ]] || sudo chmod a+x "$a"/Contents/MacOS/* 2>/dev/null
-    archs=$(lipo -archs "$bin" 2>/dev/null)
-    if [[ -n "$archs" && "$archs" != *x86_64* ]]; then
-        echo "ERROR ${a:t:r} is built only for Apple silicon Macs ($archs) and can't run in WSM" >&2
+    # file, not lipo (an Xcode stub on macOS 27, which opens a dialog). 27 translates arm64 apps.
+    archs=$(file -b "$bin" 2>/dev/null | grep -oE 'x86_64|arm64e?' | sort -u | tr '\n' ' ')
+    if (( ${$(sw_vers -productVersion)%%.*} < 27 )) && [[ -n "$archs" && "$archs" != *x86_64* ]]; then
+        echo "ERROR ${a:t:r} is built only for Apple silicon Macs ($archs) and can't run in WSM; download its Intel or Universal version" >&2
         return 2
     fi
     # Apple's own apps (Xcode: a 10 GB bundle whose deep check takes many minutes) are trusted
@@ -179,8 +180,11 @@ for a in ${runnable}; do
     [[ -n "$iconfile" && -f "$a/Contents/Resources/$iconfile" ]] && \
         /usr/bin/sips -s format png "$a/Contents/Resources/$iconfile" --out "$png" >/dev/null 2>&1 || true
     # sips keeps the .icns' largest representation (up to 1024 px: the host builds sharp
-    # 16-256 px Windows icons from it). Fall back to Finder's icon for apps using asset
-    # catalogs, rendered at 1024 as well.
+    # 16-256 px Windows icons from it). Some of Apple's apps ship an empty placeholder .icns
+    # (Books: all transparent, 1.8 KB as a 256 px PNG, #252; about 4 KB at 1024 px); their real
+    # icon is in the asset catalog, which Finder's icon below draws. Real icons are far larger.
+    [[ -s "$png" ]] && (( $(stat -f %z "$png") < 8192 )) && rm -f "$png"
+    # Fall back to Finder's icon for apps using asset catalogs, rendered at 1024 as well.
     if [[ ! -s "$png" ]]; then
     osascript -l JavaScript - "${a:A}" "$png" >/dev/null 2>&1 <<'JXA' &
 ObjC.import('AppKit');

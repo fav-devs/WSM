@@ -1,5 +1,6 @@
 #include "wsm/gpu_select.hpp"
 #include "wsm/child_processes.hpp"
+#include "wsm/event_log.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/canvas_state.hpp"
 #include "wsm/second_display_api.hpp"
@@ -18,6 +19,9 @@
 #include "wsm/restore_manager.hpp"
 #include "wsm/bus/bus_connect.hpp"
 #include "wsm/bus/meminfo.hpp"
+#include "wsm/graphics_fallback.hpp"
+#include "wsm/macos27.hpp"
+#include "wsm/opencore_switch.hpp"
 
 #include <windows.h>
 #include <psapi.h>
@@ -96,7 +100,10 @@ RuntimeHost::RuntimeHost(std::string root, std::string vm) : root_(std::move(roo
 
 int RuntimeHost::reims(const std::string& args, std::string* out) const {
     SetEnvironmentVariableA("XDG_DATA_HOME", (root_ + "\\runtime").c_str());
+    // A start of a macOS 27 runtime makes the GPU device with one display (macos27.hpp).
+    SetEnvironmentVariableA(kOneDisplayEnv, is_macos27() ? "1" : nullptr);
     SetEnvironmentVariableA("XDG_CACHE_HOME", (root_ + "\\cache").c_str());
+    if (args.rfind("start ", 0) == 0) wsm::core::keep_previous_run_logs(root_, vm_dir_);
     std::string cmd = "\"" + reims_ctl_ + "\" " + args;
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE rd = nullptr, wr = nullptr;
@@ -123,7 +130,8 @@ int RuntimeHost::reims(const std::string& args, std::string* out) const {
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
-    std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "reims-ctl " << args << " -> " << code << "\n" << acc << "\n";
+    wsm::core::LogTo(root_, "runtime.log") << "reims-ctl " << args << " -> " << code << "\n" << acc << "\n";
+    if (code != 0) wsm::core::log_command_failure(root_, "runtime", args, static_cast<int>(code), acc);
     if (out) *out = acc;
     return static_cast<int>(code);
 }
@@ -200,8 +208,11 @@ RtStatus RuntimeHost::status() const {
     else s.state = RtState::Starting;
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, s.pid);
     if (h) {
-        PROCESS_MEMORY_COUNTERS pmc{}; pmc.cb = sizeof(pmc);
-        if (GetProcessMemoryInfo(h, &pmc, sizeof(pmc))) s.working_set_mb = pmc.WorkingSetSize >> 20;
+        PROCESS_MEMORY_COUNTERS_EX pmc{}; pmc.cb = sizeof(pmc);
+        if (GetProcessMemoryInfo(h, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc))) {
+            s.working_set_mb = pmc.WorkingSetSize >> 20;
+            s.private_mb = pmc.PrivateUsage >> 20;
+        }
         CloseHandle(h);
     }
     return s;
@@ -237,13 +248,7 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
         if (!resume(err)) return false;
         Sleep(250);
         if (status().state != RtState::Paused) return done();
-        std::ifstream log_file(vm_dir_ + "\\qemu.log", std::ios::binary | std::ios::ate);
-        std::string tail;
-        if (log_file) {
-            const auto end = log_file.tellg();
-            log_file.seekg(end > std::streamoff(8192) ? end - std::streamoff(8192) : std::streampos(0));
-            tail.assign(std::istreambuf_iterator<char>(log_file), {});
-        }
+        const std::string tail = qemu_log_tail(8192);
         if (tail.find("WHPX: Unexpected VP exit code 4") == std::string::npos) {
             err = "The macOS runtime remains paused. Save a diagnostic report in Settings.";
             return false;
@@ -273,7 +278,7 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
             resources(cur_cpus, cur_mib);
             std::string set_err;
             if ((want_cpus != cur_cpus || want_mib != cur_mib) && !set_resources_locked(want_cpus, want_mib, set_err))
-                std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "resource profile not applied: " << set_err << "\n";
+                wsm::core::LogTo(root_, "runtime.log") << "resource profile not applied: " << set_err << "\n";
         }
     }
     // A restore point / clone / Mac switch is changing the disk (docs/snapshots.md): never start over it.
@@ -283,7 +288,24 @@ bool RuntimeHost::ensure_running(std::string& err, uint64_t* took_ms) {
     apply_profile();
     ensure_free_ssh_port();
     std::string out;
-    if (reims("start " + vm_, &out) != 0) { err = "The macOS runtime didn't start."; return false; }
+    if (reims("start " + vm_, &out) != 0) {
+        // A GPU below reims-vgpu's floor makes QEMU exit at once (Intel Iris Xe, #193): start
+        // on VMware SVGA instead, which every PC can draw (graphics_fallback.hpp).
+        const auto fault = gpu_fault_in_log(out + qemu_log_tail(64 * 1024));
+        bool fell_back = false;
+        if (fault == GpuFault::BelowFloor && graphics() == "reims-vgpu" &&
+            gpu_action(fault, 0, is_macos27()) == GpuAction::UseCompatible &&
+            reims("set " + vm_ + " --graphics vmware-svga") == 0) {
+            record_graphics_fallback(gpu_fault_name(fault));
+            fell_back = reims("start " + vm_, &out) == 0;
+        }
+        if (!fell_back) {
+            err = fault == GpuFault::BelowFloor && is_macos27()
+                      ? "This PC's graphics can't run macOS 27, which needs GPU acceleration (the GPU lacks Vulkan features WSM's runtime needs)."
+                      : "The macOS runtime didn't start.";
+            return false;
+        }
+    }
     if (started_cb_) { int c = 0; uint64_t m = 0; resources(c, m); started_cb_(c, m); }
     if (after_start_) after_start_();
     return done();
@@ -341,6 +363,32 @@ bool RuntimeHost::set_gpu_select(const std::string& setting, std::string& err) {
     return true;
 }
 
+std::string RuntimeHost::display_resolution() const {
+    std::ifstream toml(vm_dir_ + "\\vm.toml");
+    bool in_display = false;
+    for (std::string line; std::getline(toml, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty() && line[0] == '[') { in_display = line == "[display]"; continue; }
+        const auto eq = line.find('=');
+        if (!in_display || eq == std::string::npos) continue;
+        std::string key = line.substr(0, eq);
+        key.erase(0, key.find_first_not_of(" \t"));
+        key.erase(key.find_last_not_of(" \t") + 1);
+        if (key != "resolution") continue;
+        const auto a = line.find('"', eq), b = line.rfind('"');
+        if (a != std::string::npos && b > a) return line.substr(a + 1, b - a - 1);
+    }
+    return "1920x1080";
+}
+
+bool RuntimeHost::set_display_resolution(const std::string& resolution, std::string& err) {
+    if (!fs::exists(vm_dir_ + "\\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
+    if (fs::exists(root_ + "\\runtime\\config\\setup-running")) { err = "macOS is still being set up."; return false; }
+    std::lock_guard<std::mutex> l(mu_);
+    if (reims("set " + vm_ + " --resolution " + resolution + " --env REIMS_VGPU_HEADLESS_MODE=" + resolution) != 0) { err = "WSM couldn't save the Mac screen size."; return false; }
+    return true;
+}
+
 void RuntimeHost::ensure_free_ssh_port() {
     // Only while the runtime is off: QEMU itself holds the port while it runs.
     if (pid()) return;
@@ -349,7 +397,7 @@ void RuntimeHost::ensure_free_ssh_port() {
     const int next = pick_free_ssh_port(current);
     if (next <= 0 || next == current) return;
     if (reims("set " + vm_ + " --ssh-port " + std::to_string(next)) == 0)
-        std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app)
+        wsm::core::LogTo(root_, "runtime.log", wsm::core::LogLevel::Info, "runtime")
             << "SSH port " << current << " is used by another program; the runtime now uses " << next << "\n";
 }
 
@@ -386,13 +434,16 @@ void RuntimeHost::apply_profile() {
     // Canvas display (window mode, off by default; docs/canvas-display.md) reads head 1 through the same VNC server.
     canvas::Settings canvas_set;
     { std::ifstream f(root_ + "/runtime/config/canvas-display.json", std::ios::binary); std::stringstream ss; ss << f.rdbuf(); canvas::from_json(ss.str(), canvas::Settings{}, canvas_set); }
+    // macOS 27: the device has one display (macos27.hpp), so no head-1 VNC server (QEMU wouldn't start with it).
+    const bool one_head = is_macos27();
+    if (one_head) canvas_set.mode = canvas::Mode::Off;
     const std::string canvas_args = canvas::extra_args(canvas_set);
     // The Mac's screen size (Settings > Mac display; docs/window-mode-resize.md): by default the largest Windows
     // monitor's, so window mode is 1:1 there instead of a 1920x1080 picture scaled up. Applied at a VM start.
     const gd::Choice disp = gd::resolve(gd::load(root_, all), gd::windows_monitors());
     // Real extra Mac displays for Desktop mode (off by default; docs/multi-display.md): VNC servers for heads 2 and 3, and one
     // resolution value for all four heads. Off: nothing here changes (the single value, no extra servers).
-    const sd::Settings multi = sd::load_settings(root_);
+    const sd::Settings multi = one_head ? sd::Settings{} : sd::load_settings(root_);
     const std::string multi_args = sd::extra_args(multi);
     std::string disp_args = gd::extra_args(disp);
     std::string want_res = disp.width > 0 ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string();
@@ -405,13 +456,16 @@ void RuntimeHost::apply_profile() {
             sz[i] = i < static_cast<int>(plan.sizes.size()) ? plan.sizes[static_cast<size_t>(i)] : sd::size_for(multi, i, -1, mons, head0);
         want_res = sd::resolution_value(disp, sz, std::clamp(multi.count, 1, sd::kMaxExtra));
         disp_args = sd::resolution_arg(want_res);
-        std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "Extra Mac displays: " << multi.count << " (heads 2.." << (1 + multi.count) << "), resolution " << want_res << '\n';
+        wsm::core::LogTo(root_, "runtime.log") << "Extra Mac displays: " << multi.count << " (heads 2.." << (1 + multi.count) << "), resolution " << want_res << '\n';
     }
     const bool res_changed = sd::current_resolution(all) != want_res;
+    // The macOS 27 build's work disk (macos27.hpp): attached while wsm27-work.qcow2 exists.
+    const bool work = has_work_disk();
     if (res_changed)
-        std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "Mac display: " << (disp.width ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string("device default")) << " (" << disp.why << ")\n";
+        wsm::core::LogTo(root_, "runtime.log") << "Mac display: " << (disp.width ? std::to_string(disp.width) + "x" + std::to_string(disp.height) : std::string("device default")) << " (" << disp.why << ")\n";
     if (all.find("unix:" + d + "/wsm-cap.sock") == std::string::npos || !qmploc::has_own_qmp(all, vm_dir_) || canvas::args_present(all) != !canvas_args.empty() || sd::args_need_update(all, multi) || res_changed ||
         all.find("l2-cache-size=32M") == std::string::npos ||
+        work != (all.find("id=wsmwork") != std::string::npos) ||
         net::has_lan_card(all) != !lan.empty() ||
         audio::has_mic_card(all) != !mic.empty() ||
         !wsm::devices::args_match(all, dev)) {
@@ -421,20 +475,23 @@ void RuntimeHost::apply_profile() {
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
               " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") +
               " " + qmploc::own_qmp_arg(vm_dir_) +   // WSM's own QMP: never depends on where reims-ctl puts its socket
-              (lan.empty() ? "" : " " + lan) + (canvas_args.empty() ? "" : " " + canvas_args) + (multi_args.empty() ? "" : " " + multi_args) + (disp_args.empty() ? "" : " " + disp_args) + (mic.empty() ? "" : " " + mic) + (dev.empty() ? "" : " " + dev);
+              (lan.empty() ? "" : " " + lan) + (canvas_args.empty() ? "" : " " + canvas_args) + (multi_args.empty() ? "" : " " + multi_args) + (disp_args.empty() ? "" : " " + disp_args) + (mic.empty() ? "" : " " + mic) + (dev.empty() ? "" : " " + dev) +
+              (work ? " " + work_disk_extra_args(vm_dir_ + "\\" + kWorkDisk) : "");
         const auto existing = xargs::parse_toml_extra_args(all);
         std::vector<std::string> unsafe;
         const std::string merged = xargs::merge(wsm_args, existing, &unsafe);
         for (const auto& u : unsafe)
-            std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "vm.toml: could not keep the argument (it has a quote or line break): " << u << "\n";
+            wsm::core::LogTo(root_, "runtime.log") << "vm.toml: could not keep the argument (it has a quote or line break): " << u << "\n";
         if (xargs::merged_tokens(wsm_args, existing) != existing) {
             const std::string bak = vm_dir_ + "\\vm.toml.pre-extra-args";
             std::error_code bec;
             if (!std::filesystem::exists(bak)) std::filesystem::copy_file(vm_dir_ + "\\vm.toml", bak, bec);
-            std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "vm.toml extra args updated (WSM's part only; " << xargs::preserved_args(existing).size() << " other argument(s) kept)\n";
+            wsm::core::LogTo(root_, "runtime.log") << "vm.toml extra args updated (WSM's part only; " << xargs::preserved_args(existing).size() << " other argument(s) kept)\n";
             reims("set " + vm_ + " --extra-args \"" + merged + "\"");
         }
     }
+    // The QEMU log, kept small (warnings only): without it WSM can't see the GPU being lost.
+    if (!toml_logs_enabled(all)) reims("set " + vm_ + " --logs true --log-level warn");
     std::string v = profile_state();
     if (v.empty() || v == "0") {
         v = "1";
@@ -467,6 +524,38 @@ void RuntimeHost::confirm_disk_profile(bool came_up) {
         std::ofstream(mark, std::ios::trunc) << "2-ahci\n";
     }
     ensure_running(e);
+}
+
+bool RuntimeHost::has_work_disk() const {
+    return std::filesystem::exists(vm_dir_ + "\\" + kWorkDisk);
+}
+
+bool RuntimeHost::set_work_disk(bool attach, std::string& err) {
+    namespace fs = std::filesystem;
+    std::lock_guard<std::mutex> l(mu_);
+    if (pid()) { err = "macOS must be shut down first."; return false; }
+    const std::string disk = vm_dir_ + "\\" + kWorkDisk;
+    std::error_code ec;
+    if (attach && !fs::exists(disk)) {
+        // Sparse: it only takes the space macOS writes to it (about 50 GB at the peak).
+        const std::string bin = root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-img.exe";
+        std::string cl = "\"" + bin + "\" create -f qcow2 -o cluster_size=2M \"" + disk + "\" " + std::to_string(kWorkDiskGiB) + "G";
+        STARTUPINFOA si{}; si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        DWORD rc = 1;
+        if (wsm::runtime::create_owned_process_a(nullptr, cl.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                                                  nullptr, nullptr, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 120000);
+            GetExitCodeProcess(pi.hProcess, &rc);
+            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        }
+        if (rc != 0 || !fs::exists(disk)) { fs::remove(disk, ec); err = "WSM couldn't create the work disk."; return false; }
+    }
+    if (!attach) fs::remove(disk, ec);
+    if (!attach && fs::exists(disk)) { err = "WSM couldn't delete the work disk."; return false; }
+    // vm.toml follows at the next cold start: apply_profile() adds or drops the disk's arguments
+    // (WSM's own, extra_args_merge.hpp) together with the rest of WSM's QEMU options.
+    return true;
 }
 
 bool RuntimeHost::compact(std::string& err, uint64_t* before_bytes, uint64_t* after_bytes) {
@@ -524,6 +613,81 @@ bool RuntimeHost::shutdown(std::string& err) {
     std::string r;
     qmp("{\"execute\":\"cont\"}", r);  // a paused guest can't hear the power button
     if (reims("stop " + vm_) != 0) { err = "The runtime didn't shut down cleanly."; return false; }
+    return true;
+}
+
+std::string RuntimeHost::qemu_log_tail(size_t bytes) const {
+    for (const char* rel : {"\\logs\\qemu.log", "\\qemu.log"}) {
+        std::ifstream f(vm_dir_ + rel, std::ios::binary | std::ios::ate);
+        if (!f) continue;
+        const auto end = f.tellg();
+        const auto want = static_cast<std::streamoff>(bytes);
+        f.seekg(end > want ? end - want : std::streampos(0));
+        return std::string(std::istreambuf_iterator<char>(f), {});
+    }
+    return {};
+}
+
+std::string RuntimeHost::graphics() const {
+    std::ifstream toml(vm_dir_ + "\\vm.toml", std::ios::binary);
+    return toml_graphics(std::string(std::istreambuf_iterator<char>(toml), {}));
+}
+
+bool RuntimeHost::switch_macos(bool to26, std::string& err) {
+    std::lock_guard<std::mutex> l(mu_);
+    if (pid()) { err = "macOS must be shut down first."; return false; }
+    return switch_opencore(vm_dir_, to26, err);
+}
+
+bool RuntimeHost::is_macos27() const { return runtime_is_macos27(root_, vm_dir_); }
+
+int RuntimeHost::gpu_fault() const {
+    // The whole run's log (100-250 KB): after a loss the GPU library keeps logging failed work and
+    // its statistics, which pushed the loss out of a 64 KB tail, and the loss was never acted on.
+    return static_cast<int>(gpu_fault_in_log(qemu_log_tail(8 * 1024 * 1024)));
+}
+
+void RuntimeHost::record_graphics_fallback(const std::string& reason) const {
+    std::ofstream(root_ + "\\runtime\\config\\graphics-fallback.json", std::ios::trunc)
+        << "{\"reason\":\"" << reason << "\",\"time\":" << static_cast<long long>(time(nullptr)) << "}\n";
+    wsm::core::LogTo(root_, "runtime.log", wsm::core::LogLevel::Warn, "graphics")
+        << "graphics: switched to VMware SVGA (" << reason << ")\n";
+}
+
+bool RuntimeHost::set_graphics(const std::string& mode, std::string& err, const std::function<void()>& ask_macos) {
+    if (mode != "reims-vgpu" && mode != "vmware-svga") { err = "Unknown graphics mode."; return false; }
+    if (!fs::exists(vm_dir_ + "\\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
+    if (fs::exists(root_ + "\\runtime\\config\\setup-running")) { err = "macOS is still being set up."; return false; }
+    if (mode == "vmware-svga" && is_macos27()) { err = "macOS 27 only runs with GPU acceleration."; return false; }
+    std::error_code ec;
+    if (graphics() == mode) {
+        if (mode == "reims-vgpu") fs::remove(root_ + "\\runtime\\config\\graphics-fallback.json", ec);
+        return true;
+    }
+    std::lock_guard<std::mutex> l(mu_);
+    if (pid()) {
+        std::string r;
+        qmp("{\"execute\":\"cont\"}", r);
+        if (ask_macos) ask_macos();
+        if (reims("stop " + vm_) != 0) reims("stop " + vm_ + " --force");
+    }
+    // reims-ctl makes the OpenCore image again for the other graphics' drivers.
+    std::string out;
+    if (reims("set " + vm_ + " --graphics " + mode, &out) != 0) { err = "WSM couldn't change the graphics."; return false; }
+    // When it can't, it only warns, and back on GPU acceleration macOS then has no driver for its GPU
+    // (black or unaccelerated windows, #184). Make the image here, and say so if that fails too.
+    if (mode == "reims-vgpu" && (out.find("update-opencore") != std::string::npos || out.find("lacks reims-vgpu") != std::string::npos)) {
+        std::string again;
+        if (reims("update-opencore " + vm_, &again) != 0) {
+            wsm::core::LogTo(root_, "runtime.log", wsm::core::LogLevel::Error, "runtime") << "update-opencore failed:\n" << out << again << "\n";
+            err = "GPU acceleration is set, but WSM couldn't add macOS's GPU drivers. Save a diagnostic report in Help.";
+            return false;
+        }
+    }
+    if (mode == "reims-vgpu") {
+        fs::remove(root_ + "\\runtime\\config\\graphics-fallback.json", ec);
+        fs::remove(root_ + "\\runtime\\config\\gpu-lost", ec);
+    }
     return true;
 }
 

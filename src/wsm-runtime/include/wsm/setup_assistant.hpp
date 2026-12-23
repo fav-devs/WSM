@@ -9,6 +9,13 @@ SetupAssistantAction recognize_setup_assistant(const uint8_t* rgb, int width, in
 // Any screen with Setup Assistant's centered white card (also screens and languages without a
 // template). Read-only evidence: never a reason to click.
 bool setup_assistant_card_visible(const uint8_t* rgb, int width, int height);
+// Recovery's language picker with its first row (English) selected; x and y are its Continue
+// arrow, 0..32767 like SetupAssistantAction. Recovery has no menu bar until it is answered.
+struct RecoveryLanguagePicker { bool visible = false; int x = 0, y = 0; };
+RecoveryLanguagePicker find_recovery_language_picker(const uint8_t* rgb, int width, int height);
+// Recovery's main window (Restore, Reinstall, Web Browser, Disk Utility), with nothing over it.
+// macOS hides it while Terminal is open. Read-only evidence: never a reason to click.
+bool recovery_window_visible(const uint8_t* rgb, int width, int height);
 // Read-only states have no safe button and must never result in a mouse click.
 inline bool setup_action_clickable(SetupAssistantStep step) {
     return step != SetupAssistantStep::Unknown && step != SetupAssistantStep::Country && step != SetupAssistantStep::WelcomePending;

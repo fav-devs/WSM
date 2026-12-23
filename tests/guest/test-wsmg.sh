@@ -176,6 +176,37 @@ expect "bluetooth install names the lock file" contains "$(sh "$H/bin/wsmg" blue
 expect "bluetooth ports runs wsm-bt-usbmap.sh (no Mac here: no dongle)" contains "$(sh "$H/bin/wsmg" bluetooth ports 2>&1 || true)" "wsm-bt dongle: not attached"
 expect "bluetooth usbmap runs wsm-bt-opencore.sh" contains "$(sh "$H/bin/wsmg" bluetooth usbmap 2>&1 || true)" "wsm-bt-opencore:"
 expect "bluetooth status runs wsm-bt-opencore.sh" contains "$(sh "$H/bin/wsmg" bluetooth status 2>&1 || true)" "wsm-bt-opencore:"
+expect "macos27 is listed in commands" sh -c 'sh "$1/bin/wsmg" commands | grep -qx macos27' _ "$H"
+expect "macos27: usage" rc_is 2 sh "$H/bin/wsmg" macos27 frob
+expect "macos27 build: host-side steps are refused" rc_is 2 sh "$H/bin/wsmg" macos27 build finish
+expect "macos27 status needs a step" rc_is 2 sh "$H/bin/wsmg" macos27 status
+expect "macos27 remove-26: usage" rc_is 2 sh "$H/bin/wsmg" macos27 remove-26 --now
+expect "macos27 apps: usage" rc_is 2 sh "$H/bin/wsmg" macos27 apps
+expect "macos27 apps start needs a number of GB" rc_is 2 sh "$H/bin/wsmg" macos27 apps start "1;id"
+expect "macos27 apps script is in the payload" [ -f "$G/current/src/wsm-guest/macos27/wsm27-apps.sh" ]
+expect "macos27 scripts are in the payload" [ -f "$G/current/src/wsm-guest/macos27/wsm27-build.sh" ]
+expect "macos27 first-login daemon is in the payload" [ -f "$G/current/src/wsm-guest/macos27/com.wsm.firstlogin.plist" ]
+expect "macos27 data step finds wsm-offline-setup.sh" [ -f "$G/current/src/wsm-guest/provision/wsm-offline-setup.sh" ]
+# The steps run as root: as root here wsm27-build.sh answers for real; otherwise the mocked sudo runs it as this
+# user and it stops at its root check, which still shows that wsmg ran the payload's copy through sudo.
+m27_status=$(sh "$H/bin/wsmg" macos27 status fetch 2>&1 || true)
+m27_space=$(sh "$H/bin/wsmg" macos27 build space 2>&1 || true)
+m27_ipsw=$(sh "$H/bin/wsmg" macos27 ipsw 2>&1 || true)
+m27_apps=$(sh "$H/bin/wsmg" macos27 apps status 2>&1 || true)
+if [ "$(id -u)" = 0 ]; then
+    expect "macos27 status runs wsm27-build.sh (no work disk: no result)" contains "$m27_status" "WSM27-BUILD: FAIL fetch"
+    expect "macos27 build space answers (OK or FAIL with the free space)" contains "$m27_space" "GB free"
+    expect "macos27 ipsw answers (no work disk here)" contains "$m27_ipsw" "WSM27-BUILD: FAIL ipsw"
+    expect "macos27 apps status answers (nothing ran here)" contains "$m27_apps" "WSM27-APPS: FAIL stopped before it finished"
+else
+    expect "macos27 ipsw reaches wsm27-build.sh" contains "$m27_ipsw" "WSM27-BUILD: FAIL ipsw needs root"
+    expect "macos27 apps runs wsm27-apps.sh under sudo" grep -q "^sudo -n /bin/bash .*/src/wsm-guest/macos27/wsm27-apps.sh status\$" "$MOCK_LOG"
+    expect "macos27 apps status reaches wsm27-apps.sh" contains "$m27_apps" "WSM27-APPS: FAIL needs root"
+    expect "macos27 status runs wsm27-build.sh under sudo" grep -q "^sudo -n /bin/bash .*/src/wsm-guest/macos27/wsm27-build.sh status fetch\$" "$MOCK_LOG"
+    expect "macos27 status reaches wsm27-build.sh's root check" contains "$m27_status" "WSM27-BUILD: FAIL status needs root"
+    expect "macos27 build space reaches wsm27-build.sh" contains "$m27_space" "WSM27-BUILD: FAIL space needs root"
+fi
+expect "macos27 is in wsmg help" contains "$(sh "$H/bin/wsmg" help)" "macos27 build STEP|status STEP"
 expect "fs status --json" contains "$(sh "$H/bin/wsmg" fs status --json)" '"mounted":false'
 expect "fs mount needs mount_wsmfs" rc_is 3 sh "$H/bin/wsmg" fs mount
 expect "wsmfs boot script is in the payload" [ -f "$G/current/packaging/qemu/virtio-fs-wsm/real-mac/wsmfs-mount.sh" ]

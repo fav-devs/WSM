@@ -48,6 +48,21 @@ int fake_guest(const std::string&, const std::string& script) {
 #define CHECK(x) do { if (!(x)) { std::cerr << "Failed at line " << __LINE__ << ": " #x "\n"; return 1; } } while (0)
 
 int main() {
+    {   // An app's id names its icon file and is quoted in its shortcut.
+        using wsm::runtime::safe_bundle_id;
+        CHECK(safe_bundle_id("com.microsoft.Word"));
+        CHECK(safe_bundle_id("local.wsm.My App"));
+        CHECK(!safe_bundle_id(""));
+        CHECK(!safe_bundle_id(".."));
+        CHECK(!safe_bundle_id("..\\..\\..\\Users\\x\\evil"));
+        CHECK(!safe_bundle_id("../../x"));
+        CHECK(!safe_bundle_id("a\" --flag"));
+        CHECK(!safe_bundle_id("C:x"));
+        wsm::runtime::AppRegistry reg(std::string(std::getenv("TEMP") ? std::getenv("TEMP") : ".") + "\\wsm-bundle-id-test.json");
+        wsm::runtime::AppBundleInfo bad; bad.id = "..\\..\\evil"; bad.name = "Evil";
+        reg.upsert(bad);
+        CHECK(reg.list().empty());
+    }
     using namespace wsm::runtime;
     const FocusBounds focus_target{100,100,500,400,0};
     CHECK(!guest_point_covered(200,108,0,{{400,200,500,400,1}}));
@@ -57,6 +72,11 @@ int main() {
     const auto exposed = visible_title_point(focus_target, {{300,100,200,400,1}},1920,1080);
     CHECK(exposed && !guest_point_covered(exposed->first, exposed->second,0,{{300,100,200,400,1}}));
     CHECK(gui_open_command("com.apple.Safari").find("asuser") != std::string::npos);
+    // Finder without a window is given a folder; with one it only comes to the front.
+    CHECK(app_launch_command("com.apple.finder", "/System/Library/CoreServices/Finder.app", false).find("open \"$HOME\"") != std::string::npos);
+    CHECK(app_launch_command("com.apple.finder", "", true) == gui_open_command("com.apple.finder"));
+    CHECK(app_launch_command("a.b", "/Applications/Bob's.app", false).find("test -d '/Applications/Bob'\\''s.app'") != std::string::npos);
+    CHECK(app_launch_command("a.b", "", false) == gui_open_command("a.b"));
     CHECK(gui_open_command("/Applications/Alice's App.app").find("'\\''") != std::string::npos);
     const auto clicks = synchronized_input_batches({"Mold-position", "Mclick-position", "Eleft-down", "Eleft-up", "Eright-down", "Eright-up"});
     CHECK(clicks.size() == 4 && clicks[0] == "click-position,left-down");
@@ -69,14 +89,14 @@ int main() {
     {
         const std::string up = "{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"wheel-up\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"wheel-up\"}}";
         const std::string down = "{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"wheel-down\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"wheel-down\"}}";
-        // Same-direction notches share one report; a direction change or a click starts a new one.
+        // Every notch gets a report of its own; queued movement goes with the first.
         const auto wheel = synchronized_input_batches({"Mpos", "W" + up, "W" + up, "W" + up, "W" + down, "Eleft-down", "W" + up});
-        CHECK(wheel.size() == 4);
-        CHECK(wheel[0] == "pos," + up + "," + up + "," + up);
-        CHECK(wheel[1] == down && wheel[2] == "left-down" && wheel[3] == up);
+        CHECK(wheel.size() == 6);
+        CHECK(wheel[0] == "pos," + up && wheel[1] == up && wheel[2] == up);
+        CHECK(wheel[3] == down && wheel[4] == "left-down" && wheel[5] == up);
         std::deque<std::string> many;
         for (int i = 0; i < 20; ++i) many.push_back("W" + up);
-        CHECK(synchronized_input_batches(many).size() == 2);   // at most 12 notches per report
+        CHECK(synchronized_input_batches(many).size() == 20);   // one notch per report
         InputCadence wc;
         CHECK(InputCadence::interval(up) == 4);
         wc.delivered(up, 1000);
@@ -96,6 +116,21 @@ int main() {
     CHECK(cadence.wait_ms("{\"type\":\"abs\"}", 102) == 0);
     CHECK(cadence.wait_ms("{\"down\":true}", 102) == 0); // pointer independent of keyboard
     CHECK(InputCadence::interval("{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}") == 3);
+    {
+        // Sideways scrolling: Shift + wheel, ordered across the keyboard and the tablet.
+        const std::string shift_dn = "E{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"}}}";
+        const std::string shift_up = "E{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"}}}";
+        const std::string notch = "W{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"wheel-down\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"wheel-down\"}}";
+        auto b = synchronized_input_batches({shift_dn, notch, shift_up, shift_dn, notch, shift_up});
+        CHECK(b.size() == 4);   // Shift down, two notches (a report each), Shift up
+        InputCadence sc;
+        sc.delivered(b[0], 500);
+        CHECK(sc.wait_ms(b[1], 500) == 2);   // the wheel after the keyboard's Shift
+        sc.delivered(b[1], 502);
+        CHECK(sc.wait_ms(b[2], 502) == 4);   // the next notch 4 ms later
+        sc.delivered(b[2], 506);
+        CHECK(sc.wait_ms(b[3], 506) == 4);   // Shift up after the wheel's last report
+    }
     CHECK(released_input_events({"a"}).find("\"down\":true") == std::string::npos);
     CHECK(released_input_events({"a"}).find("\"data\":\"a\"") != std::string::npos);
     std::vector<uint8_t> corner_pixels(80 * 60 * 4, 255);
@@ -106,6 +141,20 @@ int main() {
     for (size_t i = 3; i < dark_pixels.size(); i += 4) dark_pixels[i] = 255;
     round_window_pixels(dark_pixels.data(), 80, 60, 24);
     CHECK(dark_pixels[(24 * 80 + 24) * 4 + 3] == 255);
+    // Continuous squircle clips deeper along the corner transition (y=0, x=24) than a plain circle,
+    // and replaces dark backdrop-blended boundary pixels along the shoulder with clean interior colour.
+    std::vector<uint8_t> tahoe_pixels(200 * 200 * 4, 255);
+    // Simulate dark backdrop contamination on the top-edge shoulder (y=0, x=27) of a white window.
+    tahoe_pixels[(0 * 200 + 27) * 4 + 0] = 60;
+    tahoe_pixels[(0 * 200 + 27) * 4 + 1] = 60;
+    tahoe_pixels[(0 * 200 + 27) * 4 + 2] = 60;
+    round_window_pixels(tahoe_pixels.data(), 200, 200, 28);
+    CHECK(tahoe_pixels[(0 * 200 + 24) * 4 + 3] < 128);
+    CHECK(tahoe_pixels[(0 * 200 + 27) * 4 + 3] > 0 && tahoe_pixels[(0 * 200 + 27) * 4 + 3] < 255);
+    CHECK(tahoe_pixels[(0 * 200 + 27) * 4 + 0] == tahoe_pixels[(0 * 200 + 27) * 4 + 3]);
+    CHECK(tahoe_pixels[(7 * 200 + 7) * 4 + 3] == 0);
+    CHECK(tahoe_pixels[(12 * 200 + 12) * 4 + 3] == 255);
+    for (size_t i = 0; i < tahoe_pixels.size(); i += 4) CHECK(tahoe_pixels[i] <= tahoe_pixels[i + 3]);
     for (size_t i = 0; i < corner_pixels.size(); i += 4) CHECK(corner_pixels[i] <= corner_pixels[i+3]);
     CHECK(desktop_elapsed_seconds(" 03:01\n") == 181);
     CHECK(desktop_elapsed_seconds("01:02:03") == 3723);
@@ -132,6 +181,8 @@ int main() {
     CHECK(!legacy_install_needs_resume(legacy_launch + "[failed] The macOS installer reported an error before first boot.\n"));
     CHECK(!legacy_install_needs_resume(legacy_launch + "[first_boot] Setting up macOS\n"));
     CHECK(!legacy_install_needs_resume(legacy_launch + "[downloading] Downloading macOS\n"));
+    // The command was typed but arrived garbled every time: nothing was launched, so a retry starts over.
+    CHECK(!legacy_install_needs_resume(legacy_launch + "[failed] WSM's typing into the macOS installer kept arriving garbled. Save a diagnostic report.\n"));
     CHECK(recovery_script_cksum("123456789") == 930766865u);
     CHECK(recovery_script_cksum("") == 4294967295u);
     const auto transfer = recovery_script_transfer(std::string(6000, 'x'), "/tmp/test-script.sh");
@@ -165,6 +216,31 @@ int main() {
     CHECK(qemu_extra_arg("O'Neil") == "'O'\\''Neil'");
     CHECK(qemu_option_path("C:\\Users\\Alice, Smith") == "C:/Users/Alice,, Smith");
     CHECK(payload_extra_args("C:/Users/Alice Smith/payload").find("-drive 'if=none,id=wsmpayload,driver=vvfat,dir=C:/Users/Alice Smith/payload,") == 0);
+    {
+        // vm.toml as reims-ctl writes it. An older WSM set the install options without its own QMP socket (#259).
+        const std::string vm = "C:\\Users\\Alice Smith\\WSM\\vms\\wsm-default";
+        const std::string sock = "\"unix:C:/Users/Alice Smith/WSM/vms/wsm-default/wsm-ctl.sock,server=on,wait=off\"";
+        const std::string install_027 = "extra_args = [\n    \"-set\",\n    \"drive.disk.cache.no-flush=on\",\n]\n";
+        const std::string account_027 = "extra_args = [\n    \"unix:C:/Users/Alice Smith/WSM/vms/wsm-default/wsm-cap.sock,server=on,wait=off\",\n]\n";
+        CHECK(!has_wsm_qmp(install_027, vm)); CHECK(!has_wsm_qmp(account_027, vm)); CHECK(has_wsm_qmp(sock, vm));
+        CHECK(setup_extra_args(install_027 + sock, vm).empty());
+        CHECK(setup_extra_args(account_027 + sock, vm).empty());
+        for (const auto& toml : {std::string("extra_args = []\n"), install_027, sock}) {
+            const auto args = setup_extra_args(toml, vm);
+            CHECK(args.find("cache.no-flush=on") != std::string::npos);
+            CHECK(has_wsm_qmp(args, vm));
+        }
+        // macOS is installed already: the socket is added, but its writes must reach the disk.
+        for (const auto& toml : {account_027, std::string("id=wsmpayload"), account_027 + install_027}) {
+            const auto args = setup_extra_args(toml, vm);
+            CHECK(has_wsm_qmp(args, vm));
+            CHECK(args.find("wsm-cap.sock") != std::string::npos);
+            CHECK(args.find("no-flush") == std::string::npos);
+        }
+        // A runtime moved to another folder: the old socket path doesn't count.
+        CHECK(!setup_extra_args(install_027 + sock, "D:\\WSM\\vms\\wsm-default").empty());
+        CHECK(first_boot_extra_args("D:\\a,b").find("'unix:D:/a,,b/wsm-in.sock,") != std::string::npos);
+    }
     CHECK(setup_memory_mib(16384) == 5120);
     CHECK(setup_memory_mib(8077, "memory_mib = 5120\n") == 5120);
     CHECK(setup_memory_mib(16384, "memory_mib=8192 # existing runtime\n") == 8192);
@@ -225,6 +301,81 @@ int main() {
         }
     }
     CHECK(recognize_setup_assistant(nullptr, 0, 0).step == SetupAssistantStep::Unknown);
+    {
+        // Recovery's language picker (#260): a fixed 800x600 pt card in the middle of the screen. The
+        // fixtures hold that area of real captures, every second pixel.
+        constexpr int kw = 400, kh = 300;
+        auto load_card = [&](const char* name) {
+            std::ifstream f(fs::path(WSM_TEST_FIXTURE_DIR) / name, std::ios::binary);
+            std::string magic; int w = 0, h = 0, max = 0; f >> magic >> w >> h >> max; f.get();
+            std::vector<uint8_t> p(static_cast<size_t>(kw) * kh * 3);
+            f.read(reinterpret_cast<char*>(p.data()), static_cast<std::streamsize>(p.size()));
+            if (!f || w != kw || h != kh) p.clear();
+            return p;
+        };
+        auto on_screen = [&](const std::vector<uint8_t>& card, int w, int h, int scale, int shift_y = 0) {
+            std::vector<uint8_t> screen(static_cast<size_t>(w) * h * 3, 23);
+            const int size = 2 * scale, x0 = w / 2 - kw * scale, y0 = h / 2 - kh * scale + shift_y;
+            for (int y = 0; y < kh * size; ++y) for (int x = 0; x < kw * size; ++x)
+                for (int c = 0; c < 3; ++c)
+                    screen[(static_cast<size_t>(y0 + y) * w + x0 + x) * 3 + c] = card[(y / size * kw + x / size) * 3 + c];
+            return screen;
+        };
+        const auto picker = load_card("recovery_language_tahoe.ppm"), menu = load_card("recovery_menu_tahoe.ppm");
+        CHECK(!picker.empty() && !menu.empty());
+        const struct { int w, h, scale; } displays[] = {
+            {1280, 720, 1}, {1696, 962, 1}, {1920, 1080, 1}, {2304, 1296, 1},   // 16:9
+            {1280, 800, 1}, {1440, 900, 1}, {1920, 1200, 1}, {2560, 1600, 1},   // 16:10
+            {1024, 768, 1}, {3440, 1440, 1}, {3840, 2160, 2}, {2560, 1600, 2},  // others and HiDPI
+        };
+        for (const auto& d : displays) {
+            const auto found = find_recovery_language_picker(on_screen(picker, d.w, d.h, d.scale).data(), d.w, d.h);
+            CHECK(found.visible);
+            // The Continue arrow's middle, 366,270 pt from the screen's, within 2 px.
+            CHECK(std::abs(found.x * d.w / 32767 - (d.w / 2 + 366 * d.scale)) <= 2);
+            CHECK(std::abs(found.y * d.h / 32767 - (d.h / 2 + 270 * d.scale)) <= 2);
+            CHECK(!find_recovery_language_picker(on_screen(menu, d.w, d.h, d.scale).data(), d.w, d.h).visible);
+            // Recovery's main window, whose height on the screen depends on the resolution.
+            for (int shift : {-(d.h / 2 - kh * d.scale), 0, d.h / 2 - kh * d.scale})
+                CHECK(recovery_window_visible(on_screen(menu, d.w, d.h, d.scale, shift).data(), d.w, d.h));
+            CHECK(!recovery_window_visible(on_screen(picker, d.w, d.h, d.scale).data(), d.w, d.h));
+        }
+        // Another language selected: Continue would change the keyboard layout WSM types on.
+        auto other_row = picker;
+        for (int y = 115; y < 127; ++y) for (int x = 134; x < 257; ++x) for (int c = 0; c < 3; ++c) {
+            auto& first = other_row[(y * kw + x) * 3 + c];
+            auto& second = other_row[((y + 12) * kw + x) * 3 + c];
+            std::swap(first, second);
+        }
+        CHECK(!find_recovery_language_picker(on_screen(other_row, 1920, 1080, 1).data(), 1920, 1080).visible);
+        // Continue not drawn yet.
+        auto no_arrow = picker;
+        for (int y = 275; y < 295; ++y) for (int x = 370; x < 395; ++x) for (int c = 0; c < 3; ++c) no_arrow[(y * kw + x) * 3 + c] = 30;
+        CHECK(!find_recovery_language_picker(on_screen(no_arrow, 1920, 1080, 1).data(), 1920, 1080).visible);
+        for (const auto& s : screens) {
+            std::ifstream f(fs::path(WSM_TEST_FIXTURE_DIR) / s.file, std::ios::binary);
+            std::vector<uint8_t> thumb(160 * 90 * 3), screen_1080(1920 * 1080 * 3);
+            f.seekg(-static_cast<std::streamoff>(thumb.size()), std::ios::end);
+            f.read(reinterpret_cast<char*>(thumb.data()), static_cast<std::streamsize>(thumb.size()));
+            CHECK(f);
+            for (int y = 0; y < 1080; ++y) for (int x = 0; x < 1920; ++x) for (int c = 0; c < 3; ++c)
+                screen_1080[(y * 1920 + x) * 3 + c] = thumb[(y / 12 * 160 + x / 12) * 3 + c];
+            CHECK(!find_recovery_language_picker(screen_1080.data(), 1920, 1080).visible);
+            CHECK(!recovery_window_visible(screen_1080.data(), 1920, 1080));
+        }
+        // Three rows instead of four: another window.
+        auto three_rows = menu;
+        for (int y = 140; y < 170; ++y) for (int x = 95; x < 130; ++x) for (int c = 0; c < 3; ++c) three_rows[(y * kw + x) * 3 + c] = 30;
+        CHECK(!recovery_window_visible(on_screen(three_rows, 1920, 1080, 1).data(), 1920, 1080));
+        for (int grey : {0, 23, 30, 255}) {
+            const std::vector<uint8_t> flat(1920 * 1080 * 3, static_cast<uint8_t>(grey));
+            CHECK(!recovery_window_visible(flat.data(), 1920, 1080));
+        }
+        CHECK(!recovery_window_visible(nullptr, 1920, 1080));
+        CHECK(!recovery_window_visible(menu.data(), kw, kh));
+        CHECK(!find_recovery_language_picker(nullptr, 1920, 1080).visible);
+        CHECK(!find_recovery_language_picker(picker.data(), kw, kh).visible);   // smaller than the card
+    }
     {
         auto load_screen = [](const char* name) {
             std::ifstream f(fs::path(WSM_TEST_FIXTURE_DIR) / name, std::ios::binary);
@@ -428,6 +579,44 @@ int main() {
     CHECK(should_isolate_reims_registry(root));
     fs::remove(vm_dir / "vm.toml"); fs::remove(vm_dir); fs::remove(vm_dir.parent_path());
     fs::remove(vm_dir.parent_path().parent_path()); fs::remove(isolated_registry);
+    {   // A VM that lost its vm.toml no longer blocks setup (#303), and its files are kept.
+        const auto vms = root / "stale" / "vms";
+        const auto vm = vms / "wsm-default";
+        const auto list = root / "stale" / "vms.toml";
+        auto write_list = [&](const std::string& text) { std::ofstream(list, std::ios::binary | std::ios::trunc) << text; };
+        const auto u8 = vm.u8string();
+        const std::string dir(u8.begin(), u8.end());
+        fs::create_directories(vms);
+        CHECK(!registration_is_stale(list, "wsm-default", vm));                       // no list at all
+        write_list("vm = []\n");
+        CHECK(!registration_is_stale(list, "wsm-default", vm));
+        write_list("[[vm]]\nname = \"wsm-default\"\ndir = '" + dir + "'\n");
+        CHECK(registration_is_stale(list, "wsm-default", vm));
+        std::string escaped;
+        for (char c : dir) { escaped += c; if (c == '\\') escaped += c; }
+        write_list("[[vm]]\r\nname = \"other\"\r\ndir = 'X:\\other'\r\n\r\n[[vm]]\r\nname = \"wsm-default\"\r\ndir = \"" + escaped + "\"\r\n");
+        CHECK(registration_is_stale(list, "wsm-default", vm));
+        write_list("[[vm]]\nname = \"wsm-default\"\ndir = 'X:\\elsewhere\\wsm-default'\n[[vm]]\nname = \"other\"\ndir = '" + dir + "'\n");
+        CHECK(!registration_is_stale(list, "wsm-default", vm));                       // another installation's
+        write_list("[[vm]]\nname = \"wsm-default\"\ndir = '" + dir + "'\n");
+        CHECK(!registration_is_stale(list, "wsm-default", root / "gone" / "vms" / "wsm-default"));
+        fs::path kept;
+        CHECK(set_aside_broken_vm(vm, kept) && kept.empty());                         // no folder
+        fs::create_directories(vm);
+        CHECK(set_aside_broken_vm(vm, kept) && kept.empty() && fs::exists(vm));       // an empty one
+        for (const char* name : {"wsm-default.old-1", "wsm-default.old-2"}) {
+            fs::create_directories(vm);
+            { std::ofstream(vm / "disk.qcow2") << name; }
+            CHECK(set_aside_broken_vm(vm, kept) && kept == vms / name && !fs::exists(vm));
+            std::ifstream in(kept / "disk.qcow2"); std::string content; in >> content;
+            CHECK(content == name);
+        }
+        fs::create_directories(vm);
+        { std::ofstream(vm / "vm.toml") << "name"; }
+        CHECK(!registration_is_stale(list, "wsm-default", vm));                       // a whole VM is never touched
+        CHECK(!set_aside_broken_vm(vm, kept) && fs::exists(vm / "vm.toml"));
+        fs::remove_all(root / "stale");
+    }
     const auto redirected = root / "redirected-desktop";
     fs::create_directories(redirected);
     std::string report_path;
@@ -435,6 +624,21 @@ int main() {
     CHECK(fs::exists(redirected / "report.txt"));
     { std::ifstream in(redirected / "report.txt"); std::string content; std::getline(in, content); CHECK(content == "setup log content"); }
     CHECK(!write_diagnostic_report({root / "missing-desktop"}, "report.txt", "x", report_path));
+    {
+        const auto log_file = redirected / "diagnostic.log";
+        CHECK(read_diagnostic_tail(log_file, 64) == "(missing)\n");
+        { std::ofstream empty(log_file, std::ios::binary); }
+        CHECK(read_diagnostic_tail(log_file, 64).empty());
+        const std::string sample("a\0b\r\n", 5);
+        { std::ofstream(log_file, std::ios::binary) << sample; }
+        CHECK(read_diagnostic_tail(log_file, 0).empty());
+        CHECK(read_diagnostic_tail(log_file, 64) == sample);
+        CHECK(read_diagnostic_tail(log_file, 5) == sample);
+        CHECK(read_diagnostic_tail(log_file, 4) == sample.substr(1));
+        { std::ofstream(log_file, std::ios::binary) << std::string(128 * 1024, 'x') << sample; }
+        CHECK(read_diagnostic_tail(log_file, 64 * 1024) == std::string(64 * 1024 - sample.size(), 'x') + sample);
+        fs::remove(log_file);
+    }
     const auto programs = root / "start", desktop = root / "desktop";
     fs::create_directories(programs); fs::create_directories(desktop);
     { std::ofstream(programs / "Sketch.lnk") << "existing Windows shortcut";
@@ -473,6 +677,13 @@ int main() {
     CHECK(read_runtime_password(root.string(), value, error) && value == "original123");
     // A saved password that macOS no longer accepts must not block a change (sudo resets it).
     CHECK(captured_script.find("authonly wsm \"$old\" >/dev/null 2>&1 || exit") == std::string::npos);
+    // macOS refused the new password (#198): it kept the old one, so nothing stays pending and the
+    // message says so instead of "interrupted"; the change goes through the old password first.
+    guest_result = 16; error.clear();
+    CHECK(!change_runtime_password_with_runner(root.string(), "new password 123", error, fake_guest));
+    CHECK(!fs::exists(pending_file));
+    CHECK(error.find("refused") != std::string::npos && error.find("interrupted") == std::string::npos);
+    CHECK(captured_script.find("-passwd /Users/wsm \"$old\" \"$new\"") != std::string::npos);
     guest_result = 255; error.clear();
     CHECK(!change_runtime_password_with_runner(root.string(), "new password 123", error, fake_guest));
     CHECK(fs::exists(pending_file));
@@ -507,6 +718,43 @@ int main() {
     fs::remove(password_file); fs::remove(root / "apps.json");
     fs::remove(root / "runtime" / "config" / "guest"); fs::remove(root / "runtime" / "config");
     fs::remove(root / "runtime"); fs::remove(root);
+    {   // #139: dark from the installer (20 GB) through a black first boot (39 GB, then quiet)
+        wsm::runtime::DarkFirstBoot dark;
+        const int limit = 45 * 60;
+        uint64_t size = 20000000000ull;
+        bool fired = false;
+        int t = 0;
+        for (; t < 3600; t += 10) { size += 5300000ull * 10; fired |= dark.update(true, t, size, limit); }   // install writes ~19 GB
+        CHECK(!fired);
+        for (; t < 3600 + limit + 60 && !fired; t += 10) fired = dark.update(true, t, size + (t % 50) * 1000, limit);   // quiet
+        CHECK(fired);
+        CHECK(t >= 3580 + limit);   // 45 min after the last 100 MB step (every 20 s while installing)
+        wsm::runtime::DarkFirstBoot lit;   // a picture resets the wait
+        CHECK(!lit.update(true, 0, 39000000000ull, limit));
+        CHECK(!lit.update(false, limit - 10, 39000000000ull, limit));
+        CHECK(!lit.update(true, limit + 10, 39000000000ull, limit));
+        wsm::runtime::DarkFirstBoot partial;   // macOS not fully written yet
+        CHECK(!partial.update(true, 0, 30000000000ull, limit));
+        CHECK(!partial.update(true, limit + 10, 30000000000ull, limit));
+    }
+    {
+        // The VM restarted into Recovery in the middle of an installation (#294, #268): nothing
+        // installs any more, and setup waited up to 4 hours.
+        CHECK(!legacy_install_needs_resume("19:40:52 guest$ \"$A/Contents/Resources/startosinstall\" --agreetolicense --volume \"$V\"\n"
+                                           "19:45:30 the installation stopped: macOS restarted into Recovery\n"));
+        wsm::runtime::BackInRecovery back;
+        const int limit = 120;
+        const uint64_t size = 6200000000ull;
+        CHECK(!back.update(true, 180, size, limit));
+        CHECK(!back.update(true, 290, size + 5000000ull, limit));   // log writes don't count
+        CHECK(back.update(true, 300, size, limit));
+        wsm::runtime::BackInRecovery passing;    // Recovery's window while it shuts down
+        CHECK(!passing.update(true, 180, size, limit));
+        CHECK(!passing.update(false, 250, size, limit));
+        CHECK(!passing.update(true, 310, size, limit));
+        wsm::runtime::BackInRecovery writing;    // still installing
+        for (int t = 0; t < 1200; t += 10) CHECK(!writing.update(true, t, size + t * 5000000ull, limit));
+    }
     std::cout << "App paths, registry and password transaction tests passed.\n";
     return 0;
 }

@@ -117,6 +117,20 @@ back to app windows. Ctrl+Alt+Win releases the keyboard when full screen: [deskt
 | **Inside the Mac** | One versioned guest payload (`wsmg`) that updates itself, a menu-bar Companion that shows Windows from the Mac, and running Mac apps mirrored in the tray. | [guest-bundle](docs/guest-bundle.md), [companion](docs/companion.md), [mac-apps-mirroring](docs/mac-apps-mirroring.md), [wsm-menu](docs/wsm-menu.md) |
 | **Unattended setup** | First-boot provisioning (account, locale, SSH, agent) and the macOS privacy grants WSM's helpers need, without clicking through dialogs. | [unattended-setup](docs/unattended-setup.md), [unattended-grants](docs/unattended-grants.md) |
 | **Virtual devices** | A shared-memory bus between Windows and the Mac for sound, microphone, camera, game controllers and dedicated USB devices. Windows keeps the hardware. | [wsm-bus](docs/wsm-bus.md), [virtual-devices](docs/virtual-devices.md) |
+| **macOS 27 (experimental)** | Build macOS 27 from a running macOS 26 with Liberator's kit, next to 26 on the same disk, then remove 26 to get the space back. Started from the Manager (Settings > macOS 27) or `wsm macos27 build`; every step runs in the Mac through `wsmg macos27`. | [macos27](docs/macos27.md) |
+
+### Uninstalling
+
+Save your Mac documents, then uninstall WSM from **Settings > Apps > Installed apps** in Windows. The uninstaller:
+
+- stops the macOS runtime and closes WSM;
+- removes WSM's program files, its Start menu and Desktop shortcuts, the shortcut of every Mac app, taskbar pins of WSM and of Mac apps, its `.dmg`, `.pkg` and `.app` file associations and its startup entry;
+- removes what WSM keeps outside its folder: the copy of the runtime's SSH key in `%LOCALAPPDATA%\WSM`, and its streamed frame, update downloads and diagnostic reports in `%TEMP%`, as well as its logs and the WSM window's browser cache;
+- asks whether to delete the macOS runtime as well (macOS, the Mac apps in it, their documents and the downloaded installer). Choose **No** to keep it for a later installation in the same folder; a silent uninstall always keeps it.
+
+WSM installs no Windows service, scheduled task or driver, and writes only to your user account (`HKCU`). Windows Hypervisor Platform stays on; turn it off in **Turn Windows features on or off** if nothing else uses it.
+
+If you kept the runtime, it stays in the WSM folder (`%LOCALAPPDATA%\Programs\WSM` by default): `runtime` holds macOS and its settings, `cache` the downloads and tools. If you moved the runtime with **Choose storage location**, its disk and installer are in the folder named in `runtime\config\storage-path.txt`. Delete those folders to remove everything.
 
 ## Screenshots
 
@@ -175,11 +189,46 @@ written, or exists only as a study.
 | Unattended first boot and privacy grants | Experimental | Linux tests with mocked macOS tools |
 | WSM bus (shared memory between Windows and the Mac) | Run live | Kext loaded and device present in the Mac |
 | Sound, microphone, camera, input, dedicated USB | Experimental | Not verified end to end; USB pass-through needs a driver install |
+| macOS 27 build (`wsm macos27`) | Experimental | Merged from WSM 0.2.9, with a switch back to macOS 26; not yet run on this fork |
 | AMD Radeon GPUs | Run live | Radeon RX 5700 with Metal 3; other AMD cards not tested ([amd-gpu](docs/amd-gpu.md)) |
 | GPU selection | Experimental | Unit tests |
 | Adaptive memory | Run live | Running in the Mac; Windows does not reclaim the freed memory on every setup |
 | File clipboard, per-app jump lists, `/Applications` in Explorer | Planned | Not written |
 | Bluetooth LE bridge, Wi-Fi | Planned | Study only |
+
+### What is the macOS password?
+
+WSM creates the macOS user `wsm` with a random password and signs in automatically. When a Mac app asks for an administrator password, open WSM's **Settings > Runtime password** and select **Show**; you can change it there too.
+
+### Does it run on Windows 10?
+
+Yes, Windows 10 21H2 or newer (and Windows 11), with Windows Hypervisor Platform turned on.
+
+### Windows Defender warns about WSM
+
+WSM's installer and programs are not code-signed yet, so SmartScreen and some antivirus products flag them as unknown. Download WSM only from this repository's Releases page.
+
+### My GPU is refused, or setup stops at 42 %
+
+macOS's GPU acceleration (reims-vgpu) needs a Vulkan 1.3 driver with a few features older integrated GPUs lack (Intel UHD 6xx, some Iris Xe drivers). WSM then switches to compatible graphics (VMware SVGA, no acceleration) by itself; Settings > Graphics shows which one is in use and switches back.
+
+If macOS Recovery asks for its language before setup can continue, setup answers it in English by itself; leave English selected. If setup still stops at 42 % with "WSM couldn't take control of the macOS installer", report it with `logs/provision.log` and `cache/tmp/prov_screen.ppm` (zipped) from the WSM folder: the picture shows what Recovery was waiting for.
+
+### Setup stays at 58–63 %
+
+macOS can restart into Recovery in the middle of the installation. Setup notices that after about 2 minutes and starts the installation again on the same disk, without downloading macOS again. If it ends in Recovery three times, setup stops with a message; report it with `logs/provision.log` and `logs/last-installer-screen.ppm` (zipped) from the WSM folder.
+
+### App windows stay black on AMD integrated graphics
+
+Ryzen integrated GPUs often get only 512 MB of dedicated memory, and the driver resets the GPU when macOS composites its first windows. WSM switches to compatible graphics after that happens twice. To keep GPU acceleration, raise the integrated GPU's memory in BIOS/UEFI (often **UMA Frame Buffer Size**, under AMD CBS > NBIO > GFX Configuration) to 2–4 GB, then select GPU acceleration again in Settings > Graphics.
+
+### Setup can't reach Apple or GitHub
+
+Setup downloads macOS from Apple (`swscan.apple.com`) and OpenCore from GitHub. On networks that block them, connect through a VPN, or select **Use an installer I already have…** in setup and pick a `macOS-…-offline-installer.img` that WSM downloaded before (on this or another PC).
+
+### Can I run other macOS versions?
+
+WSM installs macOS Tahoe (26). **macOS 27** is experimental: on a working Tahoe runtime with GPU acceleration, **Settings > macOS 27 > Build macOS 27** builds it next to 26 with [Liberator](https://github.com/nullmoth/liberator) (nullmoth, PolyForm Noncommercial 1.0.0; WSM downloads it from its official release and checks it). It needs about **100 GB free**, and building and installing it can take **several hours**, substantially longer than the ordinary Tahoe setup. Start it when the PC is not needed for demanding work so the CPU and storage load does not interrupt your work; leave the PC powered on and connected to the internet. Settings shows the build progress, and the process resumes from its saved stage after WSM closes or Windows restarts. After completion, macOS 27 starts by default. **Remove macOS 26** can then reclaim Tahoe's space; Recovery is retained for repairs. This experimental workflow has been fully tested on one NVIDIA-equipped PC.
 
 ## Roadmap
 
@@ -280,6 +329,20 @@ More questions: [docs/faq.md](docs/faq.md). Problems: [docs/troubleshooting.md](
 1. Run `wsm doctor`, and export diagnostics from **Manager > Settings > General**.
 2. Look through [troubleshooting](docs/troubleshooting.md) and the [FAQ](docs/faq.md).
 3. Send the report as [SUPPORT.md](SUPPORT.md) describes.
+
+What you need:
+
+- Visual Studio 2022 or later (or its Build Tools) with **Desktop development with C++** (MSVC v143 or later and a Windows 10/11 SDK);
+- CMake 3.25 or later;
+- the Microsoft.Web.WebView2 NuGet package, at the version `.github/workflows/ci.yml` pins, extracted into `third_party/webview2`.
+
+```powershell
+cmake -S . -B build/native -G "Visual Studio 17 2022" -A x64
+cmake --build build/native --config Release --parallel
+ctest --test-dir build/native -C Release --output-on-failure -E wsm_runtime_storage_tests
+```
+
+The tests use `%TEMP%`, so they run from any folder and drive. `wsm_runtime_storage_tests` makes junctions on other drives and is left out above. `scripts/build-reims-vgpu.ps1` builds the GPU runtime in `<WSM folder>\upstream\reims-vgpu` with the portable MSYS2 toolchain in `<WSM folder>\toolchains\msys64`; it takes the WSM folder from its own location, or from `%WSM_ROOT%`.
 
 ## Contributing, support and security
 

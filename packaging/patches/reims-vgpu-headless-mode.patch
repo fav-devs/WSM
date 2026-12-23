@@ -1,0 +1,41 @@
+diff --git a/crates/reims-vgpu/src/graphics.rs b/crates/reims-vgpu/src/graphics.rs
+index 86d3dff6a..646c43ff2 100644
+--- a/crates/reims-vgpu/src/graphics.rs
++++ b/crates/reims-vgpu/src/graphics.rs
+@@ -510,6 +510,26 @@ const FALLBACK_MODE: Mode = Mode {
+     scale_120ths: 0,
+ };
+ 
++/// WSM (local): the mode a display without a window offers. `REIMS_VGPU_HEADLESS_MODE` gives its
++/// size, `<width>x<height>` (WSM runs the device headless and chooses the guest's screen size
++/// there, #165), its width rounded down to a multiple of 16 and its height to even as a window's
++/// are, each side 640 to 7680; otherwise, or for a size past those, [`FALLBACK_MODE`]. Read once.
++fn wsm_env_headless_mode() -> Mode {
++    static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
++    *MODE.get_or_init(|| {
++        let parsed = std::env::var("REIMS_VGPU_HEADLESS_MODE").ok().and_then(|v| {
++            let (w, h) = v.trim().split_once(['x', 'X'])?;
++            let (w, h) = (w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?);
++            let ok = |v: u32| (640..=7680).contains(&v);
++            (ok(w) && ok(h)).then_some((w / 16 * 16, h / 2 * 2))
++        });
++        match parsed {
++            Some((width, height)) => Mode { width, height, ..FALLBACK_MODE },
++            None => FALLBACK_MODE,
++        }
++    })
++}
++
+ /// The displays `config` makes ([`GraphicsConfig::display_count`]): 0 and 1 are one;
+ /// [`Error::InvalidArgument`] for a count past `RGFX_DISPLAYS_MAX`, display windows that are
+ /// not one for each display from 1 where display 0 has a window, and none where it has none, or,
+@@ -6889,7 +6909,8 @@ struct HeadlessScreen {
+ /// either, at [`FALLBACK_MODE`]'s 60 Hz and with no scale.
+ fn headless_mode(asked: Option<(u16, u16)>) -> Mode {
+     let Some((width, height)) = asked.filter(|&(w, h)| w != 0 && h != 0) else {
+-        return FALLBACK_MODE;
++        // WSM (local): REIMS_VGPU_HEADLESS_MODE where the config asks for no size.
++        return wsm_env_headless_mode();
+     };
+     let (width, height) = geometry::offered_mode((u64::from(width), u64::from(height)));
+     let clamp = |v: u64| u32::try_from(v.max(1)).unwrap_or(u32::MAX);

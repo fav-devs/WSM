@@ -546,6 +546,7 @@ void CanvasController::reload_settings(int64_t now) {
     char env[16]{};
     if (GetEnvironmentVariableA("WSM_CANVAS", env, sizeof(env)) > 0)
         if (auto m = canvas::parse_mode(env)) s.mode = *m;
+    if (deps_.single_head && deps_.single_head()) s.mode = canvas::Mode::Off;   // no head 1 to plug in or read
     bool changed = false;
     {
         std::lock_guard<std::mutex> lk(mu_);

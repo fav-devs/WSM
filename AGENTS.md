@@ -23,6 +23,13 @@ An exception to the above is allowed only when it is a **must** (the thing canno
 **stop and ask the user**, say why it is unavoidable, and wait for a yes. Do not decide it yourself. If the user
 agrees, record the exception and the reason in `docs/guest-bundle.md`.
 
+Approved exceptions:
+
+- **macOS 27 first boot** (approved by the user): the macOS 27 build's `data` step (`wsmg macos27 build data`)
+  writes a few files to 27's `/Library/WSM` and installs the `com.wsm.firstlogin` LaunchDaemon there, because 27 has
+  no payload when it first starts. This is the same pattern as the 26 first-boot staging. See `docs/macos27.md` and
+  `docs/guest-bundle.md`.
+
 ## Other standing rules
 
 - Do not push to `main`; work on branches. Ask before posting issues or comments upstream.

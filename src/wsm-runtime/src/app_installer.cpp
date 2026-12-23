@@ -122,7 +122,15 @@ int run_hidden_w(std::wstring cmdline, DWORD timeout_ms) {
 } // namespace
 
 bool png_to_ico(const std::string& png_path, const std::string& ico_path) {
-    // Multi-resolution (16..256) ico from the guest's master png; see icon_builder.hpp.
+    // A copy cut short (the guest busy, SSH dropped) has no IEND chunk: it drew as an empty tile.
+    {
+        std::ifstream in(png_path, std::ios::binary);
+        if (!in) return false;
+        std::string png((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        if (png.size() < 24 || png.compare(1, 3, "PNG") != 0) return false;
+        if (png.find("IEND", png.size() > 64 ? png.size() - 64 : 0) == std::string::npos) return false;
+    }
+    // Multi-resolution (16..256) ico from the guest's master png, written atomically; see icon_builder.hpp.
     return master_png_to_ico(png_path, ico_path);
 }
 
@@ -295,7 +303,7 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
             else if (line.rfind("ERROR ", 0) == 0) last_error = line.substr(6);
             else if (line.rfind("APP ", 0) == 0) {
                 auto f = split(line.substr(4), '\t');
-                if (f.size() >= 5 && !f[0].empty()) found.push_back({f[0], f[1], f[2], f[3], f[4]});
+                if (f.size() >= 5 && safe_bundle_id(f[0])) found.push_back({f[0], f[1], f[2], f[3], f[4]});
             }
         });
     if (rc == WindowStreamer::kToolCopyFailed) { fail("The installer couldn't be copied into the macOS runtime."); return; }
@@ -313,7 +321,13 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
         std::string png = root_ + "\\runtime\\apps\\icons\\" + a.id + ".png";
         std::string ico = root_ + "\\runtime\\apps\\icons\\" + a.id + ".ico";
         fs::create_directories(root_ + "\\runtime\\apps\\icons", ec);
-        if (streamer_.copy_from_guest(a.png, png)) png_to_ico(png, ico);
+        if (streamer_.copy_from_guest(a.png, png)) {
+            // An empty placeholder (#252): the icon macOS drew for the System Apps folder.
+            const std::string sys = root_ + "\\runtime\\apps\\icons\\system\\" + a.id + ".png";
+            if (fs::file_size(png, ec) < kPlaceholderIconBytes && fs::file_size(sys, ec) >= kPlaceholderIconBytes && !ec)
+                fs::copy_file(sys, png, fs::copy_options::overwrite_existing, ec);
+            png_to_ico(png, ico);
+        }
 
         AppBundleInfo info;
         info.id = a.id;

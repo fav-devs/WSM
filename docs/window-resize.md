@@ -75,7 +75,7 @@ a few points short).
   `DISPLAY <w> <h>` (the closest display mode of the monitor's shape). It checks every 10 s, asks for each size once,
   undoes a result smaller than before (`DISPLAY RESTORE`), and starts over when Desktop mode ends.
   `WSM_MATCH_MONITOR=0` turns it off. The window reporter reads the display mode about once a second and sends a new
-  `S <w> <h>` when it changed, so cropping, clamping and the menu bar follow. Log: `screen: ...` lines in
+  `S <w> <h> [menu bar height]` when it changed, so cropping, clamping and the menu bar follow. Log: `screen: ...` lines in
   `logs\window-stream.log`. If the virtual display offers no bigger mode, a maximized window still shows the Mac
   window centered in it.
 - **Green button**: unchanged semantics (#150): Windows fullscreen on the monitor, Mac window sized to the runtime

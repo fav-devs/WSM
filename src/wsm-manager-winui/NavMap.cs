@@ -46,6 +46,7 @@ public static class NavMap
     public static readonly (string Tag, string Section, string Label)[] Added =
     {
         ("Resources", "storage", "Disk space"),
+        ("Settings", "macos27", "macOS 27"),
     };
 
     // A page tag or title, new or old, any case (also "Settings/mac" for a section): where to go. Null if unknown.

@@ -1,31 +1,55 @@
-QEMU baseline: steelbrain/qemu-reims-vgpu, 4571bc5fecb039e8cfd6837e077810fbe074e11b
-Compatibility patches reproduced from Nwflower/Reims-Go tag runtime-3731afd-p3:
-https://github.com/Nwflower/Reims-Go/tree/runtime-3731afd-p3/patches
+QEMU baseline: steelbrain/qemu-reims-vgpu, c143c2f437 (the vendor/qemu of steelbrain/reims-vgpu
+26fbaaa67, 2026-12-14). Until 2026-12-14 WSM used 4571bc5fecb0 with reims-vgpu 3731afd; the
+newer reims-vgpu fixes the black Liquid Glass of macOS 27 (toolbar buttons and title bars drawn
+black) and the window corruption that came with it.
 
-Applied in this order:
-qemu-whpx-win10-compat.patch
-qemu-whpx-win10-startup-ipis.patch
-qemu-whpx-nested-virt-nonfatal.patch
-qemu-whpx-keep-vcpu0.patch (WSM: vCPU 0 is made once, never deleted and made again;
-  Windows 10 19045 refused the second make with hr=80070057)
-qemu-vnc-60hz-refresh.patch (WSM: the VNC server checks for changes every 16 ms and backs off
-  to at most 100 ms when idle, instead of 30 ms up to 3 s; WSM streams app windows from it,
-  so animations and scrolling arrive at ~57 fps instead of ~31)
-qemu-display-latency.patch (WSM, after the one above: a frame the guest shows is read about
-  2 ms after the GPU interrupt that completes it and sent as soon as it is read, instead of
-  at the next VNC refresh, up to 100 ms on a quiet screen, and the one after it; VNC returns
-  to its fast interval at once. A key's echo: ~200 ms -> ~30 ms)
-qemu-usb-kbd-1ms.patch (WSM: usb-kbd's high-speed endpoint is polled every 1 ms, as the
-  tablet's, instead of 8 ms)
+Applied, in this order:
+qemu-whpx-wsm.patch (target/i386/whpx/whpx-all.c), WSM's Windows Hypervisor Platform changes:
+  - Windows 10 compatibility and its startup IPIs, reproduced from Nwflower/Reims-Go tag
+    runtime-3731afd-p3 (https://github.com/Nwflower/Reims-Go/tree/runtime-3731afd-p3/patches).
+    The nested-virtualisation fallback of that set is upstream now.
+  - vCPU 0 is made once, never deleted and made again: Windows 10 19045 refused the second make
+    with hr=80070057.
+qemu-vnc-and-display-latency.patch (ui/vnc.c, ui/console.c, include/ui/console.h,
+  hw/display/reims-graphics-pci.c):
+  - the VNC server checks for changes every 16 ms and backs off to at most 100 ms when idle,
+    instead of 30 ms up to 3 s; WSM streams app windows from it, so animations and scrolling
+    arrive at ~57 fps instead of ~31.
+  - a frame the guest shows is read about 2 ms after the GPU interrupt that completes it and sent
+    as soon as it is read, instead of at the next VNC refresh, up to 100 ms on a quiet screen;
+    VNC returns to its fast interval at once. A key's echo: ~200 ms -> ~30 ms.
+qemu-usb-kbd-1ms.patch (hw/usb/dev-hid.c): usb-kbd's high-speed endpoint is polled every 1 ms, as
+  the tablet's, instead of 8 ms.
 
 The patches retain QEMU's GPL licensing. The baseline sources and patches are
 required to reproduce this QEMU binary; they do not change the macOS disk.
 
-Also linked into this QEMU (reims-vgpu's library, built by cargo xtask dist):
-metal2vulkan-vk-incomplete.patch, applied to steelbrain/metal2vulkan at
-0b0ac58eb0f69ed3b37007fbdf3b135a46f90699 (vkEnumeratePhysicalDevices taking VK_INCOMPLETE
-from the count query: hybrid AMD + NVIDIA laptops, WSM issue #161), used by the build through
-reims-vgpu-use-patched-metal2vulkan.patch (a Cargo [patch] to that local copy).
+Also linked into this QEMU (reims-vgpu's library, built by its install-ctl.sh):
+metal2vulkan-vk-incomplete.patch, applied to steelbrain/metal2vulkan at 2b45a18b5 (the commit
+  reims-vgpu 26fbaaa67 pins): vkEnumeratePhysicalDevices taking VK_INCOMPLETE from the count query
+  (hybrid AMD + NVIDIA laptops, WSM issue #161). The Radeon buffer-offset carry fix (WSM issue
+  #172) is upstream in that commit.
+reims-vgpu-use-patched-metal2vulkan.patch: a Cargo [patch] to that local copy, in
+  <WSM folder>\upstream\metal2vulkan-wsm.
+reims-vgpu-headless-mode.patch, applied to reims-vgpu: a display without a window offers the
+  size REIMS_VGPU_HEADLESS_MODE=<width>x<height> gives when none is asked, so the Mac screen size
+  WSM's Settings chooses reaches macOS (WSM issue #165).
 
-reims-ctl (cargo install from reims-vgpu 3731afd): reims-ctl-windows-arm64-tcg.patch
-(Windows on arm64 runs the x86-64 guest on TCG; REIMS_ACCEL=tcg asks for TCG anywhere).
+reims-ctl (cargo install from reims-vgpu 26fbaaa67): reims-ctl-wsm.patch
+  - Windows on arm64 runs the x86-64 guest on TCG; REIMS_ACCEL=tcg asks for TCG anywhere, and
+    WHPX without nested virtualisation is not fatal.
+  - a VM of one display gets reims-graphics-pci with displays=1 and no connected state when
+    REIMS_ONE_DISPLAY_DEVICE=1 (WSM sets it for macOS 27 runtimes only, macos27.hpp). With
+    four (displays=4,connected=1) the macOS 27 drivers, which don't take the display-connect
+    feature, left display 0 a quarter of the scanout memory: a 1744x984 screen, not 1920x1080.
+    macOS 26 runtimes keep the four: this fork plugs heads 1-3 in while they run (window mode's
+    canvas display, extra Mac displays), and QEMU won't start a VNC server for a head the device
+    doesn't have. (This fork's change to WSM 0.2.8's patch; reims-ctl's own tests pass with it.)
+  - a start that finds older guest kexts in a VM's OpenCore image replaces only those kext files
+    in a copy of a qcow2 image too (it reads the image into a raw copy), and takes a MaxKernel
+    of 99.99.99 as no cap. WSM's macOS 27 runtime boots from a qcow2 image of its own whose
+    kit capped the kexts, which WSM's 27 build lifts so; without this an update made that image
+    new from scratch, without 27's kexts, and macOS 27 no longer started.
+
+The local branches holding these trees: reims-vgpu `wsm` (and `wsm-3731afd`, the one before),
+its vendor/qemu `wsm` (and `wsm-4571bc5`), metal2vulkan-wsm `wsm-2b45a18`.

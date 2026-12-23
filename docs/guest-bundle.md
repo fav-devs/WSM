@@ -254,6 +254,11 @@ In the payload, each old name is a shim, `shims/<old name>`, that runs `wsmg <su
 | `src/wsm-guest/firstboot/wsm-firstboot.sh` | `wsmg firstboot` | |
 | `src/wsm-guest/firstboot/wsm-stage-firstboot.sh` | `wsmg stage-firstboot ARGS` | |
 | `src/wsm-guest/provision/wsm-network-setup.sh` | `wsmg network-setup ARGS` | |
+| `src/wsm-guest/agent/wsm-timezone.sh` | `wsmg timezone ZONE` | copy + run -> `~/bin/wsmg timezone ZONE` (the host's time zone, at each connect) |
+| `src/wsm-guest/macos27/wsm27-build.sh` | `wsmg macos27 build STEP\|status STEP\|log STEP\|ipsw` | root (`sudo -n` in wsmg); was copied to `~/Library/Caches/WSM/macos27` and run with `sudo -n bash` in WSM 0.2.8; [macos27.md](macos27.md) |
+| `src/wsm-guest/macos27/wsm27-apps.sh` | `wsmg macos27 apps start GB\|status` | root, in 27: 26's apps, copied in the background from its read-only mounted volume; was copied and run by hand in WSM 0.2.9 |
+| `src/wsm-guest/macos27/wsm27-remove-26.sh` | `wsmg macos27 remove-26 [--apply]` | root; was copied and run by hand in 0.2.8 |
+| `src/wsm-guest/macos27/wsm27-tune.sh` | `wsmg macos27 tune` | root; in a 27 with no payload yet, the copy in 27's `/Library/WSM` (below) |
 | `src/wsm-guest-agent/install-notify.sh` | `wsmg notify ARGS` (+ `wsmg agents enable notify`) | |
 | `src/wsm-guest-agent/link_router/install-link-router.sh` | `wsmg link ARGS` | |
 | `src/wsm-guest-agent/build-all.sh` | `wsmg build` | |
@@ -299,6 +304,7 @@ Every file WSM runs inside a set-up Mac comes from the payload, so a new Mac get
 |---|---|---|
 | zsh/sh scripts in `src/wsm-guest/agent` (trim, desktop, icons, app check and install, shrink, simulator tuning, full-session account, `wsm.toml` `[guest]`, the app library) | yes | `wsmg <command>` |
 | first boot, network setup | yes | `wsmg firstboot`, `wsmg stage-firstboot`, `wsmg network-setup` |
+| the macOS 27 build: `src/wsm-guest/macos27` (build, apps, remove-26, tune, first-login watchdog and its LaunchDaemon) and `provision/wsm-offline-setup.sh`, which its data step runs on 27's Data volume | yes | `wsmg macos27 ...` (root); [macos27.md](macos27.md) |
 | compiled helpers: `wsm-agent` (modes winshot, apps, notify, netwatch, winbus, guest, sim, watchdog), wsm_session, wsm_dropper | yes (sources; built at install, or prebuilt) | published copies, `wsmg pump/winshot/apps/ui/sim/...`, `wsmg agent MODE` |
 | apps: WSM Companion, WSM Link Router | yes | `wsmg companion`, `wsmg link` |
 | TCC grants, SIP, signing | yes | `wsmg grants/sip/signing/sign-file` |
@@ -312,7 +318,8 @@ Outside it on purpose:
 
 | Part | Why |
 |---|---|
-| `src/wsm-guest/provision/wsm-offline-setup.sh`, `wsm-stage-installer.sh` | They run in the macOS installer or Recovery, before the Mac exists, so before anything can be installed into it. |
+| `src/wsm-guest/provision/wsm-offline-setup.sh` (setup's copy), `wsm-stage-installer.sh` | They run in the macOS installer or Recovery, before the Mac exists, so before anything can be installed into it. The payload carries a copy of `wsm-offline-setup.sh` for the macOS 27 build only. |
+| What the macOS 27 build puts into 27 before its first start: `/Library/WSM/first-login-watchdog.sh`, `wsm27-tune.sh`, `wsm27-remove-26.sh` and the LaunchDaemon `/Library/LaunchDaemons/com.wsm.firstlogin.plist` (run once at 27's first boot) | Same reason as first boot: macOS 27 has no payload until WSM installs one there after it is up. They are copies the payload's `wsmg macos27 build data` lays down, like `wsmg stage-firstboot` does for 26; not a separate helper with its own permissions. After the payload is in 27, `wsmg macos27 tune` and `remove-26` run the payload's own copies. |
 | Kexts: `src/wsm-fs-client` (WsmFsClient), `src/wsm-fs-kext`, `src/wsm-probe-kext` | A kext is loaded from OpenCore, which the host edits; it needs the Kernel Debug Kit to build and SIP rules to load. `wsm-fs-kext` and `wsm-probe-kext` are experiments. `wsmg fs status` reports whether WsmFsClient is loaded. |
 | WSM bus (WsmBus.kext, libwsmbus, wsmbusctl, the audio HAL plug-in, the camera extension) | Branch `feature/wsm-bus`, not merged into `feature/all` yet. Its user-space parts (libwsmbus, wsmbusctl, the HAL plug-in bundle, the camera extension app) belong in the payload once it is; the kext goes the same way as WsmFsClient. |
 

@@ -2,6 +2,7 @@
 #include "wsm/child_processes.hpp"
 #include "wsm/provisioner.hpp"
 #include "wsm/host_probe.hpp"
+#include "wsm/process_identity.hpp"
 #include "wsm/qmp_unix.hpp"
 #include "wsm/setup_assistant.hpp"
 #include "wsm/ssh_private_key.hpp"
@@ -10,6 +11,7 @@
 #include "wsm/qmp_locate.hpp"
 #include "wsm/guest_app_path.hpp"
 #include "wsm/runtime_storage.hpp"
+#include "wsm/reims_registry.hpp"
 #include "wsm/recovery_script.hpp"
 #include "wsm/setup_resume.hpp"
 #include "wsm/ssh_tools.hpp"
@@ -17,6 +19,11 @@
 #include "wsm/ssh_port.hpp"
 #include "wsm/drive_kind.hpp"
 #include "wsm/vm_guest_detect.hpp"
+#include "wsm/macos27.hpp"
+#include "wsm/opencore_switch.hpp"
+#include "wsm/event_log.hpp"
+#include "wsm/setup_messages.hpp"
+#include "wsm/graphics_fallback.hpp"
 
 #include <windows.h>
 
@@ -26,6 +33,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <optional>
 #include <random>
 #include <sstream>
 
@@ -53,7 +61,9 @@ constexpr const char* kColourFns =
     "F(){ printf \"\\033[$1m\\033[2J\\033[3J\\033[H\";i=0;while [ $i -lt 40 ];do printf '%130s\\n' '';i=$((i+1));done;printf '\\033[0m';};"
     "G(){ F 42;};R(){ F 41;};";
 
-enum class Verdict { None, Green, Red };
+// Garbled (magenta): the typed command never ran because keystrokes were lost and Bash
+// couldn't parse what arrived (#170); it is typed again, slower.
+enum class Verdict { None, Green, Red, Garbled };
 std::string read_all(const std::string& path);
 
 } // namespace
@@ -89,15 +99,14 @@ Provisioner::Provisioner(std::string root) : root_(std::move(root)) {
 Provisioner::~Provisioner() { if (worker_.joinable()) worker_.detach(); }
 
 void Provisioner::log(const std::string& line) const {
-    fs::create_directories(root_ + "\\logs");
-    std::ofstream f(root_ + "\\logs\\provision.log", std::ios::app);
-    SYSTEMTIME st; GetLocalTime(&st);
-    char ts[32]; snprintf(ts, sizeof(ts), "%02d:%02d:%02d ", st.wHour, st.wMinute, st.wSecond);
-    f << ts << line << "\n";
+    wsm::core::append_log(root_, "provision.log", line, 8ull << 20);
 }
 
 void Provisioner::set(ProvState s, double pct, const std::string& title, const std::string& detail) {
     std::lock_guard<std::mutex> l(mu_);
+    // The main log gets each new stage once, not every progress update.
+    if (s != snap_.state || title != snap_.title)
+        wsm::core::log_event(root_, wsm::core::LogLevel::Info, "setup", std::to_string(static_cast<int>(pct)) + "% " + title);
     snap_.state = s; snap_.percent = pct; snap_.title = title; snap_.detail = detail;
     log(std::string("[") + prov_state_name(s) + "] " + title + (detail.empty() ? "" : " — " + detail));
 }
@@ -108,6 +117,8 @@ void Provisioner::fail(const std::string& why) {
         snap_.state = ProvState::Failed; snap_.error = why;
     }
     log("[failed] " + why);
+    wsm::core::log_event(root_, wsm::core::LogLevel::Error, "setup", "failed at " + std::to_string(static_cast<int>(snapshot().percent)) +
+                         "% (" + snapshot().title + "): " + why);
 }
 
 ProvSnapshot Provisioner::snapshot() const { std::lock_guard<std::mutex> l(mu_); return snap_; }
@@ -123,6 +134,12 @@ std::string Provisioner::to_json() const {
 
 // ---------------------------------------------------------------- discovery
 
+// path::string() throws for a character outside the ANSI code page (a Chinese folder name on a
+// Western Windows); reims-ctl gets the path in an ANSI command line, so such a path can't be used.
+static bool ansi_path(const fs::path& p, std::string& out) {
+    try { out = p.string(); return true; } catch (...) { return false; }
+}
+
 ProvPlan Provisioner::plan() const {
     ProvPlan p;
     const auto whpx = wsm::core::probe_whpx(true);
@@ -133,11 +150,12 @@ ProvPlan Provisioner::plan() const {
     std::error_code ec;
     fs::path inst = fs::path(root_) / "runtime" / "reims-ctl" / "installers";
     for (auto& e : fs::directory_iterator(inst, ec)) {
-        auto n = e.path().filename().string();
+        std::string n, full;
+        if (!ansi_path(e.path().filename(), n) || !ansi_path(e.path(), full)) continue;
         // A complete offline installer image is 13-20 GB; a partial download ends in .part.
         if (n.find("-offline-installer.img") != std::string::npos && n.find(".part") == std::string::npos &&
             e.file_size(ec) > 10ull * 1000 * 1000 * 1000) {
-            p.reuse_installer = true; p.installer_path = e.path().string();
+            p.reuse_installer = true; p.installer_path = full;
             if (n.rfind("macOS-", 0) == 0) {
                 auto rest = n.substr(6);
                 auto dash = rest.find('-');
@@ -152,11 +170,12 @@ ProvPlan Provisioner::plan() const {
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
         if (!line.empty()) {
             const fs::path external = fs::u8path(line);
-            const auto name = external.filename().string();
-            if (name.find("-offline-installer.img") != std::string::npos && fs::is_regular_file(external, ec) &&
+            std::string name, full;
+            if (ansi_path(external, full) && ansi_path(external.filename(), name) &&
+                name.find("-offline-installer.img") != std::string::npos && fs::is_regular_file(external, ec) &&
                 fs::file_size(external, ec) > 10ull * 1000 * 1000 * 1000) {
                 p.reuse_installer = true;
-                p.installer_path = external.string();
+                p.installer_path = full;
                 if (name.rfind("macOS-", 0) == 0) {
                     auto rest = name.substr(6);
                     auto dash = rest.find('-');
@@ -191,6 +210,7 @@ static std::string start_failure(const std::string& out, const std::string& fall
     return start_failure_text(out, fallback) + wsm::runtime::nested_vm_note();
 }
 static std::string start_failure_text(const std::string& out, const std::string& fallback) {
+    if (auto blocked = wsm::runtime::blocked_by_windows_text(out); !blocked.empty()) return blocked;
     if (out.find("Unable to find a Vulkan driver") != std::string::npos || out.find("rt-refused-vulkan") != std::string::npos ||
         out.find("vkCreateInstance failed") != std::string::npos) {
         // WSM's runtime is an x64 program there, which loads x64 Vulkan drivers only: Microsoft's
@@ -202,6 +222,11 @@ static std::string start_failure_text(const std::string& out, const std::string&
         return "This PC's graphics driver has no Vulkan support, which WSM's macOS graphics need. Install the latest "
                "driver for your graphics card from Intel, AMD or NVIDIA (not \"Microsoft Basic Display Adapter\"), "
                "restart Windows and try again.";
+    }
+    if (out.find("Failed to bind socket") != std::string::npos) {
+        // QEMU's control sockets are files in the runtime's folder: AF_UNIX needs NTFS (#273).
+        return "QEMU couldn't create its control socket in the runtime's folder. Keep WSM and its runtime on an "
+               "internal NTFS drive (not exFAT, FAT32 or a network folder), then try again.";
     }
     if (out.find("Failed to create a virtual processor") != std::string::npos ||
         out.find("Failed to enable nested virtualization") != std::string::npos)
@@ -224,6 +249,11 @@ int Provisioner::reims(const std::string& args, std::string* out) const {
             if (next > 0 && next != current && reims("set " + vm_ + " --ssh-port " + std::to_string(next)) == 0)
                 log("SSH port " + std::to_string(current) + " is used by another program; using " + std::to_string(next));
         }
+    }
+    if (args.rfind("start ", 0) == 0) {
+        wsm::core::keep_previous_run_logs(root_, vm_dir_);
+        // The GPU device follows the system that starts: one display on macOS 27, four heads on 26.
+        SetEnvironmentVariableA(kOneDisplayEnv, runtime_is_macos27(root_, vm_dir_) ? "1" : nullptr);
     }
     std::string cmd = "\"" + reims_ctl_ + "\" " + args;
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
@@ -274,6 +304,32 @@ int Provisioner::reims(const std::string& args, std::string* out) const {
     DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
     log("reims-ctl " + args + " -> " + std::to_string(code) + "\n" + acc.substr(acc.size() > 4000 ? acc.size() - 4000 : 0));
+    if (code != 0) wsm::core::log_command_failure(root_, "setup", args, static_cast<int>(code), acc);
+    if (code != 0 && args.rfind("start ", 0) == 0) {
+        // A GPU below reims-vgpu's floor (Intel Iris Xe lacks shaderInt64, #193) makes QEMU exit
+        // at once, which stopped setup at 42 %. VMware SVGA draws on every PC: set up on it, and
+        // Settings > Graphics says why (graphics_fallback.hpp). Never for macOS 27.
+        std::string tail;
+        {
+            std::ifstream f(vm_dir_ + "\\logs\\qemu.log", std::ios::binary);
+            tail.assign(std::istreambuf_iterator<char>(f), {});
+            if (tail.size() > 65536) tail.erase(0, tail.size() - 65536);
+        }
+        std::string toml;
+        {
+            std::ifstream f(vm_dir_ + "\\vm.toml", std::ios::binary);
+            toml.assign(std::istreambuf_iterator<char>(f), {});
+        }
+        const auto fault = wsm::runtime::gpu_fault_in_log(acc + tail);
+        if (fault == wsm::runtime::GpuFault::BelowFloor && wsm::runtime::toml_graphics(toml) == "reims-vgpu" &&
+            !wsm::runtime::runtime_has_macos27(root_, vm_dir_) &&
+            reims("set " + vm_ + " --graphics vmware-svga") == 0) {
+            log("this GPU is below WSM's GPU acceleration floor; setting up with compatible graphics (VMware SVGA)");
+            std::ofstream(root_ + "\\runtime\\config\\graphics-fallback.json", std::ios::trunc)
+                << "{\"reason\":\"below-floor\",\"time\":" << static_cast<long long>(time(nullptr)) << "}\n";
+            return reims(args, out);
+        }
+    }
     if (out) *out = acc;
     return static_cast<int>(code);
 }
@@ -281,6 +337,13 @@ int Provisioner::reims(const std::string& args, std::string* out) const {
 bool Provisioner::vm_running() const {
     std::string resp;
     return wsm::core::QmpUnixClient(wsm::runtime::locate_qmp_socket(vm_dir_)).execute("{\"execute\":\"query-status\"}", resp, 1500);
+}
+
+// QEMU itself, whether or not it answers on WSM's QMP socket.
+bool Provisioner::vm_process_alive() const {
+    std::ifstream f(vm_dir_ + "\\qemu.pid");
+    DWORD pid = 0;
+    return (f >> pid) && process_runs_executable(pid, root_ + "\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe");
 }
 
 bool Provisioner::recover_paused_setup_vm() {
@@ -333,7 +396,8 @@ uint64_t Provisioner::disk_bytes() const {
 
 bool Provisioner::screen_dump(std::vector<uint8_t>& rgb, int& w, int& h) const {
     std::string ppm = root_ + "\\cache\\tmp\\prov_screen.ppm", err;
-    fs::create_directories(root_ + "\\cache\\tmp");
+    std::error_code dir_ec;   // unreachable (#148): the screendump fails below instead of throwing
+    fs::create_directories(root_ + "\\cache\\tmp", dir_ec);
     if (!wsm::core::QmpUnixClient(wsm::runtime::locate_qmp_socket(vm_dir_)).capture_screendump_ppm(ppm, err)) return false;
     std::ifstream f(ppm, std::ios::binary);
     std::string magic; int maxv = 0;
@@ -344,25 +408,31 @@ bool Provisioner::screen_dump(std::vector<uint8_t>& rgb, int& w, int& h) const {
     return static_cast<size_t>(f.gcount()) == rgb.size();
 }
 
-double Provisioner::screen_fraction_nonblack() const {
-    std::vector<uint8_t> px; int w = 0, h = 0;
-    if (!screen_dump(px, w, h)) return -1;
-    size_t lit = 0, total = static_cast<size_t>(w) * h;
+static double fraction_nonblack(const std::vector<uint8_t>& px) {
+    size_t lit = 0, total = px.size() / 3;
+    if (!total) return 0;
     for (size_t i = 0; i < total; i += 7) if (px[i * 3] + px[i * 3 + 1] + px[i * 3 + 2] > 60) ++lit;
     return static_cast<double>(lit) / (total / 7.0);
 }
 
+double Provisioner::screen_fraction_nonblack() const {
+    std::vector<uint8_t> px; int w = 0, h = 0;
+    return screen_dump(px, w, h) ? fraction_nonblack(px) : -1;
+}
+
 static Verdict read_verdict(const std::vector<uint8_t>& px, int w, int h) {
-    size_t green = 0, red = 0, total = static_cast<size_t>(w) * h;
+    size_t green = 0, red = 0, magenta = 0, total = static_cast<size_t>(w) * h;
     for (size_t i = 0; i < total; i += 3) {
         int r = px[i * 3], g = px[i * 3 + 1], b = px[i * 3 + 2];
         // Relative, so any Terminal theme works (Tahoe's Recovery paints a muted 108,170,113).
         if (g > 120 && g > r + 40 && g > b + 40) ++green;
         else if (r > 140 && r > g + 50 && r > b + 50) ++red;
+        else if (r > 110 && b > 110 && r > g + 40 && b > g + 40) ++magenta;
     }
-    double gf = green / (total / 3.0), rf = red / (total / 3.0);
-    if (gf > 0.04 && gf > rf) return Verdict::Green;
-    if (rf > 0.04) return Verdict::Red;
+    double gf = green / (total / 3.0), rf = red / (total / 3.0), mf = magenta / (total / 3.0);
+    if (gf > 0.04 && gf > rf && gf > mf) return Verdict::Green;
+    if (rf > 0.04 && rf > mf) return Verdict::Red;
+    if (mf > 0.04) return Verdict::Garbled;
     return Verdict::None;
 }
 
@@ -371,13 +441,21 @@ bool Provisioner::guest_shell(const std::string& cmd, const std::string& failure
     // Paint neutral first so a stale green from a previous command can't be misread.
     const std::string failure = failure_log.empty() ? "R" :
         "{ R; printf '\\033[H'; tail -n 20 '" + failure_log + "'; }";
-    std::string line = std::string(kColourFns) + " printf '\\033[0m'; printf '\\033[2J\\033[3J\\033[H';\n( " + cmd + "\n) && G || " + failure;
+    // Bash parses the whole line, subshell included, before it runs any of it, so WSM_RAN is set only
+    // when every keystroke arrived well enough to parse. The check typed after it paints
+    // magenta when it wasn't: setup retypes the command slower instead of waiting out the
+    // timeout for a verdict that never comes (#170). The check waits in the terminal's input
+    // until the command ends, so the command reads /dev/null rather than the terminal.
+    std::string line = std::string(kColourFns) + " printf '\\033[0m'; printf '\\033[2J\\033[3J\\033[H'; WSM_RAN=1 &&\n( " +
+                       cmd + "\n) </dev/null && G || " + failure + "\n[ -n \"$WSM_RAN\" ] || F 45";
     log("guest$ " + cmd);
     // Keystrokes reach the guest after type_ascii_text returns, so the previous command's green
     // could still be on screen when the next verdict is read, and pass a command that hadn't
     // even run yet. Clear to neutral first and wait until the screen really shows no verdict.
     // (The leading empty line also absorbs a keystroke lost while Terminal's window comes up.)
-    if (!q.type_ascii_text("\nprintf '\\033[0m\\033[2J\\033[3J\\033[H'\n")) {
+    // The colour functions come first too, so the check can paint even if the line lost them.
+    const uint32_t pace = 12u * static_cast<uint32_t>(type_pace_);
+    if (!q.type_ascii_text("\nunset WSM_RAN; " + std::string(kColourFns) + " printf '\\033[0m\\033[2J\\033[3J\\033[H'\n", pace, pace)) {
         log("failed to send Recovery Terminal reset command");
         return false;
     }
@@ -386,7 +464,7 @@ bool Provisioner::guest_shell(const std::string& cmd, const std::string& failure
         if (screen_dump(px, w, h) && read_verdict(px, w, h) == Verdict::None) break;
         Sleep(1000);
     }
-    if (!q.type_ascii_text(line + "\n")) {
+    if (!q.type_ascii_text(line + "\n", pace, pace)) {
         log("failed to send Recovery Terminal command");
         return false;
     }
@@ -449,13 +527,56 @@ bool Provisioner::terminal_visible() const {
     return n && hit * 20 > n;   // > 5 % of the screen
 }
 
+// A fresh Recovery can ask for its language first, and has no menu bar until that is answered, so
+// Terminal can't open (#260). Keep English, the selected row, and click Continue; Return is the
+// second try, because it didn't close the picker on one PC (#270).
+bool Provisioner::pass_recovery_language_picker() {
+    const auto find = [this] {
+        std::vector<uint8_t> px; int w = 0, h = 0;
+        return screen_dump(px, w, h) ? find_recovery_language_picker(px.data(), w, h) : RecoveryLanguagePicker{};
+    };
+    if (!find().visible) return false;
+    wsm::core::QmpUnixClient q(wsm::runtime::locate_qmp_socket(vm_dir_));
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        Sleep(1000);   // still there a moment later: it has finished drawing
+        const auto picker = find();
+        if (picker.visible) {
+            log("Recovery asks for its language: continuing in English");
+            if (!(attempt % 2 ? q.send_key_qcode("ret") : q.send_mouse_click(picker.x, picker.y)))
+                log("couldn't answer Recovery's language picker");
+        }
+        for (int t = 0; t < 10; ++t) {
+            Sleep(1000);
+            std::vector<uint8_t> px; int w = 0, h = 0;
+            if (screen_dump(px, w, h) && !find_recovery_language_picker(px.data(), w, h).visible) {
+                Sleep(10000);   // Recovery's own window and menu bar come up
+                return true;
+            }
+        }
+    }
+    log("Recovery's language picker is still on screen");
+    return false;
+}
+
 // Recovery (the installer's, or the installed disk's): Utilities > Terminal by its shortcut
 // (Shift+Cmd+T, any resolution), else through the menu. Verified twice: Terminal's window on
 // screen before anything is typed, then a command's green verdict.
 bool Provisioner::open_recovery_terminal() {
     wsm::core::QmpUnixClient q(wsm::runtime::locate_qmp_socket(vm_dir_));
     auto dump = [this](std::vector<uint8_t>& p, int& w, int& h) { return screen_dump(p, w, h); };
-    for (int attempt = 0; attempt < 4; ++attempt) {
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        // Recovery turns its screen off after a few minutes, and the first key only wakes it (#260).
+        q.send_key_qcode("shift");
+        Sleep(1500);
+        // #300: the picker recognized at any resolution, answered by click, then Return.
+        pass_recovery_language_picker();
+        // A picker that looks different (another appearance or language) isn't recognized: after
+        // one try without a Terminal, take its selected language with Return (#260, #270, #285).
+        if (attempt == 1) {
+            log("no Terminal yet; pressing Return in case Recovery is asking for a language");
+            q.send_key_qcode("ret");
+            Sleep(15000);
+        }
         q.send_key_qcode("esc");
         Sleep(800);
         if (!q.send_key_combo({"shift", "meta_l", "t"}, 100)) log("couldn't send Recovery Terminal shortcut");
@@ -481,6 +602,25 @@ bool Provisioner::open_recovery_terminal() {
 
 // ---------------------------------------------------------------- steps
 
+// A VM that lost its vm.toml (its folder was deleted, or the PC stopped while it was being made)
+// blocks `create` for good, as a name still in reims-ctl's list or as a folder that isn't empty.
+// Clears both, keeping the files; false when there was nothing of this installation's to clear.
+bool Provisioner::clear_broken_runtime(const std::string& create_output) {
+    const bool listed = create_output.find("a VM named " + vm_ + " already exists") != std::string::npos;
+    if (!listed && create_output.find("is not empty: choose a new or empty directory") == std::string::npos) return false;
+    if (listed) {
+        char config[MAX_PATH] = {};
+        const DWORD n = GetEnvironmentVariableA("REIMS_CTL_CONFIG_DIR", config, MAX_PATH);
+        if (n == 0 || n >= MAX_PATH || !registration_is_stale(fs::path(config) / "vms.toml", vm_, vm_dir_)) return false;
+    }
+    fs::path kept;
+    if (vm_running() || !set_aside_broken_vm(vm_dir_, kept)) return false;
+    if (!kept.empty()) log("the runtime's settings (vm.toml) are gone; its other files are kept in " + kept.string());
+    if (listed && reims("delete " + vm_ + " --yes --keep-files") != 0) return false;
+    log("cleared a broken runtime entry; creating the runtime again");
+    return true;
+}
+
 bool Provisioner::step_create_runtime() {
     if (fs::exists(vm_dir_ + "\\vm.toml")) { log("reusing existing runtime definition"); return true; }
     auto p = plan();
@@ -503,16 +643,29 @@ bool Provisioner::step_create_runtime() {
     SYSTEM_INFO si{}; GetSystemInfo(&si);
     const int setup_cpus = si.dwNumberOfProcessors >= 16 ? 8 : si.dwNumberOfProcessors >= 12 ? 6 : 4;
     const int ssh_port = pick_free_ssh_port(kDefaultSshPort);
-    int rc = reims("create wsm-default" + source + " --memory " + memory_arg + " --cpus " + std::to_string(setup_cpus) +
-                   " --ssh-port " + std::to_string(ssh_port > 0 ? ssh_port : kDefaultSshPort) + " --network false --audio false", &create_output);
+    const std::string create = "create wsm-default" + source + " --memory " + memory_arg + " --cpus " + std::to_string(setup_cpus) +
+                   " --ssh-port " + std::to_string(ssh_port > 0 ? ssh_port : kDefaultSshPort) + " --network false --audio false";
+    int rc = reims(create, &create_output);
+    if (rc != 0 && clear_broken_runtime(create_output)) rc = reims(create, &create_output);
     if (rc != 0) {
         if (create_output.find("a VM named wsm-default already exists") != std::string::npos)
             fail("A WSM runtime with this name is already registered elsewhere. Save a diagnostic report so the existing runtime can be located safely.");
         else
-            fail("macOS couldn't be prepared. Save a diagnostic report to check what went wrong, then try again.");
+            fail(wsm::runtime::create_failure_text(create_output));
         return false;
     }
     reims("set wsm-default --env REIMS_VGPU_WINDOW=1");
+    // A Vulkan driver older than 1.3 is refused by reims-vgpu at the first start (#199): start on
+    // compatible graphics (VMware SVGA) right away; Settings > Graphics can switch back later.
+    {
+        const auto gpu = wsm::core::probe_primary_gpu();
+        if (wsm::runtime::vulkan_below_floor(gpu.vulkan_supported, static_cast<int>(gpu.vulkan_api_major), static_cast<int>(gpu.vulkan_api_minor)) &&
+            reims("set wsm-default --graphics vmware-svga") == 0) {
+            log("GPU below reims-vgpu's floor (Vulkan " + std::to_string(gpu.vulkan_api_major) + "." +
+                std::to_string(gpu.vulkan_api_minor) + "): compatible graphics");
+            std::ofstream(root_ + "\\runtime\\config\\graphics-fallback.json", std::ios::trunc) << "{\"reason\":\"below-floor\"}\n";
+        }
+    }
     // Keep the entire 128 GiB qcow2 L2 metadata table (16 MiB) in RAM during installation so
     // macOS's ~200 GB of install I/O never thrashes NTFS with metadata seeks.
     apply_install_io_profile();
@@ -527,14 +680,33 @@ bool Provisioner::step_create_runtime() {
 void Provisioner::apply_install_io_profile() {
     if (fs::exists(root_ + "\\runtime\\config\\runtime-ready.json") || vm_running()) return;
     const std::string toml = read_all(vm_dir_ + "\\vm.toml");
-    if (toml.find("wsmpayload") != std::string::npos || toml.find("wsm-cap.sock") != std::string::npos) return;
-    if (toml.find("cache.no-flush=on") != std::string::npos) return;
-    reims("set " + vm_ + " --extra-args \"-set drive.disk.l2-cache-size=32M -set drive.disk.cache.no-flush=on\"");
+    const std::string args = setup_extra_args(toml, vm_dir_);
+    if (args.empty()) return;
+    // A runtime made by WSM 0.2.7 or older and started since the update runs without WSM's QMP
+    // socket: setup took it for stopped and "started" it again for ever (#259). Stop that one.
+    if (!has_wsm_qmp(toml, vm_dir_) && vm_process_alive()) {
+        log("the runtime is running without WSM's QMP socket (made by an older WSM); restarting it");
+        if (reims("stop " + vm_) != 0) reims("stop " + vm_ + " --force");
+    }
+    reims("set " + vm_ + " --extra-args \"" + args + "\"");
 }
 
 bool Provisioner::step_boot_recovery(bool* setup_detected) {
     if (setup_detected) *setup_detected = false;
     set(ProvState::BootingRecovery, 42, "Starting the macOS installer");
+    // Try again after Recovery failed: a fresh start. The same Recovery still shows the screen
+    // setup couldn't get past, or has lost the disks startosinstall unmounted, so every retry
+    // ended the same way (#151, #260). It stays up until now for the diagnostic report.
+    if (recovery_failed_.exchange(false) && vm_running()) {
+        log("retry: restarting the macOS installer from a clean start");
+        // Through QEMU's own quit: a killed QEMU loses the qcow2 index entries it still holds.
+        wsm::core::QmpUnixClient q(wsm::runtime::locate_qmp_socket(vm_dir_));
+        std::string r;
+        q.execute("{\"execute\":\"stop\"}", r, 30000);
+        q.execute("{\"execute\":\"quit\"}", r, 30000);
+        for (int i = 0; i < 60 && vm_process_alive(); ++i) Sleep(1000);
+        if (vm_process_alive()) reims("stop " + vm_ + " --force");
+    }
     apply_install_io_profile();
     if (!vm_running()) {
         std::string out;
@@ -549,6 +721,13 @@ bool Provisioner::step_boot_recovery(bool* setup_detected) {
             Sleep(5000); continue;
         }
         if (t > 0 && t % 15 == 0 && ssh_ok(5000, false)) break;
+        // Recovery turns its screen off when nobody touches it, and a dark screen read as "still
+        // booting" until the 10 minutes ran out (#285: a runtime left on the language picker).
+        if (t >= 60 && t % 30 == 0) {
+            wsm::core::QmpUnixClient wake(wsm::runtime::locate_qmp_socket(vm_dir_));
+            wake.send_key_qcode("shift");
+            Sleep(1500);
+        }
         double lit = screen_fraction_nonblack();
         if (lit > 0.02) { Sleep(15000); break; }
         Sleep(5000);
@@ -588,6 +767,7 @@ bool Provisioner::step_boot_recovery(bool* setup_detected) {
     if (!open_recovery_terminal()) {
         // An already-installed macOS can finish booting while Recovery Terminal retries run.
         if (detect_installed_macos("post-terminal")) return true;
+        recovery_failed_ = true;
         fail("WSM couldn't take control of the macOS installer.");
         return false;
     }
@@ -598,13 +778,28 @@ bool Provisioner::step_install() {
     auto dump = [this](std::vector<uint8_t>& p, int& w, int& h) { return screen_dump(p, w, h); };
     auto verdict = [this, &dump](int timeout, const char* step, const std::function<void(int)>& tick) {
         const auto result = wait_verdict(this, dump, timeout, tick);
-        log(std::string(step) + " verdict: " + (result == Verdict::Green ? "success" : result == Verdict::Red ? "command failed" : "no verdict before timeout"));
+        log(std::string(step) + " verdict: " + (result == Verdict::Green ? "success" : result == Verdict::Red ? "command failed" :
+                                                result == Verdict::Garbled ? "typed command arrived garbled" : "no verdict before timeout"));
         if (result != Verdict::Green) {
             std::error_code ec;
             fs::copy_file(root_ + "\\cache\\tmp\\prov_screen.ppm", root_ + "\\logs\\installer-error-screen.ppm",
                           fs::copy_options::overwrite_existing, ec);
         }
         return result;
+    };
+    // Types a command and returns its verdict, or nothing when it couldn't be typed at all. A
+    // command whose keystrokes arrived garbled never ran (see guest_shell); it is typed again
+    // with slower keystrokes, twice at most (#170).
+    auto run = [&](const std::string& cmd, const std::string& failure_log, int timeout, const char* step,
+                   const std::function<void(int)>& tick) -> std::optional<Verdict> {
+        for (int attempt = 0;; ++attempt) {
+            if (!guest_shell(cmd, failure_log)) return std::nullopt;
+            const auto result = verdict(timeout, step, tick);
+            if (result != Verdict::Garbled || attempt == 2) return result;
+            type_pace_ = attempt == 0 ? 3 : 6;
+            log("typing Recovery commands " + std::to_string(type_pace_) + "x slower and sending it again");
+            Sleep(2000);
+        }
     };
     // Inspect structured diskutil data, not human-readable labels which vary across macOS
     // versions. The exact mount point and writable flag both have to match.
@@ -617,58 +812,70 @@ bool Provisioner::step_install() {
     set(ProvState::PreparingDisk, 46, "Preparing the disk");
     // The system disk is the internal physical disk that holds neither OpenCore nor the installer.
     // If it already carries "Macintosh HD" with the Install app (an interrupted earlier run), keep it.
-    if (!guest_shell(
+    const auto prepared = run(
         "if ( " + pick_target + " ); then true; "
         "elif [ -e '/Volumes/Macintosh HD' ] || [ -e /Volumes/MacintoshHD ]; then false; else "
         "T=; for d in $(diskutil list internal physical | grep '^/dev/disk' | cut -d' ' -f1); do "
         "diskutil list $d | grep -qE 'OPENCORE|Installer|RECOVERY' || T=$d; done; "
-        "[ -n \"$T\" ] && diskutil eraseDisk APFS 'Macintosh HD' GPT $T; fi")) {
-        fail("WSM couldn't send the disk preparation command. Save a diagnostic report."); return false;
-    }
-    if (verdict(180 * slow_, "disk preparation", nullptr) != Verdict::Green) { fail("The disk for macOS couldn't be prepared."); return false; }
+        "[ -n \"$T\" ] && diskutil eraseDisk APFS 'Macintosh HD' GPT $T; fi", {}, 180 * slow_, "disk preparation", nullptr);
+    if (!prepared) { fail("WSM couldn't send the disk preparation command. Save a diagnostic report."); return false; }
+    if (*prepared != Verdict::Green) { fail("The disk for macOS couldn't be prepared."); return false; }
 
     // Resolve the verified target: a mounted, writable volume (never a bare directory on the
     // read-only Recovery root, which is what made the old script fail with //Install.XXXX).
-    if (!guest_shell(pick_target)) { fail("WSM couldn't check the prepared disk. Save a diagnostic report."); return false; }
-    if (verdict(60 * slow_, "disk selection", nullptr) != Verdict::Green) { fail("The prepared disk wasn't available to the installer."); return false; }
+    const auto selected = run(pick_target, {}, 60 * slow_, "disk selection", nullptr);
+    if (!selected) { fail("WSM couldn't check the prepared disk. Save a diagnostic report."); return false; }
+    if (*selected != Verdict::Green) { fail("The prepared disk wasn't available to the installer."); return false; }
 
     set(ProvState::CopyingInstaller, 50, "Copying the installer", "This takes a few minutes");
     auto stage_script = read_all(root_ + "\\src\\wsm-guest\\provision\\wsm-stage-installer.sh");
     stage_script.erase(std::remove(stage_script.begin(), stage_script.end(), '\r'), stage_script.end());
     if (stage_script.empty()) { fail("The installer preparation script is missing. Repair the WSM installation."); return false; }
-    if (!guest_shell("(\n" + pick_target + " &&\n" + recovery_script_transfer(stage_script, "/tmp/wsm-stage-installer.sh") +
+    const auto copied = run("(\n" + pick_target + " &&\n" + recovery_script_transfer(stage_script, "/tmp/wsm-stage-installer.sh") +
                 " &&\nsh /tmp/wsm-stage-installer.sh \"$V\"\n) > /tmp/wsm-copy.log 2>&1",
-                "/tmp/wsm-copy.log")) {
-        fail("WSM couldn't send the installer copy command. Save a diagnostic report."); return false;
-    }
-    if (verdict(7200 * slow_, "installer copy", [this](int t) {
+                "/tmp/wsm-copy.log", 7200 * slow_, "installer copy", [this](int t) {
             std::lock_guard<std::mutex> l(mu_); snap_.percent = 50 + std::min(7.0, t / 60.0);
             snap_.detail = "Preparing the local installer; " + std::to_string(t / 60) + " min elapsed. Your downloaded installer is kept.";
-        }) != Verdict::Green) {
-        fail("The macOS installer couldn't be copied to the disk."); return false;
-    }
+        });
+    if (!copied) { fail("WSM couldn't send the installer copy command. Save a diagnostic report."); return false; }
+    if (*copied != Verdict::Green) { fail("The macOS installer couldn't be copied to the disk."); return false; }
 
     // License acceptance was given explicitly by the user in the setup wizard (recorded in
     // runtime\config\license-acceptance.json) before begin() could be called.
     set(ProvState::Installing, 58, "Installing macOS", "Your PC can be used normally meanwhile");
     // The stage script names the app it verified (on the target, or on the installer disk
     // when nothing had to be copied); an older script leaves only the target's app.
-    if (!guest_shell(pick_target + " && A=$(cat /tmp/wsm-installer-app 2>/dev/null); "
+    const std::string install_cmd = pick_target + " && A=$(cat /tmp/wsm-installer-app 2>/dev/null); "
                 "[ -x \"$A/Contents/Resources/startosinstall\" ] || A=$(ls -d \"$V\"/Applications/Install\\ macOS*.app | head -1); "
                 // startosinstall restarts the VM when it succeeds. If it refuses the no-copy app on
                 // the installer disk, stage the normal copy onto the target and run that one.
                 "[ -n \"$A\" ] && { \"$A/Contents/Resources/startosinstall\" --agreetolicense --volume \"$V\" || "
                 "{ case \"$A\" in \"$V\"/*) false;; esac && echo 'No-copy installer refused; copying it' && "
                 "WSM_STAGE_COPY=1 sh /tmp/wsm-stage-installer.sh \"$V\" && A=$(cat /tmp/wsm-installer-app) && "
-                "\"$A/Contents/Resources/startosinstall\" --agreetolicense --volume \"$V\"; }; } > /tmp/wsm-install.log 2>&1",
-                "/tmp/wsm-install.log")) {
-        fail("WSM couldn't start the macOS installation command. Save a diagnostic report."); return false;
+                "\"$A/Contents/Resources/startosinstall\" --agreetolicense --volume \"$V\"; }; } > /tmp/wsm-install.log 2>&1";
+    // startosinstall restarts the VM rather than painting a verdict, but a line that arrived
+    // garbled paints magenta at once: watch for that briefly and type it again, slower.
+    for (int attempt = 0;; ++attempt) {
+        if (!guest_shell(install_cmd, "/tmp/wsm-install.log")) {
+            fail("WSM couldn't start the macOS installation command. Save a diagnostic report."); return false;
+        }
+        bool garbled = false;
+        for (int t = 0; t < 20 && !garbled; t += 2) {
+            Sleep(2000);
+            std::vector<uint8_t> px; int w = 0, h = 0;
+            garbled = screen_dump(px, w, h) && read_verdict(px, w, h) == Verdict::Garbled;
+        }
+        if (!garbled) break;
+        if (attempt == 2) { fail("WSM's typing into the macOS installer kept arriving garbled. Save a diagnostic report."); return false; }
+        type_pace_ = attempt == 0 ? 3 : 6;
+        log("installation command arrived garbled; typing it " + std::to_string(type_pace_) + "x slower and sending it again");
     }
     std::ofstream(vm_dir_ + "\\wsm-installing", std::ios::binary) << "startosinstall launched\n";
     return true;
 }
 
 bool Provisioner::step_wait_first_boot() {
+    install_interrupted_ = false;
     // startosinstall prepares, then restarts into the installer, which restarts several more
     // times. Progress is tracked by the disk's growth; completion is the first macOS boot that
     // stays up with the disk quiet.
@@ -685,11 +892,11 @@ bool Provisioner::step_wait_first_boot() {
     int quiet_since = -1;           // the disk image has not grown since
     uint64_t last_size = disk_bytes();
     int last_trace_slot = -1;
-    int dark_since = -1;            // the screen has stayed dark (< 5 % lit) since
     // A retry that finds macOS already fully written needs no long wait to tell a black first
     // boot from a running install: 10 minutes instead of 45.
     const int dark_limit = (disk_bytes() >= 36000000000ull ? 10 * 60 : 45 * 60) * slow_;
-    uint64_t dark_size = 0;         // disk size when it went dark
+    DarkFirstBoot dark;             // the screen has stayed dark (< 5 % lit) with the disk quiet since
+    BackInRecovery recovery;        // Recovery's own screen has been up with the disk quiet since
     for (int t = 0; t < 4 * 3600 * slow_;) {
         if (!first_poll) {
             const int interval = t < 180 ? 5 : 10;
@@ -732,15 +939,23 @@ bool Provisioner::step_wait_first_boot() {
             // fully written (>= 36 GB) and the screen has stayed dark for 45 minutes with the disk
             // barely growing, continue with the account setup from Recovery; SSH proves the result.
             const bool dark_now = total && lit * 20 < total;
-            if (!dark_now) dark_since = -1;
-            else if (dark_since < 0) { dark_since = t; dark_size = size_now; }
-            if (dark_now && t - dark_since >= dark_limit && size_now >= 36000000000ull &&
-                size_now < dark_size + 100000000ull) {
+            if (dark.update(dark_now, t, size_now, dark_limit)) {
                 log("first boot shows no picture for " + std::to_string(dark_limit / 60) + " min with macOS written (" + std::to_string(size_now / 1000000000ull) +
                     " GB); continuing with account setup from Recovery");
                 std::error_code ec;
                 fs::remove(vm_dir_ + "\\wsm-installing", ec);
                 return true;
+            }
+            // A VM that restarts at the wrong moment comes back in Recovery, where nothing installs any
+            // more: setup waited there up to 4 hours (#294, #239). startosinstall runs in Terminal,
+            // which hides Recovery's window, so these two screens mean it isn't running.
+            if (recovery.update(recovery_window_visible(frame.data(), frame_w, frame_h) ||
+                                find_recovery_language_picker(frame.data(), frame_w, frame_h).visible, t, size_now, 120 * slow_)) {
+                log("the installation stopped: macOS restarted into Recovery");
+                std::error_code ec;
+                fs::remove(vm_dir_ + "\\wsm-installing", ec);
+                install_interrupted_ = true;
+                return false;
             }
             // Every 5 minutes, what the install is doing: the 92 % reports only ever had "took
             // longer than 4 hours", with no way to tell a slow install from a guest that stopped.
@@ -790,6 +1005,7 @@ bool Provisioner::step_wait_first_boot() {
             fs::create_directories(root_ + "\\logs", ec);
             fs::copy_file(root_ + "\\cache\\tmp\\prov_screen.ppm", root_ + "\\logs\\installer-error-screen.ppm",
                           fs::copy_options::overwrite_existing, ec);
+            recovery_failed_ = true;
             fail("The macOS installer reported an error before first boot. Save a diagnostic report.");
             return false;
         }
@@ -1016,6 +1232,7 @@ bool Provisioner::boot_into_recovery() {
             settled = (sig == prev) ? settled + 1 : 0;
             prev = sig;
             if (settled < 3) continue;                           // unchanged for 15 s
+            if (pass_recovery_language_picker()) { settled = 0; prev = 0; continue; }
             for (int tries = 0; tries < 3 && !opened; ++tries) {
                 uint64_t before = sig, after = 0;
                 q.send_key_qcode("esc");
@@ -1140,6 +1357,17 @@ bool Provisioner::step_first_boot_setup() {
         fail("WSM couldn't attach its setup files to Recovery. Save a diagnostic report.");
         return false;
     }
+    // A macOS 27 runtime keeps 26's OpenCore configuration for Recovery (macos27.hpp): use it
+    // for this boot only. The VM is stopped here and again before the switch is undone.
+    // Each system's image is kept under its own name meanwhile: reims-ctl updating the GPU drivers
+    // in Recovery's would otherwise write over 27's, or refuse to start (opencore_switch.hpp).
+    bool recovery_oc = false;
+    if (runtime_is_macos27(root_, vm_dir_) && !kept_opencore(vm_dir_, "26").empty()) {
+        std::string why;
+        recovery_oc = switch_opencore(vm_dir_, true, why);
+        log(recovery_oc ? "first-boot setup: Recovery with macOS 26's OpenCore (macOS 27 runtime)"
+                        : "first-boot setup: couldn't switch to macOS 26's OpenCore: " + why);
+    }
     bool ok = boot_into_recovery();
     if (ok) {
         set(ProvState::FirstBoot, 95, "Setting up macOS for WSM", "Account, sign-in and remote access");
@@ -1177,17 +1405,15 @@ bool Provisioner::step_first_boot_setup() {
         for (int i = 0; i < 60 && vm_running(); ++i) Sleep(1000);
     }
     reims("stop " + vm_ + " --force");   // only if it's somehow still there
+    if (recovery_oc) {
+        // Back to 27's own configuration, keeping anything reims-ctl changed in the meantime.
+        std::string why;
+        if (!switch_opencore(vm_dir_, false, why)) log("first-boot setup: couldn't switch back to macOS 27's OpenCore: " + why);
+    }
     // Enable the fast runtime QEMU options immediately before 96% first boot (VNC frame push,
     // 32 MiB qcow2 L2 cache, detect-zeroes, and dedicated input/capture QMP sockets) so apps
     // launch with low latency the instant setup finishes without requiring an extra restart.
-    {
-        std::string d = vm_dir_;
-        for (auto& c : d) if (c == '\\') c = '/';
-        reims("set " + vm_ + " --extra-args \"-vnc 127.0.0.1:15,display=gfx -set drive.disk.detect-zeroes=on -set drive.disk.l2-cache-size=32M"
-              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-in.sock,server=on,wait=off") +
-              " -qmp " + qemu_extra_arg("unix:" + qemu_option_path(d) + "/wsm-cap.sock,server=on,wait=off") +
-              " " + qmploc::own_qmp_arg(vm_dir_) + "\"");
-    }
+    reims("set " + vm_ + " --extra-args \"" + first_boot_extra_args(vm_dir_) + "\"");
     std::error_code ec;
     fs::remove_all(dir, ec);   // holds the password in clear text
     if (!ok) { fail(err); return false; }
@@ -1221,6 +1447,7 @@ bool Provisioner::wait_for_first_sign_in() {
     int last_clicked_step = 0;
     int same_step_clicks = 0;
     int stopped_restarts = 0;
+    int gpu_stops = 0;   // stops the QEMU log puts down to the GPU
     const bool new_install = !fs::exists(root_ + "\\runtime\\config\\runtime-ready.json");
     const auto restart_marker = vm_dir_ + "\\wsm-welcome-restart";
     bool restart_attempted = fs::exists(restart_marker);
@@ -1270,6 +1497,25 @@ bool Provisioner::wait_for_first_sign_in() {
                     return false;
                 }
                 log("runtime stopped during first sign-in; starting it again (attempt " + std::to_string(stopped_restarts) + ")");
+                // The GPU driver crashing QEMU a few minutes into every start (Intel UHD 630, #250)
+                // never gets better on the GPU: after a second crash, sign in on compatible graphics.
+                {
+                    std::string tail = read_all(vm_dir_ + "\\logs\\qemu.log");
+                    if (tail.size() > (8u << 20)) tail.erase(0, tail.size() - (8u << 20));
+                    const auto fault = wsm::runtime::gpu_fault_in_log(tail);
+                    if ((fault == wsm::runtime::GpuFault::DriverCrash || fault == wsm::runtime::GpuFault::DeviceLost) &&
+                        wsm::runtime::toml_graphics(read_all(vm_dir_ + "\\vm.toml")) == "reims-vgpu" &&
+                        !wsm::runtime::runtime_has_macos27(root_, vm_dir_)) {
+                        log(std::string("the GPU stopped macOS (") + wsm::runtime::gpu_fault_name(fault) + ")");
+                        if (++gpu_stops >= 2 && reims("set " + vm_ + " --graphics vmware-svga") == 0) {
+                            log("the GPU keeps stopping macOS; finishing sign-in with compatible graphics (VMware SVGA)");
+                            std::ofstream(root_ + "\\runtime\\config\\graphics-fallback.json", std::ios::trunc)
+                                << "{\"reason\":\"" << wsm::runtime::gpu_fault_name(fault) << "\",\"time\":"
+                                << static_cast<long long>(time(nullptr)) << "}\n";
+                            stopped_restarts = 0;
+                        }
+                    }
+                }
                 reims("start " + vm_);
                 welcome_since = -1;
                 ssh_stalled_since = -1;
@@ -1372,6 +1618,15 @@ bool Provisioner::wait_for_first_sign_in() {
                 }
             } else {
                 ssh_stalled_since = -1;
+                // Say why: a desktop that is up while WSM's check keeps failing (#249) showed
+                // nothing at all in the log for 20 minutes.
+                if (now_s - last_diag_log >= 60) {
+                    while (!status.empty() && (status.back() == '\n' || status.back() == '\r' || status.back() == ' ')) status.pop_back();
+                    if (status.size() > 300) status.erase(0, status.size() - 300);
+                    log("first-sign-in waiting (" + std::to_string(now_s) + " s): no answer over SSH yet" +
+                        (status.empty() ? std::string() : " (" + status + ")") + " step=" + std::to_string(static_cast<int>(current_step)));
+                    last_diag_log = now_s;
+                }
             }
         }
         if (current_step != SetupAssistantStep::Unknown && current_step == blocked_step) {
@@ -1497,6 +1752,8 @@ void Provisioner::run() {
     set(ProvState::Preparing, 1, "Checking this PC");
     if (!ssh_tools_available()) { fail(ssh_tools_missing_message()); return; }
     if (!fs::exists(reims_ctl_)) { fail("WSM's runtime components are missing. Reinstall WSM."); return; }
+    // Before the download: exFAT and FAT32 can't hold the runtime (#273).
+    if (const std::string drive = wsm::runtime::runtime_drive_problem(root_); !drive.empty()) { fail(drive); return; }
     slow_ = wsm::core::runtime_emulated() ? 4 : 1;
     if (slow_ > 1)
         log(std::string("runtime emulated by QEMU's TCG (") + (wsm::core::host_is_arm64() ? "arm64 PC" : "REIMS_ACCEL=tcg") +
@@ -1518,6 +1775,15 @@ void Provisioner::run() {
         if (!gpu.vulkan_supported) {
             fail(start_failure("Unable to find a Vulkan driver", ""));
             return;
+        }
+        // A runtime made before the Vulkan 1.3 check (or by an older WSM) still asks for reims-vgpu, which
+        // refuses such a GPU at once: "The macOS installer didn't start" at every retry (#212).
+        if (wsm::runtime::vulkan_below_floor(gpu.vulkan_supported, static_cast<int>(gpu.vulkan_api_major),
+                                             static_cast<int>(gpu.vulkan_api_minor)) &&
+            wsm::runtime::toml_graphics(read_all(vm_dir_ + "\\vm.toml")) == "reims-vgpu" &&
+            reims("set wsm-default --graphics vmware-svga") == 0) {
+            log("GPU below reims-vgpu's floor: switching the existing runtime to compatible graphics");
+            std::ofstream(root_ + "\\runtime\\config\\graphics-fallback.json", std::ios::trunc) << "{\"reason\":\"below-floor\"}\n";
         }
     }
     MEMORYSTATUSEX memory{}; memory.dwLength = sizeof(memory);
@@ -1579,18 +1845,26 @@ void Provisioner::run() {
             return;
         }
     }
-    if (fs::exists(vm_dir_ + "\\wsm-installing")) {
-        set(ProvState::Installing, 58, "Continuing macOS installation", "Using the installation already on this disk");
-    } else {
-        bool already_at_setup = false;
-        if (!step_boot_recovery(&already_at_setup)) return;
-        if (already_at_setup) {
-            if (step_first_boot_setup()) step_finish();
+    for (int attempt = 0;; ++attempt) {
+        if (fs::exists(vm_dir_ + "\\wsm-installing")) {
+            set(ProvState::Installing, 58, "Continuing macOS installation", "Using the installation already on this disk");
+        } else {
+            bool already_at_setup = false;
+            if (!step_boot_recovery(&already_at_setup)) return;
+            if (already_at_setup) {
+                if (step_first_boot_setup()) step_finish();
+                return;
+            }
+            if (!step_install()) return;
+        }
+        if (step_wait_first_boot()) break;
+        if (!install_interrupted_) return;
+        if (attempt == 2) {
+            fail("macOS kept restarting into Recovery instead of installing. Save a diagnostic report. Your downloaded installer is kept.");
             return;
         }
-        if (!step_install()) return;
+        log("starting the installation again");
     }
-    if (!step_wait_first_boot()) return;
     if (!step_first_boot_setup()) return;
     step_finish();
 }

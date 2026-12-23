@@ -299,8 +299,18 @@ void Updater::check_now() {
         next.available = !tag.empty() && compare_versions(tag, next.current) > 0 && !next.installer_url.empty();
         if (next.available) next.winget = detect_winget();
     }
+    // Only what the check found: the fetch can take minutes, and meanwhile the user may have turned
+    // automatic updates off or started an install, which a whole copy taken before it would undo.
     std::lock_guard<std::mutex> l(mu_);
-    st_ = next;
+    st_.latest = next.latest;
+    st_.installer_url = next.installer_url;
+    st_.installer_size = next.installer_size;
+    st_.installer_sha256 = next.installer_sha256;
+    st_.available = next.available;
+    st_.winget = next.winget;
+    st_.error = next.error;
+    st_.checking = false;
+    st_.checked_at = next.checked_at;
 }
 
 void Updater::tick(bool runtime_stopped) {
@@ -314,10 +324,14 @@ void Updater::tick(bool runtime_stopped) {
 }
 
 bool Updater::install(std::string& error) {
-    UpdateState s = state();
-    if (!s.available) { error = "WSM is up to date."; return false; }
-    if (s.installing) { error = "The update is already being installed."; return false; }
-    { std::lock_guard<std::mutex> l(mu_); st_.installing = true; st_.error.clear(); }
+    UpdateState s;
+    {   // Check and claim in one step: the daily tick and the Manager's button can both get here.
+        std::lock_guard<std::mutex> l(mu_);
+        if (!st_.available) { error = "WSM is up to date."; return false; }
+        if (st_.installing) { error = "The update is already being installed."; return false; }
+        st_.installing = true; st_.error.clear();
+        s = st_;
+    }
     wchar_t exe[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     const fs::path bin = fs::path(exe).parent_path();

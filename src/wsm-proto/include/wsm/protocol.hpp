@@ -87,7 +87,7 @@ struct WindowDescriptor {
     uint64_t window_id = 0;
     uint64_t parent_window_id = 0;
     uint32_t pid = 0;
-    uint32_t style_flags = 0; // bit0=resizable, bit1=closable, bit2=minimizable, bit3=popup, bit4=modal, bit5=transparent
+    uint32_t style_flags = 0; // bit0=resizable, bit1=closable, bit2=minimizable, bit3=popup, bit4=modal, bit5=transparent, bit6=menu
     WindowRect bounds{};
     float scale_factor = 1.0f;
     uint8_t visible = 1;

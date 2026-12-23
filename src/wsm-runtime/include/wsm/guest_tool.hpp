@@ -26,6 +26,7 @@ inline constexpr Tool kAppCheck{"app-check", "wsm-app-check.sh"};
 inline constexpr Tool kInstallApp{"install-app", "wsm-install.sh"};
 inline constexpr Tool kShrink{"shrink", "wsm-shrink.sh"};
 inline constexpr Tool kSimTune{"sim-tune", "wsm-sim-tune.sh"};
+inline constexpr Tool kTimezone{"timezone", "wsm-timezone.sh"};   // plain sh (the fallback runs it with zsh)
 
 struct Call {
     bool copy = false;          // copy local_path to remote_rel (relative to $HOME) before running

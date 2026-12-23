@@ -25,6 +25,7 @@ struct RtStatus {
     RtState state = RtState::Off;
     uint32_t pid = 0;
     uint64_t working_set_mb = 0;
+    uint64_t private_mb = 0;     // QEMU's own memory (macOS's RAM is mapped apart): what a leak grows
     bool qmp_reachable = false;
     std::string qmp_socket;     // the socket status() asked (qmp_locate.hpp)
     std::string qmp_from;       // where it was found: own, vm.toml, vm dir, reims-ctl temp, expected
@@ -83,10 +84,34 @@ public:
     void set_devices_args_provider(AudioArgsProvider f) { devices_args_ = std::move(f); }
     // Called once QEMU is up (after a cold start), e.g. to start wsm-netbridge and replay port forwards.
     void set_after_start_callback(std::function<void()> f) { after_start_ = std::move(f); }
+    // The Mac screen's size, "<width>x<height>" (vm.toml [display] resolution), applied at the
+    // next start. macOS draws a sharp HiDPI desktop on its own from 3840 pixels wide. The runtime's
+    // display has no window, so the size also goes to reims-vgpu as REIMS_VGPU_HEADLESS_MODE.
+    std::string display_resolution() const;
+    bool set_display_resolution(const std::string& resolution, std::string& err);
+    // Graphics (graphics_fallback.hpp): "reims-vgpu" (GPU acceleration) or "vmware-svga"
+    // (compatible, no GPU). Switching stops a running runtime; it starts again on the next app.
+    std::string graphics() const;
+    // ask_macos shuts macOS down over SSH first: the power button alone can wait forever on an
+    // unsaved-document dialog, and QEMU is ended by force when macOS is still up after it.
+    bool set_graphics(const std::string& mode, std::string& err, const std::function<void()>& ask_macos = {});
+    // A macOS 27 runtime (it keeps 26's OpenCore image for Recovery): GPU only.
+    bool is_macos27() const;
+    // Which of the two starts (opencore_switch.hpp). macOS must be shut down.
+    bool switch_macos(bool to26, std::string& err);
+    // The newest GPU fault in the current QEMU log, a wsm::runtime::GpuFault.
+    int gpu_fault() const;
+    std::string qemu_log_tail(size_t bytes) const;
+    // runtime\config\graphics-fallback.json: WSM chose VMware SVGA by itself, and why.
+    void record_graphics_fallback(const std::string& reason) const;
+    // Building macOS 27 (macos27_build.cpp): a temporary second disk, created empty and attached
+    // (attach true) or detached and deleted (attach false). The runtime must be off.
+    bool set_work_disk(bool attach, std::string& err);
+    bool has_work_disk() const;
 
 private:
     int reims(const std::string& args, std::string* out = nullptr) const;
-    void apply_profile();          // once per runtime: WSM's QEMU options (VNC frames, zero detection)
+    void apply_profile();   // before every cold start: WSM's QEMU options (VNC frames, zero detection, the work disk ...)
     // Moves the SSH forward to a free port when another program holds the configured one.
     void ensure_free_ssh_port();
     uint32_t pid() const;

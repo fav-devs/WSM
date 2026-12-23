@@ -50,15 +50,24 @@ struct InputCadence {
         // is polled every 1 ms too, hence 2 ms above.)
         return events.find("\"down\"") != std::string::npos ? 3 : 0;
     }
+    int64_t wheel_due = 0;
+    static bool wheel(const std::string& events) {
+        return events.find("\"wheel-") != std::string::npos && input_key_code(events).empty();
+    }
     int64_t wait_ms(const std::string& events, int64_t now) const {
         if (!interval(events)) return 0;
-        const auto due = input_key_code(events).empty() ? pointer_due : keyboard_due;
+        auto due = input_key_code(events).empty() ? pointer_due : keyboard_due;
+        // Sideways scrolling is Shift + wheel on two USB devices: the wheel's report waits for
+        // the keyboard's (Shift down), and the next key for the wheel's (Shift up after it).
+        if (wheel(events) && keyboard_due > due) due = keyboard_due;
+        if (!input_key_code(events).empty() && wheel_due > due) due = wheel_due;
         return due > now ? due - now : 0;
     }
     void delivered(const std::string& events, int64_t now) {
         const auto gap = interval(events);
         if (!gap) return;
         (input_key_code(events).empty() ? pointer_due : keyboard_due) = now + gap;
+        if (wheel(events)) wheel_due = now + gap;
     }
 };
 // A warp item: "P<gx> <gy> <nudge_x> <ay>" (see WindowStreamer::queue_abs). False if `batch` is not one.
@@ -81,17 +90,19 @@ inline bool parse_warp_item(const std::string& batch, int& gx, int& gy, int& nud
     return true;
 }
 // QEMU synchronizes HID state once per input-send-event command. A press and
-// release in one command can collapse to no click. Coalesce pointer moves, and wheel notches
-// ('W' events): QEMU adds every wheel press of one command to the same report's wheel delta,
-// so a fast scroll arrives as a few large reports instead of one 10 ms-paced report per notch
-// (scrolling lagged hundreds of milliseconds behind the mouse wheel).
+// release in one command can collapse to no click. Coalesce pointer moves; wheel notches ('W'
+// events) each get a report of their own (see kMaxNotchesPerReport), 4 ms apart.
 inline std::vector<std::string> synchronized_input_batches(const std::deque<std::string>& events) {
     std::vector<std::string> batches;
     std::string movement;
     int wheel_batch = -1, wheel_notches = 0;
     bool wheel_up = false;
-    constexpr int kMaxNotchesPerReport = 12;
-    for (const auto& event : events) {
+    // One notch per report: macOS scrolls a report carrying several notches as if it were about
+    // one pixel (measured in Finder on macOS 27: 3 notches in one report 1 px, in three reports
+    // 41 px). The 4 ms cadence between reports keeps a fast scroll quick.
+    constexpr int kMaxNotchesPerReport = 1;
+    for (size_t i = 0; i < events.size(); ++i) {
+        const auto& event = events[i];
         if (event.empty()) continue;
         if (event[0] == 'M') { movement = event.substr(1); continue; }
         // 'P': the guest cursor has to change displays first (canvas display, docs/canvas-display.md). It is a batch of
@@ -103,6 +114,11 @@ inline std::vector<std::string> synchronized_input_batches(const std::deque<std:
             batches.push_back(event);
             continue;
         }
+        // Shift released and pressed again between two sideways notches (see on_scroll): keep it
+        // held, so the notches merge into one report.
+        static const std::string shift_up = "E{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"}}}";
+        static const std::string shift_down = "E{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"}}}";
+        if (event == shift_up && i + 1 < events.size() && events[i + 1] == shift_down) { ++i; continue; }
         if (event[0] == 'W') {
             const bool up = event.find("wheel-up") != std::string::npos;
             int notches = 0;

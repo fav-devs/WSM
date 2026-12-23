@@ -15,4 +15,5 @@ target_link_libraries(wsm-compositor PUBLIC
     user32
     ole32      # drag and drop (RegisterDragDrop, DoDragDrop)
     shell32    # CF_HDROP, SHCreateStdEnumFmtEtc
+    imm32
 )

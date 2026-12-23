@@ -96,7 +96,7 @@ public:
     void on_traffic_light(uint64_t window_id, int action);
 
     // Opens an app inside the runtime by bundle identifier (falls back to a path/name).
-    bool launch_app(const std::string& bundle_id_or_path, std::string& err);
+    bool launch_app(const std::string& bundle_id_or_path, std::string& err, const std::string& bundle_path = {});
     // Runs a shell command inside the runtime as the runtime user. Returns exit code.
     int guest_exec(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 60000,
                    const std::function<void(const std::string&)>& on_line = {}) const;
@@ -194,6 +194,8 @@ private:
     // transient. Treating every non-zero level as a menu made panels undraggable on Windows
     // (dragged inside macOS instead, with the windows behind them flickering).
     static bool app_layer(int layer) { return layer >= 0 && layer < 20; }
+    // Corner radii in points, for macOS's continuous curve (window_pixels.hpp): app window, menu, anything else.
+    static double corner_radius(int layer, bool menubar_child) { return app_layer(layer) ? 28.0 : menubar_child || layer == 101 ? 16.0 : 10.0; }
     struct GuestWin {
         uint32_t wid = 0;
         uint32_t pid = 0;
@@ -209,6 +211,11 @@ private:
         bool toolbar_popup = false;   // a list or popover hanging from a window's toolbar (shown as a menu)
         uint32_t owner_wid = 0;       // the window it belongs to (sheet, dialog, panel: window_owner.hpp), 0 = none
         int64_t born_ms = 0;          // when it first appeared (a missing owner is looked for again for a moment)
+        // A menu's own panel inside its window (points from each edge). macOS 27 draws menus in
+        // a window far bigger than the menu, for its glass shadow; the rest is see-through.
+        int trim_l = 0, trim_t = 0, trim_r = 0, trim_b = 0;
+        bool trim_known = false;
+        int raw_x = 0, raw_y = 0, raw_w = 0, raw_h = 0;   // bounds as macOS lists them
         int covered_rects = -1;   // diagnostics: rects masked in its last rendered frame          // consecutive window lists without it (activation blips)
     };
 
@@ -246,7 +253,9 @@ private:
     // !app_layer() path treats it as one.
     static constexpr int kPopupLayer = 101;
     std::atomic<uint64_t> focused_host_id_{0};   // the app window Windows has focused
+    std::atomic<int64_t> host_focus_ms_{0};       // when Windows last focused one
     int menubar_x0_ = 0, menubar_x1_ = 0, menubar_h_ = 0;   // app menus in the runtime, points (mu_)
+    int reported_menubar_h_ = 0;                             // exact menu bar height from NSScreen (mu_)
     std::pair<int, int> menubar_off_{0, 0};       // host = runtime + this, for the bar and its menus (mu_)
     uint32_t menubar_pid_ = 0;                     // app whose bar is shown, 0 = hidden (mu_)
     std::atomic<int64_t> menubar_click_ms_{0};
@@ -264,6 +273,7 @@ private:
     void sync_host_window(GuestWin& g);
     // Caller holds mu_. The window this one belongs to (window_owner.hpp), 0 = none.
     uint32_t pick_owner(const GuestWin& g) const;
+    void restack_host_windows();   // (mu_ held)
     bool lookup(uint64_t host_id, GuestWin& out) const;
     std::vector<std::string> stage_dropped_files(const std::vector<std::wstring>& list, bool share_on);
     void open_staged_files(const std::string& bundle, const std::vector<std::string>& guest_paths);
@@ -420,6 +430,8 @@ private:
     std::atomic<bool> frozen_{false};
     std::atomic<int64_t> stack_changed_ms_{0};   // last change of which windows are where in the stack
     std::string stack_sig_;                       // (guarded by mu_)
+    std::string guest_order_sig_;                 // app windows bottom to top, as last restacked (mu_)
+    std::atomic<uint64_t> list_seq_{0};           // window lists read so far (each one after the last)
     std::string trim_report_;   // last output of the runtime profile script
     // Once, after setup: macOS is up and answering, so the installer is no longer needed.
     // Deletes its leftovers inside macOS and the installer images on Windows (~19 GB).
@@ -452,6 +464,7 @@ private:
     std::atomic<uint32_t> last_raise_pid_{0};
     std::atomic<uint32_t> suppressed_buttons_{0};
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
+    float hwheel_remainder_ = 0;  // the same for sideways scrolling
     int screen_w_ = 1920, screen_h_ = 1080;               // runtime screen, points
     // The Mac screen follows the largest Windows monitor when that is bigger (a maximized window could
     // not fill it otherwise). WSM_MATCH_MONITOR=0 turns it off. mu_.

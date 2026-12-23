@@ -8,9 +8,10 @@ set -eu
 P=${1:?payload dir}
 log() { echo "wsm-setup: $*"; }
 
-# The Data volume: the APFS volume with the Data role on the internal disk.
-D=
-for v in /Volumes/*; do
+# The Data volume: the APFS volume with the Data role on the internal disk. WSM_DATA_VOLUME names
+# it outright when there are two systems on the disk (macOS 27 is prepared from inside 26).
+D=${WSM_DATA_VOLUME:-}
+[ -n "$D" ] || for v in /Volumes/*; do
     case "$v" in */Installer|*/RECOVERY|*/WSMPAYLOAD) continue ;; esac
     if diskutil info "$v" 2>/dev/null | grep -q "APFS Volume Role: *Data"; then D=$v; fi
     if [ -z "$D" ] && [ -d "$v - Data/private/var" ]; then D="$v - Data"; fi
@@ -230,13 +231,15 @@ i=0
 while [ $i -lt 240 ]; do
     if pgrep -x Finder >/dev/null 2>&1 && [ "$(stat -f %Su /dev/console)" = wsm ]; then break; fi
     for pid in $(pgrep -f SettingsUAUPlugin.bundle/Contents/Resources/IndexSettings); do
-        et=$(ps -o etime= -p "$pid" | tr -d ' ')
-        case "$et" in *:*:*|[2-9]:*|1[0-9]:*) kill "$pid" ;; esac   # running > 2 minutes
+        et=$(ps -o etime= -p "$pid" | tr -d ' ')   # [[dd-]hh:]mm:ss, minutes zero-padded
+        s=$(echo "$et" | awk -F'[-:]' 'NF>=2{s=$NF+$(NF-1)*60; if(NF>=3)s+=$(NF-2)*3600; if(NF>=4)s+=$(NF-3)*86400; print s}')
+        [ "${s:-0}" -ge 120 ] && kill "$pid"   # running > 2 minutes
     done
     i=$((i + 1)); sleep 5
 done
-launchctl bootout system/com.wsm.firstlogin 2>/dev/null
+# Remove the plist first: bootout ends this script, so nothing after it runs.
 rm -f /Library/LaunchDaemons/com.wsm.firstlogin.plist
+launchctl bootout system/com.wsm.firstlogin 2>/dev/null
 EOF
 chmod 755 "$D/Library/WSM/first-login-watchdog.sh"
 cat > "$D/Library/LaunchDaemons/com.wsm.firstlogin.plist" <<'EOF'
