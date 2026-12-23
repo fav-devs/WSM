@@ -106,6 +106,24 @@ int main() {
         check(reply.rfind("HTTP/1.1 204", 0) == 0, "complete PUT over a file answers 204");
     }
 
+    {   // A range that starts past the end: 416, never a Content-Length that wrapped around.
+        std::ofstream(dir / "small.txt") << std::string(100, 'x');
+        std::string reply = send_request("GET " + url_for(dir / "small.txt") + " HTTP/1.1\r\nHost: x\r\nRange: bytes=500-\r\n"
+                                         "Connection: close\r\n\r\n");
+        check(reply.rfind("HTTP/1.1 416", 0) == 0, "range past the end answers 416");
+        check(reply.find("Content-Range: bytes */100") != std::string::npos, "416 names the file size");
+        // A reversed range is ignored: the whole file, 200.
+        reply = send_request("GET " + url_for(dir / "small.txt") + " HTTP/1.1\r\nHost: x\r\nRange: bytes=50-10\r\n"
+                             "Connection: close\r\n\r\n");
+        check(reply.rfind("HTTP/1.1 200", 0) == 0 && reply.find("Content-Length: 100\r\n") != std::string::npos,
+              "reversed range sends the whole file");
+        // A normal range still works.
+        reply = send_request("GET " + url_for(dir / "small.txt") + " HTTP/1.1\r\nHost: x\r\nRange: bytes=10-19\r\n"
+                             "Connection: close\r\n\r\n");
+        check(reply.rfind("HTTP/1.1 206", 0) == 0 && reply.find("Content-Length: 10\r\n") != std::string::npos,
+              "range inside the file answers 206 with its length");
+    }
+
     server.stop();
     std::error_code ec;
     fs::remove_all(dir, ec);

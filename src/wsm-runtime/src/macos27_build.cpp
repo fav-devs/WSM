@@ -1,9 +1,12 @@
 #include "wsm/macos27_build_runner.hpp"
+#include "wsm/event_log.hpp"
 #include "wsm/macos27.hpp"
+#include "wsm/opencore_switch.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/window_streamer.hpp"
 
 #include <windows.h>
+#include <shlobj.h>
 
 #include <chrono>
 #include <filesystem>
@@ -58,7 +61,7 @@ void Macos27Builder::save(const std::string& step, const std::string& state, con
     step_ = step; state_ = state; error_ = err;
     if (state != "running") detail_.clear();
     std::ofstream(config(kBuildState), std::ios::trunc) << build_state_json(step_, state_, error_, detail_) << "\n";
-    std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app)
+    wsm::core::LogTo(root_, "runtime.log", state == "failed" ? wsm::core::LogLevel::Error : wsm::core::LogLevel::Info, "macos27")
         << "macOS 27 build: " << step << " " << state << (err.empty() ? "" : ": " + err) << "\n";
 }
 
@@ -71,20 +74,30 @@ std::string Macos27Builder::status_json() const {
     std::lock_guard<std::mutex> l(mu_);
     const int i = build_step_index(step_);
     const std::string label = i >= 0 ? build_steps()[static_cast<size_t>(i)].label : "";
-    return "{\"busy\":" + std::string(busy_.load() ? "true" : "false") + ",\"step\":\"" + build_json_escape(step_) +
+    const bool on26 = macos27_parked(runtime_.vm_dir());   // runs 26 and can switch to 27
+    const std::string apps = trim(read_text(config(kAppsState)));
+    return "{\"busy\":" + std::string(busy_.load() ? "true" : "false") + ",\"job\":\"" + build_json_escape(busy_.load() ? job_ : "") +
+           "\",\"job_error\":\"" + build_json_escape(job_error_) + "\",\"on26\":" + (on26 ? "true" : "false") +
+           ",\"can_go_26\":" + (has_macos26() ? "true" : "false") + ",\"apps\":" + (apps.empty() ? "null" : apps) + ",\"step\":\"" + build_json_escape(step_) +
            "\",\"index\":" + std::to_string(i) + ",\"count\":" + std::to_string(build_steps().size()) +
            ",\"label\":\"" + build_json_escape(label) + "\",\"state\":\"" + build_json_escape(state_) +
            "\",\"error\":\"" + build_json_escape(error_) + "\",\"detail\":\"" + build_json_escape(detail_) + "\"}";
 }
 
 bool Macos27Builder::start(std::string& err) {
-    if (busy_.exchange(true)) { err = "macOS 27 is already being built."; return false; }
+    if (busy_.exchange(true)) { err = "WSM is already working on macOS 27."; return false; }
     int from = 0;
     {
         std::lock_guard<std::mutex> l(mu_);
         if (state_ == "done") { busy_ = false; err = "macOS 27 is already built."; return false; }
         if (state_ == "failed" || state_ == "running") from = std::max(0, build_step_index(step_));
+        // 27 is on the disk already and only parked (opencore_switch.hpp), also when the build's own
+        // files are gone after a rollback by hand: starting it is a switch, not a second build.
+        if (from < build_step_index("activate") && macos27_parked(runtime_.vm_dir())) {
+            busy_ = false; err = "macOS 27 is already on this runtime's disk. Switch to it instead."; return false;
+        }
     }
+    { std::lock_guard<std::mutex> l(mu_); job_ = "build"; job_error_.clear(); }
     if (worker_.joinable()) worker_.join();
     std::ofstream(config(kBuildMarker)) << "building\n";
     worker_ = std::thread([this, from] { run(from); });
@@ -100,6 +113,18 @@ void Macos27Builder::resume_if_interrupted() {
 
 void Macos27Builder::run(int from) {
     const auto& steps = build_steps();
+    // Back on 26 after a first start of 27 that failed: the steps from there on need 27's files.
+    if (macos26_active(runtime_.vm_dir())) {
+        std::string err;
+        set_detail("Shutting down macOS");
+        if (!stop_macos(err) || !runtime_.switch_macos(false, err)) {
+            save(steps[static_cast<size_t>(from)].id, "failed", err);
+            std::error_code ec;
+            fs::remove(config(kBuildMarker), ec);
+            busy_ = false;
+            return;
+        }
+    }
     for (size_t i = static_cast<size_t>(from); i < steps.size(); ++i) {
         const auto& s = steps[i];
         save(s.id, "running", "");
@@ -107,6 +132,19 @@ void Macos27Builder::run(int from) {
         std::string err;
         const bool ok = s.guest ? guest_step(static_cast<int>(i), err) : host_step(s.id, err);
         if (!ok) {
+            // The step's whole output from macOS, in logs\macos27\<step>.log: the error shown is
+            // only its last lines.
+            if (s.guest) {
+                std::string out;
+                streamer_.guest_exec(macos27_wsmg_command(std::string("log ") + s.id), &out, 60000);
+                if (!out.empty()) {
+                    std::error_code dec;
+                    fs::create_directories(root_ + "\\logs\\macos27", dec);
+                    const std::string tail = out.size() > (2u << 20) ? out.substr(out.size() - (2u << 20)) : out;
+                    std::ofstream(root_ + "\\logs\\macos27\\" + s.id + ".log", std::ios::binary | std::ios::trunc)
+                        << "Saved " << wsm::core::log_timestamp() << " after the step failed: " << err << "\n\n" << tail;
+                }
+            }
             save(s.id, "failed", err.empty() ? "The step stopped without a reason." : err);
             std::error_code ec;
             fs::remove(config(kBuildMarker), ec);
@@ -164,6 +202,7 @@ bool Macos27Builder::guest_step(int index, std::string& err) {
         return false;
     }
     if (!check_wsmg(err)) return false;
+    if (std::string(s.id) == "laydown") offer_windows_ipsw();
     bool restarted = false;
     for (int attempt = 0;; ++attempt) {
         std::string out;
@@ -213,6 +252,195 @@ bool Macos27Builder::guest_step(int index, std::string& err) {
     }
 }
 
+// ---- Which macOS starts, and 26's apps in 27.
+
+bool Macos27Builder::begin_job(const char* job, std::string& err) {
+    if (busy_.exchange(true)) { err = "WSM is already working on macOS 27. Wait until it has finished."; return false; }
+    { std::lock_guard<std::mutex> l(mu_); job_ = job; job_error_.clear(); detail_.clear(); }
+    if (worker_.joinable()) worker_.join();
+    return true;
+}
+
+void Macos27Builder::end_job(const std::string& err) {
+    std::string job;
+    { std::lock_guard<std::mutex> l(mu_); job = job_; job_error_ = err; detail_.clear(); }
+    wsm::core::LogTo(root_, "runtime.log", err.empty() ? wsm::core::LogLevel::Info : wsm::core::LogLevel::Error, "macos27")
+        << "macOS 27 " << job << ": " << (err.empty() ? "done" : err) << "\n";
+    busy_ = false;
+}
+
+bool Macos27Builder::has_macos26() const {
+    return macos26_on_disk() && !kept_opencore(runtime_.vm_dir(), "26").empty();
+}
+
+bool Macos27Builder::macos26_on_disk() const {
+    if (!runtime_.is_macos27()) return false;
+    const std::string j = read_text(config("macos27.json"));
+    // Checked from inside 27, or removed there. The answer from before 27 first ran says nothing.
+    if (j.find("\"removed\":true") != std::string::npos) return false;
+    return !(j.find("\"macos27\":true") != std::string::npos && j.find("\"has26\":false") != std::string::npos &&
+             j.find("\"error\":\"\"") != std::string::npos);
+}
+
+void Macos27Builder::write_switch_state(bool is26, const std::string& version) {
+    std::ofstream(config("macos27.json"), std::ios::trunc)
+        << "{\"checked\":true,\"macos27\":" << (is26 ? "false" : "true") << ",\"version\":\"" << build_json_escape(version)
+        << "\",\"has26\":true,\"frees_mb\":0,\"removed\":false,\"recovery_kept\":false,\"recovery_file\":"
+        << (fs::exists(runtime_.vm_dir() + "\\" + kRecoveryOpenCore) ? "true" : "false") << ",\"error\":\"\"}\n";
+}
+
+// Asked over SSH first (the power button alone can wait on a dialog nobody sees). Never by force.
+bool Macos27Builder::stop_macos(std::string& err) {
+    for (int i = 0; i < 3; ++i) {
+        if (!runtime_.status().pid) return true;
+        std::string e;
+        if (runtime_.status().state == RtState::Paused) runtime_.resume(e);
+        streamer_.guest_exec("sudo -n shutdown -h now", nullptr, 15000);
+        if (runtime_.shutdown(e) && !runtime_.status().pid) return true;
+        err = e;
+    }
+    if (err.empty()) err = "macOS didn't shut down.";
+    return false;
+}
+
+bool Macos27Builder::start_switch(bool to26, std::string& err) {
+    if (to26 && !runtime_.is_macos27()) { err = "This runtime already starts macOS 26."; return false; }
+    if (to26 && !has_macos26()) { err = "macOS 26 isn't on this runtime's disk any more."; return false; }
+    if (!to26 && runtime_.is_macos27()) { err = "This runtime already starts macOS 27."; return false; }
+    if (!to26 && !macos27_parked(runtime_.vm_dir())) { err = "macOS 27 isn't on this runtime's disk."; return false; }
+    if (!to26 && runtime_.graphics() != "reims-vgpu") {
+        err = "macOS 27 needs GPU acceleration. Switch Settings > Graphics to GPU first."; return false;
+    }
+    if (!begin_job(to26 ? "to26" : "to27", err)) return false;
+    worker_ = std::thread([this, to26] { run_switch(to26); });
+    return true;
+}
+
+void Macos27Builder::run_switch(bool to26) {
+    std::string err, version;
+    const std::string before = read_text(config("macos27.json"));
+    const std::string name = to26 ? "macOS 26" : "macOS 27";
+    set_detail("Shutting down macOS");
+    if (!stop_macos(err) || !runtime_.switch_macos(to26, err)) {
+        std::string e;
+        runtime_.ensure_running(e);
+        end_job(err);
+        return;
+    }
+    write_switch_state(to26, "");
+    set_detail("Starting " + name);
+    bool ok = runtime_.ensure_running(err);
+    if (ok && !wait_ssh(to26 ? 30 : 60, &version)) { ok = false; err = name + " didn't finish starting."; }
+    if (ok && is_macos27_or_later(version) == to26) { ok = false; err = "macOS " + version + " started instead of " + name + "."; }
+    if (ok) {
+        write_switch_state(to26, version);
+        end_job("");
+        return;
+    }
+    // Back to the one that worked.
+    set_detail(std::string("Starting ") + (to26 ? "macOS 27" : "macOS 26") + " again");
+    std::string e;
+    if (stop_macos(e) && runtime_.switch_macos(!to26, e)) {
+        std::ofstream(config("macos27.json"), std::ios::trunc) << before;
+        if (before.empty()) write_switch_state(!to26, "");
+        runtime_.ensure_running(e);
+        err += std::string(" WSM went back to ") + (to26 ? "macOS 27." : "macOS 26.");
+    } else {
+        err += " WSM couldn't go back: " + e;
+    }
+    end_job(err);
+}
+
+bool Macos27Builder::start_apps(std::string& err) {
+    if (!runtime_.is_macos27()) { err = "Start macOS 27 first."; return false; }
+    if (!macos26_on_disk()) { err = "macOS 26 isn't on this runtime's disk any more."; return false; }
+    if (!streamer_.watching()) { err = "Start macOS first."; return false; }
+    if (!begin_job("apps", err)) return false;
+    worker_ = std::thread([this] { run_apps(); });
+    return true;
+}
+
+void Macos27Builder::bring_apps_if_due() {
+    if (busy_.load() || now_s() < apps_not_before_.load() || !streamer_.watching() || fs::exists(config(kAppsState)) || !runtime_.is_macos27()) return;
+    const std::string j = read_text(config("macos27.json"));
+    if (j.find("\"macos27\":true") == std::string::npos || j.find("\"has26\":true") == std::string::npos) return;
+    std::string err;
+    start_apps(err);
+}
+
+void Macos27Builder::run_apps() {
+    auto finish = [this](const AppsReport& r) {
+        std::ofstream(config(kAppsState), std::ios::trunc)
+            << "{\"ok\":" << (r.kind == AppsReport::Done ? "true" : "false") << ",\"brought\":" << r.brought
+            << ",\"no_room\":\"" << build_json_escape(r.no_room) << "\",\"failed\":\"" << build_json_escape(r.failed)
+            << "\",\"error\":\"" << build_json_escape(r.kind == AppsReport::Done ? "" : r.detail) << "\"}\n";
+        wsm::core::LogTo(root_, "runtime.log", r.kind == AppsReport::Done ? wsm::core::LogLevel::Info : wsm::core::LogLevel::Warn, "macos27")
+            << "macOS 27 apps: " << r.brought << " brought; no room: " << r.no_room << "; failed: " << r.failed << "; " << r.detail << "\n";
+        std::lock_guard<std::mutex> l(mu_);
+        detail_.clear();
+        busy_ = false;
+    };
+    AppsReport r;
+    r.kind = AppsReport::Fail;
+    std::string err;
+    // 27 gets its wsmg from WSM's payload update after it first starts: no result is written until
+    // then, so WSM tries again by itself later.
+    if (!check_wsmg(err)) { apps_not_before_ = now_s() + 600; end_job(err); return; }
+    // What is copied grows the runtime's file on Windows: 30 GB stay free on its drive.
+    std::error_code ec;
+    const auto space = fs::space(runtime_.vm_dir(), ec);
+    const uint64_t free_gb = ec ? 0 : space.available >> 30, most = free_gb > 30 ? free_gb - 30 : 0;
+    std::string out;
+    if (streamer_.guest_exec(macos27_wsmg_command("apps start " + std::to_string(most)), &out, 120000) == 2) {
+        apps_not_before_ = now_s() + 600;   // a wsmg from before this subcommand
+        end_job("The WSM tools in macOS are too old for this. Update them (Settings > General > WSM tools in macOS).");
+        return;
+    }
+    AppsReport started = parse_apps_output(out);
+    if (started.kind != AppsReport::Running) {
+        r.detail = started.detail.empty() ? "macOS didn't run WSM's script (" + trim(out).substr(0, 160) + ")." : started.detail;
+        finish(r);
+        return;
+    }
+    const int64_t until = now_s() + 6 * 3600;
+    int silent = 0;
+    while (now_s() < until) {
+        Sleep(10000);
+        out.clear();
+        streamer_.guest_exec(macos27_wsmg_command("apps status"), &out, 60000);
+        const AppsReport p = parse_apps_output(out);
+        if (p.kind == AppsReport::None) {
+            // macOS was shut down or restarted meanwhile: no result is written, so WSM tries again
+            // by itself the next time macOS 27 runs. What was copied stays.
+            if (!runtime_.status().pid || ++silent > 60) { end_job("macOS stopped before its apps were copied."); return; }
+            continue;
+        }
+        silent = 0;
+        if (p.kind == AppsReport::Running) { set_detail(p.detail); continue; }
+        finish(p);
+        return;
+    }
+    r.detail = "Copying took far longer than expected.";
+    finish(r);
+}
+
+void Macos27Builder::offer_windows_ipsw() {
+    PWSTR p = nullptr;
+    std::wstring dir;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Downloads, 0, nullptr, &p)) && p) dir = p;
+    CoTaskMemFree(p);
+    if (dir.empty()) return;
+    std::error_code ec;
+    const fs::path file = fs::path(dir) / kIpswName;
+    if (fs::file_size(file, ec) != kIpswBytes || ec) return;
+    std::string local;
+    try { local = file.string(); } catch (...) { return; }   // not representable in the ANSI code page
+    // 10: wanted, and the folder for it is ready. 0: it is there or downloaded already.
+    if (streamer_.guest_exec(macos27_wsmg_command("ipsw"), nullptr, 60000) != kMacos27IpswWanted) return;
+    set_detail("Copying macOS 27 from Windows' Downloads folder");
+    streamer_.copy_to_guest(local, std::string(kIpswFolder) + "/" + kIpswName);   // checked by size, then by SHA-256, in macOS
+}
+
 bool Macos27Builder::host_step(const std::string& id, std::string& err) {
     const std::string vm_dir = runtime_.vm_dir();
     if (id == "preflight") {
@@ -253,15 +481,22 @@ bool Macos27Builder::host_step(const std::string& id, std::string& err) {
         // 26's OpenCore configuration, kept for Recovery: activation makes 27's the active one.
         std::error_code ec;
         const std::string rec = vm_dir + "\\" + kRecoveryOpenCore;
+        // After a GPU driver update the one in use is reims-ctl's raw opencore.img, and the qcow2 is
+        // older: keep the one in use as well. It is the one 26 starts with again.
+        const std::string active = toml_opencore(read_vm_toml(vm_dir));
+        if (opencore_is_raw(active) && fs::exists(vm_dir + "\\" + active) && active != "opencore-26.img" &&
+            !copy_whole(vm_dir + "\\" + active, vm_dir + "\\opencore-26.img")) {
+            err = "WSM couldn't keep a copy of macOS 26's start-up files."; return false;
+        }
         if (!fs::exists(rec)) {
-            // The image vm.toml starts from: reims-ctl can switch it while it updates the guest kexts.
-            std::string oc = toml_opencore(read_text(vm_dir + "\\vm.toml"));
-            if (oc.empty()) oc = "opencore.qcow2";
-            if (oc.size() < 6 || oc.compare(oc.size() - 6, 6, ".qcow2") != 0 || oc.find_first_of("\\/") != std::string::npos) {
-                err = "macOS 26 starts from " + oc + ", not a qcow2 image in its folder; WSM can't keep it for Recovery.";
+            // The image 26 starts from. After a GPU driver update that is the raw one kept above;
+            // opencore.qcow2 still starts Recovery then.
+            const std::string from = active.empty() || opencore_is_raw(active) ? "opencore.qcow2" : active;
+            if (from.size() < 6 || from.compare(from.size() - 6, 6, ".qcow2") != 0 || from.find_first_of("\\/:") != std::string::npos) {
+                err = "macOS 26 starts from " + from + ", not an image in its folder; WSM can't keep it for Recovery.";
                 return false;
             }
-            fs::copy_file(vm_dir + "\\" + oc, rec, ec);
+            fs::copy_file(vm_dir + "\\" + from, rec, ec);
             if (ec) { err = "WSM couldn't keep a copy of macOS 26's start-up files."; return false; }
         }
         if (!runtime_.set_work_disk(true, err)) return false;

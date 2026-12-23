@@ -17,6 +17,7 @@
 // WSM's own, and reims-ctl would make a new one for the other graphics).
 #include <algorithm>
 #include <cstdint>
+#include <sstream>
 #include <string>
 
 namespace wsm::runtime {
@@ -116,6 +117,21 @@ inline GpuAction gpu_action(GpuFault f, int losses, bool macos27) {
     if (f == GpuFault::DeviceLost || f == GpuFault::DriverCrash) return losses <= 1 ? GpuAction::RestartOnGpu : GpuAction::UseCompatible;
     if (f == GpuFault::BelowFloor) return GpuAction::UseCompatible;
     return GpuAction::TellUser;   // no Vulkan at all: a driver to install, which the start error says
+}
+
+// runtime\config\gpu-lost: "losses time pid". QEMU's log keeps a loss until QEMU restarts, so a
+// loss already counted for the same QEMU process isn't a new one.
+struct GpuLosses { int losses = 0; long long time = 0; uint32_t pid = 0; bool counted = false; };
+inline GpuLosses count_gpu_loss(const std::string& saved, long long now_s, uint32_t pid) {
+    GpuLosses l;
+    std::istringstream in(saved);
+    in >> l.losses >> l.time >> l.pid;
+    if (pid && l.pid == pid && l.losses > 0) return l;
+    if (now_s - l.time > 24 * 3600) l.losses = 0;
+    return {l.losses + 1, now_s, pid, true};
+}
+inline std::string gpu_losses_text(const GpuLosses& l) {
+    return std::to_string(l.losses) + " " + std::to_string(l.time) + " " + std::to_string(l.pid) + "\n";
 }
 
 // QEMU's own memory (not macOS's RAM, which is mapped apart: ~2.7 GB is normal with GPU

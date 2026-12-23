@@ -1,7 +1,14 @@
 #include "wsm/macos27.hpp"
 #include "wsm/macos27_cli.hpp"
+#include "wsm/opencore_switch.hpp"
 #include <filesystem>
 #include <fstream>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#define GetCurrentProcessId getpid
+#endif
 #include <iostream>
 #include <map>
 #include <sstream>
@@ -10,7 +17,59 @@ using namespace wsm::runtime;
 
 #define CHECK(c) do { if (!(c)) { std::cerr << "line " << __LINE__ << ": " #c "\n"; return __LINE__; } } while (0)
 
+namespace fs = std::filesystem;
+static void put(const std::string& p, const std::string& t) { std::ofstream(p, std::ios::binary | std::ios::trunc) << t; }
+static std::string get(const std::string& p) { std::ifstream f(p, std::ios::binary); return std::string(std::istreambuf_iterator<char>(f), {}); }
+
+// Going back to 26 and returning, with reims-ctl changing the image in between.
+static int switch_tests() {
+    const fs::path base = fs::temp_directory_path() / ("wsm-oc-switch-" + std::to_string(GetCurrentProcessId()));
+    fs::remove_all(base); fs::create_directories(base);
+    const std::string d = base.string(), toml = d + "\\vm.toml";
+    auto with = [](const std::string& f, const std::string& fmt) {
+        return "name = \"x\"\n[q35]\nopencore = \"" + f + "\"\nopencore_format = \"" + fmt + "\"\nfirmware_code = \"F\"\n[gpu]\nopencore = \"no\"\n"; };
+    std::string err;
+
+    put(toml, with("opencore.img", "raw")); put(d + "\\opencore.img", "27");
+    CHECK(!switch_opencore(d, true, err) && !err.empty());            // no 26 image: nothing changes
+    CHECK(get(toml) == with("opencore.img", "raw") && get(d + "\\opencore.img") == "27");
+
+    put(d + "\\" + kRecoveryOpenCore, "26");
+    CHECK(!macos26_active(d) && switch_opencore(d, true, err) && macos26_active(d));
+    CHECK(get(toml) == with("opencore-26.qcow2", "qcow2") && get(d + "\\opencore-26.qcow2") == "26");
+    CHECK(get(d + "\\opencore-27.img") == "27" && !fs::exists(d + "\\opencore.img"));   // reims-ctl refuses a stray one
+    CHECK(get(d + "\\" + kRecoveryOpenCore) == "26" && switch_opencore(d, true, err));     // already there
+
+    // reims-ctl merges drivers into a raw image of its own while 26 runs.
+    put(d + "\\opencore.img", "26+gpu"); put(toml, with("opencore.img", "raw"));
+    CHECK(macos26_active(d) && switch_opencore(d, false, err) && !macos26_active(d));
+    CHECK(get(toml) == with("opencore-27.img", "raw") && get(d + "\\opencore-26.img") == "26+gpu" && !fs::exists(d + "\\opencore.img"));
+    CHECK(switch_opencore(d, true, err) && get(toml) == with("opencore-26.img", "raw"));   // the newer one
+
+    // 27 renewed whole, as qcow2: the older raw copy must not win.
+    CHECK(switch_opencore(d, false, err));
+    put(d + "\\opencore.qcow2", "27new"); put(toml, with("opencore.qcow2", "qcow2"));
+    CHECK(!macos26_active(d) && switch_opencore(d, true, err) && switch_opencore(d, false, err));
+    CHECK(get(toml) == with("opencore-27.qcow2", "qcow2") && get(d + "\\opencore-27.qcow2") == "27new");
+
+    put(toml, "[q35]\nopencore = \"opencore-27.qcow2\"\n");          // no format line: refuse, change nothing
+    CHECK(!switch_opencore(d, true, err) && toml_opencore(get(toml)) == "opencore-27.qcow2");
+    CHECK(toml_with_opencore("[q35]\r\nopencore = \"a.qcow2\"\r\nopencore_format = \"qcow2\"\r\n", "b.img") ==
+          "[q35]\r\nopencore = \"b.img\"\r\nopencore_format = \"raw\"\r\n");
+    fs::remove_all(base);
+
+    auto a = parse_apps_output("WSM27-APPS: RUNNING Discord (2 of 9)\r\n");
+    CHECK(a.kind == AppsReport::Running && a.detail == "Discord (2 of 9)");
+    a = parse_apps_output("x\nWSM27-APPS: DONE 12|Xcode, Big App|\n");
+    CHECK(a.kind == AppsReport::Done && a.brought == 12 && a.no_room == "Xcode, Big App" && a.failed.empty());
+    a = parse_apps_output("WSM27-APPS: FAIL macOS 26's disk wasn't found\n");
+    CHECK(a.kind == AppsReport::Fail && a.detail == "macOS 26's disk wasn't found");
+    CHECK(parse_apps_output("bash: no such file\n").kind == AppsReport::None);
+    return 0;
+}
+
 int main() {
+    if (const int rc = switch_tests()) return rc;
     // Real output from the test VM (2026-12-08), dry run then --apply.
     auto dry = parse_remove26_output(
         "WSM27-REMOVE26: VOLUME Data disk3s1 \"MacintoshHD - Data\" 94C4432F-A37B-4F2C-B169-604B81868D0A 48444 MB\n"

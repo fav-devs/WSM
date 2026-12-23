@@ -507,6 +507,16 @@ void WebDavServer::serve(uintptr_t sock) {
                         ranged = from <= to_ && from < size;
                     }
                 }
+                if (!ranged && from >= size && size) {
+                    // Starts past the end: 416. Sending the file instead put a wrapped-around
+                    // Content-Length (to_ - from + 1 with from > to_) in the reply.
+                    std::ostringstream nr;
+                    nr << "HTTP/1.1 416 Range Not Satisfiable\r\nServer: WSM\r\nContent-Range: bytes */" << size
+                       << "\r\nContent-Length: 0\r\n\r\n";
+                    if (!send_all(s, nr.str()) || close_after) break;
+                    continue;
+                }
+                if (!ranged) { from = 0; to_ = size ? size - 1 : 0; }   // a reversed range is ignored
                 uint64_t len = size ? (to_ - from + 1) : 0;
                 std::ostringstream hd;
                 hd << "HTTP/1.1 " << (ranged ? "206 Partial Content" : "200 OK") << "\r\nServer: WSM\r\nAccept-Ranges: bytes\r\n"

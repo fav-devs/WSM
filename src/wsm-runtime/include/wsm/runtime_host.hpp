@@ -92,9 +92,13 @@ public:
     // Graphics (graphics_fallback.hpp): "reims-vgpu" (GPU acceleration) or "vmware-svga"
     // (compatible, no GPU). Switching stops a running runtime; it starts again on the next app.
     std::string graphics() const;
-    bool set_graphics(const std::string& mode, std::string& err);
+    // ask_macos shuts macOS down over SSH first: the power button alone can wait forever on an
+    // unsaved-document dialog, and QEMU is ended by force when macOS is still up after it.
+    bool set_graphics(const std::string& mode, std::string& err, const std::function<void()>& ask_macos = {});
     // A macOS 27 runtime (it keeps 26's OpenCore image for Recovery): GPU only.
     bool is_macos27() const;
+    // Which of the two starts (opencore_switch.hpp). macOS must be shut down.
+    bool switch_macos(bool to26, std::string& err);
     // The newest GPU fault in the current QEMU log, a wsm::runtime::GpuFault.
     int gpu_fault() const;
     std::string qemu_log_tail(size_t bytes) const;

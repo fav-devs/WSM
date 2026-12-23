@@ -45,6 +45,17 @@ int main() {
     CHECK(gpu_action(GpuFault::DeviceLost, 1, true) == GpuAction::RestartOnGpu);
     CHECK(gpu_action(GpuFault::DeviceLost, 3, true) == GpuAction::RestartOnGpu);
     CHECK(gpu_action(GpuFault::DeviceLost, 4, true) == GpuAction::StopMacos);   // never left on a lost GPU (#225)
+    // The log keeps a loss until QEMU restarts, so one QEMU process is one loss however often it is
+    // read (counted again every 15 s, a macOS slow to shut down was ended by force, #225).
+    auto l = count_gpu_loss("", 1000, 41);
+    CHECK(l.losses == 1 && l.counted);
+    l = count_gpu_loss(gpu_losses_text(l), 1105, 41);
+    CHECK(l.losses == 1 && !l.counted);
+    l = count_gpu_loss(gpu_losses_text(l), 1300, 42);    // restarted, and lost again
+    CHECK(l.losses == 2 && l.counted);
+    CHECK(count_gpu_loss(gpu_losses_text(l), 1300 + 25 * 3600, 43).losses == 1);   // a day later
+    CHECK(count_gpu_loss("1 1000\n", 1100, 42).losses == 2);    // as 0.2.8 wrote it
+    CHECK(count_gpu_loss("1 1000\n", 1100, 0).counted);
     CHECK(!qemu_memory_runaway(2715, 16 * 1024));        // normal
     CHECK(qemu_memory_runaway(44000, 16 * 1024));        // #225
     CHECK(!qemu_memory_runaway(20000, 64 * 1024));       // 45% of 64 GB
@@ -81,6 +92,11 @@ int main() {
               .find("OpenCore from GitHub") != std::string::npos);
     CHECK(create_failure_text("write: No space left on device").find("full") != std::string::npos);
     CHECK(create_failure_text("something else").find("Save a diagnostic report") != std::string::npos);
+    // #284: Smart App Control refused reims-util.exe.
+    CHECK(create_failure_text("reims-ctl: run C:\\MACOS\\WSM\\cache\\cargo\\bin\\reims-util.exe: An Application Control "
+                              "policy has blocked this file. (os error 4551)")
+              .find("Smart App Control") != std::string::npos);
+    CHECK(wsm::runtime::blocked_by_windows_text("all fine").empty());
     CHECK(wsm::runtime::vulkan_below_floor(true, 1, 1) && wsm::runtime::vulkan_below_floor(true, 1, 2));
     CHECK(!wsm::runtime::vulkan_below_floor(true, 1, 3) && !wsm::runtime::vulkan_below_floor(true, 1, 4) &&
           !wsm::runtime::vulkan_below_floor(false, 0, 0));

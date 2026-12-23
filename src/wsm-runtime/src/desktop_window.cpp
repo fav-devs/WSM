@@ -1,4 +1,5 @@
 #include "wsm/desktop_window.hpp"
+#include "wsm/ime_keys.hpp"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -1071,9 +1072,10 @@ struct DesktopWindow::Impl {
             case WM_IME_CHAR: send_text_unit(static_cast<wchar_t>(wp)); return 0;
             case WM_KEYDOWN: case WM_KEYUP: case WM_SYSKEYDOWN: case WM_SYSKEYUP: {
                 const bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-                if (wp == VK_PACKET || wp == VK_PROCESSKEY) {
-                    if (wp == VK_PACKET && down) packet_pending = true;
-                    return 0;
+                if (wp == VK_PACKET) { if (down) packet_pending = true; return 0; }
+                if (wp == VK_PROCESSKEY) {                         // a key an input method took anyway (ime_keys.hpp)
+                    wp = wsm::compositor::process_key_vk(lp);
+                    if (!wp) return 0;
                 }
                 if (wp == VK_CONTROL && !(lp & (1 << 24))) {      // AltGr = fake Left Ctrl + Right Alt with one timestamp: drop the Ctrl
                     MSG next{};
@@ -1150,6 +1152,7 @@ struct DesktopWindow::Impl {
         }
         hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, opt.title.c_str(), style, x, y, w, h, nullptr, nullptr, wc.hInstance, this);
         if (!hwnd) { signal_ready(false, "could not create the window"); return; }
+        wsm::compositor::disable_windows_ime(hwnd);
         thread_id = GetCurrentThreadId();
         fullscreen_applied = opt.fullscreen;
         std::string err;

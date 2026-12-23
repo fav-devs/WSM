@@ -14,6 +14,7 @@ inline bool legacy_install_needs_resume(const std::string& log) {
             line.find("[first_boot]") != std::string::npos || line.find("[finishing]") != std::string::npos ||
             line.find("[ready]") != std::string::npos ||
             line.find("installer reported an error") != std::string::npos ||
+            line.find("the installation stopped: macOS restarted into Recovery") != std::string::npos ||
             line.find("couldn't start the macOS installation command") != std::string::npos ||
             line.find("typing into the macOS installer kept arriving garbled") != std::string::npos) pending = false;
         if (line.find("guest$ ") != std::string::npos && line.find("/Resources/startosinstall") != std::string::npos &&
@@ -32,6 +33,17 @@ struct DarkFirstBoot {
         if (!dark) { since = -1; return false; }
         if (since < 0 || size_now >= size + 100000000ull) { since = t; size = size_now; }
         return t - since >= limit && size_now >= 36000000000ull;
+    }
+};
+// The VM restarted into Recovery while macOS was installing, so nothing installs any more (#294).
+// True once Recovery's own screen has stayed for `limit` seconds without 100 MB of disk growth.
+struct BackInRecovery {
+    int since = -1;
+    uint64_t size = 0;       // disk size at `since`
+    bool update(bool recovery, int t, uint64_t size_now, int limit) {
+        if (!recovery) { since = -1; return false; }
+        if (since < 0 || size_now >= size + 100000000ull) { since = t; size = size_now; }
+        return t - since >= limit;
     }
 };
 }

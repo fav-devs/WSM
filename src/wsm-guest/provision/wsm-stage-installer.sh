@@ -3,10 +3,18 @@
 set -eu
 target=${1:?target volume}
 package=${2:-/Volumes/Installer/InstallAssistant.pkg}
+# Devices of the volumes with this name. diskutil can wrap names and sizes in invisible marks
+# (U+2068, U+2069), which hid them from a plain match.
+volume_devices() {
+    diskutil list 2>/dev/null | LC_ALL=C awk -v name="$1" '
+        { gsub(/\342\201[\250\251]/, ""); n = $0
+          sub(/^ *[0-9]+: +/, "", n); sub(/^(APFS Volume|Apple_HFS) +/, "", n)
+          if (n != $0 && sub(/ +[0-9.]+ [KMGT]?B +disk[0-9s]+ *$/, "", n) && n == name) print $NF }'
+}
 # startosinstall that refused the no-copy app can leave the installer disk unmounted, so the
 # copy that follows found no package (issue #151, at 42 %): mount it again by its name.
 if [ ! -f "$package" ] && [ "$package" = /Volumes/Installer/InstallAssistant.pkg ]; then
-    dev=$(diskutil list 2>/dev/null | awk '/ Installer +[0-9.]+ [KMGT]B / {print $NF}' | head -n 1)
+    dev=$(volume_devices Installer | head -n 1)
     if [ -n "$dev" ]; then diskutil mount "$dev" >/dev/null 2>&1 || true; fi
     # Still missing on 0.2.6 (#151): the disk can come back as "Installer 1", or startosinstall can
     # take the package's name away while the no-copy app's SharedSupport.dmg, a hard link to the
@@ -20,7 +28,19 @@ if [ ! -f "$package" ] && [ "$package" = /Volumes/Installer/InstallAssistant.pkg
         break
     done
 fi
-[ -d "$target" ] || { echo "Missing target volume: $target" >&2; exit 1; }
+# The same refusal can unmount the target disk too (#259, at 69 %): mount it again by its name.
+if [ ! -d "$target" ]; then
+    volume_devices "${target##*/}" | while read -r dev; do
+        diskutil mount "$dev" >/dev/null 2>&1 || true
+        if [ -d "$target" ]; then echo "Target volume mounted again from $dev"; break; fi
+    done
+fi
+if [ ! -d "$target" ]; then
+    echo "Missing target volume: $target" >&2
+    ls -d /Volumes/* >&2 2>/dev/null || true
+    diskutil list 2>/dev/null | grep -E 'Installer|Apple_HFS|APFS Volume' >&2 || true
+    exit 1
+fi
 if [ ! -f "$package" ]; then
     echo "Missing installer package: $package" >&2
     ls -d /Volumes/* >&2 2>/dev/null || true

@@ -941,7 +941,15 @@ cmd_macos27() {
             case "${1:-}" in ""|--apply) ;; *) die "usage: wsmg macos27 remove-26 [--apply]" 2 ;; esac
             m27_root wsm27-remove-26.sh "$@" ;;
         tune) m27_root wsm27-tune.sh ;;
-        *) die "usage: wsmg macos27 build STEP|status STEP|log STEP|remove-26 [--apply]|tune" 2 ;;
+        apps)   # in 27: 26's apps, copied from its read-only mounted volume in the background
+            case "${1:-}" in
+                start) case "${2:-}" in ""|*[!0-9]*) die "usage: wsmg macos27 apps start GB|status" 2 ;; esac ;;
+                status) ;;
+                *) die "usage: wsmg macos27 apps start GB|status" 2 ;;
+            esac
+            m27_root wsm27-apps.sh "$@" ;;
+        ipsw) m27_root wsm27-build.sh ipsw ;;
+        *) die "usage: wsmg macos27 build STEP|status STEP|log STEP|ipsw|apps start GB|apps status|remove-26 [--apply]|tune" 2 ;;
     esac
 }
 
@@ -1469,8 +1477,8 @@ menu:      settings [list] [--json] | settings get ID | settings set ID VALUE | 
            menu   (numbered, in Terminal) | session-menu [install|remove|status]   (the full-session account's menu)
            sip [status [--json]|off [--value V]|on]   (System Integrity Protection in the VM, from its next start;
                                                       also --relax/--restore for grants)
-           macos27 build STEP|status STEP|log STEP|remove-26 [--apply]|tune
-                                                      (the macOS 27 build, as root; run by wsmd, docs/macos27.md)
+           macos27 build STEP|status STEP|log STEP|ipsw|apps start GB|apps status|remove-26 [--apply]|tune
+                                                      (the macOS 27 build and 26's apps in 27, as root; run by wsmd, docs/macos27.md)
            glass [status [--json]|on|off]   (visual effects: Liquid Glass and transparency in macOS and the iOS
                                                       Simulator devices; on = full, off = reduced; aliases full|reduced)
            grants ARGS | signing ARGS | sign-file FILE ID

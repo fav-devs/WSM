@@ -43,6 +43,21 @@ inline const char* desktop_probe_command() {
            "printf 'LOGIN '; ps -p \"$L\" -o etime=; "
            "else echo BOOTING; fi";
 }
+// Opening an app from WSM. Finder always runs, and macOS 27's only comes to the front when asked to
+// open, without a window: a running Finder is given the home folder, which always opens one (and is
+// started first when it isn't there). For the others, its path when macOS doesn't know its id
+// yet: macOS 27 lists a newly copied app late.
+inline std::string gui_open_command(const std::string& app);
+inline std::string app_launch_command(const std::string& app, const std::string& bundle_path, bool has_window) {
+    const std::string gui = "sudo -n /bin/launchctl asuser $(id -u) /usr/bin/sudo -n -u \"$(id -un)\" /usr/bin/open ";
+    if (app == "com.apple.finder" && !has_window)
+        return "pgrep -x Finder >/dev/null || { launchctl kickstart gui/$(id -u)/com.apple.Finder >/dev/null 2>&1; sleep 2; }; " +
+               gui + "\"$HOME\" || " + gui + "-a /System/Library/CoreServices/Finder.app";
+    std::string cmd = gui_open_command(app);
+    if (bundle_path.rfind('/', 0) == 0 && bundle_path != app)
+        cmd += " 2>/dev/null || { test -d " + guest_shell_quote(bundle_path) + " && " + gui + guest_shell_quote(bundle_path) + "; }";
+    return cmd;
+}
 inline std::string gui_open_command(const std::string& app) {
     const char* option = app.find('/') != std::string::npos ? "" : app.find('.') != std::string::npos ? "-b " : "-a ";
     return "sudo -n /bin/launchctl asuser $(id -u) /usr/bin/sudo -n -u \"$(id -un)\" /usr/bin/open " +

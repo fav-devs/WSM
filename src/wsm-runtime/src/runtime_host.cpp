@@ -1,5 +1,6 @@
 #include "wsm/gpu_select.hpp"
 #include "wsm/child_processes.hpp"
+#include "wsm/event_log.hpp"
 #include "wsm/runtime_host.hpp"
 #include "wsm/canvas_state.hpp"
 #include "wsm/second_display_api.hpp"
@@ -20,6 +21,7 @@
 #include "wsm/bus/meminfo.hpp"
 #include "wsm/graphics_fallback.hpp"
 #include "wsm/macos27.hpp"
+#include "wsm/opencore_switch.hpp"
 
 #include <windows.h>
 #include <psapi.h>
@@ -101,6 +103,7 @@ int RuntimeHost::reims(const std::string& args, std::string* out) const {
     // A start of a macOS 27 runtime makes the GPU device with one display (macos27.hpp).
     SetEnvironmentVariableA(kOneDisplayEnv, is_macos27() ? "1" : nullptr);
     SetEnvironmentVariableA("XDG_CACHE_HOME", (root_ + "\\cache").c_str());
+    if (args.rfind("start ", 0) == 0) wsm::core::keep_previous_run_logs(root_, vm_dir_);
     std::string cmd = "\"" + reims_ctl_ + "\" " + args;
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE rd = nullptr, wr = nullptr;
@@ -127,7 +130,8 @@ int RuntimeHost::reims(const std::string& args, std::string* out) const {
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
-    std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "reims-ctl " << args << " -> " << code << "\n" << acc << "\n";
+    wsm::core::LogTo(root_, "runtime.log") << "reims-ctl " << args << " -> " << code << "\n" << acc << "\n";
+    if (code != 0) wsm::core::log_command_failure(root_, "runtime", args, static_cast<int>(code), acc);
     if (out) *out = acc;
     return static_cast<int>(code);
 }
@@ -393,7 +397,7 @@ void RuntimeHost::ensure_free_ssh_port() {
     const int next = pick_free_ssh_port(current);
     if (next <= 0 || next == current) return;
     if (reims("set " + vm_ + " --ssh-port " + std::to_string(next)) == 0)
-        std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app)
+        wsm::core::LogTo(root_, "runtime.log", wsm::core::LogLevel::Info, "runtime")
             << "SSH port " << current << " is used by another program; the runtime now uses " << next << "\n";
 }
 
@@ -629,6 +633,12 @@ std::string RuntimeHost::graphics() const {
     return toml_graphics(std::string(std::istreambuf_iterator<char>(toml), {}));
 }
 
+bool RuntimeHost::switch_macos(bool to26, std::string& err) {
+    std::lock_guard<std::mutex> l(mu_);
+    if (pid()) { err = "macOS must be shut down first."; return false; }
+    return switch_opencore(vm_dir_, to26, err);
+}
+
 bool RuntimeHost::is_macos27() const { return runtime_is_macos27(root_, vm_dir_); }
 
 int RuntimeHost::gpu_fault() const {
@@ -640,11 +650,11 @@ int RuntimeHost::gpu_fault() const {
 void RuntimeHost::record_graphics_fallback(const std::string& reason) const {
     std::ofstream(root_ + "\\runtime\\config\\graphics-fallback.json", std::ios::trunc)
         << "{\"reason\":\"" << reason << "\",\"time\":" << static_cast<long long>(time(nullptr)) << "}\n";
-    std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app)
+    wsm::core::LogTo(root_, "runtime.log", wsm::core::LogLevel::Warn, "graphics")
         << "graphics: switched to VMware SVGA (" << reason << ")\n";
 }
 
-bool RuntimeHost::set_graphics(const std::string& mode, std::string& err) {
+bool RuntimeHost::set_graphics(const std::string& mode, std::string& err, const std::function<void()>& ask_macos) {
     if (mode != "reims-vgpu" && mode != "vmware-svga") { err = "Unknown graphics mode."; return false; }
     if (!fs::exists(vm_dir_ + "\\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
     if (fs::exists(root_ + "\\runtime\\config\\setup-running")) { err = "macOS is still being set up."; return false; }
@@ -658,6 +668,7 @@ bool RuntimeHost::set_graphics(const std::string& mode, std::string& err) {
     if (pid()) {
         std::string r;
         qmp("{\"execute\":\"cont\"}", r);
+        if (ask_macos) ask_macos();
         if (reims("stop " + vm_) != 0) reims("stop " + vm_ + " --force");
     }
     // reims-ctl makes the OpenCore image again for the other graphics' drivers.
@@ -668,7 +679,7 @@ bool RuntimeHost::set_graphics(const std::string& mode, std::string& err) {
     if (mode == "reims-vgpu" && (out.find("update-opencore") != std::string::npos || out.find("lacks reims-vgpu") != std::string::npos)) {
         std::string again;
         if (reims("update-opencore " + vm_, &again) != 0) {
-            std::ofstream(root_ + "\\logs\\runtime.log", std::ios::app) << "update-opencore failed:\n" << out << again << "\n";
+            wsm::core::LogTo(root_, "runtime.log", wsm::core::LogLevel::Error, "runtime") << "update-opencore failed:\n" << out << again << "\n";
             err = "GPU acceleration is set, but WSM couldn't add macOS's GPU drivers. Save a diagnostic report in Help.";
             return false;
         }

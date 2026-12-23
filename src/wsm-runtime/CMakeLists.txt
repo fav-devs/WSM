@@ -84,6 +84,7 @@ target_link_libraries(wsmd PRIVATE
     wsm-services
     wsm-appman
     ws2_32
+    dbghelp     # wsmd's crash dumps
     bcrypt      # wsm/api_auth.hpp: the API token
     advapi32
 )

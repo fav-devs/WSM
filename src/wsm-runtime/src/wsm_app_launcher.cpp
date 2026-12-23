@@ -16,6 +16,8 @@
 #include <shellapi.h>
 #include <commctrl.h>
 
+#include "wsm/service_port.hpp"
+
 #include <cwctype>
 #include <filesystem>
 #include <string>
@@ -46,14 +48,12 @@ SOCKET connect_wsmd() {
 }
 
 bool ensure_service() {
-    SOCKET s = connect_wsmd();
-    if (s != INVALID_SOCKET) { closesocket(s); return true; }
+    if (wsm::runtime::service_listening()) return true;
     // A wsmd that is still starting does not listen yet, but already holds its mutex: wait for it, never start a second.
     if (wsm::runtime::wsmd_running(wsm::core::resolve_wsm_root())) {
         for (int i = 0; i < 100; ++i) {
             Sleep(100);
-            s = connect_wsmd();
-            if (s != INVALID_SOCKET) { closesocket(s); return true; }
+            if (wsm::runtime::service_listening()) return true;
         }
         return false;
     }
@@ -62,13 +62,20 @@ bool ensure_service() {
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(path.c_str(), nullptr, nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS,
                         nullptr, exe_dir().c_str(), &si, &pi)) return false;
-    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    for (int i = 0; i < 100; ++i) {
-        Sleep(100);
-        s = connect_wsmd();
-        if (s != INVALID_SOCKET) { closesocket(s); return true; }
+    CloseHandle(pi.hThread);
+    bool up = false, exited = false;
+    for (int i = 0; i < 100 && !up && !exited; ++i) {
+        exited = WaitForSingleObject(pi.hProcess, 100) == WAIT_OBJECT_0;
+        up = wsm::runtime::service_listening();
     }
-    return false;
+    CloseHandle(pi.hProcess);
+    return up;
+}
+
+// Why the service isn't there: another program on its port (#258), else `fallback`.
+std::wstring service_error(const wchar_t* fallback) {
+    const std::wstring conflict = wsm::runtime::port_conflict_message();
+    return conflict.empty() ? fallback : conflict;
 }
 
 std::string post(const std::string& path, const std::string& body) {
@@ -208,7 +215,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (std::wstring(argv[1]) == L"--install" || std::wstring(argv[1]) == L"open") {
         if (argc < 3) return 2;
         WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
-        if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
+        if (!ensure_service()) { error_box(service_error(L"WSM's service couldn't start.")); return 1; }
         AllowSetForegroundWindow(ASFW_ANY);
         return open_with_wsm(argv[2]);
     }
@@ -225,7 +232,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         if (bundle.empty() || bundle.size() > 255) return 2;
         WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
-        if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
+        if (!ensure_service()) { error_box(service_error(L"WSM's service couldn't start.")); return 1; }
         AllowSetForegroundWindow(ASFW_ANY);   // the app's windows may come to the front
         std::string r = post("/api/mac/apps/" + utf8(verb), "{\"bundle\":\"" + bundle + "\"}");
         if (r.find("\"ok\":true") == std::string::npos) {
@@ -241,7 +248,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         // "macOS (full session)" in the Start menu: the daemon boots macOS if needed, swaps the console to the
         // full-session account and opens the whole Mac screen full screen (docs/full-session.md).
         WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
-        if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
+        if (!ensure_service()) { error_box(service_error(L"WSM's service couldn't start.")); return 1; }
         AllowSetForegroundWindow(ASFW_ANY);
         const bool stop = std::wstring(argv[1]) == L"--full-session-stop";
         std::string r = post(stop ? "/api/session/stop" : "/api/session/start", "{}");
@@ -284,7 +291,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             url = d;
         }
         WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
-        if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
+        if (!ensure_service()) { error_box(service_error(L"WSM's service couldn't start.")); return 1; }
         std::string body = "{\"mac\":true,\"url\":\"";
         for (char c : url) { if (c == '"' || c == '\\') body.push_back('\\'); if (static_cast<unsigned char>(c) >= 0x20) body.push_back(c); }
         body += "\"}";
@@ -306,7 +313,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);
-    if (!ensure_service()) { error_box(L"The macOS runtime couldn't start. Open WSM to see what's wrong."); return 1; }
+    if (!ensure_service()) { error_box(service_error(L"The macOS runtime couldn't start. Open WSM to see what's wrong.")); return 1; }
 
     // Let the service bring the app's window to the front (the user just clicked its shortcut).
     AllowSetForegroundWindow(ASFW_ANY);

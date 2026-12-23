@@ -65,6 +65,7 @@ private:
     void set(ProvState s, double pct, const std::string& title, const std::string& detail = {});
     void fail(const std::string& why);
     bool step_create_runtime();
+    bool clear_broken_runtime(const std::string& create_output);
     bool step_boot_recovery(bool* setup_detected = nullptr);
     bool step_install();
     bool step_wait_first_boot();
@@ -91,12 +92,14 @@ private:
     // helpers
     int reims(const std::string& args, std::string* out = nullptr) const;
     bool vm_running() const;
+    bool vm_process_alive() const;
     uint64_t runtime_free_bytes() const;
     bool out_of_space(uint64_t reserve_bytes);
     bool recover_paused_setup_vm();
     bool screen_dump(std::vector<uint8_t>& rgb, int& w, int& h) const;
     double screen_fraction_nonblack() const;
     bool open_recovery_terminal();
+    bool pass_recovery_language_picker();         // true when it was on screen and is gone now
     bool terminal_visible() const;                // Terminal's window is on the guest screen
     bool guest_shell(const std::string& cmd, const std::string& failure_log = {}); // types into Recovery Terminal
     bool wait_for_marker(const std::string& marker_file, int timeout_s, const std::function<void(int)>& tick);
@@ -110,9 +113,11 @@ private:
     std::string vm_ = "wsm-default";
     int ssh_port_ = 2222;
     int setup_crash_restarts_ = 0;
+    std::atomic<bool> recovery_failed_{false};   // the next retry starts Recovery afresh
     // How many times longer setup's waits are: 4 where the runtime is emulated (arm64 PCs, TCG),
     // which boots and installs macOS several times slower than WHPX; 1 otherwise.
     int slow_ = 1;
+    bool install_interrupted_ = false;            // step_wait_first_boot found the guest back in Recovery
     // How many times slower Recovery Terminal typing is paced: raised when a typed command
     // arrived garbled (keystrokes lost to a guest that polled the keyboard late, #170).
     int type_pace_ = 1;

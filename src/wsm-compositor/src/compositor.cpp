@@ -2,6 +2,7 @@
 #include "wsm/window_viewport.hpp"
 #include "wsm/window_sync.hpp"
 #include "wsm/window_resize.hpp"
+#include "wsm/ime_keys.hpp"
 #include "wsm/thumbnail.hpp"
 
 #include <windows.h>
@@ -1323,10 +1324,13 @@ struct RootlessCompositor::Impl {
                 }
                 break;
             case WM_NCHITTEST:
-                if (self->callbacks.hit_caption && (GetWindowLongW(hwnd, GWL_STYLE) & WS_POPUP) &&
-                    !(GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)) {
+                if (self->callbacks.hit_caption && (GetWindowLongW(hwnd, GWL_STYLE) & WS_POPUP)) {
                     POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
                     ScreenToClient(hwnd, &pt);
+                    if (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE) {
+                        if (!self->map_point(wid, pt.x, pt.y)) return HTCLIENT;
+                        return self->callbacks.hit_caption(wid, pt.x, pt.y) == HTTRANSPARENT ? HTTRANSPARENT : HTCLIENT;
+                    }
                     if (self->callbacks.on_resize) {
                         // Invisible resize grips just inside every edge (window_resize.hpp: 6 px sides and
                         // bottom, 4 px top above the Mac title bar, 16 px diagonal corners, x DPI scale).
@@ -1385,11 +1389,18 @@ struct RootlessCompositor::Impl {
                     return 0;
                 }
                 if (wParam == HTCAPTION && self->callbacks.on_mouse_button) {
-                    // The press goes to the app at once (a toolbar button reacts on press, not
-                    // after the release). Windows' drag detection then decides: the mouse moved
-                    // past the drag threshold -> release in the app, native Windows move
-                    // (instant); released in place -> the release goes to the app (a click).
+                    // Decide drag vs. click before forwarding to macOS: sending mouse-down to
+                    // the guest first let macOS start dragging the window inside its own screen
+                    // at the same time Windows moved the host HWND.
                     POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                    bool drag = DragDetect(hwnd, pt) != FALSE;
+                    // GetAsyncKeyState reads the physical button; the primary one is the right one
+                    // when the buttons are swapped for left-handed use.
+                    const int primary = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+                    if (drag && (GetAsyncKeyState(primary) & 0x8000))
+                        return DefWindowProcW(hwnd, msg, wParam, lParam);   // still held: move the window
+                    // Released without dragging: forward the click to the app so title-bar
+                    // buttons, tabs and fields still respond normally.
                     POINT cpt = pt;
                     ScreenToClient(hwnd, &cpt);
                     self->map_point(wid, cpt.x, cpt.y);
@@ -1401,14 +1412,8 @@ struct RootlessCompositor::Impl {
                     ev.modifiers = current_modifiers();
                     ev.pressed = 1;
                     self->callbacks.on_mouse_button(ev);
-                    bool drag = DragDetect(hwnd, pt) != FALSE;
                     ev.pressed = 0;
                     self->callbacks.on_mouse_button(ev);
-                    // GetAsyncKeyState reads the physical button; the primary one is the right one
-                    // when the buttons are swapped for left-handed use.
-                    const int primary = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
-                    if (drag && (GetAsyncKeyState(primary) & 0x8000))
-                        return DefWindowProcW(hwnd, msg, wParam, lParam);   // still held: move the window
                     return 0;
                 }
                 break;
@@ -1544,7 +1549,7 @@ struct RootlessCompositor::Impl {
             case WM_MOVE:
                 { std::lock_guard<std::recursive_mutex> lock(self->mutex);
                   auto it = self->windows.find(wid);
-                  if (it != self->windows.end() && it->second->fullscreen) return 0; }
+                  if (it != self->windows.end() && (it->second->fullscreen || it->second->sizing_edge)) return 0; }
                 if (self->callbacks.on_window_action) {
                     proto::WindowActionEvent ev{};
                     ev.window_id = wid;
@@ -1694,11 +1699,16 @@ struct RootlessCompositor::Impl {
             case WM_KEYUP:
             case WM_SYSKEYDOWN:
             case WM_SYSKEYUP:
-                if (wParam == VK_PACKET || wParam == VK_PROCESSKEY) {
-                    // Unicode text (SendInput KEYEVENTF_UNICODE) or a key the IME consumed: not a physical
-                    // key. The character itself arrives as WM_CHAR / WM_IME_CHAR (on_text).
-                    if (wParam == VK_PACKET && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)) self->packet_pending = true;
+                if (wParam == VK_PACKET) {
+                    // Unicode text (SendInput KEYEVENTF_UNICODE), not a physical key: the character itself
+                    // arrives as WM_CHAR (on_text).
+                    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) self->packet_pending = true;
                     return 0;
+                }
+                // A key an input method took anyway: which one it was is in the scan code.
+                if (wParam == VK_PROCESSKEY) {
+                    wParam = process_key_vk(lParam);
+                    if (!wParam) return 0;
                 }
                 // AltGr (Croatian, German ... layouts: @ [ ] { } \ | €) arrives as a fake Left
                 // Ctrl immediately followed by Right Alt with the same timestamp. Ctrl is Command
@@ -1833,6 +1843,10 @@ struct RootlessCompositor::Impl {
                 owner, nullptr, GetModuleHandleW(nullptr), nullptr
             );
             if (!hwnd) return ask_mac;
+            // No Windows input method here (#271): Pinyin and the others keep every key to compose
+            // their own text. The keys go to macOS as they are, and its own input method does the
+            // composing. Text that isn't typed on a keyboard still arrives as VK_PACKET (on_text).
+            disable_windows_ime(hwnd);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
             if (popup) {
                 // The window's shape comes from its own pixels (transparent corners cut by the

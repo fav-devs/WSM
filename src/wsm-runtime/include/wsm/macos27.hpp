@@ -9,6 +9,7 @@
 //   configuration (under 27's it stops on the verbose text screen). A 27 runtime therefore keeps
 //   opencore-recovery.qcow2 (26's configuration) next to opencore.qcow2, and WSM points the VM at
 //   it for Recovery boots only.
+// Which of the two systems starts, and whether a runtime counts as macOS 27: opencore_switch.hpp.
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -22,23 +23,14 @@ namespace wsm::runtime {
 inline constexpr const char* kRecoveryOpenCore = "opencore-recovery.qcow2";
 inline constexpr const char* kRemove26Script = "wsm27-remove-26.sh";
 
-// A macOS 27 runtime, or one the build is turning into one (its workdisk step keeps 26's OpenCore
-// image as opencore-recovery.qcow2). root: WSM's folder; vm_dir: runtime\reims-ctl\vms\wsm-default.
-inline bool runtime_is_macos27(const std::string& root, const std::string& vm_dir) {
-    std::error_code ec;
-    if (std::filesystem::exists(vm_dir + "\\" + kRecoveryOpenCore, ec)) return true;
-    std::ifstream f(root + "\\runtime\\config\\macos27.json", std::ios::binary);
-    const std::string j((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    return j.find("\"macos27\":true") != std::string::npos;
-}
-
 // The GPU device of a macOS 27 runtime has one display (REIMS_ONE_DISPLAY_DEVICE=1 for reims-ctl,
 // packaging/patches/reims-ctl-wsm.patch): with four, 27's drivers gave display 0 a 1744x984 screen.
 // So no head 1-3 there: window mode's canvas display and the extra Mac displays stay off.
 inline constexpr const char* kOneDisplayEnv = "REIMS_ONE_DISPLAY_DEVICE";
 
 // Every macOS 27 command runs through the guest payload's one entry point, `wsmg macos27 ...`
-// (docs/guest-bundle.md): build STEP, status STEP, remove-26 [--apply]. wsmg runs the payload's own
+// (docs/guest-bundle.md): build STEP, status STEP, apps, ipsw,
+// remove-26 [--apply]. wsmg runs the payload's own
 // copy of src/wsm-guest/macos27/*.sh as root (sudo -n), so nothing is copied into macOS by hand.
 // Exit 199 means the Mac has no wsmg yet (an old payload): WSM updates the payload first.
 inline constexpr int kMacos27NoWsmg = 199;
@@ -157,7 +149,6 @@ inline bool is_macos27_or_later(const std::string& version) {
 // carries on where it stopped. 27 then starts by itself with 26 still installed: its OpenCore
 // config is named WSM27 and 26's boot entry is hidden for that name only (.contentVisibility
 // "WSM27:Disabled", tested 2026-12-08), so 26's own config, kept for Recovery, still starts 26.
-inline constexpr const char* kBuildScript = "wsm27-build.sh";
 inline constexpr const char* kBuildState = "macos27-build.json";
 inline constexpr const char* kBuildMarker = "macos27-building";     // in runtime\config while a build runs
 inline constexpr const char* kWorkDisk = "wsm27-work.qcow2";
@@ -229,6 +220,48 @@ inline BuildLine parse_build_output(const std::string& out, const std::string& s
         b.reboot = b.kind == BuildLine::Ok && (rest == "REBOOT" || rest.rfind("REBOOT ", 0) == 0);
         b.detail = rest;
         r = b;
+    }
+    return r;
+}
+
+// ---- Bringing 26's apps into 27 (wsm27-apps.sh, run as `wsmg macos27 apps start GB|status`).
+inline constexpr const char* kAppsState = "macos27-apps.json";   // in runtime\config once it ran
+inline constexpr const char* kIpswName = "UniversalMac_27.2_26B123_Restore.ipsw";
+inline constexpr uint64_t kIpswBytes = 25595669503ull;
+inline constexpr const char* kIpswFolder = "/Volumes/WSMWork/ipsw-from-windows";   // made by `wsmg macos27 ipsw`
+inline constexpr int kMacos27IpswWanted = 10;   // its exit code when macOS has no whole restore image yet
+
+struct AppsReport {
+    enum Kind { None, Running, Done, Fail } kind = None;
+    int brought = 0;
+    std::string detail;      // Running: the app being copied; Fail: why
+    std::string no_room;     // Done: apps left out for space
+    std::string failed;      // Done: apps that couldn't be copied
+};
+
+inline AppsReport parse_apps_output(const std::string& out) {
+    AppsReport r;
+    std::istringstream lines(out);
+    static const std::string tag = "WSM27-APPS: ";
+    for (std::string line; std::getline(lines, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const auto at = line.find(tag);
+        if (at == std::string::npos) continue;
+        const std::string body = line.substr(at + tag.size());
+        const auto sp = body.find(' ');
+        const std::string word = body.substr(0, sp), rest = sp == std::string::npos ? "" : body.substr(sp + 1);
+        AppsReport n;
+        if (word == "RUNNING" || word == "STARTED") { n.kind = AppsReport::Running; n.detail = rest; }
+        else if (word == "FAIL") { n.kind = AppsReport::Fail; n.detail = rest; }
+        else if (word == "DONE") {
+            n.kind = AppsReport::Done;
+            const auto a = rest.find('|'), b = a == std::string::npos ? a : rest.find('|', a + 1);
+            if (b == std::string::npos) continue;
+            for (char c : rest.substr(0, a)) if (c >= '0' && c <= '9') n.brought = n.brought * 10 + (c - '0');
+            n.no_room = rest.substr(a + 1, b - a - 1);
+            n.failed = rest.substr(b + 1);
+        } else continue;
+        r = n;
     }
     return r;
 }

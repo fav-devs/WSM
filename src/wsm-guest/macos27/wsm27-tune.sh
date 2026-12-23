@@ -27,30 +27,31 @@ com.apple.audiomxd"
 # audiomxd: 2.6 min of translated CPU per boot; coreaudiod keeps the sound device working without it.
 
 USR="com.apple.AMPDeviceDiscoveryAgent com.apple.AirPlayUIAgent com.apple.BTServer.cloudpairing
-com.apple.CampoRemoteService com.apple.CommCenter com.apple.GenerativeFunctions.agentstored com.apple.ModelCatalogAgent
-com.apple.ScreenTimeSettingsAgent com.apple.SecureBackupDaemon com.apple.SoftwareUpdateNotificationManager
+com.apple.CampoRemoteService com.apple.CommCenter com.apple.GenerativeFunctions.agentstored
+com.apple.ModelCatalogAgent com.apple.ScreenTimeSettingsAgent com.apple.SoftwareUpdateNotificationManager
 com.apple.StatusKitAgent com.apple.ThreadCommissionerService com.apple.accessibility.axassetsd
-com.apple.accessibility.heard com.apple.amsaccountsd com.apple.amsengagementd com.apple.analyticsagent
-com.apple.ap.promotedcontentd com.apple.appplaceholdersyncd com.apple.askpermissiond com.apple.assessmentagent
-com.apple.assistant_cdmd com.apple.calaccessd com.apple.campo com.apple.chronod com.apple.ciphermld
-com.apple.cksharingmanagementd com.apple.cmfsyncagent com.apple.cmio.ContinuityCaptureAgent com.apple.commerce
-com.apple.communicationtrustd com.apple.contacts.donation-agent com.apple.diagnostics_agent com.apple.dmd
-com.apple.duetexpertd com.apple.financed com.apple.frauddefensed com.apple.geoanalyticsd com.apple.homed
-com.apple.homeeventsd com.apple.icdd com.apple.intelligencecontextd com.apple.intelligentroutingd
-com.apple.jetpackassetd com.apple.knowledgeconstructiond com.apple.linkd com.apple.liveactivitiesd com.apple.milod
-com.apple.mlhostd com.apple.mobiletimerd com.apple.ndoagent com.apple.passd com.apple.rapportd com.apple.remindd
+com.apple.accessibility.heard com.apple.amsengagementd com.apple.analyticsagent com.apple.ap.promotedcontentd
+com.apple.appplaceholdersyncd com.apple.askpermissiond com.apple.assessmentagent com.apple.assistant_cdmd
+com.apple.calaccessd com.apple.campo com.apple.chronod com.apple.ciphermld com.apple.cksharingmanagementd
+com.apple.cmfsyncagent com.apple.cmio.ContinuityCaptureAgent com.apple.communicationtrustd
+com.apple.contacts.donation-agent com.apple.diagnostics_agent com.apple.dmd com.apple.duetexpertd
+com.apple.financed com.apple.frauddefensed com.apple.geoanalyticsd com.apple.homed com.apple.homeeventsd
+com.apple.icdd com.apple.intelligencecontextd com.apple.intelligentroutingd com.apple.jetpackassetd
+com.apple.knowledgeconstructiond com.apple.linkd com.apple.liveactivitiesd com.apple.milod com.apple.mlhostd
+com.apple.mobiletimerd com.apple.ndoagent com.apple.passd com.apple.rapportd com.apple.remindd
 com.apple.replicatord com.apple.routined com.apple.sirittsd com.apple.sociallayerd
-com.apple.spotlightknowledged.updater com.apple.syncdefaultsd com.apple.transparencyd
-com.apple.videoconference.camera com.apple.visualintelligenced com.apple.voicebankingd com.apple.corespeechd
-com.apple.corespotlightd com.apple.ReportCrash"
+com.apple.spotlightknowledged.updater com.apple.videoconference.camera com.apple.visualintelligenced
+com.apple.voicebankingd com.apple.corespeechd com.apple.corespotlightd com.apple.ReportCrash"
 
 for l in $SYS; do sudo launchctl disable system/$l; done
 U=$(id -u wsm)
 for l in $USR; do sudo launchctl disable gui/$U/$l; done
-# Messages and FaceTime stay available (people sign in to them in the VM): make sure an older trim
-# didn't leave them off.
+# Messages, FaceTime, iCloud and the App Store stay available (people sign in to them in the VM):
+# make sure an older trim didn't leave their services off. Up to 0.2.8 this profile switched off the
+# five of the last line, which verify an Apple Account's iCloud data and App Store sign-in (#261).
 KEEP="com.apple.identityservicesd com.apple.imagent com.apple.imcore.imtransferagent
-com.apple.imdpersistence.IMDPersistenceAgent com.apple.telephonyutilities.callservicesd com.apple.cdpd"
+com.apple.imdpersistence.IMDPersistenceAgent com.apple.telephonyutilities.callservicesd com.apple.cdpd
+com.apple.SecureBackupDaemon com.apple.amsaccountsd com.apple.syncdefaultsd com.apple.transparencyd com.apple.commerce"
 for l in $KEEP; do sudo launchctl enable gui/$U/$l; done
 echo "disabled: system $(sudo launchctl print-disabled system | grep -c '=> disabled'), user $(sudo launchctl print-disabled gui/$U | grep -c '=> disabled')"
 

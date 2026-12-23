@@ -21,8 +21,11 @@ if pgrep -f "$app/Contents/MacOS/" >/dev/null 2>&1; then
     echo "CHECK running window"; exit 0
 fi
 
-archs=$(lipo -archs "$exe" 2>/dev/null)
-if [[ -n "$archs" && "$archs" != *x86_64* ]]; then echo "CHECK arm64 $archs"; exit 0; fi
+# file, not lipo: macOS 27 has only Xcode's stub of lipo, which opens an install dialog. 27 runs
+# Apple silicon code through its translator, Finder's included; only 26 can't.
+archs=$(file -b "$exe" 2>/dev/null | grep -oE 'x86_64|arm64e?' | sort -u | tr '\n' ' ')
+major=${$(sw_vers -productVersion)%%.*}
+if (( major < 27 )) && [[ -n "$archs" && "$archs" != *x86_64* ]]; then echo "CHECK arm64 $archs"; exit 0; fi
 
 need=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$plist" 2>/dev/null)
 have=$(sw_vers -productVersion)

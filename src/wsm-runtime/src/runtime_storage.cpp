@@ -4,6 +4,7 @@
 #include <fstream>
 #include <vector>
 #include <cstring>
+#include <cctype>
 #include <algorithm>
 #include <cwctype>
 #include <iterator>
@@ -87,6 +88,28 @@ fs::path runtime_storage_path(const fs::path& root) {
     std::ifstream f(root / "runtime/config/storage-path.txt", std::ios::binary);
     std::string value; std::getline(f, value);
     return value.empty() ? root / "runtime/reims-ctl" : fs::u8path(value);
+}
+
+std::string drive_format_message(const std::string& drive, const std::string& format) {
+    std::string f = format;
+    for (auto& c : f) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    if (f.empty() || f == "NTFS" || f == "REFS") return {};
+    return "WSM's runtime folder is on " + drive + ", which is formatted " + format + ". macOS needs an NTFS drive: "
+           "on " + format + " its disk can't grow past 4 GB and its controls can't be set up. Move the WSM folder to an "
+           "NTFS drive (C: is one), or choose an NTFS folder in Setup > Storage location, then try again.";
+}
+
+std::string runtime_drive_problem(const fs::path& root) {
+    std::error_code ec;
+    fs::path where = runtime_storage_path(root);
+    where = fs::absolute(where, ec);
+    while (!where.empty() && !fs::exists(where, ec) && where.has_relative_path()) where = where.parent_path();
+    wchar_t volume[MAX_PATH + 1] = {}, format[MAX_PATH + 1] = {};
+    if (!GetVolumePathNameW(where.c_str(), volume, MAX_PATH)) return {};
+    if (!GetVolumeInformationW(volume, nullptr, 0, nullptr, nullptr, nullptr, format, MAX_PATH)) return {};
+    std::string drive = fs::path(volume).string();
+    while (drive.size() > 2 && (drive.back() == '\\' || drive.back() == '/')) drive.pop_back();
+    return drive_format_message(drive, fs::path(format).string());
 }
 
 bool select_runtime_storage(const fs::path& root, const fs::path& destination, std::string& error) {

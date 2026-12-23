@@ -8,7 +8,25 @@ namespace wsm::runtime {
 
 inline bool output_has(const std::string& out, const char* what) { return out.find(what) != std::string::npos; }
 
+// Windows itself refused to run one of WSM's programs: Smart App Control or a company's App
+// Control (WDAC) policy (os error 4551, #284), a Group Policy (1260) or Defender (225). Retrying
+// can't help, so say which switch it is. Empty when nothing was blocked.
+inline std::string blocked_by_windows_text(const std::string& out) {
+    if (output_has(out, "os error 4551") || output_has(out, "Application Control policy"))
+        return "Windows blocked one of WSM's programs (Smart App Control or an App Control policy). Turn Smart App "
+               "Control off in Windows Security > App & browser control > Smart App Control settings, or on a work "
+               "PC ask its administrator to allow WSM, then try again.";
+    if (output_has(out, "os error 1260") || output_has(out, "blocked by group policy"))
+        return "A Windows policy on this PC blocks WSM's programs. On a work or school PC ask its administrator to "
+               "allow WSM, then try again.";
+    if (output_has(out, "os error 225") || output_has(out, "contains a virus"))
+        return "Windows Security stopped one of WSM's programs as a threat. Allow it in Windows Security > Virus & "
+               "threat protection > Protection history, then try again.";
+    return {};
+}
+
 inline std::string create_failure_text(const std::string& out) {
+    if (auto blocked = blocked_by_windows_text(out); !blocked.empty()) return blocked;
     const bool unreachable = output_has(out, "timeout") || output_has(out, "connection refused") ||
                              output_has(out, "Connection refused") || output_has(out, "dns error") ||
                              output_has(out, "failed to lookup address") || output_has(out, "certificate");

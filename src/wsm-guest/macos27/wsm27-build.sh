@@ -20,6 +20,7 @@
 #     activate     make 27's OpenCore config the active one (26's is kept as EFI/OC-26)
 #     status STEP  RUNNING / OK / FAIL for a background step, with the last log lines
 #     log STEP     the step's whole log
+#     ipsw         is the restore image from Windows' Downloads folder wanted? (exit 10: yes)
 set -u
 STEP=${1:-}; ARG=${2:-}
 W=/Volumes/WSMWork
@@ -140,7 +141,46 @@ do_collections() {
     [ -d "$KDK/IOAcceleratorFamily2.kext" ]
 }
 
+# The restore image, downloaded here rather than by the kit: the kit asks Apple's server once and, when
+# that one request gets no answer (a short network drop in the VM), stops with "Apple's server does not
+# offer" it. This carries on from the bytes it has and only gives up after 30 minutes without any.
+# The kit then finds the file and checks its SHA-256 before it uses it (and deletes a wrong one).
+IPSW_NAME=UniversalMac_27.2_26B123_Restore.ipsw
+IPSW_URL=https://updates.cdn-apple.com/2026FallFCS/c9671975-52db-4fb5-9af2-00217169ba8d/$IPSW_NAME
+IPSW_SIZE=25595669503
+fsize() { stat -f %z "$1" 2>/dev/null || echo 0; }
+get_ipsw() {
+    local f=$LAY/$IPSW_NAME given=$W/ipsw-from-windows/$IPSW_NAME have before code rc quiet=0 refused=0 last="no answer"
+    ( umask 077; mkdir -p "$LAY" ) || return 1
+    chmod 700 "$LAY"
+    # One the user downloaded with a browser, which WSM copied from Windows' Downloads folder.
+    if [ "$(fsize "$given")" = "$IPSW_SIZE" ] && [ "$(fsize "$f")" != "$IPSW_SIZE" ]; then
+        mv -f "$given" "$f" && chown root:wheel "$f" && chmod 600 "$f" && echo "using the restore image from Windows"
+    fi
+    while have=$(fsize "$f"); [ "$have" -lt "$IPSW_SIZE" ]; do
+        before=$have
+        echo "downloading macOS 27: $((have / 1000000000)) of 25 GB"
+        ( while sleep 30; do echo "downloading macOS 27: $(($(fsize "$f") / 1000000000)) of 25 GB"; done ) & local watch=$!
+        code=$(curl -sS -f -L -C - --proto =https --proto-redir =https --connect-timeout 30 --speed-limit 1024 --speed-time 120 \
+                    -o "$f" -w '%{http_code}' "$IPSW_URL" 2>"$S/ipsw.err"); rc=$?
+        kill $watch 2>/dev/null; wait $watch 2>/dev/null
+        [ "$(fsize "$f")" -ge "$IPSW_SIZE" ] && continue
+        last="curl $rc: $(tail -1 "$S/ipsw.err" | cut -c1-120)"
+        echo "the download paused ($last)"
+        # Really gone or refused, not a dropped connection.
+        case "$code" in 403|404|410) refused=$((refused + 1)); [ "$refused" -ge 5 ] && break;; esac
+        if [ "$(fsize "$f")" -gt "$before" ]; then quiet=0; else quiet=$((quiet + 1)); fi
+        [ "$quiet" -ge 30 ] && break
+        sleep "${WSM27_RETRY:-60}"
+    done
+    [ "$(fsize "$f")" -ge "$IPSW_SIZE" ] && return 0
+    echo "macOS 27 couldn't be downloaded from Apple ($last). Check the internet connection, VPN or DNS filter, or"
+    echo "download $IPSW_URL with your browser into Windows' Downloads folder. Then choose Try again."
+    return 1
+}
+
 do_laydown() {
+    get_ipsw || exit 5
     bash "$KIT/laydown/lay-down-27.sh" --work "$LAY" --kernel-collections "$KC" --user wsm --enable-ssh --apply
 }
 
@@ -349,8 +389,18 @@ status)
         exit 0
     }
     rc=$(cat "$S/$STEP.exit")
-    [ "$rc" = 0 ] && say "OK $STEP" || say "FAIL $STEP exit $rc: $(grep -v PROGRESS "$S/$STEP.log" | tail -3 | tr '\n' ' ' | cut -c1-300)"
+    [ "$rc" = 0 ] && say "OK $STEP" || say "FAIL $STEP exit $rc: $(grep -v PROGRESS "$S/$STEP.log" | tail -3 | tr '\n' ' ' | cut -c1-460)"
     ;;
 log) cat "$S/$ARG.log" 2>/dev/null ;;
-*) sed -n 2,26p "$0"; exit 2 ;;
+ipsw)
+    # Asked by WSM before laydown, when Windows' Downloads folder has the restore image. Exit 10: it is
+    # wanted, and the folder it is copied into is ready (get_ipsw takes it from there).
+    [ -d "$W" ] || die "the work disk isn't mounted"
+    in=$W/ipsw-from-windows
+    [ "$(fsize "$LAY/$IPSW_NAME")" = "$IPSW_SIZE" ] && ok "already there"
+    [ "$(fsize "$in/$IPSW_NAME")" = "$IPSW_SIZE" ] && ok "already copied"
+    mkdir -p "$in" && chown wsm "$in" || die "couldn't make the folder for the restore image"
+    say "WANTED $STEP"; exit 10
+    ;;
+*) sed -n 2,27p "$0"; exit 2 ;;
 esac

@@ -127,4 +127,34 @@ FAST_FREE=290000 FAST_NO_APP=1 sh "$script" "$fast_target" "$package"
 cmp "$package" "$fast_target/Applications/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg"
 echo "$fast_target/Applications/Install macOS Tahoe.app" | cmp - /tmp/wsm-installer-app
 rm -f /tmp/wsm-installer-app
-echo 'PASS: complete reuse, truncated repair, package failure, interrupted copy, retry, no-copy staging and its fallback'
+# startosinstall refused and took the target disk away (#259): mounted again by its exact name,
+# also where diskutil wraps names in invisible marks; a second disk's alike name is left alone.
+cat > "$base/mock/diskutil" <<'MOCK'
+#!/bin/sh
+case "$1" in
+    list)
+        a= b=
+        [ "${MARKS:-0}" = 0 ] || { a=$(printf '\342\201\250'); b=$(printf '\342\201\251'); }
+        printf '   #:                       TYPE NAME                    SIZE       IDENTIFIER\n'
+        printf '   0:      APFS Container Scheme -                      %s+137.2 GB%s   disk5\n' "$a" "$b"
+        printf '   1:                APFS Volume %sLost HD - Data%s         %s1.0 GB%s     disk5s2\n' "$a" "$b" "$a" "$b"
+        [ "${NO_TARGET:-0}" = 1 ] || printf '   2:                APFS Volume %sLost HD%s                %s12.5 GB%s    disk5s1\n' "$a" "$b" "$a" "$b" ;;
+    mount)
+        echo "$2" >> "$TEST_ROOT/mounts"
+        [ "$2" != disk5s1 ] || mkdir -p "$TEST_ROOT/Lost HD" ;;
+esac
+MOCK
+chmod +x "$base/mock/diskutil"
+for marks in 0 1; do
+    rm -rf "$base/Lost HD" "$base/mounts"
+    MARKS=$marks WSM_STAGE_COPY=1 sh "$script" "$base/Lost HD" "$package"
+    [ "$(cat "$base/mounts")" = disk5s1 ]
+    cmp "$package" "$base/Lost HD/Applications/Install macOS Tahoe.app/Contents/SharedSupport/SharedSupport.dmg"
+done
+# Really gone: an error that names it, and no folder made in its place.
+rm -rf "$base/Lost HD"
+if NO_TARGET=1 sh "$script" "$base/Lost HD" "$package" 2> "$base/err"; then echo 'FAIL: missing target ignored'; exit 1; fi
+grep -q "Missing target volume: $base/Lost HD" "$base/err"
+[ ! -e "$base/Lost HD" ]
+rm -f /tmp/wsm-installer-app
+echo 'PASS: complete reuse, truncated repair, package failure, interrupted copy, retry, no-copy staging and its fallback, lost target disk'

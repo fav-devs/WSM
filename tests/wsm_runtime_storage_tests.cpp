@@ -6,6 +6,13 @@
 #include <cstdlib>
 
 int main() {
+    // #273: a portable WSM on an exFAT drive. NTFS and ReFS are fine, an unknown format isn't judged.
+    if (!wsm::runtime::drive_format_message("E:", "NTFS").empty() || !wsm::runtime::drive_format_message("D:", "ReFS").empty() ||
+        !wsm::runtime::drive_format_message("D:", "").empty() ||
+        wsm::runtime::drive_format_message("E:", "exFAT").find("E:, which is formatted exFAT") == std::string::npos) {
+        std::cerr << "drive_format_message\n"; return 1;
+    }
+    if (!wsm::runtime::runtime_drive_problem(std::filesystem::current_path()).empty()) { std::cerr << "build folder isn't NTFS?\n"; return 1; }
     namespace fs = std::filesystem;
     const auto parent = fs::current_path();
     const auto base = parent / ("wsm-storage-test-" + std::to_string(GetCurrentProcessId()));
