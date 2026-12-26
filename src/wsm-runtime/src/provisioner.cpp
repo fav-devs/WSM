@@ -6,6 +6,7 @@
 #include "wsm/qmp_unix.hpp"
 #include "wsm/setup_assistant.hpp"
 #include "wsm/ssh_private_key.hpp"
+#include "wsm/runtime_password.hpp"
 #include "wsm/setup_memory.hpp"
 #include "wsm/qemu_extra_args.hpp"
 #include "wsm/qmp_locate.hpp"
@@ -1456,6 +1457,7 @@ bool Provisioner::wait_for_first_sign_in() {
     int buddy_since = -1;           // Setup Assistant owns the screen while SSH already works
     int buddy_skips = 0;
     int last_buddy_skip = -600;
+    bool auto_login_checked = false, auto_login_ready = false, auto_login_restarted = false;
     int blocked_since = -1;         // no SSH and the same setup screen for this long
     SetupAssistantStep blocked_step = SetupAssistantStep::Unknown;
     auto unstick_account_updater = [&]() {
@@ -1610,6 +1612,38 @@ bool Provisioner::wait_for_first_sign_in() {
                     skip_setup_assistant_via_ssh();
                     buddy_since = -1;
                     ssh_stalled_since = -1;
+                }
+                const bool at_login_window = !buddy_running && status.find("console=root") != std::string::npos;
+                const int login_stalled = ssh_stalled_since >= 0 ? now_s - ssh_stalled_since : 0;
+                // The saved password belongs to the default runtime, not to a copy under another name.
+                if (vm_ == "wsm-default" && auto_login_check_due(auto_login_checked, at_login_window, login_stalled)) {
+                    const AutoLogin auto_login = restore_auto_login(root_);
+                    auto_login_checked = auto_login != AutoLogin::Unavailable;
+                    auto_login_ready = auto_login == AutoLogin::Ready || auto_login == AutoLogin::Restored;
+                    if (auto_login == AutoLogin::Ready) log("macOS is at the login window; automatic login is set up");
+                    if (auto_login == AutoLogin::Unavailable) log("macOS is at the login window; automatic login couldn't be checked");
+                    if (auto_login == AutoLogin::PasswordRejected)
+                        log("macOS is at the login window and doesn't accept the password WSM saved");
+                    if (auto_login == AutoLogin::Restored) {
+                        log("macOS is at the login window without automatic login; set it up again and restarting macOS");
+                        if (!request_guest_restart()) log("restart request ended without an answer; waiting for the desktop");
+                        welcome_since = -1;
+                        ssh_stalled_since = -1;
+                        Sleep(10000);
+                        continue;
+                    }
+                }
+                // A new install has its own restart below.
+                if (!(new_install && !restart_attempted) &&
+                    auto_login_restart_due(auto_login_ready, auto_login_restarted, at_login_window, login_stalled,
+                                           180 * slow_)) {
+                    auto_login_restarted = true;
+                    log("still at the login window with automatic login set up; restarting macOS once");
+                    if (!request_guest_restart()) log("restart request ended without an answer; waiting for the desktop");
+                    welcome_since = -1;
+                    ssh_stalled_since = -1;
+                    Sleep(10000);
+                    continue;
                 }
                 if (now_s - last_diag_log >= 60) {
                     log("first-sign-in waiting (" + std::to_string(now_s) + " s): " + status +

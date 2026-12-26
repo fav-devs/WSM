@@ -205,4 +205,37 @@ bool change_runtime_password(const std::string& root, const std::string& passwor
 bool reconcile_runtime_password(const std::string& root, std::string& error) {
     return reconcile_runtime_password_with_runner(root, error, run_guest_script);
 }
+
+AutoLogin restore_auto_login_with_runner(const std::string& root,
+                                         int (*runner)(const std::string&, const std::string&)) {
+    std::string password, error;
+    if (!read_runtime_password(root, password, error)) return AutoLogin::Unavailable;
+    // A password macOS doesn't accept must never reach kcpassword: automatic login would fail with it.
+    const std::string script =
+        "# wsm-auto-login\nset -u\npw=$(printf %s '" + guest_command_base64(password) + "' | /usr/bin/base64 -D)\n"
+        "sudo -n /usr/bin/true >/dev/null 2>&1 || exit 12\n"
+        "/usr/bin/dscl . -authonly wsm \"$pw\" >/dev/null 2>&1 || exit 16\n"
+        "prefs=/Library/Preferences/com.apple.loginwindow\n"
+        "tmp=$(/usr/bin/mktemp /tmp/wsm-auto-login.XXXXXX) || exit 13\n"
+        "dest=/private/etc/.wsm-kcpassword-$$\n"
+        "trap 'rm -f \"$tmp\"; sudo -n rm -f \"$dest\"' EXIT\n"
+        "printf %s '" + guest_command_base64(kc_password(password)) + "' | /usr/bin/base64 -D > \"$tmp\" || exit 13\n"
+        // loginwindow can't use preferences only root can read, so that counts as missing too.
+        "[ -r \"$prefs.plist\" ] && [ \"$(/usr/bin/defaults read \"$prefs\" autoLoginUser 2>/dev/null)\" = wsm ] && "
+        "sudo -n /usr/bin/cmp -s \"$tmp\" /private/etc/kcpassword && exit 0\n"
+        "sudo -n /bin/cp \"$tmp\" \"$dest\" && sudo -n /bin/chmod 600 \"$dest\" && "
+        "sudo -n /usr/sbin/chown root:wheel \"$dest\" && sudo -n /bin/mv -f \"$dest\" /private/etc/kcpassword || exit 13\n"
+        "sudo -n /usr/bin/defaults write \"$prefs\" autoLoginUser wsm && sudo -n /bin/chmod 644 \"$prefs.plist\" || exit 13\n"
+        "exit 10\n";
+    switch (runner(root, script)) {
+        case 0:  return AutoLogin::Ready;
+        case 10: return AutoLogin::Restored;
+        case 16: return AutoLogin::PasswordRejected;
+        default: return AutoLogin::Unavailable;
+    }
+}
+
+AutoLogin restore_auto_login(const std::string& root) {
+    return restore_auto_login_with_runner(root, run_guest_script);
+}
 } // namespace wsm::runtime

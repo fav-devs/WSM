@@ -32,4 +32,14 @@ inline bool first_sign_in_restart_due(bool new_install, bool already_attempted,
     return welcome_restart_due(new_install, already_attempted, welcome_pending_seconds) ||
            (new_install && !already_attempted && ssh_stalled_seconds >= 180);
 }
+// The login window without a session for a minute: check that automatic login is still set up. Also
+// on a retry, when the restarts above no longer happen (#324).
+inline bool auto_login_check_due(bool already_checked, bool at_login_window, int stalled_seconds) {
+    return !already_checked && at_login_window && stalled_seconds >= 60;
+}
+// Automatic login is set up, but macOS only uses it at boot: still at the login window, restart once.
+inline bool auto_login_restart_due(bool auto_login_ready, bool already_restarted, bool at_login_window,
+                                   int stalled_seconds, int limit_seconds) {
+    return auto_login_ready && !already_restarted && at_login_window && stalled_seconds >= limit_seconds;
+}
 }

@@ -32,6 +32,7 @@ bool change_runtime_password_with_runner(const std::string&, const std::string&,
                                          int (*)(const std::string&, const std::string&));
 bool reconcile_runtime_password_with_runner(const std::string&, std::string&,
                                             int (*)(const std::string&, const std::string&));
+AutoLogin restore_auto_login_with_runner(const std::string&, int (*)(const std::string&, const std::string&));
 bool create_app_shortcuts_in(const std::string&, const std::string&, const std::string&,
                              const std::filesystem::path&, const std::filesystem::path&, std::string&);
 }
@@ -715,6 +716,22 @@ int main() {
     CHECK(change_runtime_password_with_runner(root.string(), "fourth password 000", error, fake_guest));
     CHECK(!fs::exists(pending_file));
     CHECK(read_runtime_password(root.string(), value, error) && value == "fourth password 000");
+    // #322, #324: automatic login is checked and written back, only with a password macOS accepts.
+    guest_result = 0; CHECK(restore_auto_login_with_runner(root.string(), fake_guest) == AutoLogin::Ready);
+    guest_result = 10; CHECK(restore_auto_login_with_runner(root.string(), fake_guest) == AutoLogin::Restored);
+    guest_result = 16; CHECK(restore_auto_login_with_runner(root.string(), fake_guest) == AutoLogin::PasswordRejected);
+    guest_result = 13; CHECK(restore_auto_login_with_runner(root.string(), fake_guest) == AutoLogin::Unavailable);
+    guest_result = 255; CHECK(restore_auto_login_with_runner(root.string(), fake_guest) == AutoLogin::Unavailable);
+    CHECK(captured_script.find("fourth password 000") == std::string::npos);
+    CHECK(captured_script.find("-authonly wsm") < captured_script.find("/private/etc/kcpassword"));
+    CHECK(captured_script.find("autoLoginUser wsm") != std::string::npos);
+    CHECK(restore_auto_login_with_runner((root / "missing").string(), fake_guest) == AutoLogin::Unavailable);
+    CHECK(!auto_login_check_due(false, true, 59) && auto_login_check_due(false, true, 60));
+    CHECK(!auto_login_check_due(true, true, 600) && !auto_login_check_due(false, false, 600));
+    // Written, but the answer or the restart got lost: one more restart, and only one.
+    CHECK(!auto_login_restart_due(true, false, true, 179, 180) && auto_login_restart_due(true, false, true, 180, 180));
+    CHECK(!auto_login_restart_due(true, true, true, 600, 180) && !auto_login_restart_due(false, false, true, 600, 180));
+    CHECK(!auto_login_restart_due(true, false, false, 600, 180));
     fs::remove(programs / "Sketch.lnk"); fs::remove(programs / "Sketch (macOS).lnk");
     fs::remove(desktop / "Sketch.lnk"); fs::remove(desktop / "Sketch (macOS).lnk");
     fs::remove(programs / L"Čarobnjak.lnk"); fs::remove(desktop / L"Čarobnjak.lnk");
